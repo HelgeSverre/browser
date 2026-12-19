@@ -1192,6 +1192,7 @@ private struct InlineLineAccumulator {
                 let visible = visibleGroup && !box.isHidden
                 let generated = box.node.parent?.tag == "#generated"
                 var remaining = string.utf8.count
+                let shadowStart = container.lines.count
                 let advance = engine.textWidth(string, box: box, spacing: spacing) {
                     run,
                     font,
@@ -1234,6 +1235,14 @@ private struct InlineLineAccumulator {
                     baseline: baseline,
                     width: itemWidth
                 )
+                if let shadows = box.textShadows {
+                    // CSS Text Decoration §4: shadows lie beneath the text and
+                    // its decorations. Glyph shapes cast them at full strength,
+                    // whatever the text's own alpha.
+                    var group = container.lines[shadowStart...].map(\.opaqueSilhouette)
+                    group.isolate(GroupEffects(opacity: 1, filters: [.shadows(shadows)]), from: 0)
+                    container.lines.insert(contentsOf: group, at: shadowStart)
+                }
                 if let owner = boxOwner,
                     !container.decoratedInlines.contains(ObjectIdentifier(owner))
                 {
@@ -1386,8 +1395,12 @@ private struct InlineLineAccumulator {
                     if rect.size.width > 0 { visible.append(.fill(rect, color, radii: radii)) }
                 case .group(_, let effects, let children):
                     let group = visible.count
+                    // A shadow repeats the run that follows it and must not
+                    // claim the first run's right to stay visible.
+                    let first = firstText
                     visible.append(contentsOf: truncate(children[...]))
                     visible.isolate(effects, from: group)
+                    if effects.paintsOnlyShadows { firstText = first }
                 default: visible.append(command)
                 }
             }
@@ -1693,5 +1706,62 @@ private struct InlineLineAccumulator {
             current = candidate.parent
         }
         return nil
+    }
+}
+
+extension Box {
+    /// The used `text-shadow` list, or nil when the text casts no shadow. CSS
+    /// Text Decoration §4 takes the blur radius from the Backgrounds rule:
+    /// a Gaussian with a standard deviation of half the radius.
+    var textShadows: [CastShadow]? {
+        let value = self["text-shadow"].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, value.lowercased() != "none", value.last != "," else { return nil }
+        var shadows: [CastShadow] = []
+        for entry in splitTopLevel(value, separator: ",") {
+            // The color may precede or follow the two or three adjacent lengths.
+            var sizes: [Double] = []
+            var ink: Color?
+            var closed = false
+            for token in splitWhitespace(entry) {
+                if let size = length(token, 0) {
+                    guard !closed, sizes.count < 3 else { return nil }
+                    sizes.append(size)
+                } else {
+                    guard ink == nil else { return nil }
+                    if token.lowercased() == "currentcolor" {
+                        ink = color
+                    } else if let parsed = parseColor(token) {
+                        ink = parsed
+                    } else {
+                        return nil
+                    }
+                    closed = !sizes.isEmpty
+                }
+            }
+            guard sizes.count >= 2, sizes.count == 2 || sizes[2] >= 0 else { return nil }
+            let shadow = CastShadow(
+                offset: CGSize(width: sizes[0], height: sizes[1]),
+                blur: sizes.count > 2 ? sizes[2] / 2 : 0,
+                color: ink ?? color
+            )
+            if shadow.color.w > 0 { shadows.append(shadow) }
+        }
+        return shadows.isEmpty ? nil : shadows
+    }
+}
+
+extension DrawCommand {
+    /// The command with opaque ink, so its shape casts a full-strength shadow.
+    fileprivate var opaqueSilhouette: DrawCommand {
+        switch self {
+        case .text(let text, let font, var color, let origin, let spacing):
+            color.w = 1
+            return .text(text, font, color, origin: origin, spacing: spacing)
+        case .fill(let rect, var color, let radii):
+            color.w = 1
+            return .fill(rect, color, radii: radii)
+        default:
+            return self
+        }
     }
 }

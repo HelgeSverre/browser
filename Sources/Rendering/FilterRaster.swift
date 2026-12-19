@@ -73,75 +73,15 @@ extension Raster {
             case .blur:
                 break
 
-            case .dropShadow(let offset, let blur, let color):
-                let clampedColor = simd_clamp(color, .zero, SIMD4(repeating: 1))
-                guard clampedColor.w > 0 else { continue }
-                let dx = offset.width * scale
-                let dy = offset.height * scale
-                guard dx.isFinite, dy.isFinite,
-                    abs(dx) <= Double(width) + 1, abs(dy) <= Double(height) + 1
-                else { continue }
-                var alpha = [Float](repeating: 0, count: count)
-                for i in 0..<count { alpha[i] = buffer[i].w }
-                let sigma = clampedBlurSigma(radius: blur, scale: scale, width: width, height: height)
-                if sigma > 0 {
-                    var alphaScratch = [Float](repeating: 0, count: count)
-                    blurAlpha(
-                        source: &alpha,
-                        scratch: &alphaScratch,
-                        width: width,
-                        height: height,
-                        sigma: sigma
-                    )
+            case .dropShadow, .shadows:
+                // Every shadow in one operation is cast by the same input alpha.
+                let caster = buffer.map(\.w)
+                if case .shadows = operation {
+                    for i in 0..<count { buffer[i] = .zero }
                 }
-                let premulShadow = SIMD4<Float>(
-                    clampedColor.x * clampedColor.w,
-                    clampedColor.y * clampedColor.w,
-                    clampedColor.z * clampedColor.w,
-                    clampedColor.w
-                )
-                for y in 0..<height {
-                    let rowOffset = y * width
-                    let srcY = Double(y) - dy
-                    guard srcY.isFinite, srcY >= -1, srcY < Double(height) else {
-                        for x in 0..<width { scratch[rowOffset + x] = buffer[rowOffset + x] }
-                        continue
-                    }
-                    let y0 = Int(floor(srcY))
-                    let fy = Float(srcY - Double(y0))
-                    let wy0 = 1 - fy
-                    let wy1 = fy
-                    for x in 0..<width {
-                        let src = buffer[rowOffset + x]
-                        let srcX = Double(x) - dx
-                        guard srcX.isFinite, srcX >= -1, srcX < Double(width) else {
-                            scratch[rowOffset + x] = src
-                            continue
-                        }
-                        let x0 = Int(floor(srcX))
-                        let fx = Float(srcX - Double(x0))
-                        let wx0 = 1 - fx
-                        let wx1 = fx
-                        var shadowAlpha: Float = 0
-                        if y0 >= 0 && y0 < height {
-                            let r0 = y0 * width
-                            if x0 >= 0 && x0 < width { shadowAlpha += alpha[r0 + x0] * (wx0 * wy0) }
-                            if x0 + 1 >= 0 && x0 + 1 < width {
-                                shadowAlpha += alpha[r0 + x0 + 1] * (wx1 * wy0)
-                            }
-                        }
-                        if y0 + 1 >= 0 && y0 + 1 < height {
-                            let r1 = (y0 + 1) * width
-                            if x0 >= 0 && x0 < width { shadowAlpha += alpha[r1 + x0] * (wx0 * wy1) }
-                            if x0 + 1 >= 0 && x0 + 1 < width {
-                                shadowAlpha += alpha[r1 + x0 + 1] * (wx1 * wy1)
-                            }
-                        }
-                        let shadow = premulShadow * shadowAlpha
-                        scratch[rowOffset + x] = src + shadow * (1 - src.w)
-                    }
+                for shadow in operation.castShadows {
+                    compositeShadow(shadow, castBy: caster, under: &buffer, scratch: &scratch, scale: scale)
                 }
-                swap(&buffer, &scratch)
             }
         }
 
@@ -152,6 +92,84 @@ extension Raster {
                 samples[i] = Pixel(scaled.rounded(.toNearestOrAwayFromZero))
             }
         }
+    }
+
+    /// Composite `buffer` over one shadow of the `caster` alpha mask.
+    private func compositeShadow(
+        _ shadow: CastShadow,
+        castBy caster: [Float],
+        under buffer: inout [SIMD4<Float>],
+        scratch: inout [SIMD4<Float>],
+        scale: Double
+    ) {
+        let count = width * height
+        let clampedColor = simd_clamp(shadow.color, .zero, SIMD4(repeating: 1))
+        guard clampedColor.w > 0 else { return }
+        let dx = shadow.offset.width * scale
+        let dy = shadow.offset.height * scale
+        guard dx.isFinite, dy.isFinite,
+            abs(dx) <= Double(width) + 1, abs(dy) <= Double(height) + 1
+        else { return }
+        var alpha = caster
+        let sigma = clampedBlurSigma(radius: shadow.blur, scale: scale, width: width, height: height)
+        if sigma > 0 {
+            var alphaScratch = [Float](repeating: 0, count: count)
+            blurAlpha(
+                source: &alpha,
+                scratch: &alphaScratch,
+                width: width,
+                height: height,
+                sigma: sigma
+            )
+        }
+        let premulShadow = SIMD4<Float>(
+            clampedColor.x * clampedColor.w,
+            clampedColor.y * clampedColor.w,
+            clampedColor.z * clampedColor.w,
+            clampedColor.w
+        )
+        for y in 0..<height {
+            let rowOffset = y * width
+            let srcY = Double(y) - dy
+            guard srcY.isFinite, srcY >= -1, srcY < Double(height) else {
+                for x in 0..<width { scratch[rowOffset + x] = buffer[rowOffset + x] }
+                continue
+            }
+            let y0 = Int(floor(srcY))
+            let fy = Float(srcY - Double(y0))
+            let wy0 = 1 - fy
+            let wy1 = fy
+            for x in 0..<width {
+                let src = buffer[rowOffset + x]
+                let srcX = Double(x) - dx
+                guard srcX.isFinite, srcX >= -1, srcX < Double(width) else {
+                    scratch[rowOffset + x] = src
+                    continue
+                }
+                let x0 = Int(floor(srcX))
+                let fx = Float(srcX - Double(x0))
+                let wx0 = 1 - fx
+                let wx1 = fx
+                var shadowAlpha: Float = 0
+                if y0 >= 0 && y0 < height {
+                    let r0 = y0 * width
+                    if x0 >= 0 && x0 < width { shadowAlpha += alpha[r0 + x0] * (wx0 * wy0) }
+                    if x0 + 1 >= 0 && x0 + 1 < width {
+                        shadowAlpha += alpha[r0 + x0 + 1] * (wx1 * wy0)
+                    }
+                }
+                if y0 + 1 >= 0 && y0 + 1 < height {
+                    let r1 = (y0 + 1) * width
+                    if x0 >= 0 && x0 < width { shadowAlpha += alpha[r1 + x0] * (wx0 * wy1) }
+                    if x0 + 1 >= 0 && x0 + 1 < width {
+                        shadowAlpha += alpha[r1 + x0 + 1] * (wx1 * wy1)
+                    }
+                }
+                let shadow = premulShadow * shadowAlpha
+                scratch[rowOffset + x] = src + shadow * (1 - src.w)
+            }
+        }
+        swap(&buffer, &scratch)
     }
 
     func cropped(from source: CGRect, to target: CGRect) -> Raster {
