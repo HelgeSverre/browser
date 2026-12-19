@@ -113,6 +113,47 @@ import Testing
         #expect(page.title == "0/4")
     }
 
+    @Test func performanceObserverDeliversBufferedAndLiveEntries() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const log = [];
+                  const p = performance;
+                  p.mark("before", {startTime: 1});
+                  const observer = new PerformanceObserver((list, self) => {
+                    log.push(list.getEntriesByType("mark").map(e => e.name).join("+"),
+                      self === observer, list.getEntriesByName("live").length);
+                    observer.disconnect();
+                    p.mark("after", {startTime: 4});
+                    Promise.resolve().then(() => {
+                      document.title = [supported, invalid, log.join(","), p.getEntries().length].join("|");
+                    });
+                  });
+                  const supported = Object.isFrozen(PerformanceObserver.supportedEntryTypes) &&
+                    PerformanceObserver.supportedEntryTypes.includes("mark") &&
+                    PerformanceObserver.supportedEntryTypes.includes("navigation");
+                  let invalid = 0;
+                  for (const options of [undefined, {}, {entryTypes: []}, {entryTypes: ["missing"]},
+                                         {entryTypes: ["mark"], type: "mark"}]) {
+                    try { observer.observe(options); } catch (e) { if (e instanceof TypeError) invalid++; }
+                  }
+                  const second = new PerformanceObserver(() => log.push("second"));
+                  second.observe({entryTypes: ["measure"]});
+                  const span = p.measure("span", {start: 0, duration: 1});
+                  const taken = second.takeRecords();
+                  second.disconnect();
+                  log.push("taken:" + taken.length + ":" + taken[0].name);
+                  observer.observe({type: "mark", buffered: true});
+                  const live = p.mark("live", {startTime: 3});
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: session)
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true|5|taken:1:span,before+live,true,1|4")
+    }
+
     @Test func measureOptionsAndTimingErrors() async throws {
         let page = Page(
             html: """
