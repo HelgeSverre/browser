@@ -160,10 +160,28 @@ struct Resources: Sendable {
         )
     }
 
-    func styleSheet(_ address: String?, link: DocumentStyleSheets.Link, policy: ScriptPolicy) async throws
-        -> Response
-    {
+    func styleSheet(
+        _ address: String?,
+        link: DocumentStyleSheets.Link,
+        policy: ScriptPolicy,
+        blob: BlobURLStore.Blob? = nil
+    ) async throws -> Response {
         guard let address, let target = URL(string: address) else { throw URLError(.badURL) }
+        if target.scheme?.lowercased() == "blob" {
+            let inspector = network?.source(.styleSheet, from: base)
+            let hop = inspector?.begin(target)
+            guard let resolved = blob ?? policy.blobURLs.resolve(target.absoluteString),
+                let response = resolved.response(url: target, range: nil),
+                policy.allowsResolvedBlobStyleSheet(target)
+            else {
+                let error = BrowserSessionError.policyRejected
+                hop?.fail(error)
+                throw error
+            }
+            try response.verifyScriptIntegrity(link.integrity, from: base)
+            hop?.finish(response)
+            return response
+        }
         let credentials = target.isWebAddress ? link.credentials : nil
         return try await linkedResource(
             target,
@@ -203,8 +221,27 @@ struct Resources: Sendable {
         return response
     }
 
-    func image(_ url: URL, policy: ScriptPolicy, imageWidth: Int? = nil) async throws -> Response {
+    func image(
+        _ url: URL,
+        policy: ScriptPolicy,
+        blob: BlobURLStore.Blob? = nil,
+        imageWidth: Int? = nil
+    ) async throws -> Response {
         try Task.checkCancellation()
+        if url.scheme?.lowercased() == "blob" {
+            let inspector = network?.source(.image, from: base)
+            let hop = inspector?.begin(url)
+            guard let resolved = blob ?? policy.blobURLs.resolve(url.absoluteString),
+                let response = resolved.response(url: url, range: nil),
+                policy.allowsResolvedBlobImage(url)
+            else {
+                let error = BrowserSessionError.policyRejected
+                hop?.fail(error)
+                throw error
+            }
+            hop?.finish(response)
+            return response
+        }
         let boundary = policy.iconRequestPolicy
         guard boundary.allows(url) else { throw BrowserSessionError.policyRejected }
         return try await load(
@@ -224,17 +261,38 @@ struct Resources: Sendable {
         return try await load(url, inspector: inspector, policy: policy, audio: true).data
     }
 
-    func script(_ path: String, script: DocumentScript, policy: ScriptPolicy) async throws -> Response {
+    func script(
+        _ path: String,
+        script: DocumentScript,
+        policy: ScriptPolicy,
+        blob: BlobURLStore.Blob? = nil
+    ) async throws -> Response {
         guard !path.isEmpty, let url = URL(string: path, relativeTo: base)?.absoluteURL else {
             throw URLError(.badURL)
         }
-        let response = try await loadScript(
-            url,
-            kind: script.kind,
-            policy: policy,
-            nonce: script.nonce,
-            referrer: (base, script.referrerPolicy ?? policy.referrerPolicy)
-        )
+        let response: Response
+        if url.scheme?.lowercased() == "blob" {
+            let inspector = network?.source(.script, from: base, policy: "Script policy")
+            let hop = inspector?.begin(url)
+            guard let resolved = blob ?? policy.blobURLs.resolve(url.absoluteString),
+                let blobResponse = resolved.response(url: url, range: nil),
+                policy.allowsResolvedBlobScript(blobResponse)
+            else {
+                let error = BrowserSessionError.policyRejected
+                hop?.fail(error)
+                throw error
+            }
+            hop?.finish(blobResponse)
+            response = blobResponse
+        } else {
+            response = try await loadScript(
+                url,
+                kind: script.kind,
+                policy: policy,
+                nonce: script.nonce,
+                referrer: (base, script.referrerPolicy ?? policy.referrerPolicy)
+            )
+        }
         try response.verifyScriptIntegrity(script.integrity, from: base)
         return response
     }

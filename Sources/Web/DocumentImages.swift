@@ -249,9 +249,18 @@ final class DocumentImages {
                         fresh.displayed = previous.currentRequest
                     }
                     if fresh.url == nil || cached(fresh.source) {
+                        let allowed: Bool =
+                            if let url = fresh.url {
+                                url.scheme?.lowercased() == "blob"
+                                    ? policy.blobURLs.resolve(url.absoluteString) != nil
+                                        && policy.allowsResolvedBlobImage(url)
+                                    : policy.iconRequestPolicy.allows(url)
+                            } else {
+                                false
+                            }
                         selection = complete(
                             fresh,
-                            success: fresh.url.map(policy.iconRequestPolicy.allows) ?? false,
+                            success: allowed,
                             notify: bridge != nil
                         )
                     } else {
@@ -283,8 +292,16 @@ final class DocumentImages {
             guard let owner = groups[request]?.first, pending[request]?.first?.node !== owner.node else {
                 continue
             }
+            let blob =
+                request.address.scheme?.lowercased() == "blob"
+                ? policy.blobURLs.resolve(request.address.absoluteString) : nil
             loader.enqueueResource(owner.node) { resources in
-                try await resources.image(request.address, policy: policy, imageWidth: request.width)
+                try await resources.image(
+                    request.address,
+                    policy: policy,
+                    blob: blob,
+                    imageWidth: request.width
+                )
             }
         }
         pending = groups

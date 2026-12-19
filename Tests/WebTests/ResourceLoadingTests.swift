@@ -1593,6 +1593,69 @@ struct ResourceLoadingTests {
             #expect(diagnostics.isEmpty)
         }
     }
+
+    @Test func blobURLsLoadImagesStylesheetsAndScriptsWithCSPAndRevocation() async throws {
+        let session = BrowserSession()
+        let allowed = Page(
+            html: """
+                <div id=box></div><script>
+                  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="6" height="4"><rect width="6" height="4" fill="#00ff00"/></svg>';
+                  const imgURL = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+                  const img = new Image();
+                  img.onload = () => {
+                    document.title += `img:${img.naturalWidth}x${img.naturalHeight}|`;
+                    URL.revokeObjectURL(imgURL);
+                    const revoked = new Image();
+                    revoked.onload = () => { document.title += 'revoked:ok|'; };
+                    revoked.onerror = () => { document.title += 'revoked:err|'; };
+                    revoked.src = imgURL;
+                  };
+                  img.onerror = () => { document.title += 'img:err|'; };
+                  img.src = imgURL;
+
+                  const cssURL = URL.createObjectURL(new Blob(['#box { width: 42px; }'], { type: 'text/css' }));
+                  const link = document.createElement('link');
+                  link.rel = 'stylesheet';
+                  link.href = cssURL;
+                  link.onload = () => {
+                    document.title += 'css:' + getComputedStyle(document.getElementById('box')).width + '|';
+                  };
+                  document.head.append(link);
+
+                  const jsURL = URL.createObjectURL(new Blob(['document.title += "js:ok|";'], { type: 'text/javascript' }));
+                  const script = document.createElement('script');
+                  script.src = jsURL;
+                  document.head.append(script);
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        try await allowed.prepare(
+            session: session,
+            policyHeaders: ["img-src blob:; style-src blob:; script-src 'unsafe-inline' blob:"]
+        )
+        try await drainImports(on: allowed, session: session)
+        #expect(allowed.title.contains("img:6x4|"))
+        #expect(allowed.title.contains("revoked:err|"))
+        #expect(allowed.title.contains("css:42px|"))
+        #expect(allowed.title.contains("js:ok|"))
+
+        let blocked = Page(
+            html: """
+                <script>
+                  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"></svg>';
+                  const img = new Image();
+                  img.onload = () => { document.title = 'loaded'; };
+                  img.onerror = () => { document.title = 'blocked'; };
+                  img.src = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        try await blocked.prepare(session: session, policyHeaders: ["img-src 'none'"])
+        try await drainImports(on: blocked, session: session)
+        #expect(blocked.title == "blocked")
+    }
 }
 
 private final class ResourceSelectionProtocol: URLProtocol, @unchecked Sendable {

@@ -24,8 +24,10 @@ extension ScriptBridge {
         } request: { node, link in
             if base == nil { base = documentBaseURL }
             let address = URLRecord.parse(link.href, base: base)?.href
-            loader.enqueueResource(node) { [policy] resources in
-                try await resources.styleSheet(address, link: link, policy: policy)
+            let blob =
+                address.flatMap { $0.lowercased().hasPrefix("blob:") ? policy.blobURLs.resolve($0) : nil }
+            loader.enqueueResource(node, highPriority: true) { [policy] resources in
+                try await resources.styleSheet(address, link: link, policy: policy, blob: blob)
             }
         }
     }
