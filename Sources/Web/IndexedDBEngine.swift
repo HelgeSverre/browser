@@ -404,6 +404,7 @@ final class IDBStorageRegistry: Sendable {
 
     private struct OriginStore: Sendable {
         var databases: [IDBExactName: IDBDatabaseSnapshot] = [:]
+        var loaded = false
     }
 
     private static let activeRegistries = Mutex<[ObjectIdentifier: WeakRegistry]>([:])
@@ -445,10 +446,24 @@ final class IDBStorageRegistry: Sendable {
         }
     }
 
+    private static func ensureLoaded(_ key: LocalStorage.Key, in map: inout [LocalStorage.Key: OriginStore]) {
+        if map[key]?.loaded == true { return }
+        if let storageDirectory = key.storageDirectory {
+            let loaded = IndexedDBPersistence.loadOrigin(
+                storageDirectory: storageDirectory,
+                origin: key.origin
+            )
+            map[key] = OriginStore(databases: loaded, loaded: true)
+        } else {
+            map[key] = OriginStore(databases: [:], loaded: true)
+        }
+    }
+
     /// Returns `(name, version)` pairs for the origin sorted by UTF-16 code units.
     func listDatabases(for key: LocalStorage.Key) throws -> [(name: String, version: UInt64)] {
         try Self.requireOrigin(key)
         return stores.withLock { map in
+            Self.ensureLoaded(key, in: &map)
             guard let origin = map[key] else { return [] }
             return origin.databases.values
                 .sorted { IDBKey.compareUTF16($0.name, $1.name) < 0 }
@@ -459,14 +474,31 @@ final class IDBStorageRegistry: Sendable {
     func database(for key: LocalStorage.Key, name: String) throws -> IDBDatabaseSnapshot? {
         try Self.requireOrigin(key)
         let exact = IDBExactName(name)
-        return stores.withLock { $0[key]?.databases[exact] }
+        return stores.withLock { map in
+            Self.ensureLoaded(key, in: &map)
+            return map[key]?.databases[exact]
+        }
     }
 
     func commitSnapshot(_ snapshot: IDBDatabaseSnapshot, for key: LocalStorage.Key) throws {
         try Self.requireOrigin(key)
         let exact = IDBExactName(snapshot.name)
-        stores.withLock { map in
-            map[key, default: OriginStore()].databases[exact] = snapshot
+        try stores.withLock { map in
+            Self.ensureLoaded(key, in: &map)
+            if let storageDirectory = key.storageDirectory, !key.isReadOnly {
+                do {
+                    try IndexedDBPersistence.save(
+                        snapshot,
+                        storageDirectory: storageDirectory,
+                        origin: key.origin
+                    )
+                } catch {
+                    throw IDBEngineError.abort(
+                        "Failed to persist IndexedDB database '\(snapshot.name)': \(error)"
+                    )
+                }
+            }
+            map[key, default: OriginStore(databases: [:], loaded: true)].databases[exact] = snapshot
         }
     }
 
@@ -475,12 +507,22 @@ final class IDBStorageRegistry: Sendable {
     func deleteDatabase(for key: LocalStorage.Key, name: String) throws -> UInt64? {
         try Self.requireOrigin(key)
         let exact = IDBExactName(name)
-        return stores.withLock { map in
-            guard let removed = map[key]?.databases.removeValue(forKey: exact) else { return nil }
-            if map[key]?.databases.isEmpty == true {
-                map[key] = nil
+        return try stores.withLock { map in
+            Self.ensureLoaded(key, in: &map)
+            if let storageDirectory = key.storageDirectory, !key.isReadOnly {
+                do {
+                    try IndexedDBPersistence.delete(
+                        databaseName: name,
+                        storageDirectory: storageDirectory,
+                        origin: key.origin
+                    )
+                } catch {
+                    throw IDBEngineError.abort(
+                        "Failed to delete persisted IndexedDB database '\(name)': \(error)"
+                    )
+                }
             }
-            return removed.version
+            return map[key]?.databases.removeValue(forKey: exact)?.version
         }
     }
 

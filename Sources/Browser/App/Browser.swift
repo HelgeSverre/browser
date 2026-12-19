@@ -89,10 +89,6 @@ final class Browser: NSObject, NSApplicationDelegate {
     static func main() {
         let arguments = CommandLine.arguments
         let launchOptions = AutomationLaunchOptions.parse(arguments)
-        if launchOptions.headless {
-            runHeadless(options: launchOptions)
-        }
-        let app = NSApplication.shared
         let location = profileLocation(
             arguments: arguments,
             bundleIdentifier: Bundle.main.bundleIdentifier,
@@ -102,8 +98,24 @@ final class Browser: NSObject, NSApplicationDelegate {
             )
             .first
         )
+        if launchOptions.headless {
+            let prefix = "--profile="
+            let hasExplicitProfile = arguments.dropFirst().contains {
+                $0.hasPrefix(prefix) && $0.count > prefix.count
+            }
+            runHeadless(options: launchOptions, profileLocation: hasExplicitProfile ? location : .memory)
+        }
+        let app = NSApplication.shared
+        let profile = UserProfile(location: location)
+        let session: BrowserSession
+        if case .directory(let url) = profile.location {
+            session = BrowserSession(storageDirectory: url, isReadOnly: profile.isReadOnly)
+        } else {
+            session = BrowserSession()
+        }
         let delegate = Browser(
-            profile: UserProfile(location: location),
+            session: session,
+            profile: profile,
             appearance: ThemeBridge.colorMode(in: arguments),
             launchOptions: launchOptions
         )
@@ -126,7 +138,10 @@ final class Browser: NSObject, NSApplicationDelegate {
         return "https://\(trimmed)"
     }
 
-    private nonisolated static func runHeadless(options: AutomationLaunchOptions) -> Never {
+    private nonisolated static func runHeadless(
+        options: AutomationLaunchOptions,
+        profileLocation: ProfileLocation = .memory
+    ) -> Never {
         let (shutdownStream, shutdownContinuation) = AsyncStream<Bool>.makeStream()
         let signalQueue = DispatchQueue(label: "browser.headless.signals")
         signal(SIGTERM, SIG_IGN)
@@ -139,8 +154,27 @@ final class Browser: NSObject, NSApplicationDelegate {
         sigint.resume()
 
         Task.detached {
+            let profile: UserProfile?
+            let storageDirectory: URL?
+            let isReadOnly: Bool
+            if case .directory(let url) = profileLocation {
+                let opened = await MainActor.run { UserProfile(location: profileLocation) }
+                profile = opened
+                storageDirectory = url
+                isReadOnly = await MainActor.run { opened.isReadOnly }
+            } else {
+                profile = nil
+                storageDirectory = nil
+                isReadOnly = false
+            }
+
             let viewport = options.windowSize ?? CGSize(width: 1280, height: 800)
-            let host = HeadlessBrowserHost(defaultViewport: viewport)
+            let host = HeadlessBrowserHost(
+                defaultViewport: viewport,
+                sessionFactory: {
+                    BrowserSession(storageDirectory: storageDirectory, isReadOnly: isReadOnly)
+                }
+            )
             let hostEvents = await host.events()
             let closeWatcher = Task {
                 for await _ in hostEvents {}
@@ -202,6 +236,9 @@ final class Browser: NSObject, NSApplicationDelegate {
                 await server.stop()
             }
             await host.closeBrowser()
+            if let profile {
+                await MainActor.run { profile.flush() }
+            }
             sigterm.cancel()
             sigint.cancel()
             exit(0)

@@ -907,6 +907,119 @@ struct IDBDatabaseSnapshot: Sendable {
         }
     }
 
+    // MARK: - Persistence Conversion
+
+    func exportPersistedDatabase() -> IDBPersistedDatabase {
+        let stores = objectStores.values
+            .sorted { IDBKey.compareUTF16($0.metadata.name, $1.metadata.name) < 0 }
+            .map { store -> IDBPersistedObjectStore in
+                let indexes = store.indexes.values
+                    .sorted { IDBKey.compareUTF16($0.metadata.name, $1.metadata.name) < 0 }
+                    .map { index -> IDBPersistedIndex in
+                        IDBPersistedIndex(
+                            metadata: IDBPersistedIndexMetadata(index.metadata),
+                            entries: index.entries.map {
+                                IDBPersistedIndexEntry(
+                                    indexKey: IDBPersistedKey($0.indexKey),
+                                    primaryKey: IDBPersistedKey($0.primaryKey)
+                                )
+                            }
+                        )
+                    }
+                return IDBPersistedObjectStore(
+                    metadata: IDBPersistedObjectStoreMetadata(store.metadata),
+                    keyGeneratorCurrentNumber: String(store.keyGenerator.currentNumber),
+                    records: store.records.map {
+                        IDBPersistedRecord(key: IDBPersistedKey($0.key), value: $0.value)
+                    },
+                    indexes: indexes
+                )
+            }
+        return IDBPersistedDatabase(
+            name: IDBPersistedString(name),
+            version: String(version),
+            objectStores: stores
+        )
+    }
+
+    init(persisted: IDBPersistedDatabase) throws {
+        guard let parsedVersion = UInt64(persisted.version) else {
+            throw IDBEngineError.data("Invalid persisted database version '\(persisted.version)'")
+        }
+        self.name = persisted.name.value
+        self.version = parsedVersion
+        var loadedStores: [IDBExactName: ObjectStoreState] = [:]
+        loadedStores.reserveCapacity(persisted.objectStores.count)
+        for persistedStore in persisted.objectStores {
+            let keyPath = try persistedStore.metadata.keyPath?.toKeyPath()
+            if let keyPath { try IDBKeyPath.validate(keyPath) }
+            guard let generatorNumber = Int64(persistedStore.keyGeneratorCurrentNumber),
+                generatorNumber >= 1
+            else {
+                throw IDBEngineError.data(
+                    "Invalid persisted key generator '\(persistedStore.keyGeneratorCurrentNumber)'"
+                )
+            }
+            var records: [IDBRecord] = []
+            records.reserveCapacity(persistedStore.records.count)
+            for persistedRecord in persistedStore.records {
+                let key = try persistedRecord.key.toKey()
+                try key.validate()
+                records.append(IDBRecord(key: key.normalized(), value: persistedRecord.value))
+            }
+            records.sort { IDBKey.compare($0.key, $1.key) < 0 }
+
+            var indexes: [IDBExactName: IndexState] = [:]
+            indexes.reserveCapacity(persistedStore.indexes.count)
+            for persistedIndex in persistedStore.indexes {
+                let indexKeyPath = try persistedIndex.metadata.keyPath.toKeyPath()
+                try IDBKeyPath.validate(indexKeyPath)
+                let indexMetadata = IDBIndexMetadata(
+                    name: persistedIndex.metadata.name.value,
+                    keyPath: indexKeyPath,
+                    unique: persistedIndex.metadata.unique,
+                    multiEntry: persistedIndex.metadata.multiEntry
+                )
+                var entries: [IndexEntry] = []
+                entries.reserveCapacity(persistedIndex.entries.count)
+                for entry in persistedIndex.entries {
+                    let indexKey = try entry.indexKey.toKey()
+                    let primaryKey = try entry.primaryKey.toKey()
+                    try indexKey.validate()
+                    try primaryKey.validate()
+                    entries.append(
+                        IndexEntry(
+                            indexKey: indexKey.normalized(),
+                            primaryKey: primaryKey.normalized()
+                        )
+                    )
+                }
+                entries.sort { IndexEntry.compare($0, $1) < 0 }
+                indexes[IDBExactName(indexMetadata.name)] = IndexState(
+                    metadata: indexMetadata,
+                    entries: entries
+                )
+            }
+
+            let sortedIndexNames = indexes.values
+                .map(\.metadata.name)
+                .sorted { IDBKey.compareUTF16($0, $1) < 0 }
+            let metadata = IDBObjectStoreMetadata(
+                name: persistedStore.metadata.name.value,
+                keyPath: keyPath,
+                autoIncrement: persistedStore.metadata.autoIncrement,
+                indexNames: sortedIndexNames
+            )
+            loadedStores[IDBExactName(metadata.name)] = ObjectStoreState(
+                metadata: metadata,
+                keyGenerator: IDBKeyGenerator(currentNumber: generatorNumber),
+                records: records,
+                indexes: indexes
+            )
+        }
+        self.objectStores = loadedStores
+    }
+
     // MARK: - Helpers
 
     private func requireStore(_ name: String) throws -> ObjectStoreState {

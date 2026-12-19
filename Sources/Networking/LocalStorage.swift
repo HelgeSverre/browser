@@ -57,6 +57,8 @@ package final class LocalStorage: Sendable {
 
     private let state = Mutex(State())
     private let session = UUID()
+    package let storageDirectory: URL?
+    package let isReadOnly: Bool
     private static let sessionCleanups = Mutex<[@Sendable (UUID) -> Void]>([])
 
     package static func registerSessionCleanup(_ handler: @escaping @Sendable (UUID) -> Void) {
@@ -74,15 +76,26 @@ package final class LocalStorage: Sendable {
     package struct Key: Hashable, Sendable {
         private let session: UUID
         private let partition: StoragePartition?
+        package let storageDirectory: URL?
+        package let isReadOnly: Bool
 
         package init() {
             session = UUID()
             partition = nil
+            storageDirectory = nil
+            isReadOnly = false
         }
 
-        fileprivate init(session: UUID, partition: StoragePartition) {
+        fileprivate init(
+            session: UUID,
+            partition: StoragePartition,
+            storageDirectory: URL?,
+            isReadOnly: Bool
+        ) {
             self.session = session
             self.partition = partition
+            self.storageDirectory = storageDirectory
+            self.isReadOnly = isReadOnly
         }
 
         package var origin: String { partition?.origin ?? "null" }
@@ -94,7 +107,10 @@ package final class LocalStorage: Sendable {
         return Area(store: self, partition: partition)
     }
 
-    package init() {}
+    package init(storageDirectory: URL? = nil, isReadOnly: Bool = false) {
+        self.storageDirectory = storageDirectory?.standardizedFileURL
+        self.isReadOnly = isReadOnly
+    }
 
     /// An auxiliary top-level context starts with a snapshot, without sharing
     /// subsequent mutations or registrations with its opener.
@@ -115,7 +131,14 @@ package final class LocalStorage: Sendable {
             self.partition = partition
         }
 
-        package var storageKey: Key { Key(session: store.session, partition: partition) }
+        package var storageKey: Key {
+            Key(
+                session: store.session,
+                partition: partition,
+                storageDirectory: store.storageDirectory,
+                isReadOnly: store.isReadOnly
+            )
+        }
 
         package var count: Int {
             store.state.withLock { $0.buckets[partition]?.keys.count ?? 0 }
