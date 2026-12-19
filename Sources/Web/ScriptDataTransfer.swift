@@ -2,6 +2,11 @@ import DOM
 import JavaScript
 
 enum ScriptDataTransfer {
+    private static let dropEffects: Set<String> = ["none", "copy", "link", "move"]
+    private static let allowedEffects: Set<String> = [
+        "none", "copy", "copyLink", "copyMove", "link", "linkMove", "move", "all", "uninitialized",
+    ]
+
     static func nullable(_ value: JSValue) throws -> JSValue {
         switch value {
         case .undefined, .null: return .null
@@ -10,7 +15,34 @@ enum ScriptDataTransfer {
         }
     }
 
+    static func filePrototype(in context: JSContext) -> JSObject? {
+        if let bridge = context.hostObjectCache as? ScriptBridge,
+            let proto = bridge.fetches.bodyPrototypes?.file
+        {
+            return proto
+        }
+        if case .object(let ctor)? = context.globalObject["File"],
+            case .object(let proto)? = ctor["prototype"]
+        {
+            return proto
+        }
+        return nil
+    }
+
+    static func makeFile(_ file: DataTransfer.FileItem, in context: JSContext) throws -> JSObject {
+        let object: JSObject
+        if let prototype = filePrototype(in: context) {
+            object = context.makeHostObject(prototype: prototype)
+        } else {
+            object = try context.makeObject()
+        }
+        object.hostState = ScriptBlob(bytes: file.data, type: file.type, name: file.name)
+        return object
+    }
+
     static func install(in context: JSContext) -> JSObject {
+        ScriptDataTransferItem.install(in: context)
+        ScriptDataTransferItemList.install(in: context)
         let interface = context.installHostInterface("DataTransfer", length: 0) { object, _ in
             object.hostState = DataTransfer()
         }
@@ -29,12 +61,54 @@ enum ScriptDataTransfer {
         let types = JSHostSlot("types")
         let revision = JSHostSlot("revision")
         let files = JSHostSlot("files")
-        interface.getter("files") { [weak context] receiver in
-            let (object, _) = try require(receiver)
-            if let cached = files[object] { return cached }
+        let filesRevision = JSHostSlot("filesRevision")
+        let items = JSHostSlot("items")
+        interface.accessor(
+            "dropEffect",
+            get: { receiver in
+                let (_, store) = try require(receiver)
+                return .string(store.dropEffect)
+            },
+            set: { [weak context] receiver, value in
+                let (_, store) = try require(receiver)
+                guard let context else { throw JSError.host("DataTransfer realm closed") }
+                let string = try context.string(value)
+                if dropEffects.contains(string) { store.dropEffect = string }
+            }
+        )
+        interface.accessor(
+            "effectAllowed",
+            get: { receiver in
+                let (_, store) = try require(receiver)
+                return .string(store.effectAllowed)
+            },
+            set: { [weak context] receiver, value in
+                let (_, store) = try require(receiver)
+                guard let context else { throw JSError.host("DataTransfer realm closed") }
+                let string = try context.string(value)
+                if allowedEffects.contains(string) { store.effectAllowed = string }
+            }
+        )
+        interface.getter("items") { [weak context] receiver in
+            let (object, store) = try require(receiver)
+            if let cached = items[object] { return cached }
             guard let context else { throw JSError.host("DataTransfer realm closed") }
-            let list = JSValue.object(ScriptFileList.make([], in: context))
+            let list = JSValue.object(ScriptDataTransferItemList.make(store: store, in: context))
+            items[object] = list
+            return list
+        }
+        interface.getter("files") { [weak context] receiver in
+            let (object, store) = try require(receiver)
+            if case .number(let version) = filesRevision[object], version == Double(store.revision),
+                let cached = files[object]
+            {
+                return cached
+            }
+            guard let context else { throw JSError.host("DataTransfer realm closed") }
+            let wrappers = try store.files.map { try makeFile($0, in: context) }
+            let list = JSValue.object(ScriptFileList.make(wrappers, in: context))
             files[object] = list
+            filesRevision[object] = .number(Double(store.revision))
             return list
         }
         interface.getter("types") { [weak context] receiver in

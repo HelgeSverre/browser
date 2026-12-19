@@ -40,28 +40,98 @@ package final class DataTransfer {
         case string(type: String, value: String)
         case file(FileItem)
     }
-    private typealias Item = (type: String, value: String)
+
+    package enum Mode: Sendable, Equatable {
+        case readWrite
+        case readOnly
+        case protected
+    }
+
+    private struct Item {
+        let id: Int
+        let entry: Entry
+    }
+
     private var items: [Item] = []
-    private var writable = true
+    private var nextItemID = 1
+    package private(set) var mode: Mode = .readWrite
     package private(set) var revision = 0
+    package var dropEffect = "none"
+    package var effectAllowed = "uninitialized"
 
     package init() {}
 
     fileprivate init(paste text: String) {
-        items = [("text/plain", text)]
-        writable = false
+        mode = .readOnly
+        append(.string(type: "text/plain", value: text))
     }
 
     fileprivate init(pasteRich entries: [Entry]) {
-        items = entries.compactMap { entry in
-            if case .string(let type, let value) = entry { return (type, value) }
-            return nil
+        mode = .readOnly
+        for entry in entries {
+            switch entry {
+            case .string(let type, let value):
+                append(.string(type: Self.format(type).type, value: value))
+            case .file(let file):
+                append(.file(file))
+            }
         }
-        writable = false
     }
 
-    package var types: [String] { items.map(\.type) }
-    package var entries: [(type: String, value: String)] { items }
+    private func append(_ entry: Entry) {
+        items.append(Item(id: nextItemID, entry: entry))
+        nextItemID += 1
+    }
+
+    package var types: [String] {
+        guard mode != .protected else { return [] }
+        var result: [String] = []
+        var hasFiles = false
+        for item in items {
+            switch item.entry {
+            case .string(let type, _): result.append(type)
+            case .file: hasFiles = true
+            }
+        }
+        if hasFiles { result.append("Files") }
+        return result
+    }
+
+    package var entries: [(type: String, value: String)] {
+        guard mode != .protected else { return [] }
+        return items.compactMap { item in
+            if case .string(let type, let value) = item.entry { return (type, value) }
+            return nil
+        }
+    }
+
+    package var itemEntries: [Entry] {
+        guard mode != .protected else { return [] }
+        return items.map(\.entry)
+    }
+
+    package var files: [FileItem] {
+        guard mode != .protected else { return [] }
+        return items.compactMap { item in
+            if case .file(let file) = item.entry { return file }
+            return nil
+        }
+    }
+
+    package var itemCount: Int {
+        guard mode != .protected else { return 0 }
+        return items.count
+    }
+
+    package func itemID(at index: Int) -> Int? {
+        guard mode != .protected, items.indices.contains(index) else { return nil }
+        return items[index].id
+    }
+
+    package func entry(forItemID id: Int) -> Entry? {
+        guard mode != .protected else { return nil }
+        return items.first(where: { $0.id == id })?.entry
+    }
 
     private static func format(_ name: String) -> (type: String, firstURL: Bool) {
         let name = name.trimmingCharacters(in: CharacterSet(charactersIn: " \t\r\n\u{c}")).asciiLowercased
@@ -78,12 +148,20 @@ package final class DataTransfer {
     }
 
     package func data(for format: String) -> String? {
+        guard mode != .protected else { return nil }
         let (type, firstURL) = Self.format(format)
-        guard let item = items.first(where: { $0.type == type }) else { return nil }
-        guard firstURL else { return item.value }
+        guard
+            let value = items.lazy.compactMap({ item -> String? in
+                if case .string(let entryType, let entryValue) = item.entry, entryType == type {
+                    return entryValue
+                }
+                return nil
+            }).first
+        else { return nil }
+        guard firstURL else { return value }
         // The legacy URL alias requests the first non-comment URI in the list.
         var first: String?
-        item.value.enumerateLines { line, stop in
+        value.enumerateLines { line, stop in
             guard !line.isEmpty, !line.hasPrefix("#") else { return }
             first = line
             stop = true
@@ -92,28 +170,81 @@ package final class DataTransfer {
     }
 
     package func setData(_ value: String, for format: String) {
-        guard writable else { return }
+        guard mode == .readWrite else { return }
         let type = Self.format(format).type
-        let previous = items.firstIndex { $0.type == type }
+        let previous = items.firstIndex {
+            if case .string(let entryType, _) = $0.entry { return entryType == type }
+            return false
+        }
         if let previous { items.remove(at: previous) }
-        items.append((type, value))
+        append(.string(type: type, value: value))
         revision += 1
     }
 
     package func clearData(_ format: String?) {
-        guard writable, !items.isEmpty else { return }
+        guard mode == .readWrite, !items.isEmpty else { return }
         if let format {
             let type = Self.format(format).type
-            guard let index = items.firstIndex(where: { $0.type == type }) else { return }
+            guard
+                let index = items.firstIndex(where: {
+                    if case .string(let entryType, _) = $0.entry { return entryType == type }
+                    return false
+                })
+            else { return }
             items.remove(at: index)
+            revision += 1
         } else {
-            items.removeAll()
+            let before = items.count
+            items.removeAll {
+                if case .string = $0.entry { return true }
+                return false
+            }
+            if items.count != before { revision += 1 }
         }
+    }
+
+    /// Adds a string item when writable. Returns `false` only when a string
+    /// item with the normalized MIME type already exists (caller throws `NotSupportedError`).
+    package func addString(_ value: String, type: String) -> Bool {
+        guard mode == .readWrite else { return true }
+        let normalized = type.asciiLowercased
+        let exists = items.contains {
+            if case .string(let entryType, _) = $0.entry { return entryType == normalized }
+            return false
+        }
+        guard !exists else { return false }
+        append(.string(type: normalized, value: value))
+        revision += 1
+        return true
+    }
+
+    /// Adds a file item when writable, returning the inserted index or `nil` if not writable.
+    package func addFile(_ file: FileItem) -> Int? {
+        guard mode == .readWrite else { return nil }
+        let index = items.count
+        append(.file(file))
+        revision += 1
+        return index
+    }
+
+    /// Removes the item at `index` when writable. Returns `false` if mode is not read/write.
+    package func removeItem(at index: Int) -> Bool {
+        guard mode == .readWrite else { return false }
+        if items.indices.contains(index) {
+            items.remove(at: index)
+            revision += 1
+        }
+        return true
+    }
+
+    package func clearItems() {
+        guard mode == .readWrite, !items.isEmpty else { return }
+        items.removeAll()
         revision += 1
     }
 
     fileprivate func disconnect() {
-        writable = false
+        mode = .protected
         items.removeAll()
         revision += 1
     }
@@ -121,9 +252,9 @@ package final class DataTransfer {
 
 extension Node {
     /// Only cancellation lets a copy or cut handler replace the default data.
-    /// Returns all MIME entries written to `clipboardData` when canceled.
-    package func dispatchClipboardItems(_ action: ClipboardAction) throws(DOMEventError)
-        -> (allowed: Bool, items: [(type: String, value: String)])
+    /// Returns all entries (string and file) written to `clipboardData` when canceled.
+    package func dispatchClipboardTransfer(_ action: ClipboardAction) throws(DOMEventError)
+        -> (allowed: Bool, entries: [DataTransfer.Entry])
     {
         let type: String
         let store: DataTransfer
@@ -146,7 +277,20 @@ extension Node {
         event.composed = true
         event.clipboardData = store
         let allowed = try dispatchEvent(event)
-        return (allowed, !allowed && type != "paste" ? store.entries : [])
+        return (allowed, !allowed && type != "paste" ? store.itemEntries : [])
+    }
+
+    /// Only cancellation lets a copy or cut handler replace the default data.
+    /// Returns all MIME entries written to `clipboardData` when canceled.
+    package func dispatchClipboardItems(_ action: ClipboardAction) throws(DOMEventError)
+        -> (allowed: Bool, items: [(type: String, value: String)])
+    {
+        let result = try dispatchClipboardTransfer(action)
+        let strings: [(type: String, value: String)] = result.entries.compactMap { entry in
+            if case .string(let type, let value) = entry { return (type, value) }
+            return nil
+        }
+        return (result.allowed, strings)
     }
 
     /// Only cancellation lets a copy or cut handler replace the default text.
