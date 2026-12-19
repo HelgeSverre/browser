@@ -7,8 +7,13 @@ import Networking
 /// scripts. Loading a responsive image does not require a JavaScript realm.
 final class DocumentLoader {
     let images = DocumentImages()
+    private enum RequestKey: Hashable, Sendable {
+        case node(ObjectIdentifier)
+        case cssImage(URL)
+    }
+
     private struct Pending {
-        let id: ObjectIdentifier
+        let key: RequestKey
         let fetch: @Sendable (Resources) async throws -> Response
     }
 
@@ -18,12 +23,19 @@ final class DocumentLoader {
         let response: Result<Response, Error>
     }
 
+    private struct CSSImageReply: Sendable {
+        let url: URL
+        let response: Result<Response, Error>
+    }
+
     private weak var map: ModuleMap?
     private var dynamicImports: [ModuleMap.DynamicImport] = []
     private var importReady: ContinuousClock.Instant?
     private var inbox = DocumentInbox<Reply>()
-    private var active: [ObjectIdentifier: Task<Void, Never>] = [:]
+    private var cssImageInbox = DocumentInbox<CSSImageReply>()
+    private var active: [RequestKey: Task<Void, Never>] = [:]
     private var elements: [ObjectIdentifier: Node] = [:]
+    private var cssImageTargets: [URL: [String]] = [:]
     private var highPriority: [Pending] = []
     private var pending: [Pending] = []
     private var ordered: [ObjectIdentifier] = []
@@ -52,7 +64,7 @@ final class DocumentLoader {
                 nil
             }
         highPriority.append(
-            Pending(id: id) { resources in
+            Pending(key: .node(id)) { resources in
                 var client = resources
                 client.base = base
                 return try await client.script(address, script: script, policy: policy, blob: blob)
@@ -68,7 +80,7 @@ final class DocumentLoader {
     ) {
         let id = ObjectIdentifier(node)
         elements[id] = node
-        let item = Pending(id: id, fetch: fetch)
+        let item = Pending(key: .node(id), fetch: fetch)
         if priority {
             highPriority.append(item)
         } else {
@@ -76,11 +88,28 @@ final class DocumentLoader {
         }
     }
 
+    func enqueueCSSImage(
+        _ source: String,
+        url: URL,
+        fetch: @escaping @Sendable (Resources) async throws -> Response
+    ) {
+        if var existing = cssImageTargets[url] {
+            if !existing.contains(source) {
+                existing.append(source)
+                cssImageTargets[url] = existing
+            }
+            return
+        }
+        cssImageTargets[url] = [source]
+        pending.append(Pending(key: .cssImage(url), fetch: fetch))
+    }
+
     func cancelResource(_ id: ObjectIdentifier) {
         guard elements.removeValue(forKey: id) != nil else { return }
-        highPriority.removeAll { $0.id == id }
-        pending.removeAll { $0.id == id }
-        active.removeValue(forKey: id)?.cancel()
+        let key = RequestKey.node(id)
+        highPriority.removeAll { $0.key == key }
+        pending.removeAll { $0.key == key }
+        active.removeValue(forKey: key)?.cancel()
         // The producer checks cancellation under this same lock before publishing.
         inbox.removeAll { $0.id == id }
     }
@@ -89,11 +118,15 @@ final class DocumentLoader {
         elements.values.forEach(visit)
     }
 
-    var delaysLoad: Bool { !elements.isEmpty }
+    var delaysLoad: Bool { !elements.isEmpty || !cssImageTargets.isEmpty }
     var hasPending: Bool { delaysLoad || !dynamicImports.isEmpty }
+    var nextCSSImageDeadline: ContinuousClock.Instant? { cssImageInbox.nextDeadline }
 
     func observe(_ wake: AsyncStream<Void>.Continuation) {
-        if hasPending { inbox.observe { wake.yield() } }
+        if hasPending {
+            inbox.observe { wake.yield() }
+            cssImageInbox.observe { wake.yield() }
+        }
     }
 
     func nextDeadline(now: ContinuousClock.Instant) -> ContinuousClock.Instant? {
@@ -104,7 +137,9 @@ final class DocumentLoader {
         if active.count < resources.session.requestConcurrency {
             // Host callbacks (for example a resize) may enqueue work outside a task.
             if !highPriority.isEmpty || !pending.isEmpty { return now }
-            if let graph = dynamicImports.first?.graph, active[ObjectIdentifier(graph)] == nil { return now }
+            if let graph = dynamicImports.first?.graph, active[.node(ObjectIdentifier(graph))] == nil {
+                return now
+            }
         }
         return nil
     }
@@ -113,7 +148,7 @@ final class DocumentLoader {
         guard let resources else { return }
         // One graph at a time populates the shared module map.
         if let map, importReady == nil, let graph = dynamicImports.first?.graph,
-            active[ObjectIdentifier(graph)] == nil
+            active[.node(ObjectIdentifier(graph))] == nil
         {
             if let request = map.pendingFetch(in: graph) {
                 guard active.count < resources.session.requestConcurrency else { return }
@@ -136,7 +171,12 @@ final class DocumentLoader {
             } else {
                 break
             }
-            start(request.id, now: now) { try await request.fetch(resources) }
+            switch request.key {
+            case .node(let id):
+                start(id, now: now) { try await request.fetch(resources) }
+            case .cssImage(let url):
+                startCSSImage(url, now: now) { try await request.fetch(resources) }
+            }
         }
     }
 
@@ -146,7 +186,7 @@ final class DocumentLoader {
         now: @escaping @Sendable () -> ContinuousClock.Instant,
         fetch: @escaping @Sendable () async throws -> Response
     ) {
-        active[id] = Task { [inbox] in
+        active[.node(id)] = Task { [inbox] in
             let result: Result<Response, Error>
             do {
                 try Task.checkCancellation()
@@ -156,6 +196,30 @@ final class DocumentLoader {
             }
             inbox.post(Reply(id: id, module: module, response: result), at: now())
         }
+    }
+
+    private func startCSSImage(
+        _ url: URL,
+        now: @escaping @Sendable () -> ContinuousClock.Instant,
+        fetch: @escaping @Sendable () async throws -> Response
+    ) {
+        active[.cssImage(url)] = Task { [cssImageInbox] in
+            let result: Result<Response, Error>
+            do {
+                try Task.checkCancellation()
+                result = .success(try await fetch())
+            } catch {
+                result = .failure(error)
+            }
+            cssImageInbox.post(CSSImageReply(url: url, response: result), at: now())
+        }
+    }
+
+    func takeCSSImage() -> (sources: [String], response: Result<Response, Error>)? {
+        guard let reply = cssImageInbox.take(before: nil)?.message else { return nil }
+        active.removeValue(forKey: .cssImage(reply.url))
+        guard let sources = cssImageTargets.removeValue(forKey: reply.url) else { return nil }
+        return (sources, reply.response)
     }
 
     func deliver(
@@ -174,7 +238,7 @@ final class DocumentLoader {
         let moduleReply: ModuleMap.Reply?
         if let entry {
             let reply = entry.message
-            active.removeValue(forKey: reply.id)
+            active.removeValue(forKey: .node(reply.id))
             if let module = reply.module {
                 moduleReply = ModuleMap.Reply(request: module, response: reply.response)
             } else {
@@ -206,10 +270,12 @@ final class DocumentLoader {
         highPriority.removeAll()
         pending.removeAll()
         elements.removeAll()
+        cssImageTargets.removeAll()
         ordered.removeAll()
         waiting.removeAll()
         resources = nil
         inbox = DocumentInbox()
+        cssImageInbox = DocumentInbox()
         dynamicImports.removeAll()
         importReady = nil
     }

@@ -2,6 +2,7 @@ import ConformanceSupport
 import CoreText
 import DOM
 import Foundation
+import Graphics
 import Layout
 import Networking
 import Synchronization
@@ -1190,6 +1191,143 @@ struct ResourceLoadingTests {
         )
     }
 
+    @Test("Dynamically matched CSS background and mask images fetch and paint")
+    func dynamicCSSImagesFetchAndPaint() async throws {
+        DynamicCSSImageProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [DynamicCSSImageProtocol.self]
+        let session = BrowserSession(configuration: configuration)
+        let page = Page(
+            html: """
+                <style>
+                .badge::before { content: ''; display: inline-block; width: 12px; height: 12px; }
+                .badge.ready::before { background-image: url(/icon.svg); background-repeat: no-repeat; }
+                .chip { width: 12px; height: 12px; background: #000; }
+                .chip.masked { mask-image: url(/mask.svg); }
+                .added { display: block; width: 10px; height: 10px; background-image: url(/inserted.svg); }
+                </style>
+                <div class="badge"></div><div class="chip"></div><div id="host"></div>
+                <script>
+                setTimeout(() => {
+                  document.querySelector('.badge').classList.add('ready');
+                  document.querySelector('.chip').classList.add('masked');
+                  const item = document.createElement('span');
+                  item.className = 'added';
+                  document.body.append(item);
+                  document.getElementById('host').style.backgroundImage = 'url(/inline.svg)';
+                }, 0);
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        let viewport = LayoutViewport(size: CGSize(width: 120, height: 120))
+        try await page.prepare(session: session, viewport: viewport)
+        #expect(DynamicCSSImageProtocol.paths.isEmpty)
+        #expect(page.images.isEmpty)
+
+        // Present an initial layout to verify live layout invalidation/refresh when CSS images arrive.
+        var layout: LayoutEngine? = page.makeLayout(viewport: viewport.size)
+        _ = layout?.paint(scroll: 0)
+
+        var painted = false
+        try await drainImports(on: page, session: session) { update in
+            if update.applyLayout(to: &layout) { painted = true }
+        }
+        #expect(painted)
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            DynamicCSSImageProtocol.paths.sorted() == [
+                "/icon.svg", "/inline.svg", "/inserted.svg", "/mask.svg",
+            ]
+        )
+        #expect(page.images["/icon.svg"] != nil)
+        #expect(page.images["/mask.svg"] != nil)
+        #expect(page.images["/inserted.svg"] != nil)
+        #expect(page.images["/inline.svg"] != nil)
+
+        let finalLayout = layout ?? page.makeLayout(viewport: viewport.size)
+        let list = finalLayout.paint(scroll: 0).displayList
+        let drewImage = list.commands.contains { command in
+            switch command {
+            case .image, .tile: true
+            default: false
+            }
+        }
+        let drewMask = list.commands.contains { command in
+            if case .group(_, let effects, _) = command { return effects.mask != nil }
+            return false
+        }
+        #expect(drewImage)
+        #expect(drewMask)
+
+        // Console mutations settled via Page.settle also fetch and paint newly matched CSS images.
+        try await page.settle(
+            evaluating: ["document.body.style.backgroundImage = 'url(/console.svg)'"],
+            for: .milliseconds(200),
+            session: session
+        )
+        #expect(page.images["/console.svg"] != nil)
+        #expect(DynamicCSSImageProtocol.paths.filter { $0 == "/console.svg" }.count == 1)
+    }
+
+    @Test("Dynamic stylesheets, CSP img-src, and failed CSS images are handled without retrying")
+    func dynamicCSSImageStylesheetsPolicyAndFailures() async throws {
+        DynamicCSSImageProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [DynamicCSSImageProtocol.self]
+        let session = BrowserSession(configuration: configuration)
+        let page = Page(
+            html: """
+                <style>
+                .broken { background-image: url(/missing.svg); }
+                .denied { background-image: url(https://blocked.test/denied.svg); }
+                .neutral { color: black; }
+                </style>
+                <div id="target" class="themed"></div>
+                <script>
+                window.onload = () => {
+                  const link = document.createElement('link');
+                  link.rel = 'stylesheet';
+                  link.href = '/styles/theme.css';
+                  document.head.append(link);
+                  document.getElementById('target').classList.add('broken', 'denied');
+                };
+                </script>
+                """,
+            url: URL(string: "https://example.test/page")!
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: session,
+            policyHeaders: [
+                "img-src 'self'", "style-src 'self' 'unsafe-inline'", "script-src 'unsafe-inline'",
+            ]
+        )
+        try await drainImports(on: page, session: session)
+
+        // Relative URL in the dynamically loaded stylesheet resolves against the stylesheet URL.
+        #expect(page.images["https://example.test/assets/sheet-bg.svg"] != nil)
+        #expect(page.images["/missing.svg"] == nil)
+        #expect(page.images["https://blocked.test/denied.svg"] == nil)
+        #expect(page.diagnostics == [.resourceLoadFailure])
+        #expect(
+            DynamicCSSImageProtocol.paths.sorted() == [
+                "/assets/sheet-bg.svg", "/missing.svg", "/styles/theme.css",
+            ]
+        )
+
+        // Subsequent DOM mutations must not retry previously failed or blocked CSS images.
+        _ = try await page.evaluateConsole(
+            "document.getElementById('target').classList.add('neutral')",
+            in: page.console,
+            session: session
+        )
+        try await drainImports(on: page, session: session)
+        #expect(DynamicCSSImageProtocol.paths.filter { $0 == "/missing.svg" }.count == 1)
+        #expect(!DynamicCSSImageProtocol.paths.contains("/denied.svg"))
+    }
+
     @Test("Font preloads fetch independently of layout and feed late matching rules")
     func fontPreload() async throws {
         ResourceSelectionProtocol.reset()
@@ -2297,6 +2435,50 @@ private final class ResourceWindowProtocol: URLProtocol, @unchecked Sendable {
         )!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(source.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+private final class DynamicCSSImageProtocol: URLProtocol, @unchecked Sendable {
+    static let requested = Mutex<[String]>([])
+    static var paths: [String] { requested.withLock { $0 } }
+
+    static func reset() { requested.withLock { $0.removeAll() } }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        guard let url = request.url else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        Self.requested.withLock { $0.append(url.path) }
+        let (status, mime, body): (Int, String, String) =
+            switch url.path {
+            case "/styles/theme.css":
+                (
+                    200, "text/css",
+                    ".themed::after { content: ''; background-image: url(../assets/sheet-bg.svg); }"
+                )
+            case "/missing.svg":
+                (404, "text/plain", "not found")
+            default:
+                (
+                    200,
+                    "image/svg+xml",
+                    "<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12'><rect width='12' height='12' fill='#0a0'/></svg>"
+                )
+            }
+        let response = HTTPURLResponse(
+            url: url,
+            statusCode: status,
+            httpVersion: nil,
+            headerFields: ["Content-Type": mime]
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
 }

@@ -312,6 +312,13 @@ public final class Page {
     private var responsiveImages: [ObjectIdentifier: DecodedImage] = [:]
     private var decodedImages: [ImageResource<URL>: DecodedImage] = [:]
     private var imageVariants: [ImageResource<String>: DecodedImage] = [:]
+    private struct CSSImageRevision: Equatable {
+        let selectors: UInt64
+        let sheets: UInt64
+        let preferences: MediaPreferences
+    }
+    private var cssImageRevision: CSSImageRevision?
+    private var attemptedCSSImages = Set<String>()
     public private(set) var icon: CGImage?
     private var documentIcons: DocumentIcons?
     package var iconUpdates: AsyncStream<CGImage?>? { documentIcons?.updates }
@@ -488,6 +495,8 @@ public final class Page {
         decodedImages.removeAll()
         imageVariants.removeAll()
         responsiveImages.removeAll()
+        cssImageRevision = nil
+        attemptedCSSImages.removeAll()
         audio.close()
         computedStyles.removeAll()
         hiddenStyleRoots.removeAll()
@@ -1598,6 +1607,7 @@ public final class Page {
         case animation
         case fonts
         case preload
+        case cssImages
         case frame(InlineFrameDocument)
         case descendant(InlineFrameDocument)
     }
@@ -1638,6 +1648,9 @@ public final class Page {
         }
         if let time = documentFonts?.preloads.nextDeadline, next.map({ time < $0.deadline }) ?? true {
             next = (.preload, time)
+        }
+        if let time = loader.nextCSSImageDeadline, next.map({ time < $0.deadline }) ?? true {
+            next = (.cssImages, time)
         }
         for child in inlineFrames.values {
             if let ready = child.ready, next.map({ ready < $0.deadline }) ?? true {
@@ -1814,6 +1827,8 @@ public final class Page {
                     hasWheelListeners: hasWheelListeners,
                     hasNonPassiveWheelListeners: hasNonPassiveWheelListeners
                 )
+            case .cssImages:
+                return finishCSSImageTask()
             case .frame(let child): arrival = child
             case .descendant(let child):
                 return try await runChildTask(child, session: session, input: nil, isolation: isolation)
@@ -2031,6 +2046,10 @@ public final class Page {
         } else if input != nil || arrival != nil || preload != nil {
             try runDirectTask()
             if input != nil { focus = interaction.focus.takeChange() }
+            if let resources = loader.resources, let framePolicy {
+                if updateImages(resources: resources, policy: framePolicy) { imagesNeedLayout = true }
+                loader.startPending(policy: framePolicy, now: frameClock)
+            }
         } else if let resources = loader.resources, let framePolicy {
             if imageUpdate != nil {
                 imageUpdate = nil
@@ -2187,6 +2206,12 @@ public final class Page {
         }
         let files = try await imageFiles
         guard documentFonts === fonts else { throw CancellationError() }
+        cssImageRevision = CSSImageRevision(
+            selectors: selectors,
+            sheets: sheets,
+            preferences: mediaPreferences
+        )
+        attemptedCSSImages.formUnion(cssImages)
         if !files.isEmpty { clientGeometry?.invalidate() }
         if files.count != sources.count { record(.resourceLoadFailure) }
         // Preserve crop detail for replaced elements even when a background
@@ -2293,6 +2318,7 @@ public final class Page {
             resources: resources,
             policy: policy
         ) { self[image: $0] != nil }
+        updateCSSImages(resources: resources, policy: policy)
         if changed {
             refreshResponsiveImages(loader.images)
             preparedLayout = nil
@@ -2300,6 +2326,90 @@ public final class Page {
             scripts?.needsLayout = true
         }
         return changed
+    }
+
+    private func updateCSSImages(resources: Resources, policy: ScriptPolicy) {
+        let current = CSSImageRevision(
+            selectors: document.selectorRevision,
+            sheets: authorSheets.revision,
+            preferences: mediaPreferences
+        )
+        guard let previous = cssImageRevision, previous != current else { return }
+        cssImageRevision = current
+        var nodes: [Node] = []
+        Node.forEachShadowIncluding([document]) { node in
+            if node !== document { nodes.append(node) }
+        }
+        let referenced = styleSheet.referencedImages(in: nodes)
+        guard !referenced.isEmpty else { return }
+        for source in referenced.sorted() {
+            guard attemptedCSSImages.insert(source).inserted else { continue }
+            guard self[image: ImageResource(source)] == nil else { continue }
+            guard let url = resolveCSSImageURL(source, fallbackBase: resources.base) else {
+                record(.resourceLoadFailure)
+                continue
+            }
+            let blob =
+                url.scheme?.lowercased() == "blob"
+                ? policy.blobURLs.resolve(url.absoluteString) : nil
+            loader.enqueueCSSImage(source, url: url) { resources in
+                try await resources.image(url, policy: policy, blob: blob)
+            }
+        }
+    }
+
+    private func resolveCSSImageURL(_ source: String, fallbackBase: URL) -> URL? {
+        if source.prefix(5).lowercased() == "data:" {
+            return Resources.resolve(source, relativeTo: fallbackBase)
+        }
+        if let base = scripts?.documentBaseURL {
+            return URLRecord.parse(source, base: base).flatMap { URL(string: $0.href) }
+        }
+        return Resources.resolve(source, relativeTo: linkBaseURL)
+    }
+
+    private func finishCSSImageTask() -> TaskUpdate? {
+        guard let (sources, result) = loader.takeCSSImage() else { return nil }
+        var needsLayout = false
+        let refreshed = finishCSSImage(sources, result: result, needsLayout: &needsLayout)
+        if let policy = scripts?.policy ?? framePolicy {
+            loader.startPending(policy: policy, now: scripts?.timers.now ?? frameClock)
+        }
+        return TaskUpdate(
+            needsLayout: needsLayout,
+            needsPaint: refreshed != nil,
+            refreshedLayout: refreshed,
+            styleAttributesChanged: false,
+            userActions: [],
+            focus: nil,
+            canceled: false,
+            handledKeyboardActivation: false,
+            selectPicker: nil,
+            clipboardText: nil,
+            title: nil,
+            navigation: nil,
+            link: nil,
+            hasWheelListeners: hasWheelListeners,
+            hasNonPassiveWheelListeners: hasNonPassiveWheelListeners
+        )
+    }
+
+    private func finishCSSImage(
+        _ sources: [String],
+        result: Result<Response, Error>,
+        needsLayout: inout Bool
+    ) -> ObjectIdentifier? {
+        guard let file = try? result.get(), let image = decodedImage(file, width: nil, crop: false) else {
+            record(.resourceLoadFailure)
+            return nil
+        }
+        for source in sources {
+            self[image: ImageResource(source)] = image
+        }
+        preparedLayout = nil
+        let refreshed = clientGeometry?.refreshImages(images, provider: imageProvider)
+        if refreshed == nil { needsLayout = true }
+        return refreshed
     }
 
     private func finishImage(_ node: Node, result: Result<Response, Error>, needsLayout: inout Bool)
