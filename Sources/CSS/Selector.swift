@@ -1208,7 +1208,7 @@ private struct SelectorParser {
             if first == "\"" || first == "'" {
                 guard text.count >= 2, text.last == first else { return nil }
                 let body = text.dropFirst().dropLast()
-                guard !body.contains(first), !body.contains("\\") else { return nil }
+                guard !body.isEmpty, !body.contains(first), !body.contains("\\") else { return nil }
                 ranges.append(body.lowercased())
                 continue
             }
@@ -1270,12 +1270,17 @@ private struct SelectorParser {
     }
 }
 
+private let xmlLangAttribute = QualifiedName("lang", namespace: QualifiedName.xml, prefix: "xml")
+
 /// HTML §3.2.6.2: the language is that of the nearest inclusive ancestor in the
-/// flat tree with a `lang` attribute; in XML, `xml:lang` takes precedence.
+/// flat tree with an XML-namespace `xml:lang` attribute or (on HTML elements) `lang`.
 private func contentLanguage(of node: Node) -> String? {
     var current: Node? = node
     while let element = current, element.isElement {
-        if let value = element.attributeList["xml:lang"] ?? element.attributeList["lang"] {
+        if let value = element.attributeList[xmlLangAttribute] {
+            return value.lowercased()
+        }
+        if element.namespace == .html, let value = element.attributeList["lang"] {
             return value.lowercased()
         }
         current = element.flatTreeParent ?? element.parent
@@ -1285,8 +1290,7 @@ private func contentLanguage(of node: Node) -> String? {
 
 /// RFC 4647 §3.3.2 extended filtering; both arguments are lowercased.
 private func languageRange(_ range: String, matches language: String) -> Bool {
-    if range.isEmpty { return language.isEmpty }
-    guard !language.isEmpty else { return false }
+    guard !range.isEmpty, !language.isEmpty else { return false }
     let wanted = range.split(separator: "-", omittingEmptySubsequences: false)
     let actual = language.split(separator: "-", omittingEmptySubsequences: false)
     guard wanted[0] == "*" || wanted[0] == actual[0] else { return false }

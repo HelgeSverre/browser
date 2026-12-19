@@ -438,5 +438,23 @@ struct DeclarationTests {
 
         let variable = StyleSheet("div { cursor: var(--c, help); }", viewportWidth: 800)
         #expect(variable.style(for: node)["cursor"] == "help")
+
+        for bad in [
+            "url(a.cur) garbage, auto",
+            "url(a.cur) 1, auto",
+            "url(a.cur) 1 2 3, auto",
+            "url(a.cur, auto",
+            "auto,",
+            "url(a.cur) 1px 2px, auto",
+        ] {
+            #expect(CSSParser.normalizedValue(bad, for: "cursor") == nil)
+        }
+
+        let parent = Node(tag: "div")
+        let child = Node(tag: "span")
+        parent.append(child)
+        let shadowSheet = StyleSheet("div { text-shadow: 1px 2px black; }", viewportWidth: 800)
+        let parentStyle = shadowSheet.style(for: parent)
+        #expect(shadowSheet.style(for: child, inheriting: parentStyle)["text-shadow"] == "1px 2px black")
     }
 }

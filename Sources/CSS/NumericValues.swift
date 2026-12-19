@@ -145,14 +145,29 @@ enum CSSPropertyValue {
 
     /// `[ <image> [ <x> <y> ]? , ]* <keyword>`: image fallbacks precede a mandatory keyword.
     private static func normalizedCursor(_ input: String) -> String? {
-        var items = splitTopLevel(input, separator: ",").map {
+        var items = CSSComponentScanner.splitTopLevel(input, separator: ",", keepEmptyLast: true).map {
             $0.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         guard let last = items.popLast(), cursorKeywords.contains(last.asciiLowercased) else { return nil }
         for image in items {
             let lower = image.asciiLowercased
-            guard lower.hasPrefix("url(") || lower.hasPrefix("image-set(") || lower.hasPrefix("src(")
-            else { return nil }
+            let prefixLength: Int
+            if lower.hasPrefix("url(") {
+                prefixLength = 3
+            } else if lower.hasPrefix("src(") {
+                prefixLength = 3
+            } else if lower.hasPrefix("image-set(") {
+                prefixLength = 9
+            } else {
+                return nil
+            }
+            let open = image.index(image.startIndex, offsetBy: prefixLength)
+            guard let close = matchingParen(in: image, from: open) else { return nil }
+            let trailing = image[image.index(after: close)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trailing.isEmpty {
+                let coords = splitWhitespace(trailing)
+                guard coords.count == 2, coords.allSatisfy({ cssNumber($0) != nil }) else { return nil }
+            }
         }
         return (items + [last.asciiLowercased]).joined(separator: ", ")
     }

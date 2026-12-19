@@ -974,10 +974,7 @@ final class ScriptBridge {
             installElementFocus(on: object, node: node)
         case .other: break
         }
-        // HTML §3.2.6: `title` and `lang` are IDL attributes of HTMLElement.
-        var reflected = [("id", "id"), ("className", "class")]
-        if node.namespace == .html { reflected += [("title", "title"), ("lang", "lang")] }
-        for (key, attribute) in reflected {
+        for (key, attribute) in [("id", "id"), ("className", "class")] {
             if node.namespace == .svg && key == "className" { continue }
             object.defineAccessor(
                 key,
@@ -1022,6 +1019,32 @@ final class ScriptBridge {
             }
         }
         return .object(object)
+    }
+
+    /// HTML §3.2.6: `title` and `lang` reflect on `HTMLElement.prototype`.
+    func installHTMLElementReflection(on interface: JSHostInterface) {
+        func htmlElement(_ receiver: JSValue) throws -> Node {
+            let node = try wrappedElement(from: receiver)
+            guard node.namespace == .html else {
+                throw JSError.type("Expected an HTMLElement")
+            }
+            return node
+        }
+        for name in ["title", "lang"] {
+            interface.accessor(
+                name,
+                get: { [weak self] receiver in
+                    guard let self else { return .undefined }
+                    return .domString(try htmlElement(receiver).attributeList[dom: QualifiedName(name)] ?? "")
+                },
+                set: { [weak self] receiver, value in
+                    guard let self else { return }
+                    let node = try htmlElement(receiver)
+                    node.updateAttribute(QualifiedName(name), value: try context.domString(value))
+                    attributeDidChange(name, on: node)
+                }
+            )
+        }
     }
 }
 

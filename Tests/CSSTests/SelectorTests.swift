@@ -762,7 +762,12 @@ import Testing
         let child = Node(tag: "p")
         let cleared = Node(tag: "span", attributes: ["lang": ""])
         let extended = Node(tag: "div", attributes: ["lang": "en-Latn-US"])
-        let xmlLang = Node(tag: "div", attributes: ["xml:lang": "de-AT"])
+        let nullXMLLang = Node(tag: "div", attributes: ["lang": "fr", "xml:lang": "de-AT"])
+        let xmlLang = Node(tag: "div", attributes: ["lang": "fr"])
+        xmlLang.updateAttribute(
+            QualifiedName("lang", namespace: QualifiedName.xml, prefix: "xml"),
+            value: .unicode("de-AT")
+        )
         let shadowHost = Node(tag: "div", attributes: ["lang": "es-MX"])
         let shadow = try #require(shadowHost.attachShadow(.init(mode: .open)))
         let shadowChild = Node(tag: "p")
@@ -772,6 +777,7 @@ import Testing
         british.append(child)
         child.append(cleared)
         html.append(extended)
+        html.append(nullXMLLang)
         html.append(xmlLang)
         html.append(shadowHost)
         shadow.append(shadowChild)
@@ -784,9 +790,12 @@ import Testing
         #expect(!langEn.matches(cleared))
         #expect(ElementSelector(":lang(EN-us)").matches(extended))
         #expect(ElementSelector(":lang(\"*-US\")").matches(extended))
+        #expect(!ElementSelector(":lang(de)").matches(nullXMLLang))
+        #expect(ElementSelector(":lang(fr)").matches(nullXMLLang))
         #expect(ElementSelector(":lang(fr, de)").matches(xmlLang))
         #expect(ElementSelector(":lang(es)").matches(shadowChild))
         #expect(Selector.list(":lang()").isEmpty)
+        #expect(Selector.list(":lang(\"\")").isEmpty)
         #expect(Selector.list(":lang(en,)").isEmpty)
 
         // |= matches exact value or hyphen-separated prefix, case-sensitively on class.
