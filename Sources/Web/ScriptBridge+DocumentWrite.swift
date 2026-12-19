@@ -3,6 +3,52 @@ import Foundation
 import HTML
 import JavaScript
 import Networking
+import Synchronization
+
+/// Shared script-created parser buffers keyed by document node so `open()`,
+/// `write()`, and `close()` stay coordinated across same-origin realms.
+private final class DocumentWriteBuffers: Sendable {
+    private struct Entry: @unchecked Sendable {
+        weak var document: Node?
+        var source: String
+    }
+
+    private let entries = Mutex<[ObjectIdentifier: Entry]>([:])
+
+    func open(_ document: Node) {
+        entries.withLock { map in
+            prune(&map)
+            map[ObjectIdentifier(document)] = Entry(document: document, source: "")
+        }
+    }
+
+    func isOpen(_ document: Node) -> Bool {
+        entries.withLock { $0[ObjectIdentifier(document)]?.document === document }
+    }
+
+    func append(_ source: String, to document: Node) {
+        entries.withLock { map in
+            let id = ObjectIdentifier(document)
+            guard var entry = map[id], entry.document === document else { return }
+            entry.source.append(source)
+            map[id] = entry
+        }
+    }
+
+    func take(_ document: Node) -> String? {
+        entries.withLock { map in
+            prune(&map)
+            guard let entry = map.removeValue(forKey: ObjectIdentifier(document)),
+                entry.document === document
+            else { return nil }
+            return entry.source
+        }
+    }
+
+    private func prune(_ map: inout [ObjectIdentifier: Entry]) {
+        map = map.filter { $0.value.document != nil }
+    }
+}
 
 extension ScriptPolicy {
     mutating func applyParserPolicy(_ node: Node) {
@@ -20,8 +66,7 @@ extension ScriptPolicy {
 }
 
 extension ScriptBridge {
-    /// Markup written to a document since `document.open()`, keyed by wrapper.
-    private static let openedSource = JSHostSlot("script-created parser input")
+    private static let openedBuffers = DocumentWriteBuffers()
 
     /// The main document keeps its own `write()`, which targets the parser
     /// insertion point while the parser runs.
@@ -58,29 +103,28 @@ extension ScriptBridge {
         }
     }
 
-    private func streamDocument(_ receiver: JSValue) throws -> (Node, JSObject) {
+    private func streamDocument(_ receiver: JSValue) throws -> Node {
         let owner = try wrappedParent(receiver, as: .document)
-        guard case .object(let object) = receiver else { throw JSError.type("Expected a Document") }
         guard owner.isHTMLDocument else {
             throw JSHostException("InvalidStateError", "Cannot open an XML document")
         }
-        return (owner, object)
+        return owner
     }
 
     private func openDocument(_ receiver: JSValue) throws {
-        let (owner, object) = try streamDocument(receiver)
+        let owner = try streamDocument(receiver)
         // A running parser keeps its insertion point.
         if owner === document, parserInsertion != nil { return }
         try insertChildren([], into: owner, at: .replaceAll)
-        Self.openedSource[object] = .string("")
+        Self.openedBuffers.open(owner)
     }
 
     private func closeDocument(_ receiver: JSValue) throws {
-        let (owner, object) = try streamDocument(receiver)
-        guard let buffered = Self.openedSource[object] else { return }
-        let source = try context.string(buffered)
-        Self.openedSource[object] = nil
-        let parsed = HTMLParser.parse(source)
+        let owner = try streamDocument(receiver)
+        guard let source = Self.openedBuffers.take(owner) else { return }
+        let scripting =
+            owner === document ? true : (frames?.owner(of: owner)?.permitsScripting ?? false)
+        let parsed = HTMLParser.parse(source, scriptingEnabled: scripting)
         owner.quirksMode = parsed.quirksMode
         try insertChildren([], into: owner, at: .replaceAll)
         // A document accepts its doctype and element one at a time.
@@ -90,7 +134,7 @@ extension ScriptBridge {
     }
 
     private func write(_ values: [JSValue], lineFeed: Bool, to receiver: JSValue) throws {
-        let (owner, object) = try streamDocument(receiver)
+        let owner = try streamDocument(receiver)
         var source = ""
         let sink = lineFeed ? "Document writeln" : "Document write"
         for value in values {
@@ -102,7 +146,7 @@ extension ScriptBridge {
             parserInsertion.write(source)
             return
         }
-        if Self.openedSource[object] == nil {
+        if !Self.openedBuffers.isOpen(owner) {
             guard owner !== document else {
                 // Async and deferred scripts cannot implicitly open the document.
                 guard readyState == .complete else { return }
@@ -110,7 +154,6 @@ extension ScriptBridge {
             }
             try openDocument(receiver)
         }
-        guard let buffered = Self.openedSource[object] else { return }
-        Self.openedSource[object] = .string(try context.string(buffered) + source)
+        Self.openedBuffers.append(source, to: owner)
     }
 }

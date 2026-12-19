@@ -22,6 +22,13 @@ extension ScriptBridge {
         return offset..<(offset + min(count, length - offset))
     }
 
+    private func characterDataDidChange(on node: Node) {
+        if let parent = node.parent, parent.isStyleSheetOwner, parent.tag == "style" {
+            resetStyleElementRules(for: parent)
+        }
+        invalidateLayout(rendering: node)
+    }
+
     func installCharacterData(on prototype: JSHostInterface) {
         prototype.accessor(
             "data",
@@ -37,7 +44,7 @@ extension ScriptBridge {
                 } else {
                     node.domData = try context.domString(value)
                 }
-                invalidateLayout(rendering: node)
+                characterDataDidChange(on: node)
             }
         )
         prototype.getter("length") { [weak self] receiver in
@@ -66,7 +73,7 @@ extension ScriptBridge {
                     if method == "substringData" { return .domString(node.domData.substring(range)) }
                     node.replaceData(offset: range.lowerBound, count: range.count, with: data)
                 }
-                invalidateLayout(rendering: node)
+                characterDataDidChange(on: node)
                 return .undefined
             }
         }
@@ -86,7 +93,7 @@ extension ScriptBridge {
             let tail = try node.splitText(offset: range.lowerBound) { tail, parent, next in
                 try self.insertChildren([tail], into: parent, at: .before(next))
             }
-            needsLayout = true
+            characterDataDidChange(on: node)
             return wrap(tail)
         }
     }

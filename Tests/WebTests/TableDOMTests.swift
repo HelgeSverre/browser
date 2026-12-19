@@ -58,6 +58,12 @@ import Web
             check(table.tFoot === null && !foot.parentNode, "null tFoot removes the footer");
             const second = table.createTBody();
             check(second.previousSibling === body && table.tBodies[1] === second, "createTBody follows tbody");
+            table.appendChild(replacement);
+            table.tHead = replacement;
+            check(table.children[2] === replacement, "tHead setter repositions an existing thead");
+            const movedFoot = table.insertBefore(document.createElement("tfoot"), body);
+            table.tFoot = movedFoot;
+            check(table.lastChild === movedFoot, "tFoot setter repositions an existing tfoot");
             table.deleteCaption(); table.deleteTHead(); table.deleteTFoot();
             check(table.caption === null && table.tHead === null, "deleted");
             check(table.tBodies.length === 2, "live tBodies");
@@ -90,9 +96,13 @@ import Web
               "insertRow(-1) appends to the last row's parent");
             check(throwsName("IndexSizeError", () => table.insertRow(rows.length + 1)), "insert range");
             check(throwsName("IndexSizeError", () => table.deleteRow(rows.length)), "delete range");
+            check(throwsName("TypeError", () => table.deleteRow()), "deleteRow requires an argument");
+            const appendedByUndefined = table.insertRow(undefined);
+            check(rows[rows.length - 1] === appendedByUndefined, "insertRow(undefined) defaults to -1");
             table.deleteRow(-1);
-            table.deleteRow(0);
-            check(!appended.parentNode && !headRow.parentNode && rows.length === 4, "deleteRow");
+            table.deleteRow(-1);
+            table.deleteRow(undefined);
+            check(!appended.parentNode && !headRow.parentNode && rows.length === 4, "deleteRow(undefined) deletes 0");
             check(document.createElement("tr").rowIndex === -1, "detached rowIndex");
             const section = table.tBodies[0];
             const sectionRow = section.insertRow(0);
@@ -111,14 +121,15 @@ import Web
             const cells = row.cells;
             const header = row.appendChild(document.createElement("th"));
             row.appendChild(document.createElement("span"));
-            const last = row.insertCell();
+            const last = row.insertCell(undefined);
             const first = row.insertCell(0);
             check(first.localName === "td" && cells.length === 3, "insertCell");
             check([first, header, last].map(cell => cell.cellIndex).join() === "0,1,2", "cellIndex");
             check(throwsName("IndexSizeError", () => row.insertCell(4)), "insertCell range");
-            row.deleteCell(1);
+            check(throwsName("TypeError", () => row.deleteCell()), "deleteCell requires an argument");
+            row.deleteCell(undefined);
             row.deleteCell(-1);
-            check(cells.length === 1 && cells[0] === first && header.cellIndex === -1, "deleteCell");
+            check(cells.length === 1 && cells[0] === header && first.cellIndex === -1, "deleteCell(undefined) deletes 0");
             check(throwsName("IndexSizeError", () => row.deleteCell(1)), "deleteCell range");
             """
         )

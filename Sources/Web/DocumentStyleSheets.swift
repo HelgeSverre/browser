@@ -34,6 +34,16 @@ extension ScriptBridge {
             page.authorSheets.invalidate()
         }
     }
+
+    /// Clear CSSOM rule edits and cached sheet wrappers when a `<style>` element's text changes.
+    func resetStyleElementRules(for style: Node) {
+        let id = ObjectIdentifier(style)
+        authorSheets(for: style).resetRules(in: style)
+        styleSheetObjects[id] = nil
+        if let realm = framePage(rendering: style)?.scripts, realm !== self {
+            realm.styleSheetObjects[id] = nil
+        }
+    }
 }
 
 /// The author sources seen by scripts and layout. Parser-inserted sheets become

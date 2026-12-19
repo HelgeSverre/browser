@@ -37,12 +37,12 @@ extension Node {
 
 extension ScriptBridge {
     private func tableIndex(_ arguments: [JSValue], default fallback: Int? = nil) throws -> Int {
-        switch arguments.first {
-        case nil, .undefined?:
+        guard let value = arguments.first else {
             guard let fallback else { throw JSError.type("Missing index") }
             return fallback
-        case let value?: return Int(try context.int32(value))
         }
+        if case .undefined = value, let fallback { return fallback }
+        return Int(try context.int32(value))
     }
 
     private func indexSizeError() -> JSHostException {
@@ -161,7 +161,6 @@ extension ScriptBridge {
                         throw JSHostException("HierarchyRequestError", "Expected a \(section) element")
                     }
                     let old = owner.firstChild(section)
-                    if let element, element === old { return }
                     if let old { try removeNode(old) }
                     if let element { try insert(element, into: owner, before: reference(in: owner)) }
                 }

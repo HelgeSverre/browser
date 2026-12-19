@@ -207,6 +207,12 @@ import Web
                       const rules = doc.styleSheets[0].cssRules;
                       doc.styleSheets[0].insertRule("img { height: 50px; }", rules.length);
                       heights.push(image.height, rules.length, doc.styleSheets[0].href === null);
+                      const style = doc.styleSheets[0].ownerNode;
+                      const snapshot = style.textContent;
+                      style.firstChild.data = "img { height: 25px; }";
+                      style.removeChild(style.lastChild);
+                      style.firstChild.data = snapshot;
+                      heights.push(image.height, doc.styleSheets[0].cssRules.length);
                       document.title = heights.join();
                     };
                     setTimeout(measure, 10);
@@ -219,6 +225,42 @@ import Web
         try await page.prepare(session: session, viewport: .init(size: CGSize(width: 800, height: 600)))
         while page.nextTaskDeadline != nil { _ = try await page.runDueTask(session: session) }
         #expect(page.diagnostics.isEmpty)
-        #expect(page.title == "10,20,30,40,50,4,true")
+        #expect(page.title == "10,20,30,40,50,4,true,40,3")
+    }
+
+    @Test func documentStreamSharesBufferAcrossRealmsAndFollowsScriptingFlag() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: #"""
+                <title>pending</title>
+                <iframe id="scripted" srcdoc="<script>window.finish = () => { document.write('<p>shared</p><noscript><b>raw</b></noscript>'); document.close(); };</script>"></iframe>
+                <iframe id="sandboxed" sandbox="allow-same-origin" srcdoc="<p>old</p>"></iframe>
+                <script>
+                  window.onload = () => {
+                    const scripted = document.getElementById("scripted");
+                    const finish = scripted.contentWindow.finish;
+                    scripted.contentDocument.open();
+                    scripted.contentDocument.write("<p>open</p>");
+                    finish();
+                    const sandboxed = document.getElementById("sandboxed").contentDocument;
+                    sandboxed.open();
+                    sandboxed.write("<noscript><b id='fallback'>shown</b></noscript>");
+                    sandboxed.close();
+                    document.title = [
+                      scripted.contentDocument.body.firstChild.textContent,
+                      scripted.contentDocument.body.children[1].textContent,
+                      scripted.contentDocument.querySelector("noscript b") === null,
+                      sandboxed.querySelector("noscript b")?.textContent
+                    ].join("|");
+                  };
+                </script>
+                """#,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        while page.nextTaskDeadline != nil { _ = try await page.runDueTask(session: session) }
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "open|shared|true|shown")
     }
 }
