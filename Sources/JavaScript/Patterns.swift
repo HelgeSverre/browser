@@ -124,12 +124,18 @@ extension JSInterpreter {
         return try call(method, this: .object(record.iterator), arguments)
     }
 
-    /// GetIterator with the async hint. A synchronous source needs an adapter that
-    /// preserves the difference between next() and next(undefined).
-    func getAsyncIterator(_ value: JSValue) throws -> JSIteratorRecord {
-        let method = try getValue(value, .symbol(symbols.asyncIterator))
-        if !JSInterpreter.isNullish(method) { return try getIterator(value, method: method) }
-        let record = try getIterator(value)
+    /// `GetMethod(V, P)`.
+    func getMethod(_ value: JSValue, _ key: JSPropertyKey) throws -> JSValue? {
+        let method = try getValue(value, key)
+        if JSInterpreter.isNullish(method) { return nil }
+        guard JSInterpreter.isCallable(method) else {
+            throw JSError.type("property '\(key)' is not a function")
+        }
+        return method
+    }
+
+    /// `CreateAsyncFromSyncIterator`.
+    func createAsyncFromSyncIterator(_ record: JSIteratorRecord) -> JSIteratorRecord {
         let adapter = makeObject(prototype: nil)
         func wrap(_ operation: JSIteratorOperation) -> JSValue {
             .object(
@@ -141,6 +147,15 @@ extension JSInterpreter {
         adapter.defineOwn("return", .hidden(wrap(.return)))
         adapter.defineOwn("throw", .hidden(wrap(.throw)))
         return JSIteratorRecord(iterator: adapter, next: wrap(.next))
+    }
+
+    /// GetIterator with the async hint. A synchronous source needs an adapter that
+    /// preserves the difference between next() and next(undefined).
+    func getAsyncIterator(_ value: JSValue) throws -> JSIteratorRecord {
+        if let method = try getMethod(value, .symbol(symbols.asyncIterator)) {
+            return try getIterator(value, method: method)
+        }
+        return createAsyncFromSyncIterator(try getIterator(value))
     }
 
     /// AsyncFromSyncIteratorContinuation awaits the value even for a final result.

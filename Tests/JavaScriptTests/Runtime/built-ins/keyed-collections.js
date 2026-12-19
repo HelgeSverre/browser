@@ -180,4 +180,107 @@ describe("keyed collections", () => {
         });
         expect([...symResult]).toEqual(["b", "x"]);
     });
+
+    test("Map getOrInsert and getOrInsertComputed follow Upsert semantics", () => {
+        for (const name of ["getOrInsert", "getOrInsertComputed"]) {
+            const desc = Object.getOwnPropertyDescriptor(Map.prototype, name);
+            expect([desc.writable, desc.enumerable, desc.configurable, desc.value.name, desc.value.length])
+                .toEqual([true, false, true, name, 2]);
+            expect(() => new Map.prototype[name]()).toThrow(TypeError);
+            expect(() => Map.prototype[name].call({}, "k", () => 1)).toThrow(TypeError);
+            expect(() => Map.prototype[name].call(new Set(), "k", () => 1)).toThrow(TypeError);
+            expect(() => Map.prototype[name].call(new WeakMap(), "k", () => 1)).toThrow(TypeError);
+        }
+
+        const map = new Map([["present", undefined], [NaN, "nan-val"]]);
+        expect(map.getOrInsert("present", "fallback")).toBe(undefined);
+        expect(map.getOrInsert(NaN, "other")).toBe("nan-val");
+        expect(map.getOrInsert(-0, "zero")).toBe("zero");
+        expect(Object.is([...map.keys()][2], +0)).toBe(true);
+        expect(map.getOrInsert(+0, "second")).toBe("zero");
+
+        let called = 0;
+        expect(map.getOrInsertComputed("present", () => { called += 1; return 1; })).toBe(undefined);
+        expect(called).toBe(0);
+        expect(() => map.getOrInsertComputed("present", 42)).toThrow(TypeError);
+
+        const zeroMap = new Map();
+        let receivedKey = null;
+        let receivedThis = "unset";
+        let argCount = -1;
+        const computed = zeroMap.getOrInsertComputed(-0, function (k) {
+            "use strict";
+            receivedKey = k;
+            receivedThis = this;
+            argCount = arguments.length;
+            return "computed-zero";
+        });
+        expect(computed).toBe("computed-zero");
+        expect(Object.is(receivedKey, +0)).toBe(true);
+        expect(receivedThis).toBe(undefined);
+        expect(argCount).toBe(1);
+        expect(Object.is([...zeroMap.keys()][0], +0)).toBe(true);
+
+        const mutated = new Map([["a", 1]]);
+        const result = mutated.getOrInsertComputed("b", key => {
+            mutated.set(key, "intermediate");
+            mutated.set("c", 3);
+            return "final";
+        });
+        expect(result).toBe("final");
+        expect([...mutated.entries()]).toEqual([["a", 1], ["b", "final"], ["c", 3]]);
+
+        expect(() => mutated.getOrInsertComputed("d", () => { throw new RangeError("boom"); }))
+            .toThrow(RangeError);
+        expect(mutated.has("d")).toBe(false);
+    });
+
+    test("WeakMap getOrInsert and getOrInsertComputed validate weak keys and callbacks", () => {
+        for (const name of ["getOrInsert", "getOrInsertComputed"]) {
+            const desc = Object.getOwnPropertyDescriptor(WeakMap.prototype, name);
+            expect([desc.writable, desc.enumerable, desc.configurable, desc.value.name, desc.value.length])
+                .toEqual([true, false, true, name, 2]);
+            expect(() => new WeakMap.prototype[name]()).toThrow(TypeError);
+            expect(() => WeakMap.prototype[name].call({}, {}, () => 1)).toThrow(TypeError);
+            expect(() => WeakMap.prototype[name].call(new Map(), {}, () => 1)).toThrow(TypeError);
+        }
+
+        const weak = new WeakMap();
+        const objKey = {};
+        const symKey = Symbol("local");
+        const regSym = Symbol.for("global-weakmap-upsert");
+
+        for (const invalid of [null, undefined, 1, "str", true, regSym]) {
+            expect(() => weak.getOrInsert(invalid, 1)).toThrow(TypeError);
+            expect(() => weak.getOrInsertComputed(invalid, () => 1)).toThrow(TypeError);
+        }
+
+        expect(weak.getOrInsert(objKey, undefined)).toBe(undefined);
+        expect(weak.has(objKey)).toBe(true);
+        expect(weak.getOrInsert(objKey, "ignored")).toBe(undefined);
+        expect(weak.getOrInsert(symKey, "sym-val")).toBe("sym-val");
+        expect(weak.get(symKey)).toBe("sym-val");
+
+        let called = 0;
+        expect(weak.getOrInsertComputed(objKey, () => { called += 1; return "nope"; })).toBe(undefined);
+        expect(called).toBe(0);
+        expect(() => weak.getOrInsertComputed(objKey, null)).toThrow(TypeError);
+
+        const fresh = {};
+        const overwritten = weak.getOrInsertComputed(fresh, function (k) {
+            "use strict";
+            expect(this).toBe(undefined);
+            expect(k).toBe(fresh);
+            expect(arguments.length).toBe(1);
+            weak.set(k, "from-callback");
+            return "winner";
+        });
+        expect(overwritten).toBe("winner");
+        expect(weak.get(fresh)).toBe("winner");
+
+        const failKey = {};
+        expect(() => weak.getOrInsertComputed(failKey, () => { throw new RangeError("fail"); }))
+            .toThrow(RangeError);
+        expect(weak.has(failKey)).toBe(false);
+    });
 });
