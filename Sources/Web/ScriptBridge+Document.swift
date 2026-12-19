@@ -21,7 +21,11 @@ extension ScriptBridge {
                 throw JSError.type("Expected a DOMParser")
             }
             guard arguments.count >= 2 else { throw JSError.type("Expected markup and a content type") }
-            let source = try context.string(arguments[0])
+            let source = try trustedTypes.enforce(
+                .html,
+                sink: "DOMParser parseFromString",
+                value: arguments[0]
+            )
             switch try context.string(arguments[1]) {
             case "text/html": return parseHTMLDocument(source)
             case "text/xml": return parseXMLDocument(source, contentType: .textXML)
@@ -123,7 +127,11 @@ extension ScriptBridge {
                     guard let first = arguments.first else {
                         throw JSError.type("Document.parseHTMLUnsafe requires a markup string")
                     }
-                    let source = try context.string(first)
+                    let source = try trustedTypes.enforce(
+                        .html,
+                        sink: "Document parseHTMLUnsafe",
+                        value: first
+                    )
                     return parseHTMLDocument(
                         source,
                         address: "about:blank",
@@ -146,6 +154,26 @@ extension ScriptBridge {
                 let hidden = owner !== document || documentHidden
                 return name == "hidden" ? .boolean(hidden) : .string(hidden ? "hidden" : "visible")
             }
+        }
+        prototype.getter("wasDiscarded") { [weak self] receiver in
+            guard let self else { return .undefined }
+            _ = try wrappedParent(receiver, as: .document)
+            return .boolean(false)
+        }
+        for type in ["freeze", "resume"] {
+            prototype.accessor(
+                "on" + type,
+                get: { [weak self] receiver in
+                    guard let self else { return .undefined }
+                    let owner = try wrappedParent(receiver, as: .document)
+                    return eventListeners.handler(type, on: owner)
+                },
+                set: { [weak self] receiver, value in
+                    guard let self else { return }
+                    let owner = try wrappedParent(receiver, as: .document)
+                    eventListeners.setHandler(type, on: owner, to: value)
+                }
+            )
         }
         prototype.getter("implementation") { [implementation] receiver in
             guard case .object(let object) = receiver, let value = implementation[object] else {

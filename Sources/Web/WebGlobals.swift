@@ -10,6 +10,7 @@ enum WebGlobals {
         let webAssembly: WebAssemblyHost
         let performance: PerformanceTimeline
         let navigator: Navigator.Installed
+        let trustedTypes: ScriptTrustedTypes
     }
 
     static func installShared(
@@ -43,7 +44,9 @@ enum WebGlobals {
             isWindow: isWindow
         )
         fetches.performance = performance
-        fetches.reporting = ReportingQueue(context: context, events: events, timers: timers)
+        let reporting = ReportingQueue(context: context, events: events, timers: timers)
+        fetches.reporting = reporting
+        let trustedTypes = ScriptTrustedTypes.install(in: context, reporting: reporting)
         install(in: context, isSecureContext: isSecureContext)
         let navigator = (isWindow ? Navigator.window : Navigator.worker).install(
             in: context,
@@ -65,13 +68,21 @@ enum WebGlobals {
         ScriptAbortSignal.installTimeout(in: context, events: events, timers: timers)
         ScriptScheduler.install(in: context, events: events, timers: timers)
         ScriptFileReader.install(in: context, events: events, timers: timers, isWindow: isWindow)
+        ScriptNotifications.install(
+            in: context,
+            events: events,
+            fetches: fetches,
+            timers: timers,
+            isWindow: isWindow
+        )
         ImageBitmap.install(in: context)
         timers.install(in: context)
         return SharedSubsystems(
             textEncoding: textEncoding,
             webAssembly: webAssembly,
             performance: performance,
-            navigator: navigator
+            navigator: navigator,
+            trustedTypes: trustedTypes
         )
     }
 

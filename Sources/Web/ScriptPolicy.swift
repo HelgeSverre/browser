@@ -24,6 +24,8 @@ struct ScriptPolicy: Sendable {
     private var workerLists: [CSPSourceList] = []
     private(set) var frameSources: [CSPSourceList] = []
     private(set) var formActions: [CSPSourceList] = []
+    private var trustedTypesDirectives: [TrustedTypesDirective] = []
+    private(set) var requireTrustedTypesPolicies: [String] = []
     var referrerPolicy: ReferrerPolicy = .strictOriginWhenCrossOrigin
     private let embedderPolicy: String?
 
@@ -101,6 +103,37 @@ struct ScriptPolicy: Sendable {
         if let images = directives["img-src"] ?? directives["default-src"] {
             imageLists.append(CSPSourceList(tokens: images))
         }
+        if let trustedTypes = directives["trusted-types"] {
+            trustedTypesDirectives.append(TrustedTypesDirective(tokens: trustedTypes, originalPolicy: value))
+        }
+        if let required = directives["require-trusted-types-for"],
+            required.contains(where: { $0.caseInsensitiveCompare("'script'") == .orderedSame })
+        {
+            requireTrustedTypesPolicies.append(value)
+        }
+    }
+
+    var requiresTrustedTypesForScript: Bool {
+        !requireTrustedTypesPolicies.isEmpty
+    }
+
+    var requiredTrustedTypesPolicy: String? {
+        requireTrustedTypesPolicies.first
+    }
+
+    func checkTrustedTypesPolicyCreation(
+        name: String,
+        createdNames: Set<String>
+    ) -> (effectiveDirective: String, originalPolicy: String)? {
+        for directive in trustedTypesDirectives {
+            if !directive.allows(name) {
+                return ("trusted-types", directive.originalPolicy)
+            }
+            if createdNames.contains(name), !directive.allowsDuplicates {
+                return ("trusted-types", directive.originalPolicy)
+            }
+        }
+        return nil
     }
 
     func fontRequestPolicy(cors: Bool) -> ResourceRequestPolicy { resourcePolicy(fontLists, cors: cors) }
@@ -293,6 +326,50 @@ struct ScriptPolicy: Sendable {
         "text/javascript1.3", "text/javascript1.4", "text/javascript1.5", "text/jscript", "text/livescript",
         "text/x-ecmascript", "text/x-javascript",
     ]
+}
+
+struct TrustedTypesDirective: Sendable {
+    let originalPolicy: String
+    let allowsAll: Bool
+    let allowsDuplicates: Bool
+    let allowedNames: Set<String>
+
+    init(tokens: [String], originalPolicy: String) {
+        self.originalPolicy = originalPolicy
+        var allowsAll = false
+        var allowsDuplicates = false
+        var names: Set<String> = []
+        for token in tokens {
+            let lowered = token.lowercased()
+            if lowered == "'allow-duplicates'" {
+                allowsDuplicates = true
+            } else if lowered == "'none'" {
+                continue
+            } else if token == "*" {
+                allowsAll = true
+            } else if Self.isValidPolicyName(token) {
+                names.insert(token)
+            }
+        }
+        self.allowsAll = allowsAll
+        self.allowsDuplicates = allowsDuplicates
+        self.allowedNames = names
+    }
+
+    func allows(_ name: String) -> Bool {
+        allowsAll || allowedNames.contains(name)
+    }
+
+    // W3C Trusted Types §3.1: tt-policy-name = 1*( ALPHA / DIGIT / "-" / "#" / "=" / "_" / "/" / "@" / "." / "%" )
+    private static func isValidPolicyName(_ value: String) -> Bool {
+        guard !value.isEmpty else { return false }
+        return value.utf8.allSatisfy { byte in
+            switch byte {
+            case 65...90, 97...122, 48...57, 45, 35, 61, 95, 47, 64, 46, 37: true
+            default: false
+            }
+        }
+    }
 }
 
 struct CSPSourceList: Sendable, Equatable {

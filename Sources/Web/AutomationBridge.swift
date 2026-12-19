@@ -1061,12 +1061,30 @@ extension Page {
             let deadlineLimit = timeout.map { ContinuousClock.now + $0 }
             let (signals, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
             defer { wake.finish() }
+            var ranObserverPaint = false
             try await withTaskCancellationHandler(
                 operation: {
                     var iterator = signals.makeAsyncIterator()
                     while settlement.result == nil {
                         try Task.checkCancellation()
                         guard !bridge.isClosed, scripts === bridge else { throw CancellationError() }
+                        if (!ranObserverPaint || bridge.needsLayout)
+                            && (bridge.intersectionObservers.hasTargets
+                                || bridge.resizeObservers.hasTargets)
+                        {
+                            ranObserverPaint = true
+                            let vp =
+                                clientGeometry?.viewport
+                                ?? LayoutViewport(size: CGSize(width: 1280, height: 800), scale: 1)
+                            let layout = makeLayout(
+                                viewport: vp.size,
+                                scale: vp.scale,
+                                scrollbarStyle: vp.scrollbarStyle
+                            )
+                            _ = layout.paint(scroll: location.history.scroll ?? 0)
+                            bridge.checkpoint()
+                            if settlement.result != nil { break }
+                        }
                         var (nextDeadline, fetching) = observeTasks(wake)
                         if let deadlineLimit {
                             guard ContinuousClock.now < deadlineLimit else {

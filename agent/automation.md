@@ -51,6 +51,48 @@ browse screenshot --tab <tabId>
 browse tabs close --tab <tabId>
 ```
 
+## Driving Browser with Playwright (`playwright-core`)
+
+Start Browser with `--remote-debugging-port=9222` (with or without `--headless`), then connect via `chromium.connectOverCDP`:
+
+```js
+import { chromium } from 'playwright-core';
+
+const browser = await chromium.connectOverCDP('http://127.0.0.1:9222');
+try {
+  const context = browser.contexts()[0] ?? await browser.newContext();
+  const page = context.pages()[0] ?? await context.newPage();
+  await page.goto('https://example.org', { waitUntil: 'load' });
+  await page.fill('#input', 'Playwright');
+  await page.click('#submit');
+  console.log(await page.title(), await page.locator('#out').textContent());
+  await page.screenshot({ path: 'playwright.png' });
+} finally {
+  await browser.close();
+}
+```
+
+## Driving Browser with Puppeteer (`puppeteer-core`)
+
+Start Browser with `--remote-debugging-port=9222` (with or without `--headless`), then connect via `puppeteer.connect({ browserURL })`:
+
+```js
+import puppeteer from 'puppeteer-core';
+
+const browser = await puppeteer.connect({ browserURL: 'http://127.0.0.1:9222' });
+try {
+  const page = await browser.newPage();
+  await page.goto('https://example.org', { waitUntil: 'load' });
+  await page.type('#input', 'Puppeteer');
+  await page.click('#submit');
+  console.log(await page.title(), await page.$eval('#out', el => el.textContent));
+  await page.screenshot({ path: 'puppeteer.png' });
+  await page.close();
+} finally {
+  await browser.disconnect();
+}
+```
+
 ## Endpoints
 
 - **HTTP discovery:** `GET /json/version`, `GET /json`, `GET /json/list`, `PUT|GET /json/new?<url>`, `GET /json/activate/<id>`, `GET /json/close/<id>`, `GET /json/protocol`, `GET /status`

@@ -166,6 +166,11 @@ extension CDPRouter {
             }
             return .object(["executionContextId": .int(contextId)])
 
+        case "setInterceptFileChooserDialog", "setBypassCSP", "setAdBlockingEnabled",
+            "setFontFamilies", "setFontSizes", "setDownloadBehavior",
+            "setWebLifecycleState", "stopScreencast", "produceCompilationCache":
+            return .object([:])
+
         default:
             throw CDPError.methodNotFound("Page.\(command)")
         }
@@ -284,6 +289,13 @@ extension CDPRouter {
 
         case "setDefaultBackgroundColorOverride":
             _ = try params.optionalObject("color")
+            return .object([:])
+
+        case "setScriptExecutionDisabled", "setEmitTouchEventsForMouse",
+            "setAutoDarkModeOverride", "setCPUThrottlingRate", "setScrollbarsHidden",
+            "setDocumentCookieDisabled", "setHardwareConcurrencyOverride",
+            "setIdleOverride", "clearIdleOverride", "setPageScaleFactor",
+            "resetPageScaleFactor", "setVirtualTimePolicy":
             return .object([:])
 
         default:

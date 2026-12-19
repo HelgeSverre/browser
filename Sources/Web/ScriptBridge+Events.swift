@@ -27,7 +27,7 @@ extension ScriptBridge {
     private static let documentEventHandlerSchema = JSLazyPropertySchema(
         documentEventHandlerTypes.map { JSString("on" + $0) }
     )
-    private static let contentHandlerNames = Set(globalEventHandlerTypes.map { "on" + $0 })
+    static let contentHandlerNames = Set(globalEventHandlerTypes.map { "on" + $0 })
 
     static func hasContentHandler(_ element: Node) -> Bool {
         guard element.namespace == .html || element.namespace == .svg else { return false }

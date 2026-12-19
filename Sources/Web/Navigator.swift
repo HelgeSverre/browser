@@ -8,8 +8,18 @@ enum Navigator: String {
     case worker = "WorkerNavigator"
 
     struct Installed {
+        let name: String
         let object: JSObject
         let interface: JSHostInterface
+
+        func defineGetter(_ property: String, value: @escaping () throws -> JSValue) {
+            interface.getter(property) { [weak object, name] receiver in
+                guard case .object(let target) = receiver, target === object else {
+                    throw JSError.type("\(name).\(property) requires a \(name) receiver")
+                }
+                return try value()
+            }
+        }
     }
 
     @discardableResult
@@ -35,7 +45,7 @@ enum Navigator: String {
         var installed: Installed!
         _ = context.installHostInterface(rawValue) { interface in
             let navigator = context.makeHostObject(prototype: interface.prototype)
-            installed = Installed(object: navigator, interface: interface)
+            installed = Installed(name: rawValue, object: navigator, interface: interface)
             context.globalObject.defineThrowingAccessor("navigator") { .object(navigator) }
 
             func attribute(_ name: String, _ value: @escaping () throws -> JSValue) {

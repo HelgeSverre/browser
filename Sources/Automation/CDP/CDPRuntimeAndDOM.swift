@@ -119,6 +119,10 @@ extension CDPRouter {
         case "discardConsoleEntries":
             return .object([:])
 
+        case "addBinding", "removeBinding":
+            _ = try params.requireString("name")
+            return .object([:])
+
         default:
             throw CDPError.methodNotFound("Runtime.\(command)")
         }

@@ -283,6 +283,22 @@ extension CDPRouter {
                 "base64Encoded": .bool(response.base64Encoded),
             ])
 
+        case "setUserAgentOverride":
+            let targetId = try await resolveTargetId(for: context)
+            let userAgent = try params.requireString("userAgent")
+            let acceptLanguage = try params.optionalString("acceptLanguage")
+            let platform = try params.optionalString("platform")
+            try await backend.setUserAgent(
+                targetId: targetId,
+                userAgent: userAgent,
+                acceptLanguage: acceptLanguage,
+                platform: platform
+            )
+            return .object([:])
+
+        case "setBypassServiceWorker":
+            return .object([:])
+
         default:
             throw CDPError.methodNotFound("Network.\(command)")
         }
@@ -358,6 +374,10 @@ extension CDPRouter {
         case ("Security", "enable"),
             ("Security", "disable"),
             ("Security", "setIgnoreCertificateErrors"),
+            ("Audits", "enable"),
+            ("Audits", "disable"),
+            ("Performance", "enable"),
+            ("Performance", "disable"),
             ("Debugger", "enable"),
             ("Debugger", "disable"),
             ("CSS", "enable"),
@@ -367,7 +387,15 @@ extension CDPRouter {
             ("Fetch", "disable"),
             ("ServiceWorker", "enable"),
             ("ServiceWorker", "disable"),
-            ("Inspector", "enable"):
+            ("Inspector", "enable"),
+            ("Inspector", "disable"),
+            ("Autofill", "enable"),
+            ("Autofill", "disable"),
+            ("BluetoothEmulation", "disable"),
+            ("DeviceAccess", "enable"),
+            ("DeviceAccess", "disable"),
+            ("FedCm", "enable"),
+            ("FedCm", "disable"):
             return .object([:])
         default:
             return nil

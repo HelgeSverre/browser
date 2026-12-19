@@ -30,6 +30,7 @@ final class ScriptBridge {
     let idleCallbacks: ScriptIdleCallback
     private(set) var isClosed = false
     let performance: PerformanceTimeline
+    let trustedTypes: ScriptTrustedTypes
     private var preferDueTimer = false
     let windowDocument: WindowDocument
     let windowProxies = NSMapTable<WindowIdentity, JSObject>(
@@ -107,7 +108,14 @@ final class ScriptBridge {
     let rectangles: RectangleInterfaces
     let screen: ScriptScreen
     let visualViewportTarget = DOMEventTarget()
-    var documentHidden = false
+    var documentHidden = false {
+        didSet {
+            if documentHidden && !oldValue {
+                wakeLock?.documentDidBecomeHidden()
+            }
+        }
+    }
+    var wakeLock: ScriptWakeLock?
     let documentReferrer: String
     var titleChanged = false
     let windowTarget: DOMEventTarget
@@ -256,6 +264,15 @@ final class ScriptBridge {
         textEncoding = shared.textEncoding
         webAssembly = shared.webAssembly
         performance = shared.performance
+        trustedTypes = shared.trustedTypes
+        trustedTypes.policy = { [weak self] in self?.policy ?? policy }
+        trustedTypes.documentURL = { [weak self] in
+            self?.location.documentURL.absoluteString ?? url.absoluteString
+        }
+        trustedTypes.referrer = { [weak self] in
+            guard let ref = self?.documentReferrer, !ref.isEmpty else { return nil }
+            return ref
+        }
         loader.installModules(modules) { [weak self] in self?.policy.referrerPolicy ?? .noReferrer }
         if let timing = policy.network?.timing { performance.recordNavigation(timing) }
         events.wrapNode = { [weak self] in self?.wrap($0) ?? .null }
@@ -302,6 +319,7 @@ final class ScriptBridge {
                 }
                 return clipboardObject.map(JSValue.object) ?? .undefined
             }
+            wakeLock = ScriptWakeLock.install(on: shared.navigator, in: self)
         }
         installDOMParser()
         _ = mutationObservers
@@ -746,6 +764,8 @@ final class ScriptBridge {
         resizeObservers.close()
         attributeInterfaces.close()
         canvases.close()
+        wakeLock?.close()
+        wakeLock = nil
         automation.releaseAll()
         cachedFileSnapshots.removeAll()
         context.invalidate()
@@ -968,6 +988,24 @@ final class ScriptBridge {
         }
         if node.htmlInterface == .webHTMLIFrameElement {
             for attribute in ["src", "srcdoc", "sandbox", "name"] {
+                if attribute == "srcdoc" {
+                    object.defineThrowingAccessor(
+                        attribute,
+                        getter: { .string(node[attribute] ?? "") },
+                        setter: { [weak self] value in
+                            guard let self else { return }
+                            let text = try trustedTypes.enforce(
+                                .html,
+                                sink: "HTMLIFrameElement srcdoc",
+                                value: value
+                            )
+                            guard node[attribute] != text else { return }
+                            node.setAttribute(attribute, value: text)
+                            needsLayout = true
+                        }
+                    )
+                    continue
+                }
                 object.defineAccessor(
                     attribute,
                     getter: { .string(node[attribute] ?? "") },

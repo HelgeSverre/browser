@@ -18,7 +18,7 @@ enum ScriptPermissions {
         "accelerometer": "denied",
         "gyroscope": "denied",
         "magnetometer": "denied",
-        "screen-wake-lock": "denied",
+        "screen-wake-lock": "granted",
         "nfc": "denied",
         "display-capture": "denied",
         "clipboard-read": "prompt",
