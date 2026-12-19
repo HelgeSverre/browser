@@ -1213,15 +1213,23 @@ final class Builder {
             fosterText(value)
             return
         }
+        // Text after `</body>` or `</html>` is still processed by the "in body"
+        // rules, so it belongs to the body rather than the html element or Document.
+        if fragmentContext == nil, let body, current === document || current === html {
+            appendText(value, to: body)
+            return
+        }
         appendText(value)
     }
 
-    private func appendText(_ value: String) {
-        let index = insertion?.index(in: current) ?? current.children.count
-        if index > 0, current.children[index - 1].tag == "#text" {
-            current.children[index - 1].data += value
+    private func appendText(_ value: String, to parent: Node? = nil) {
+        let target = parent ?? current
+        let index =
+            parent == nil ? (insertion?.index(in: target) ?? target.children.count) : target.children.count
+        if index > 0, target.children[index - 1].tag == "#text" {
+            target.children[index - 1].data += value
         } else {
-            append(makeNode(tag: "#text", data: value), to: current)
+            append(makeNode(tag: "#text", data: value), to: target)
         }
     }
 
