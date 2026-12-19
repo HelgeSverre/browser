@@ -1,3 +1,4 @@
+import DOM
 import Foundation
 import Graphics
 import Layout
@@ -408,6 +409,50 @@ struct DocumentTimelineTests {
         #expect(!update.needsLayout)
         #expect(update.applyLayout(to: &layout) == true)
         #expect(layout === retained)
+    }
+
+    @Test func unobservedLifecycleEventsDrainDuringAnimationTicksWithoutLeakingNodes() async throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <style>
+                  @keyframes tint {
+                    from { background-color: rgb(255, 0, 0); }
+                    to { background-color: rgb(0, 0, 255); }
+                  }
+                  div { animation: tint 100ms linear; width: 40px; height: 20px; }
+                </style>
+                <div></div>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, scripting: false, now: { clock.withLock { $0 } })
+        weak var weakBox: Node?
+        try await {
+            var layout: LayoutEngine? = page.makeLayout(viewport: size)
+            _ = layout?.paint(scroll: 0)
+            let box = try #require(page.document.descendants.first { $0.tag == "div" })
+            weakBox = box
+
+            // Advance past completion so runAnimationTask executes and drains unobserved lifecycle events.
+            clock.withLock { $0 = start + .milliseconds(100) }
+            while let deadline = page.nextTaskDeadline, deadline <= clock.withLock({ $0 }) {
+                if let update = try await page.runDueTask(session: session) {
+                    _ = update.applyLayout(to: &layout)
+                } else {
+                    break
+                }
+            }
+            #expect(page.nextTaskDeadline == nil)
+
+            _ = box.parent?.remove(box)
+            layout = page.makeLayout(viewport: size)
+            _ = layout?.paint(scroll: 0)
+        }()
+        #expect(weakBox == nil)
     }
 
     private func opacities(_ list: DisplayList, at time: ContinuousClock.Instant) -> [Double] {

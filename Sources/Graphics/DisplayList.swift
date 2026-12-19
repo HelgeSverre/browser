@@ -69,18 +69,29 @@ public struct DisplayList: Sendable {
                     clips.apply(command)
                     continue
                 }
+                guard effects.opacity > 0 || effects.opacityEffect != nil else { continue }
                 let visible = clips.visible.intersection(bounds)
                 let active =
                     !visible.isEmpty
-                    || (effects.transformEffect != nil && !clips.visible.isEmpty
-                        && clips.visible.intersects(effects.localBounds ?? bounds))
+                    || (!clips.visible.isEmpty
+                        && (effects.transformEffect != nil || effects.hasDescendantTransformEffect))
                 guard active else { continue }
                 if let end = effects.opacityRelease { deadline = min(deadline ?? end, end) }
                 if let end = effects.transformRelease { deadline = min(deadline ?? end, end) }
-                let childViewport =
-                    !visible.isEmpty
-                    ? effects.transform.preimage(of: visible)
-                    : effects.transform.preimage(of: clips.visible)
+                var childViewport: CGRect
+                if effects.transformEffect != nil {
+                    childViewport = clips.visible.isEmpty ? .null : .infinite
+                } else {
+                    let target = !visible.isEmpty ? visible : clips.visible
+                    var mapped = effects.transform.preimage(of: target)
+                    if effects.preserves3D, mapped.isNull, !clips.visible.isEmpty {
+                        mapped = .infinite
+                    }
+                    childViewport = mapped
+                }
+                if let mask = effects.mask, !childViewport.isNull {
+                    childViewport = childViewport.intersection(mask.bounds).intersection(mask.clip)
+                }
                 visit(children, in: childViewport)
             }
         }
@@ -124,8 +135,11 @@ public struct DisplayList: Sendable {
                     }
 
                     let childViewport: CGRect
-                    if effects.opacity > 0 {
+                    if effects.opacity > 0, !clips.visible.isEmpty {
                         var mapped = effects.transform.preimage(of: clips.visible)
+                        if effects.preserves3D, mapped.isNull {
+                            mapped = .infinite
+                        }
                         if let mask = effects.mask {
                             mapped = mapped.intersection(mask.bounds).intersection(mask.clip)
                         }
@@ -141,8 +155,8 @@ public struct DisplayList: Sendable {
                     )
 
                     let boundsNeedUpdate = hadTransformEffect || childResult.boundsChanged
-                    let local: CGRect
                     if boundsNeedUpdate {
+                        let local: CGRect
                         if childResult.boundsChanged {
                             var computed = DrawCommand.paintBounds(of: children) ?? .null
                             if let mask = effects.mask {
@@ -167,8 +181,6 @@ public struct DisplayList: Sendable {
                             bounds = local
                         }
                         effects.localBounds = nil
-                    } else {
-                        local = effects.localBounds ?? bounds
                     }
 
                     let area = clips.visible.intersection(bounds)
@@ -182,18 +194,23 @@ public struct DisplayList: Sendable {
                     }
 
                     if let transformFrame {
-                        let activeInClip =
-                            !area.isEmpty || (!clips.visible.isEmpty && clips.visible.intersects(local))
-                        if activeInClip {
+                        let canBeVisible =
+                            !clips.visible.isEmpty && (effects.opacity > 0 || opacityFrame != nil)
+                        if canBeVisible {
                             needsFrame = needsFrame || transformFrame.needsFrame
                             if let deadline = transformFrame.wake {
                                 wake = min(wake ?? deadline, deadline)
                             }
                         }
-                        transforms.append(effects.opacity > 0 && !area.isEmpty ? effects.transform : nil)
+                        let recordTransform =
+                            in3DContext
+                            ? canBeVisible
+                            : (effects.opacity > 0 && !area.isEmpty)
+                        transforms.append(recordTransform ? effects.transform : nil)
                     }
 
                     if childResult.changed || hadOpacityEffect || hadTransformEffect {
+                        effects.hasDescendantTransformEffect = false
                         commands[index] = .group(bounds: bounds, effects: effects, commands: children)
                         result.changed = true
                         if boundsNeedUpdate { result.boundsChanged = true }
@@ -267,6 +284,9 @@ public struct GroupEffects: Sendable {
     package var transform = Transform3D.identity
     package var transformEffect: TransformEffect?
     package var transformRelease: ContinuousClock.Instant?
+    /// True when any descendant `.group` carries a live `transformEffect`.
+    /// Propagated bottom-up in O(1) per direct child when groups are built.
+    package var hasDescendantTransformEffect = false
     /// Untransformed ink bounds in the group's local CSS coordinates, used to
     /// recompute projected bounds when `transformEffect` is sampled.
     package var localBounds: CGRect?
@@ -387,8 +407,8 @@ extension DrawCommand {
             let outset = CTFontGetSize(font) * 2
             return point.y >= area.minY - outset && point.y <= area.maxY + outset
         }
-        if case .group(_, let effects, let children) = self,
-            effects.transformEffect != nil || DrawCommand.containsTransformEffect(in: children)
+        if case .group(_, let effects, _) = self,
+            effects.transformEffect != nil || effects.hasDescendantTransformEffect
         {
             return true
         }
@@ -397,12 +417,12 @@ extension DrawCommand {
         return bounds.minY <= area.maxY && bounds.maxY >= area.minY
     }
 
-    package static func containsTransformEffect(in commands: [DrawCommand]) -> Bool {
+    package static func hasTransformEffect(in commands: [DrawCommand]) -> Bool {
         for command in commands {
-            if case .group(_, let effects, let children) = command {
-                if effects.transformEffect != nil || containsTransformEffect(in: children) {
-                    return true
-                }
+            if case .group(_, let effects, _) = command,
+                effects.transformEffect != nil || effects.hasDescendantTransformEffect
+            {
+                return true
             }
         }
         return false

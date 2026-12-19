@@ -4,10 +4,14 @@ package enum AnimationDirection: String, Sendable {
 
     package func isReversed(iteration: Double) -> Bool {
         switch self {
-        case .normal: false
-        case .reverse: true
-        case .alternate: iteration.truncatingRemainder(dividingBy: 2) == 1
-        case .alternateReverse: iteration.truncatingRemainder(dividingBy: 2) == 0
+        case .normal: return false
+        case .reverse: return true
+        case .alternate:
+            guard iteration.isFinite else { return false }
+            return iteration.truncatingRemainder(dividingBy: 2) == 1
+        case .alternateReverse:
+            guard iteration.isFinite else { return true }
+            return iteration.truncatingRemainder(dividingBy: 2) == 0
         }
     }
 }
@@ -326,7 +330,9 @@ package struct CSSAnimationEffect: Equatable, Sendable {
     }
 
     package func iterationEventElapsedTime(iteration: Double) -> Double {
+        guard duration != 0, iteration.isFinite else { return 0 }
         let t = iteration * duration
+        guard t.isFinite else { return activeDuration.isFinite ? activeDuration : 0 }
         return activeDuration.isFinite ? min(t, activeDuration) : t
     }
 

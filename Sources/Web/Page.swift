@@ -291,13 +291,19 @@ public final class Page {
         }
         switch scope {
         case .element(let element, let subtree):
-            guard element.root(composed: true) === document else { return }
+            guard element.root(composed: true) === document else {
+                timeline.discardSubtree(element)
+                return
+            }
             syncElement(element)
             if subtree {
                 for descendant in element.descendants { syncElement(descendant) }
             }
         case .treeRoot(let root):
-            guard root.root(composed: true) === document else { return }
+            guard root.root(composed: true) === document else {
+                timeline.discardSubtree(root)
+                return
+            }
             for descendant in root.descendants { syncElement(descendant) }
         }
     }
@@ -1774,8 +1780,8 @@ public final class Page {
             }
         }
 
-        let lifecycleEvents =
-            scripts?.observesAnimationLifecycleEvents == true ? timeline.pollLifecycleEvents() : []
+        let polledEvents = timeline.pollLifecycleEvents()
+        let lifecycleEvents = scripts?.observesAnimationLifecycleEvents == true ? polledEvents : []
         let hasScriptFinishDue = scripts?.animations.nextDeadline.map { $0 <= now } ?? false
 
         guard let bridge = scripts, !lifecycleEvents.isEmpty || hasScriptFinishDue else {

@@ -95,8 +95,34 @@ struct WindowAnimation: Sendable {
         wake = sample.needsFrame ? nil : sample.wake
     }
 
+    private static func transformsEqual(_ a: Transform3D?, _ b: Transform3D?) -> Bool {
+        switch (a, b) {
+        case (nil, nil):
+            return true
+        case (let lhs?, let rhs?):
+            if lhs == rhs { return true }
+            for col in 0..<4 {
+                for row in 0..<4 {
+                    let x = lhs.matrix[col][row]
+                    let y = rhs.matrix[col][row]
+                    if x == y || (x.isNaN && y.isNaN) { continue }
+                    return false
+                }
+            }
+            return true
+        default:
+            return false
+        }
+    }
+
     fileprivate func matches(_ sample: DisplayList.Sample) -> Bool {
-        sample.opacities == opacities && sample.transforms == transforms
+        guard sample.opacities == opacities, sample.transforms.count == transforms.count else {
+            return false
+        }
+        for i in transforms.indices where !Self.transformsEqual(sample.transforms[i], transforms[i]) {
+            return false
+        }
+        return true
     }
 }
 

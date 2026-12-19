@@ -9,10 +9,12 @@ package enum TransformInterpolation {
     package struct Result: Sendable, Equatable {
         package let matrix: simd_double4x4
         package let is2D: Bool
+        package var usedDiscreteFallback: Bool = false
 
-        package init(matrix: simd_double4x4, is2D: Bool) {
+        package init(matrix: simd_double4x4, is2D: Bool, usedDiscreteFallback: Bool = false) {
             self.matrix = matrix
             self.is2D = is2D
+            self.usedDiscreteFallback = usedDiscreteFallback
         }
 
         package var cssText: String {
@@ -133,6 +135,7 @@ package enum TransformInterpolation {
             combined = combined * interpolateFunction(effectiveFrom[i], effectiveTo[i], progress: progress)
         }
 
+        var usedDiscreteFallback = false
         let fromTail = effectiveFrom[prefixCount...]
         let toTail = effectiveTo[prefixCount...]
         if !fromTail.isEmpty || !toTail.isEmpty {
@@ -148,13 +151,31 @@ package enum TransformInterpolation {
                 tailMatrix = m
             } else {
                 // Uninvertible / degenerate matrix falls back to discrete 50% flip.
+                usedDiscreteFallback = true
                 tailMatrix = progress < 0.5 ? tailA : tailB
             }
             combined = combined * tailMatrix
         }
 
         let clean = sanitizeMatrix(combined)
-        return Result(matrix: clean, is2D: is2DMatrix(clean))
+        return Result(matrix: clean, is2D: is2DMatrix(clean), usedDiscreteFallback: usedDiscreteFallback)
+    }
+
+    /// Semantic equality check for two CSS `transform` lists without baking them
+    /// into matrices (preserving unnormalized angles such as `0deg` vs `360deg` and
+    /// keeping percentages distinct from pixel lengths).
+    package static func listsEqual(
+        _ a: String,
+        _ b: String,
+        context: CSSInterpolationContext = .init()
+    ) -> Bool {
+        if let listA = parseComparableList(a, context: context),
+            let listB = parseComparableList(b, context: context)
+        {
+            guard listA.count == listB.count else { return false }
+            return zip(listA, listB).allSatisfy { $0.equals($1) }
+        }
+        return normalizedTransformFallback(a) == normalizedTransformFallback(b)
     }
 
     /// Formats a 4x4 column-major matrix as CSS `matrix(...)` or `matrix3d(...)`.
@@ -246,9 +267,18 @@ package enum TransformInterpolation {
         }
         let qa = quaternion(axis: na, degrees: angleA)
         let qb = quaternion(axis: nb, degrees: angleB)
-        let q = slerp(qa, qb, progress)
-        let angle = q.angle * (180 / .pi)
-        let axis = angle < 1e-9 ? SIMD3<Double>(0, 0, 1) : q.axis
+        var q = slerp(qa, qb, progress)
+        if q.real < 0 { q = -q }
+        let imagLen = simd_length(q.imag)
+        guard imagLen.isFinite, q.real.isFinite, imagLen >= 1e-9 else {
+            return "0deg"
+        }
+        let angleRad = 2 * atan2(imagLen, q.real)
+        guard angleRad.isFinite, abs(angleRad) >= 1e-9 else {
+            return "0deg"
+        }
+        let angle = angleRad * (180 / .pi)
+        let axis = q.imag / imagLen
         return formatRotate(axis: axis, degrees: angle)
     }
 
@@ -433,6 +463,233 @@ package enum TransformInterpolation {
         return valid ? result : nil
     }
 
+    private enum ComparableFunction {
+        case matrix([Double])
+        case matrix3d([Double])
+        case translate(CSSInterpolation.LinearLengthPercent, CSSInterpolation.LinearLengthPercent)
+        case translate3d(CSSInterpolation.LinearLengthPercent, CSSInterpolation.LinearLengthPercent, Double)
+        case translateX(CSSInterpolation.LinearLengthPercent)
+        case translateY(CSSInterpolation.LinearLengthPercent)
+        case translateZ(Double)
+        case scale(Double, Double)
+        case scale3d(Double, Double, Double)
+        case scaleX(Double)
+        case scaleY(Double)
+        case scaleZ(Double)
+        case rotate(Double)
+        case rotateX(Double)
+        case rotateY(Double)
+        case rotateZ(Double)
+        case rotate3d(Double, Double, Double, Double)
+        case skew(Double, Double)
+        case skewX(Double)
+        case skewY(Double)
+        case perspective(Double?)
+
+        private static func approxEqual(_ a: Double, _ b: Double) -> Bool {
+            a.isFinite && b.isFinite && abs(a - b) < 1e-9
+        }
+
+        private static func approxEqual(
+            _ a: CSSInterpolation.LinearLengthPercent,
+            _ b: CSSInterpolation.LinearLengthPercent
+        ) -> Bool {
+            approxEqual(a.px, b.px) && approxEqual(a.percent, b.percent)
+        }
+
+        private static func arrayEqual(_ a: [Double], _ b: [Double]) -> Bool {
+            a.count == b.count && zip(a, b).allSatisfy(approxEqual)
+        }
+
+        func equals(_ other: ComparableFunction) -> Bool {
+            switch (self, other) {
+            case (.matrix(let a), .matrix(let b)):
+                return Self.arrayEqual(a, b)
+            case (.matrix3d(let a), .matrix3d(let b)):
+                return Self.arrayEqual(a, b)
+            case (.translate(let ax, let ay), .translate(let bx, let by)):
+                return Self.approxEqual(ax, bx) && Self.approxEqual(ay, by)
+            case (.translate3d(let ax, let ay, let az), .translate3d(let bx, let by, let bz)):
+                return Self.approxEqual(ax, bx) && Self.approxEqual(ay, by) && Self.approxEqual(az, bz)
+            case (.translateX(let a), .translateX(let b)):
+                return Self.approxEqual(a, b)
+            case (.translateY(let a), .translateY(let b)):
+                return Self.approxEqual(a, b)
+            case (.translateZ(let a), .translateZ(let b)):
+                return Self.approxEqual(a, b)
+            case (.scale(let ax, let ay), .scale(let bx, let by)):
+                return Self.approxEqual(ax, bx) && Self.approxEqual(ay, by)
+            case (.scale3d(let ax, let ay, let az), .scale3d(let bx, let by, let bz)):
+                return Self.approxEqual(ax, bx) && Self.approxEqual(ay, by) && Self.approxEqual(az, bz)
+            case (.scaleX(let a), .scaleX(let b)):
+                return Self.approxEqual(a, b)
+            case (.scaleY(let a), .scaleY(let b)):
+                return Self.approxEqual(a, b)
+            case (.scaleZ(let a), .scaleZ(let b)):
+                return Self.approxEqual(a, b)
+            case (.rotate(let a), .rotate(let b)):
+                return Self.approxEqual(a, b)
+            case (.rotateX(let a), .rotateX(let b)):
+                return Self.approxEqual(a, b)
+            case (.rotateY(let a), .rotateY(let b)):
+                return Self.approxEqual(a, b)
+            case (.rotateZ(let a), .rotateZ(let b)):
+                return Self.approxEqual(a, b)
+            case (.rotate3d(let ax, let ay, let az, let ad), .rotate3d(let bx, let by, let bz, let bd)):
+                return Self.approxEqual(ax, bx) && Self.approxEqual(ay, by)
+                    && Self.approxEqual(az, bz) && Self.approxEqual(ad, bd)
+            case (.skew(let ax, let ay), .skew(let bx, let by)):
+                return Self.approxEqual(ax, bx) && Self.approxEqual(ay, by)
+            case (.skewX(let a), .skewX(let b)):
+                return Self.approxEqual(a, b)
+            case (.skewY(let a), .skewY(let b)):
+                return Self.approxEqual(a, b)
+            case (.perspective(let a), .perspective(let b)):
+                switch (a, b) {
+                case (.none, .none): return true
+                case (.some(let va), .some(let vb)): return Self.approxEqual(va, vb)
+                default: return false
+                }
+            default:
+                return false
+            }
+        }
+    }
+
+    private static func parseComparableList(
+        _ source: String,
+        context: CSSInterpolationContext
+    ) -> [ComparableFunction]? {
+        let input = CSSComponentScanner.strippingComments(source).trimmingCSSWhitespace()
+        if input.isEmpty { return nil }
+        if input.lowercased() == "none" { return [] }
+        let lengths = context.cssLength
+
+        func lengthPercent(_ text: String) -> CSSInterpolation.LinearLengthPercent? {
+            CSSInterpolation.parseLinearLengthPercent(text, context: context, allowsPercent: true)
+        }
+
+        func zLength(_ text: String) -> Double? {
+            guard !text.contains("%"), let v = lengths.resolve(text, basis: 0), v.isFinite else { return nil }
+            return v
+        }
+
+        func number(_ text: String) -> Double? {
+            guard case .number(let value) = CSSLength.absoluteValue(text), value.isFinite else { return nil }
+            return value
+        }
+
+        func scaleValue(_ text: String) -> Double? {
+            if text.hasSuffix("%") {
+                return cssNumber(String(text.dropLast())).flatMap { $0.isFinite ? $0 / 100 : nil }
+            }
+            return number(text)
+        }
+
+        var result: [ComparableFunction] = []
+        let valid = CSSPropertyValue.visitTransforms(input) { name, body in
+            let args = CSSComponentScanner.splitTopLevel(body, separator: ",", keepEmptyLast: true)
+                .map { $0.trimmingCSSWhitespace() }
+            switch (name, args.count) {
+            case ("matrix", 6):
+                let v = args.compactMap(number)
+                guard v.count == 6 else { return false }
+                result.append(.matrix(v))
+            case ("matrix3d", 16):
+                let v = args.compactMap(number)
+                guard v.count == 16 else { return false }
+                result.append(.matrix3d(v))
+            case ("translate", 1...2):
+                guard let x = lengthPercent(args[0]),
+                    let y =
+                        args.count > 1
+                        ? lengthPercent(args[1]) : CSSInterpolation.LinearLengthPercent(px: 0, percent: 0)
+                else { return false }
+                result.append(.translate(x, y))
+            case ("translate3d", 3):
+                guard let x = lengthPercent(args[0]),
+                    let y = lengthPercent(args[1]),
+                    let z = zLength(args[2])
+                else { return false }
+                result.append(.translate3d(x, y, z))
+            case ("translatex", 1):
+                guard let x = lengthPercent(args[0]) else { return false }
+                result.append(.translateX(x))
+            case ("translatey", 1):
+                guard let y = lengthPercent(args[0]) else { return false }
+                result.append(.translateY(y))
+            case ("translatez", 1):
+                guard let z = zLength(args[0]) else { return false }
+                result.append(.translateZ(z))
+            case ("scale", 1...2):
+                guard let x = scaleValue(args[0]),
+                    let y = args.count > 1 ? scaleValue(args[1]) : x
+                else { return false }
+                result.append(.scale(x, y))
+            case ("scale3d", 3):
+                guard let x = scaleValue(args[0]), let y = scaleValue(args[1]), let z = scaleValue(args[2])
+                else { return false }
+                result.append(.scale3d(x, y, z))
+            case ("scalex", 1):
+                guard let x = scaleValue(args[0]) else { return false }
+                result.append(.scaleX(x))
+            case ("scaley", 1):
+                guard let y = scaleValue(args[0]) else { return false }
+                result.append(.scaleY(y))
+            case ("scalez", 1):
+                guard let z = scaleValue(args[0]) else { return false }
+                result.append(.scaleZ(z))
+            case ("rotate", 1):
+                guard let angle = cssRawAngle(args[0]) else { return false }
+                result.append(.rotate(angle))
+            case ("rotatez", 1):
+                guard let angle = cssRawAngle(args[0]) else { return false }
+                result.append(.rotateZ(angle))
+            case ("rotatex", 1):
+                guard let angle = cssRawAngle(args[0]) else { return false }
+                result.append(.rotateX(angle))
+            case ("rotatey", 1):
+                guard let angle = cssRawAngle(args[0]) else { return false }
+                result.append(.rotateY(angle))
+            case ("rotate3d", 4):
+                guard let x = number(args[0]), let y = number(args[1]), let z = number(args[2]),
+                    let angle = cssRawAngle(args[3])
+                else { return false }
+                result.append(.rotate3d(x, y, z, angle))
+            case ("skew", 1...2):
+                guard let x = cssRawAngle(args[0]),
+                    let y = args.count > 1 ? cssRawAngle(args[1]) : 0
+                else { return false }
+                result.append(.skew(x, y))
+            case ("skewx", 1):
+                guard let x = cssRawAngle(args[0]) else { return false }
+                result.append(.skewX(x))
+            case ("skewy", 1):
+                guard let y = cssRawAngle(args[0]) else { return false }
+                result.append(.skewY(y))
+            case ("perspective", 1):
+                if args[0].lowercased() == "none" {
+                    result.append(.perspective(nil))
+                } else {
+                    guard let depth = zLength(args[0]), depth >= 0 else { return false }
+                    result.append(.perspective(depth))
+                }
+            default:
+                return false
+            }
+            return true
+        }
+        return valid && !result.isEmpty ? result : nil
+    }
+
+    private static func normalizedTransformFallback(_ source: String) -> String {
+        CSSComponentScanner.strippingComments(source)
+            .trimmingCSSWhitespace()
+            .lowercased()
+            .split(whereSeparator: isCSSWhitespace)
+            .joined(separator: " ")
+    }
+
     private static func parseTranslateComponents(_ value: String) -> (x: String, y: String, z: String)? {
         let trimmed = value.trimmingCharacters(in: .cssWhitespace)
         if trimmed.isEmpty || trimmed.lowercased() == "none" { return ("0px", "0px", "0px") }
@@ -563,7 +820,7 @@ package enum TransformInterpolation {
         case (.skewY(let ya), .skewY(let yb)):
             return Function.skewY(ya + (yb - ya) * progress).matrix
         case (.perspective(let pa), .perspective(let pb)):
-            return Function.perspective(pa + (pb - pa) * progress).matrix
+            return Function.perspective(min(0, pa + (pb - pa) * progress)).matrix
         default:
             return progress < 0.5 ? a.matrix : b.matrix
         }
@@ -579,24 +836,29 @@ package enum TransformInterpolation {
     }
 
     private static func decompose2D(_ m: simd_double4x4) -> Decomposed2D? {
+        guard isFiniteMatrix(m) else { return nil }
         var row0 = SIMD2(m[0][0], m[0][1])
         var row1 = SIMD2(m[1][0], m[1][1])
 
         let det = row0.x * row1.y - row0.y * row1.x
-        if abs(det) < 1e-12 { return nil }
+        guard det.isFinite, abs(det) >= 1e-12 else { return nil }
 
         let translate = SIMD2(m[3][0], m[3][1])
         var scaleX = hypot(row0.x, row0.y)
-        guard scaleX > 1e-12 else { return nil }
+        guard scaleX.isFinite, scaleX > 1e-12 else { return nil }
         row0 /= scaleX
 
         var skew = row0.x * row1.x + row0.y * row1.y
+        guard skew.isFinite else { return nil }
         row1 -= skew * row0
 
         var scaleY = hypot(row1.x, row1.y)
-        guard scaleY > 1e-12 else { return nil }
+        guard scaleY.isFinite, scaleY > 1e-12 else { return nil }
         row1 /= scaleY
         skew /= scaleY
+        guard skew.isFinite, row0.x.isFinite, row0.y.isFinite, row1.x.isFinite, row1.y.isFinite else {
+            return nil
+        }
 
         if row0.x * row1.y - row0.y * row1.x < 0 {
             if m[0][0] < m[1][1] {
@@ -611,6 +873,7 @@ package enum TransformInterpolation {
         }
 
         let angle = atan2(row0.y, row0.x)
+        guard angle.isFinite else { return nil }
         return Decomposed2D(
             translate: translate,
             scale: SIMD2(scaleX, scaleY),
@@ -658,7 +921,8 @@ package enum TransformInterpolation {
         skewMatrix[1][0] = skew
 
         let scaleMatrix = simd_double4x4(diagonal: SIMD4(scale.x, scale.y, 1, 1))
-        return translateMatrix * rotateMatrix * skewMatrix * scaleMatrix
+        let result = translateMatrix * rotateMatrix * skewMatrix * scaleMatrix
+        return isFiniteMatrix(result) ? result : nil
     }
 
     // MARK: - 3D Matrix Decomposition & Recomposition (CSS Transforms 2 §9)
@@ -672,10 +936,12 @@ package enum TransformInterpolation {
     }
 
     private static func decompose3D(_ input: simd_double4x4) -> Decomposed3D? {
-        guard abs(input[3][3]) > 1e-12 else { return nil }
+        guard isFiniteMatrix(input), abs(input[3][3]) > 1e-12 else { return nil }
         var m = input
         let invW = 1 / m[3][3]
+        guard invW.isFinite else { return nil }
         for col in 0..<4 { m[col] *= invW }
+        guard isFiniteMatrix(m) else { return nil }
 
         var perspectiveMatrix = m
         perspectiveMatrix[0][3] = 0
@@ -683,12 +949,18 @@ package enum TransformInterpolation {
         perspectiveMatrix[2][3] = 0
         perspectiveMatrix[3][3] = 1
 
-        guard abs(simd_determinant(perspectiveMatrix)) > 1e-12 else { return nil }
+        let det = simd_determinant(perspectiveMatrix)
+        guard det.isFinite, abs(det) > 1e-12 else { return nil }
 
         let perspective: SIMD4<Double>
         if m[0][3] != 0 || m[1][3] != 0 || m[2][3] != 0 {
+            let invPerspective = perspectiveMatrix.inverse
+            guard isFiniteMatrix(invPerspective) else { return nil }
             let rhs = SIMD4(m[0][3], m[1][3], m[2][3], m[3][3])
-            perspective = perspectiveMatrix.inverse.transpose * rhs
+            perspective = invPerspective.transpose * rhs
+            guard perspective.x.isFinite, perspective.y.isFinite, perspective.z.isFinite,
+                perspective.w.isFinite
+            else { return nil }
         } else {
             perspective = SIMD4(0, 0, 0, 1)
         }
@@ -703,27 +975,32 @@ package enum TransformInterpolation {
         var skew = SIMD3<Double>.zero
 
         scale.x = simd_length(row0)
-        guard scale.x > 1e-12 else { return nil }
+        guard scale.x.isFinite, scale.x > 1e-12 else { return nil }
         row0 /= scale.x
 
         skew.x = simd_dot(row0, row1)
+        guard skew.x.isFinite else { return nil }
         row1 -= skew.x * row0
 
         scale.y = simd_length(row1)
-        guard scale.y > 1e-12 else { return nil }
+        guard scale.y.isFinite, scale.y > 1e-12 else { return nil }
         row1 /= scale.y
         skew.x /= scale.y
+        guard skew.x.isFinite else { return nil }
 
         skew.y = simd_dot(row0, row2)
+        guard skew.y.isFinite else { return nil }
         row2 -= skew.y * row0
         skew.z = simd_dot(row1, row2)
+        guard skew.z.isFinite else { return nil }
         row2 -= skew.z * row1
 
         scale.z = simd_length(row2)
-        guard scale.z > 1e-12 else { return nil }
+        guard scale.z.isFinite, scale.z > 1e-12 else { return nil }
         row2 /= scale.z
         skew.y /= scale.z
         skew.z /= scale.z
+        guard skew.y.isFinite, skew.z.isFinite else { return nil }
 
         if simd_dot(row0, simd_cross(row1, row2)) < 0 {
             scale = -scale
@@ -734,6 +1011,8 @@ package enum TransformInterpolation {
 
         let rotation = simd_double3x3(columns: (row0, row1, row2))
         let quat = simd_normalize(simd_quatd(rotation))
+        guard quat.vector.x.isFinite, quat.vector.y.isFinite, quat.vector.z.isFinite, quat.vector.w.isFinite
+        else { return nil }
         return Decomposed3D(
             translate: translate,
             scale: scale,
@@ -784,7 +1063,7 @@ package enum TransformInterpolation {
         result[0] *= scale.x
         result[1] *= scale.y
         result[2] *= scale.z
-        return result
+        return isFiniteMatrix(result) ? result : nil
     }
 
     // MARK: - Quaternion & Formatting Helpers
@@ -822,11 +1101,23 @@ package enum TransformInterpolation {
             && abs(m[3][2]) <= eps && abs(m[3][3] - 1) <= eps
     }
 
+    private static func isFiniteMatrix(_ m: simd_double4x4) -> Bool {
+        for col in 0..<4 {
+            for row in 0..<4 where !m[col][row].isFinite {
+                return false
+            }
+        }
+        return true
+    }
+
     private static func sanitizeMatrix(_ input: simd_double4x4) -> simd_double4x4 {
         var m = input
         for col in 0..<4 {
             for row in 0..<4 {
                 let v = m[col][row]
+                if !v.isFinite {
+                    return matrix_identity_double4x4
+                }
                 if abs(v) < 1e-12 {
                     m[col][row] = 0
                 } else if abs(v - 1) < 1e-12 {

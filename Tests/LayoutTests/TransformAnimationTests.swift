@@ -2,6 +2,7 @@ import CoreGraphics
 import DOM
 import Graphics
 import HTML
+import Synchronization
 import Testing
 import simd
 
@@ -150,7 +151,7 @@ struct TransformAnimationTests {
             return TransformFrame(transform: .translation(10, 0), needsFrame: false)
         }
 
-        let clippedBox = CGRect(x: 80, y: 10, width: 20, height: 20)
+        let clippedBox = CGRect(x: 130, y: 10, width: 20, height: 20)
         var clippedEffects = GroupEffects(opacity: 1)
         clippedEffects.localBounds = clippedBox
         clippedEffects.transformRelease = releaseClipped
@@ -166,7 +167,7 @@ struct TransformAnimationTests {
                     effects: delayedEffects,
                     commands: [.fill(visibleBox, [1, 0, 0, 1], radius: 0)]
                 ),
-                .clip(CGRect(x: 0, y: 0, width: 50, height: 50), radius: 0),
+                .clip(CGRect(x: 120, y: 0, width: 50, height: 50), radius: 0),
                 .group(
                     bounds: clippedBox,
                     effects: clippedEffects,
@@ -326,5 +327,158 @@ struct TransformAnimationTests {
         let projectedOrigin = try #require(secondEffects.transform.project(CGPoint(x: 40, y: 40)))
         #expect(abs(projectedOrigin.x - 40) < 1e-6)
         #expect(abs(projectedOrigin.y - 40) < 1e-6)
+    }
+
+    @Test func offscreenClippedSlideInAnd3DContextAnimationsKeepTicking() throws {
+        let start = ContinuousClock.now
+        let mid = start + .milliseconds(500)
+        let end = start + .seconds(1)
+
+        // 1. Box starting outside a visible clip (`overflow: hidden` drawer) still ticks at t = 0
+        //    and slides into view, whereas a statically transparent (opacity: 0) group stays idle.
+        let drawerBox = CGRect(x: 80, y: 10, width: 30, height: 20)
+        var drawerEffects = GroupEffects(opacity: 1)
+        drawerEffects.localBounds = drawerBox
+        drawerEffects.transformRelease = end
+        drawerEffects.transformEffect = { time in
+            let progress = max(0, min(1, (time - start) / .seconds(1)))
+            return TransformFrame(
+                transform: .translation(-70 * progress, 0),
+                needsFrame: time < end
+            )
+        }
+
+        var hiddenEffects = GroupEffects(opacity: 0)
+        hiddenEffects.localBounds = drawerBox
+        hiddenEffects.transformRelease = mid
+        hiddenEffects.transformEffect = { _ in
+            TransformFrame(transform: .translation(-70, 0), needsFrame: true, wake: mid)
+        }
+
+        let clipList = DisplayList(
+            size: CGSize(width: 100, height: 50),
+            commands: [
+                .clip(CGRect(x: 0, y: 0, width: 50, height: 50), radius: 0),
+                .group(
+                    bounds: .null,
+                    effects: drawerEffects,
+                    commands: [.fill(drawerBox, [1, 0, 0, 1], radius: 0)]
+                ),
+                .group(
+                    bounds: .null,
+                    effects: hiddenEffects,
+                    commands: [.fill(drawerBox, [0, 1, 0, 1], radius: 0)]
+                ),
+                .restore,
+            ]
+        )
+
+        // Statically transparent group is ignored; drawer's release is tracked.
+        #expect(clipList.nextAnimationRelease == end)
+
+        let atStart = clipList.sampled(at: start)
+        #expect(atStart.needsFrame)
+        #expect(atStart.transforms == [nil, nil])
+
+        let atEnd = clipList.sampled(at: end)
+        #expect(!atEnd.needsFrame)
+        #expect(atEnd.transforms == [.translation(-70, 0), nil])
+        guard case .group(let finalBounds, _, _) = atEnd.list.commands[1] else {
+            Issue.record("Expected drawer group command")
+            return
+        }
+        #expect(finalBounds == CGRect(x: 10, y: 10, width: 30, height: 20))
+
+        // 2. Parent in 3D rendering context passing through rotateY(90deg) without perspective
+        //    must not cull or suppress transform diffing for its 3D child animation.
+        let cardBox = CGRect(x: 10, y: 10, width: 40, height: 40)
+        let cardCenter = CGPoint(x: cardBox.midX, y: cardBox.midY)
+        var childEffects = GroupEffects(opacity: 1)
+        childEffects.localBounds = cardBox
+        childEffects.transformEffect = { time in
+            let angle = time < mid ? 0.0 : 45.0
+            return TransformFrame(
+                transform: .about(cardCenter, Self.rotateY(degrees: angle).matrix),
+                needsFrame: time < end
+            )
+        }
+        var parentEffects = GroupEffects(opacity: 1)
+        parentEffects.preserves3D = true
+        parentEffects.transform = .about(cardCenter, Self.rotateY(degrees: 90).matrix)
+        parentEffects.hasDescendantTransformEffect = true
+
+        let scene3D = DisplayList(
+            size: CGSize(width: 100, height: 100),
+            commands: [
+                .group(
+                    bounds: cardBox,
+                    effects: parentEffects,
+                    commands: [
+                        .group(
+                            bounds: cardBox,
+                            effects: childEffects,
+                            commands: [.fill(cardBox, [0, 0, 1, 1], radius: 0)]
+                        )
+                    ]
+                )
+            ]
+        )
+        let sample0 = scene3D.sampled(at: start)
+        let sampleMid = scene3D.sampled(at: mid)
+        #expect(sample0.needsFrame)
+        #expect(sample0.transforms.count == 1)
+        #expect(sample0.transforms[0] != nil)
+        #expect(sampleMid.transforms[0] != nil)
+        #expect(sample0.transforms != sampleMid.transforms)
+
+        // 3. End-to-end overflow:hidden slide-in via LayoutEngine paints with live transformEffect
+        //    and clientBoxes() reflects the live animated position.
+        let clock = Mutex(start)
+        let timeline = DocumentTimeline(now: { clock.withLock { $0 } })
+        let document = HTMLParser.parse("<section><div id='drawer'></div></section>")
+        let sheet = LayoutEngine.styleSheet(
+            css: """
+                body { margin: 0 }
+                @keyframes slideIn {
+                  from { transform: translateX(0px) }
+                  to { transform: translateX(-80px) }
+                }
+                section { width: 60px; height: 40px; overflow: hidden; position: relative }
+                #drawer { position: absolute; left: 80px; top: 5px; width: 40px; height: 20px;
+                          background: red; animation: slideIn 1s linear forwards }
+                """,
+            scriptingEnabled: false,
+            viewportWidth: 200
+        )
+        let prepared = PreparedLayout(
+            document,
+            sheet: sheet,
+            viewport: CGSize(width: 200, height: 100),
+            images: [:],
+            fontSources: [],
+            scale: 1,
+            scrollbarStyle: .overlay,
+            scrollOffsets: ElementScrollOffsets()
+        )
+        let engine = LayoutEngine(prepared, timeline: timeline)
+        let drawer = try #require(document.descendants.first { $0["id"] == "drawer" })
+        let list = engine.paint(scroll: 0).displayList
+
+        // At t = 0 drawer is outside the 60px clip, yet sampling must keep requesting frames.
+        #expect(list.sampled(at: start).needsFrame)
+
+        // At t = 500ms drawer has slid 40px left (x = 40..80, intersecting clip 0..60).
+        clock.withLock { $0 = mid }
+        let midSample = list.sampled(at: mid)
+        #expect(midSample.needsFrame)
+        #expect(midSample.transforms.contains { $0 != nil })
+        let midClient = try #require(engine.clientBoxes(scroll: 0)[ObjectIdentifier(drawer)]?.rects.first)
+        #expect(abs(midClient.minX - 40) < 1e-4)
+        #expect(abs(midClient.minY - 5) < 1e-4)
+
+        // At t = 1s drawer reaches x = 0..40 completely inside the clip.
+        clock.withLock { $0 = end }
+        let endClient = try #require(engine.clientBoxes(scroll: 0)[ObjectIdentifier(drawer)]?.rects.first)
+        #expect(abs(endClient.minX - 0) < 1e-4)
     }
 }

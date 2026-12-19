@@ -9,7 +9,7 @@ struct ScriptKeyframe: Sendable {
     var offset: Double?
     var easing: String = "linear"
     var composite: String = "auto"
-    var properties: [String: String] = [:]
+    var properties: [(name: String, value: String)] = []
 }
 
 /// Parsed effect timing from `Element.animate(keyframes, options)`.
@@ -79,6 +79,10 @@ final class TimelineAnimationDelegate: ScriptAnimationDelegate {
         self.bridge = bridge
         self.lastPlaybackRate = snapshot.playbackRate
         self.lastEndTimeMs = Self.endTime(for: snapshot)
+    }
+
+    deinit {
+        timeline?.removeWebAnimationIfInactive(handle)
     }
 
     private static func endTime(for snapshot: DocumentTimeline.AnimationSnapshot) -> Double {
@@ -167,9 +171,13 @@ final class TimelineAnimationDelegate: ScriptAnimationDelegate {
     }
 
     func play() throws {
-        if let snapshot = currentSnapshot(), snapshot.playbackRate < 0, Self.endTime(for: snapshot).isInfinite
+        if let snapshot = currentSnapshot(), snapshot.playbackRate < 0,
+            Self.endTime(for: snapshot).isInfinite
         {
-            throw JSHostException("InvalidStateError", "Cannot play an infinite animation in reverse")
+            let needsSeekToEnd = snapshot.currentTime.map { $0 <= 0 } ?? true
+            if needsSeekToEnd {
+                throw JSHostException("InvalidStateError", "Cannot play an infinite animation in reverse")
+            }
         }
         _ = timeline?.play(handle)
         markDirty()
@@ -266,6 +274,12 @@ final class ScriptAnimation: ScriptEventTarget {
         if let finishedPromise { graph.visit(finishedPromise) }
     }
 
+    func releaseReferences() {
+        listeners.removeAll()
+        readyPromise = nil
+        finishedPromise = nil
+    }
+
     private func timelineNowMs() -> Double {
         owner?.timelineNowMs() ?? 0
     }
@@ -313,33 +327,59 @@ final class ScriptAnimation: ScriptEventTarget {
     }
 
     var hasPendingFinishNotification: Bool {
-        !finishedEventFired && (kind == .script || finishedPromise != nil || listeners.observes("finish"))
+        guard !finishedEventFired else { return false }
+        let state = playState
+        guard state == "running" || state == "finished" else { return false }
+        return kind == .script || finishedPromise != nil || listeners.observes("finish")
     }
 
-    /// Next instant at which a running finite animation reaches its end boundary.
-    func completionDeadline(using clock: PerformanceClock) -> ContinuousClock.Instant? {
+    private static func safeAdd(_ seconds: Double, to base: ContinuousClock.Instant)
+        -> ContinuousClock.Instant?
+    {
+        guard seconds.isFinite, abs(seconds) < Double(Int64.max / 2) else { return nil }
+        return base + .seconds(seconds)
+    }
+
+    private func delegateFinishInstant(
+        _ delegate: any ScriptAnimationDelegate,
+        origin: ContinuousClock.Instant
+    ) -> ContinuousClock.Instant? {
+        guard let start = delegate.startTimeMs else { return nil }
+        let rate = delegate.playbackRate
+        let targetTime: Double
+        if rate > 0 {
+            guard delegate.endTimeMs.isFinite else { return nil }
+            targetTime = delegate.endTimeMs
+        } else if rate < 0 {
+            targetTime = 0
+        } else {
+            return nil
+        }
+        let finishMs = start + targetTime / rate
+        return Self.safeAdd(finishMs / 1000.0, to: origin)
+    }
+
+    /// Next deterministic instant at which a running finite animation reaches its end boundary.
+    func completionDeadline(using clock: PerformanceClock, origin: ContinuousClock.Instant)
+        -> ContinuousClock.Instant?
+    {
         guard hasPendingFinishNotification else { return nil }
         if let delegate {
             let state = delegate.playState
-            if state == "finished" { return clock.now() }
-            guard state == "running", let ct = delegate.currentTimeMs else { return nil }
-            let rate = delegate.playbackRate
-            let targetTime: Double
-            if rate > 0 {
-                guard delegate.endTimeMs.isFinite else { return nil }
-                targetTime = delegate.endTimeMs
-            } else if rate < 0 {
-                targetTime = 0
-            } else {
-                return nil
+            if state == "finished" {
+                if let candidate = delegateFinishInstant(delegate, origin: origin),
+                    candidate <= clock.now()
+                {
+                    return candidate
+                }
+                return origin
             }
-            let remainingMs = (targetTime - ct) / rate
-            if remainingMs <= 0 { return clock.now() }
-            let seconds = remainingMs / 1000.0
-            guard Int64(exactly: seconds.rounded(.towardZero)) != nil else { return nil }
-            return clock.now() + .seconds(seconds)
+            guard state == "running" else { return nil }
+            return delegateFinishInstant(delegate, origin: origin)
         }
-        guard let startTimeMs, holdTimeMs == nil else { return nil }
+        guard let startTimeMs, holdTimeMs == nil else {
+            return playState == "finished" ? origin : nil
+        }
         let targetTime: Double
         if playbackRateValue > 0 {
             guard timing.endTime.isFinite else { return nil }
@@ -350,11 +390,13 @@ final class ScriptAnimation: ScriptEventTarget {
             return nil
         }
         let finishTimelineMs = startTimeMs + targetTime / playbackRateValue
-        let remainingMs = finishTimelineMs - timelineNowMs()
-        if remainingMs <= 0 { return clock.now() }
-        let seconds = remainingMs / 1000.0
-        guard Int64(exactly: seconds.rounded(.towardZero)) != nil else { return nil }
-        return clock.now() + .seconds(seconds)
+        guard let candidate = Self.safeAdd(finishTimelineMs / 1000.0, to: origin) else {
+            return playState == "finished" ? origin : nil
+        }
+        if playState == "finished", candidate > clock.now() {
+            return origin
+        }
+        return candidate
     }
 
     func updateFinishedState(didSeek: Bool, dispatchEvents: Bool = true) throws {
@@ -387,9 +429,10 @@ final class ScriptAnimation: ScriptEventTarget {
         }
         if dispatchEvent, !finishedEventFired {
             finishedEventFired = true
-            try owner.events.dispatchAnimationPlayback(
-                "finish",
-                on: object,
+            owner.enqueuePlaybackEvent(
+                type: "finish",
+                object: object,
+                animation: self,
                 currentTime: currentTimeMs,
                 timelineTime: timelineNowMs()
             )
@@ -430,9 +473,10 @@ final class ScriptAnimation: ScriptEventTarget {
     func setCurrentTime(_ ms: Double?) throws {
         if let delegate {
             try delegate.setCurrentTime(ms)
-            if finishedSettled, delegate.playState != "finished" {
+            if finishedSettled || finishedEventFired, delegate.playState != "finished" {
                 resetFinishedPromise()
             }
+            owner?.registerIfActive(self)
             try updateFinishedState(didSeek: true)
             return
         }
@@ -448,48 +492,55 @@ final class ScriptAnimation: ScriptEventTarget {
         } else {
             holdTimeMs = ms
         }
-        if finishedSettled {
+        if finishedSettled || finishedEventFired {
             let stillFinished =
                 (playbackRateValue > 0 && ms >= timing.endTime)
                 || (playbackRateValue < 0 && ms <= 0)
             if !stillFinished { resetFinishedPromise() }
         }
+        owner?.registerIfActive(self)
         try updateFinishedState(didSeek: true)
     }
 
     func setStartTime(_ ms: Double?) throws {
         if let delegate {
             try delegate.setStartTime(ms)
-            if finishedSettled, delegate.playState != "finished" {
+            if finishedSettled || finishedEventFired, delegate.playState != "finished" {
                 resetFinishedPromise()
             }
+            owner?.registerIfActive(self)
             try updateFinishedState(didSeek: false)
             return
         }
         guard let ms else {
+            let wasFinished = playState == "finished"
             if let ct = currentTimeMs { holdTimeMs = ct }
             startTimeMs = nil
+            if wasFinished || finishedSettled || finishedEventFired { resetFinishedPromise() }
+            owner?.registerIfActive(self)
             return
         }
         startTimeMs = ms
         if playbackRateValue != 0 {
             holdTimeMs = nil
         }
-        if finishedSettled, let ct = currentTimeMs {
+        if finishedSettled || finishedEventFired, let ct = currentTimeMs {
             let stillFinished =
                 (playbackRateValue > 0 && ct >= timing.endTime)
                 || (playbackRateValue < 0 && ct <= 0)
             if !stillFinished { resetFinishedPromise() }
         }
+        owner?.registerIfActive(self)
         try updateFinishedState(didSeek: false)
     }
 
     func setPlaybackRate(_ rate: Double) throws {
         if let delegate {
             try delegate.setPlaybackRate(rate)
-            if finishedSettled, delegate.playState != "finished" {
+            if finishedSettled || finishedEventFired, delegate.playState != "finished" {
                 resetFinishedPromise()
             }
+            owner?.registerIfActive(self)
             try updateFinishedState(didSeek: false)
             return
         }
@@ -502,27 +553,29 @@ final class ScriptAnimation: ScriptEventTarget {
                 holdTimeMs = previous
             }
         }
-        if finishedSettled, let ct = currentTimeMs {
+        if finishedSettled || finishedEventFired, let ct = currentTimeMs {
             let stillFinished =
                 (rate > 0 && ct >= timing.endTime)
                 || (rate < 0 && ct <= 0)
             if !stillFinished { resetFinishedPromise() }
         }
+        owner?.registerIfActive(self)
         try updateFinishedState(didSeek: false)
     }
 
     func play() throws {
         if let delegate {
             try delegate.play()
-            if finishedSettled { resetFinishedPromise() }
+            if finishedSettled || finishedEventFired { resetFinishedPromise() }
+            owner?.registerIfActive(self)
             try updateFinishedState(didSeek: false)
             return
         }
         let current = currentTimeMs
         let end = timing.endTime
-        if playbackRateValue > 0, current == nil || current! < 0 || current! >= end {
+        if playbackRateValue > 0, current.map({ $0 < 0 || $0 >= end }) ?? true {
             holdTimeMs = 0
-        } else if playbackRateValue < 0, current == nil || current! <= 0 || current! > end {
+        } else if playbackRateValue < 0, current.map({ $0 <= 0 || $0 > end }) ?? true {
             guard end.isFinite else {
                 throw JSHostException("InvalidStateError", "Cannot play an infinite animation in reverse")
             }
@@ -539,19 +592,25 @@ final class ScriptAnimation: ScriptEventTarget {
             startTimeMs = now
             holdTimeMs = effective
         }
-        if finishedSettled {
+        if finishedSettled || finishedEventFired {
             resetFinishedPromise()
         }
-        if let object { owner?.track(self, object: object) }
+        owner?.registerIfActive(self)
         try updateFinishedState(didSeek: false)
     }
 
     func pause() throws {
         if let delegate {
+            let wasFinished = delegate.playState == "finished"
             try delegate.pause()
+            if wasFinished || finishedSettled || finishedEventFired {
+                resetFinishedPromise()
+            }
+            owner?.registerIfActive(self)
             return
         }
         if playState == "paused" { return }
+        let wasFinished = playState == "finished"
         if let current = currentTimeMs {
             holdTimeMs = current
         } else if playbackRateValue >= 0 {
@@ -563,7 +622,10 @@ final class ScriptAnimation: ScriptEventTarget {
             holdTimeMs = timing.endTime
         }
         startTimeMs = nil
-        if let object { owner?.track(self, object: object) }
+        if wasFinished || finishedSettled || finishedEventFired {
+            resetFinishedPromise()
+        }
+        owner?.registerIfActive(self)
     }
 
     func cancel() throws {
@@ -583,9 +645,11 @@ final class ScriptAnimation: ScriptEventTarget {
             }
             resetFinishedPromise()
             if let object {
-                try owner.events.dispatchAnimationPlayback(
-                    "cancel",
-                    on: object,
+                owner.cancelQueuedEvents(for: object, type: "finish")
+                owner.enqueuePlaybackEvent(
+                    type: "cancel",
+                    object: object,
+                    animation: self,
                     currentTime: nil,
                     timelineTime: timelineNowMs()
                 )
@@ -614,6 +678,7 @@ final class ScriptAnimation: ScriptEventTarget {
 
     func reverse() throws {
         let previous = playbackRate
+        guard previous != 0 else { return }
         try setPlaybackRate(-previous)
         do {
             try play()
@@ -630,6 +695,7 @@ final class ScriptAnimations {
     unowned let context: JSContext
     unowned let events: EventInterfaces
     private let clock: PerformanceClock
+    private let origin: ContinuousClock.Instant
     private weak var timeline: DocumentTimeline?
     weak var bridge: ScriptBridge?
     private var nextOrder: UInt64 = 0
@@ -643,8 +709,24 @@ final class ScriptAnimations {
         let object: JSObject
     }
 
+    private struct WeakTracked {
+        weak var animation: ScriptAnimation?
+        weak var object: JSObject?
+    }
+
+    private struct PendingPlaybackEvent {
+        let type: String
+        let object: JSObject
+        weak var animation: ScriptAnimation?
+        let currentTime: Double?
+        let timelineTime: Double?
+        let due: ContinuousClock.Instant
+    }
+
     private var tracked: [Tracked] = []
     private var timelineWrappers: [DocumentTimeline.AnimationHandle: Tracked] = [:]
+    private var liveWrappers: [DocumentTimeline.AnimationHandle: WeakTracked] = [:]
+    private var pendingPlaybackEvents: [PendingPlaybackEvent] = []
 
     /// Flushes pending CSS style updates on `Page` before `getAnimations()`.
     var syncAnimations: ((AnimationScope) -> Void)?
@@ -662,11 +744,13 @@ final class ScriptAnimations {
         context: JSContext,
         events: EventInterfaces,
         clock: PerformanceClock,
+        origin: ContinuousClock.Instant? = nil,
         timeline: DocumentTimeline? = nil
     ) {
         self.context = context
         self.events = events
         self.clock = clock
+        self.origin = origin ?? clock.now()
         self.timeline = timeline
 
         let box = OwnerBox()
@@ -772,7 +856,7 @@ final class ScriptAnimations {
                 let state = try requireState(receiver)
                 let ms: Double?
                 switch value {
-                case .null: ms = nil
+                case .null, .undefined: ms = nil
                 default:
                     let number = try context.number(value)
                     guard number.isFinite else { throw JSError.type("Invalid currentTime") }
@@ -793,7 +877,7 @@ final class ScriptAnimations {
                 let state = try requireState(receiver)
                 let ms: Double?
                 switch value {
-                case .null: ms = nil
+                case .null, .undefined: ms = nil
                 default:
                     let number = try context.number(value)
                     guard number.isFinite else { throw JSError.type("Invalid startTime") }
@@ -889,14 +973,50 @@ final class ScriptAnimations {
         tracked.append(Tracked(animation: animation, object: object))
     }
 
+    func registerIfActive(_ animation: ScriptAnimation) {
+        guard let object = animation.object else { return }
+        if let delegate = animation.delegate as? TimelineAnimationDelegate {
+            liveWrappers[delegate.handle] = WeakTracked(animation: animation, object: object)
+            if animation.isRelevant || animation.hasPendingFinishNotification {
+                timelineWrappers[delegate.handle] = Tracked(animation: animation, object: object)
+            }
+        } else if animation.isRelevant || animation.hasPendingFinishNotification {
+            track(animation, object: object)
+        }
+    }
+
+    func enqueuePlaybackEvent(
+        type: String,
+        object: JSObject,
+        animation: ScriptAnimation,
+        currentTime: Double?,
+        timelineTime: Double?
+    ) {
+        pendingPlaybackEvents.append(
+            PendingPlaybackEvent(
+                type: type,
+                object: object,
+                animation: animation,
+                currentTime: currentTime,
+                timelineTime: timelineTime,
+                due: clock.now()
+            )
+        )
+    }
+
+    func cancelQueuedEvents(for object: JSObject, type: String) {
+        pendingPlaybackEvents.removeAll { $0.object === object && $0.type == type }
+    }
+
     func pruneIrrelevant() {
-        tracked.removeAll { !$0.animation.isRelevant }
+        tracked.removeAll { !$0.animation.isRelevant && !$0.animation.hasPendingFinishNotification }
         if let timeline {
             timelineWrappers = timelineWrappers.filter { handle, entry in
                 timeline.animation(for: handle) != nil
                     && (entry.animation.isRelevant || entry.animation.hasPendingFinishNotification)
             }
         }
+        liveWrappers = liveWrappers.filter { $0.value.object != nil && $0.value.animation != nil }
     }
 
     private func wrapSnapshot(_ snapshot: DocumentTimeline.AnimationSnapshot, in timeline: DocumentTimeline)
@@ -904,6 +1024,15 @@ final class ScriptAnimations {
     {
         if let existing = timelineWrappers[snapshot.handle] {
             return existing.object
+        }
+        if let weakEntry = liveWrappers[snapshot.handle],
+            let state = weakEntry.animation,
+            let object = weakEntry.object
+        {
+            if state.isRelevant || state.hasPendingFinishNotification {
+                timelineWrappers[snapshot.handle] = Tracked(animation: state, object: object)
+            }
+            return object
         }
         let delegate = TimelineAnimationDelegate(
             timeline: timeline,
@@ -936,6 +1065,7 @@ final class ScriptAnimations {
         )
         state.object = object
         object.hostState = state
+        liveWrappers[snapshot.handle] = WeakTracked(animation: state, object: object)
         timelineWrappers[snapshot.handle] = Tracked(animation: state, object: object)
         return object
     }
@@ -1008,7 +1138,8 @@ final class ScriptAnimations {
         for (index, frame) in keyframes.enumerated() {
             let offset = offsets[index] ?? 1.0
             let stopTiming = TimingFunction.parse(frame.easing)
-            for (name, value) in frame.properties {
+            let expanded = Self.expandKeyframeProperties(frame.properties)
+            for (name, value) in expanded {
                 var list = properties[name] ?? []
                 if let existing = list.lastIndex(where: { $0.offset == offset }) {
                     list[existing] = CSSKeyframeStop(offset: offset, value: value, timing: stopTiming)
@@ -1036,6 +1167,57 @@ final class ScriptAnimations {
         )
     }
 
+    private static let extraShorthandNames: Set<String> = [
+        "border-inline-start", "border-inline-end", "border-block-start", "border-block-end",
+        "scroll-margin-block-start", "scroll-padding-block-start",
+        "white-space", "text-wrap", "grid-area", "grid-row", "grid-column",
+        "-webkit-appearance", "-webkit-user-select", "-webkit-mask",
+        "-webkit-mask-image", "-webkit-mask-position", "-webkit-mask-size", "-webkit-mask-repeat",
+    ]
+
+    private static func isShorthandOrAlias(_ name: String) -> Bool {
+        StyleSheet.expandTransitionShorthand(name) != nil || extraShorthandNames.contains(name)
+    }
+
+    /// Expands CSS shorthands in a keyframe to longhands (shorthands before longhands per
+    /// Web Animations 1 §5.3.2) and validates/normalizes each declaration value.
+    private static func expandKeyframeProperties(
+        _ raw: [(name: String, value: String)]
+    ) -> [(name: String, value: String)] {
+        var shorthands: [(name: String, value: String)] = []
+        var longhands: [(name: String, value: String)] = []
+        for entry in raw {
+            let canonical = canonicalCSSProperty(entry.name)
+            if canonical == "animation" || canonical.hasPrefix("animation-")
+                || canonical == "transition" || canonical.hasPrefix("transition-")
+            {
+                continue
+            }
+            guard let normalized = StyleSheet.propertyValue(entry.value, for: canonical) else { continue }
+            if isShorthandOrAlias(canonical) {
+                shorthands.append((canonical, normalized))
+            } else {
+                longhands.append((canonical, normalized))
+            }
+        }
+        var result: [(name: String, value: String)] = []
+        if !shorthands.isEmpty {
+            let dummy = Node(tag: "div", namespace: .html)
+            for (name, value) in shorthands {
+                let sheet = StyleSheet("@keyframes _ { from { \(name): \(value); } }", viewportWidth: 0)
+                if let effect = sheet.cssAnimations(for: dummy, style: ["animation-name": "_"]).rules.first {
+                    for (prop, stops) in effect.properties.sorted(by: { $0.key < $1.key }) {
+                        if let stop = stops.first {
+                            result.append((prop, stop.value))
+                        }
+                    }
+                }
+            }
+        }
+        result.append(contentsOf: longhands)
+        return result
+    }
+
     func animations(for scope: AnimationScope) throws -> [JSValue] {
         syncAnimations?(scope)
 
@@ -1054,7 +1236,10 @@ final class ScriptAnimations {
             let snapshots = timeline.activeAnimations(for: nil, subtree: true).filter { snapshot in
                 switch scope {
                 case .element(let element, let subtree):
-                    return snapshot.target === element || (subtree && element.contains(snapshot.target))
+                    if snapshot.target === element {
+                        return subtree || snapshot.pseudoElement.isEmpty
+                    }
+                    return subtree && element.contains(snapshot.target)
                 case .treeRoot(let root):
                     return snapshot.target.root(composed: false) === root
                 }
@@ -1069,7 +1254,11 @@ final class ScriptAnimations {
             let matches: Bool
             switch scope {
             case .element(let element, let subtree):
-                matches = target === element || (subtree && element.contains(target))
+                if target === element {
+                    matches = subtree || entry.animation.pseudoElement == nil
+                } else {
+                    matches = subtree && element.contains(target)
+                }
             case .treeRoot(let root):
                 matches = target.root(composed: false) === root
             }
@@ -1082,13 +1271,16 @@ final class ScriptAnimations {
 
     var nextDeadline: ContinuousClock.Instant? {
         var earliest: ContinuousClock.Instant?
+        for event in pendingPlaybackEvents {
+            earliest = min(earliest ?? event.due, event.due)
+        }
         for entry in tracked {
-            if let deadline = entry.animation.completionDeadline(using: clock) {
+            if let deadline = entry.animation.completionDeadline(using: clock, origin: origin) {
                 earliest = min(earliest ?? deadline, deadline)
             }
         }
         for entry in timelineWrappers.values {
-            if let deadline = entry.animation.completionDeadline(using: clock) {
+            if let deadline = entry.animation.completionDeadline(using: clock, origin: origin) {
                 earliest = min(earliest ?? deadline, deadline)
             }
         }
@@ -1096,6 +1288,20 @@ final class ScriptAnimations {
     }
 
     func deliverDue() throws {
+        if !pendingPlaybackEvents.isEmpty {
+            let queued = pendingPlaybackEvents
+            pendingPlaybackEvents.removeAll(keepingCapacity: true)
+            for event in queued {
+                try events.dispatchAnimationPlayback(
+                    event.type,
+                    on: event.object,
+                    currentTime: event.currentTime,
+                    timelineTime: event.timelineTime
+                )
+            }
+        }
+
+        let naturalStart = pendingPlaybackEvents.count
         let standalone = tracked
         for entry in standalone {
             try entry.animation.updateFinishedState(didSeek: false, dispatchEvents: true)
@@ -1104,6 +1310,20 @@ final class ScriptAnimations {
         for entry in delegated {
             try entry.animation.updateFinishedState(didSeek: false, dispatchEvents: true)
         }
+
+        if pendingPlaybackEvents.count > naturalStart {
+            let natural = Array(pendingPlaybackEvents[naturalStart...])
+            pendingPlaybackEvents.removeSubrange(naturalStart...)
+            for event in natural {
+                try events.dispatchAnimationPlayback(
+                    event.type,
+                    on: event.object,
+                    currentTime: event.currentTime,
+                    timelineTime: event.timelineTime
+                )
+            }
+        }
+
         pruneIrrelevant()
     }
 
@@ -1114,11 +1334,16 @@ final class ScriptAnimations {
         for entry in timelineWrappers.values where entry.animation.isRelevant {
             if let element = entry.animation.element { visit(element) }
         }
+        for event in pendingPlaybackEvents {
+            if let element = event.animation?.element { visit(element) }
+        }
     }
 
     func close() {
         tracked.removeAll()
         timelineWrappers.removeAll()
+        liveWrappers.removeAll()
+        pendingPlaybackEvents.removeAll()
         syncAnimations = nil
         timeline = nil
     }
@@ -1170,13 +1395,14 @@ final class ScriptAnimations {
                             }
                         case "easing":
                             if case .undefined = value { break }
-                            frame.easing = try context.string(value)
+                            frame.easing = try validateEasing(context.string(value))
                         case "composite":
                             if case .undefined = value { break }
                             frame.composite = try validateComposite(context.string(value))
                         default:
                             if case .undefined = value { break }
-                            frame.properties[cssPropertyName(from: key)] = try context.string(value)
+                            guard let cssName = cssPropertyName(from: key) else { break }
+                            frame.properties.append((cssName, try context.string(value)))
                         }
                     }
                 )
@@ -1243,14 +1469,16 @@ final class ScriptAnimations {
                     if case .string = value {
                         isList = false
                     } else {
-                        isList = try context.forEachIterable(value) { list.append(try context.string($0)) }
+                        isList = try context.forEachIterable(value) {
+                            list.append(try validateEasing(context.string($0)))
+                        }
                     }
                     if isList {
                         easings = list
                     } else if case .undefined = value {
                         break
                     } else {
-                        easings = [try context.string(value)]
+                        easings = [try validateEasing(context.string(value))]
                     }
                 case "composite":
                     var list: [String] = []
@@ -1272,6 +1500,7 @@ final class ScriptAnimations {
                     }
                 default:
                     if case .undefined = value { break }
+                    guard let cssName = cssPropertyName(from: key) else { break }
                     var list: [String] = []
                     let isList: Bool
                     if case .string = value {
@@ -1281,29 +1510,73 @@ final class ScriptAnimations {
                     }
                     let values = isList ? list : [try context.string(value)]
                     maxCount = max(maxCount, values.count)
-                    propertySeries.append((cssPropertyName(from: key), values))
+                    propertySeries.append((cssName, values))
                 }
             }
         )
 
         guard maxCount > 0 else { return [] }
+        var lastExplicitOffset: Double?
+        for explicit in offsets {
+            if let explicit {
+                if let lastExplicitOffset, explicit < lastExplicitOffset {
+                    throw JSError.type("Keyframe offsets must be loosely sorted")
+                }
+                lastExplicitOffset = explicit
+            }
+        }
+
+        let hasVaryingLengths = propertySeries.contains {
+            $0.values.count > 1 && $0.values.count != maxCount
+        }
+        if hasVaryingLengths {
+            // Web Animations 1 §5.3.2: distribute each property's values evenly across [0, 1]
+            // independently rather than zipping by array index.
+            var buckets: [(offset: Double, properties: [(name: String, value: String)])] = []
+            func appendProperty(_ name: String, value: String, at offset: Double) {
+                if let index = buckets.firstIndex(where: { abs($0.offset - offset) < 1e-12 }) {
+                    buckets[index].properties.append((name, value))
+                } else {
+                    buckets.append((offset, [(name, value)]))
+                }
+            }
+            for (name, values) in propertySeries where !values.isEmpty {
+                if values.count == 1 {
+                    appendProperty(name, value: values[0], at: 1.0)
+                } else {
+                    let denom = Double(values.count - 1)
+                    for (index, val) in values.enumerated() {
+                        appendProperty(name, value: val, at: Double(index) / denom)
+                    }
+                }
+            }
+            buckets.sort { $0.offset < $1.offset }
+            var frames = buckets.map { bucket in
+                ScriptKeyframe(offset: bucket.offset, properties: bucket.properties)
+            }
+            for index in frames.indices {
+                if !easings.isEmpty {
+                    frames[index].easing = easings[index % easings.count]
+                }
+                if !composites.isEmpty {
+                    frames[index].composite = composites[index % composites.count]
+                }
+            }
+            return frames
+        }
+
         var frames = (0..<maxCount).map { _ in ScriptKeyframe() }
         for (name, values) in propertySeries where !values.isEmpty {
             if values.count == 1 {
-                frames[maxCount - 1].properties[name] = values[0]
+                frames[maxCount - 1].properties.append((name, values[0]))
             } else {
                 for (index, val) in values.enumerated() {
-                    frames[index].properties[name] = val
+                    frames[index].properties.append((name, val))
                 }
             }
         }
-        var lastOffset: Double?
         for index in frames.indices {
             if index < offsets.count, let offset = offsets[index] {
-                if let lastOffset, offset < lastOffset {
-                    throw JSError.type("Keyframe offsets must be loosely sorted")
-                }
-                lastOffset = offset
                 frames[index].offset = offset
             }
             if !easings.isEmpty {
@@ -1314,6 +1587,13 @@ final class ScriptAnimations {
             }
         }
         return frames
+    }
+
+    private func validateEasing(_ value: String) throws -> String {
+        guard TimingFunction.parse(value) != nil else {
+            throw JSError.type("Invalid animation easing")
+        }
+        return value
     }
 
     private func validateComposite(_ value: String) throws -> String {
@@ -1356,7 +1636,7 @@ final class ScriptAnimations {
             let easing = try context.property("easing", of: value)
             if case .undefined = easing {
             } else {
-                timing.easing = try context.string(easing)
+                timing.easing = try validateEasing(context.string(easing))
             }
             let endDelay = try context.property("endDelay", of: value)
             if case .undefined = endDelay {
@@ -1416,10 +1696,12 @@ final class ScriptAnimations {
     }
 
     /// Web Animations 1 §5.3.2: convert IDL camelCase property name to CSS property name.
-    private func cssPropertyName(from idl: String) -> String {
+    /// Returns `nil` for non-custom hyphenated names and `"float"` (which must be `"cssFloat"`).
+    private func cssPropertyName(from idl: String) -> String? {
         if idl.hasPrefix("--") { return idl }
         if idl == "cssFloat" { return "float" }
         if idl == "cssOffset" { return "offset" }
+        if idl == "float" || idl.contains("-") { return nil }
         var output = ""
         output.reserveCapacity(idl.count + 4)
         for scalar in idl.unicodeScalars {

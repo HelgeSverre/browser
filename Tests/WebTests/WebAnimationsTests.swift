@@ -209,9 +209,25 @@ import Testing
             session: session
         )
         #expect(page.diagnostics.isEmpty)
+        // Web Animations 1 queues cancel and finish AnimationPlaybackEvents asynchronously
+        // rather than dispatching them synchronously inside cancel() / finish().
         #expect(
             page.title
-                == "oncancel:true:true|idle:idle:true:0|inf:InvalidStateError|zero:InvalidStateError|fast:500|bad:7|abort:true:AbortError"
+                == "idle:idle:true:0|inf:InvalidStateError|zero:InvalidStateError|bad:7|abort:true:AbortError"
+        )
+
+        while let deadline = page.nextTaskDeadline, deadline <= clock.withLock({ $0 }) {
+            _ = try await page.runDueTask(session: session)
+        }
+        _ = try await page.evaluateConsole(
+            "document.title = log.join('|')",
+            in: page.console,
+            session: session
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "idle:idle:true:0|inf:InvalidStateError|zero:InvalidStateError|bad:7|abort:true:AbortError|oncancel:true:true|fast:500"
         )
     }
 
@@ -244,6 +260,7 @@ import Testing
                 })()
                 """
             )
+            try animations.deliverDue()
             #expect(tracked != nil)
         }
         context.collectCycles()
@@ -591,5 +608,298 @@ import Testing
         }
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "transitionrun:opacity|transitionstart:opacity|transitionend:opacity")
+    }
+
+    @Test func realClockAnimateCompletionAndLargeDurationDoNotSpinOrCrash() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <div id="box"></div>
+                <script>
+                  const box = document.getElementById("box");
+                  const log = [];
+                  const huge = box.animate([{ opacity: 0 }, { opacity: 1 }], 9.223372036854774e21);
+                  const hugeState = huge.playState;
+                  huge.cancel();
+
+                  const anim = box.animate([{ opacity: 0 }, { opacity: 1 }], 20);
+                  anim.finished.then(resolved => log.push("finished:" + (resolved === anim)));
+                  anim.onfinish = e => log.push("onfinish:" + (e instanceof AnimationPlaybackEvent) + ":" + e.currentTime);
+                  log.push("huge:" + hugeState);
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: session,
+            viewport: LayoutViewport(size: CGSize(width: 200, height: 100))
+        )
+        for _ in 0..<40 {
+            try await page.settle(evaluating: [], for: .milliseconds(50), session: session)
+            _ = try await page.evaluateConsole(
+                "document.title = log.join('|')",
+                in: page.console,
+                session: session
+            )
+            if page.title == "huge:running|finished:true|onfinish:true:20" {
+                break
+            }
+        }
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "huge:running|finished:true|onfinish:true:20")
+    }
+
+    @Test func cssKeyframesRuleReleasesOnPageCloseAndRoundTripsSpacedName() async throws {
+        weak var weakRule: JSObject?
+        weak var weakList: JSObject?
+        weak var weakFrame: JSObject?
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <style>
+                  @keyframes fade {
+                    from { opacity: 0; }
+                    to { opacity: 1; }
+                  }
+                </style>
+                <script>
+                  const sheet = document.styleSheets[0];
+                  const kf = sheet.cssRules[0];
+                  const isRuleList = kf.cssRules instanceof CSSRuleList;
+                  kf.name = "fade in";
+                  const insertedIndex = sheet.insertRule(kf.cssText, 1);
+                  const roundTripped = sheet.cssRules[insertedIndex];
+                  window.__kfRef = [kf, kf.cssRules, kf.cssRules[0]];
+                  if (isRuleList && kf.name === "fade in" &&
+                      roundTripped instanceof CSSKeyframesRule && roundTripped.name === "fade in") {
+                    document.title = "ok";
+                  }
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: session)
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ok")
+        autoreleasepool {
+            if let scripts = page.scripts,
+                case .object(let arr) = try? scripts.context.evaluate("window.__kfRef")
+            {
+                if case .object(let rule) = try? scripts.context.property("0", of: .object(arr)) {
+                    weakRule = rule
+                }
+                if case .object(let list) = try? scripts.context.property("1", of: .object(arr)) {
+                    weakList = list
+                }
+                if case .object(let frame) = try? scripts.context.property("2", of: .object(arr)) {
+                    weakFrame = frame
+                }
+            }
+            #expect(weakRule != nil)
+            #expect(weakList != nil)
+            #expect(weakFrame != nil)
+            page.close()
+        }
+        #expect(weakRule == nil)
+        #expect(weakList == nil)
+        #expect(weakFrame == nil)
+    }
+
+    @Test func replayingCanceledAndFinishedCSSAnimationPreservesIdentityAndFiresOnfinish() async throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <style>
+                  @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+                  #box { animation: fade 200ms linear; }
+                </style>
+                <div id="box"></div>
+                <script>
+                  const box = document.getElementById("box");
+                  const log = [];
+                  const anim = box.getAnimations()[0];
+                  anim.oncancel = () => log.push("cancel");
+                  anim.onfinish = e => log.push("finish:" + e.currentTime);
+                  anim.cancel();
+                  log.push("afterCancel:" + box.getAnimations().length);
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+
+        func drainDue() async throws {
+            while let deadline = page.nextTaskDeadline, deadline <= clock.withLock({ $0 }) {
+                _ = try await page.runDueTask(session: session)
+            }
+        }
+
+        try await drainDue()
+        _ = try await page.evaluateConsole(
+            """
+            anim.play();
+            const sameAfterCancel = box.getAnimations().length === 1 && box.getAnimations()[0] === anim;
+            log.push("replay1:" + sameAfterCancel);
+            """,
+            in: page.console,
+            session: session
+        )
+
+        clock.withLock { $0 = start + .milliseconds(200) }
+        try await drainDue()
+
+        _ = try await page.evaluateConsole(
+            """
+            log.push("afterFinish1:" + box.getAnimations().length);
+            anim.play();
+            const sameAfterFinish = box.getAnimations().length === 1 && box.getAnimations()[0] === anim;
+            log.push("replay2:" + sameAfterFinish);
+            """,
+            in: page.console,
+            session: session
+        )
+
+        clock.withLock { $0 = start + .milliseconds(400) }
+        try await drainDue()
+
+        _ = try await page.evaluateConsole(
+            "document.title = log.join('|')",
+            in: page.console,
+            session: session
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "afterCancel:0|cancel|replay1:true|finish:200|afterFinish1:0|replay2:true|finish:200"
+        )
+    }
+
+    @Test func webAnimationsSpecEdgeCasesSubtreePlaybackKeyframesAndGeometry() async throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <style>
+                  @keyframes pulse { from { opacity: 0; } to { opacity: 1; } }
+                  #pseudo::before { content: "x"; animation: pulse 500ms linear; }
+                  #removed { animation: pulse 500ms linear; }
+                  #sized { width: 40px; height: 20px; }
+                </style>
+                <div id="pseudo"></div>
+                <div id="removed"></div>
+                <div id="sized"></div>
+                <div id="vary"></div>
+                <div id="shorthand"></div>
+                <script>
+                  const pseudo = document.getElementById("pseudo");
+                  const noSubtree = pseudo.getAnimations().length;
+                  const withSubtree = pseudo.getAnimations({ subtree: true }).length;
+
+                  const removed = document.getElementById("removed");
+                  const beforeRemove = removed.getAnimations().length;
+                  removed.remove();
+                  const afterRemove = removed.getAnimations().length;
+
+                  // Reversing running infinite animation at currentTime > 0 succeeds; at 0 throws InvalidStateError.
+                  const inf = pseudo.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 1000, iterations: Infinity });
+                  let infAtZeroError = "";
+                  try { inf.reverse(); } catch (e) { infAtZeroError = e.name; }
+                  inf.currentTime = 250;
+                  inf.reverse();
+                  const infReversed = inf.playbackRate === -1 && inf.playState === "running";
+                  inf.cancel();
+
+                  // pause() on a finished animation resets .finished to a fresh pending promise.
+                  const fin = pseudo.animate([{ opacity: 0 }, { opacity: 1 }], 100);
+                  const oldFinished = fin.finished;
+                  fin.finish();
+                  fin.pause();
+                  const pausedReset = fin.playState === "paused" && fin.finished !== oldFinished;
+                  fin.cancel();
+
+                  // startTime = undefined pauses; reverse() at playbackRate === 0 is a no-op.
+                  const ctrl = pseudo.animate([{ opacity: 0 }, { opacity: 1 }], 500);
+                  ctrl.startTime = undefined;
+                  const pausedByUndefined = ctrl.playState === "paused" && ctrl.startTime === null;
+                  ctrl.playbackRate = 0;
+                  ctrl.reverse();
+                  const zeroReverseNoop = ctrl.playState === "paused" && ctrl.playbackRate === 0;
+                  ctrl.cancel();
+
+                  // Property-indexed keyframes with differing array lengths distribute independently.
+                  const vary = document.getElementById("vary");
+                  const varyAnim = vary.animate(
+                    { opacity: [0, 1], transform: ["translateX(0px)", "translateX(50px)", "translateX(100px)"] },
+                    { duration: 1000, fill: "both" }
+                  );
+                  varyAnim.pause();
+                  varyAnim.currentTime = 500;
+                  const varyOpacity = getComputedStyle(vary).opacity;
+                  const varyTransform = getComputedStyle(vary).transform;
+
+                  // Hyphenated non-custom keys and "float" are ignored; shorthands expand; invalid easing throws TypeError.
+                  const sh = document.getElementById("shorthand");
+                  const shAnim = sh.animate(
+                    [
+                      { "background-color": "rgb(255, 0, 0)", float: "left", margin: "0px" },
+                      { "background-color": "rgb(0, 0, 255)", float: "right", margin: "20px" }
+                    ],
+                    { duration: 1000, fill: "both" }
+                  );
+                  shAnim.pause();
+                  shAnim.currentTime = 500;
+                  const shMarginTop = getComputedStyle(sh).marginTop;
+                  const shBg = getComputedStyle(sh).backgroundColor;
+                  const shFloat = getComputedStyle(sh).cssFloat;
+                  let easingErrors = 0;
+                  for (const fn of [
+                    () => sh.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 100, easing: "not-an-easing" }),
+                    () => sh.animate([{ opacity: 0, easing: "not-an-easing" }, { opacity: 1 }], 100),
+                  ]) {
+                    try { fn(); } catch (e) { if (e instanceof TypeError) easingErrors++; }
+                  }
+
+                  // Synchronous getBoundingClientRect reflects Element.animate() immediately.
+                  const sized = document.getElementById("sized");
+                  const widthBefore = sized.getBoundingClientRect().width;
+                  const sizeAnim = sized.animate([{ width: "200px" }, { width: "200px" }], { duration: 1000, fill: "forwards" });
+                  const widthAfter = sized.getBoundingClientRect().width;
+                  sizeAnim.cancel();
+                  const widthAfterCancel = sized.getBoundingClientRect().width;
+
+                  if (noSubtree === 0 && withSubtree === 1 &&
+                      beforeRemove === 1 && afterRemove === 0 &&
+                      infAtZeroError === "InvalidStateError" && infReversed &&
+                      pausedReset && pausedByUndefined && zeroReverseNoop &&
+                      varyOpacity === "0.5" && varyTransform === "matrix(1, 0, 0, 1, 50, 0)" &&
+                      shMarginTop === "10px" && shBg === "rgba(0, 0, 0, 0)" && shFloat === "none" &&
+                      easingErrors === 2 &&
+                      widthBefore === 40 && widthAfter === 200 && widthAfterCancel === 40) {
+                    document.title = "ok";
+                  } else {
+                    document.title = [
+                      noSubtree, withSubtree, beforeRemove, afterRemove,
+                      infAtZeroError, infReversed, pausedReset, pausedByUndefined, zeroReverseNoop,
+                      varyOpacity, varyTransform, shMarginTop, shBg, shFloat, easingErrors,
+                      widthBefore, widthAfter, widthAfterCancel
+                    ].join("|");
+                  }
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: session,
+            viewport: LayoutViewport(size: CGSize(width: 300, height: 150)),
+            now: { clock.withLock { $0 } }
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ok")
     }
 }

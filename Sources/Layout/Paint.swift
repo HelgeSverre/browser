@@ -1161,7 +1161,9 @@ extension Array where Element == DrawCommand {
         else { return }
         let contents = Array(self[start...])
         removeSubrange(start...)
-        append(.group(bounds: bounds, effects: GroupEffects(opacity: 1), commands: contents))
+        var effects = GroupEffects(opacity: 1)
+        effects.hasDescendantTransformEffect = DrawCommand.hasTransformEffect(in: contents)
+        append(.group(bounds: bounds, effects: effects, commands: contents))
     }
 
     mutating func isolate(
@@ -1179,8 +1181,9 @@ extension Array where Element == DrawCommand {
         let contents = Array(self[start...])
         removeSubrange(start...)
         var effects = effects
-        let hasLiveTransform =
-            effects.transformEffect != nil || DrawCommand.containsTransformEffect(in: contents)
+        let hasDescendantTransform = DrawCommand.hasTransformEffect(in: contents)
+        effects.hasDescendantTransformEffect = hasDescendantTransform
+        let hasLiveTransform = effects.transformEffect != nil || hasDescendantTransform
         guard var bounds = DrawCommand.paintBounds(of: contents) else {
             if hasLiveTransform {
                 append(.group(bounds: .null, effects: effects, commands: contents))
@@ -1188,7 +1191,12 @@ extension Array where Element == DrawCommand {
             return
         }
         if let mask = effects.mask { bounds = bounds.intersection(mask.bounds).intersection(mask.clip) }
-        guard !bounds.isNull, !bounds.isEmpty else { return }
+        guard !bounds.isNull, !bounds.isEmpty else {
+            if hasDescendantTransform, let mask = effects.mask, !mask.bounds.isEmpty, !mask.clip.isEmpty {
+                append(.group(bounds: .null, effects: effects, commands: contents))
+            }
+            return
+        }
         if effects.transformEffect != nil {
             effects.localBounds = bounds
         }

@@ -232,12 +232,24 @@ package struct CSSKeyframesRule: Sendable, Equatable {
         self.cssRules = rules
     }
 
+    private var serializedName: String {
+        if !name.isEmpty,
+            name.first != "\"",
+            name.first != "'",
+            !name.contains("\\"),
+            keyframesName(name) == name
+        {
+            return name
+        }
+        return serializedCSSString(name)
+    }
+
     package var cssText: String {
         if cssRules.isEmpty {
-            return "@keyframes \(name) { }"
+            return "@keyframes \(serializedName) { }"
         }
         let body = cssRules.map(\.cssText).joined(separator: "\n  ")
-        return "@keyframes \(name) {\n  \(body)\n}"
+        return "@keyframes \(serializedName) {\n  \(body)\n}"
     }
 
     package mutating func appendRule(_ text: String) {

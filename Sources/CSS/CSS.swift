@@ -332,7 +332,11 @@ public struct StyleSheet: Sendable {
                 }
             )
         }
-        return CSSStyleDeclaration(CSSParser.specifiedDeclarations(source))
+        let declarations = CSSParser.specifiedDeclarations(source)
+        if kind == .keyframe {
+            return CSSStyleDeclaration(declarations.filter { !$0.important })
+        }
+        return CSSStyleDeclaration(declarations)
     }
 
     /// Returns computed textual values. Custom properties are included so a caller can inherit them.
@@ -411,8 +415,15 @@ public struct StyleSheet: Sendable {
         }
         guard !animatedProps.isEmpty else { return (rules, []) }
 
+        let flexLonghands = ["flex-grow", "flex-shrink", "flex-basis"]
+        let animatesFlex = flexLonghands.contains { animatedProps.contains($0) }
         var propCandidates = cascadeCandidates(for: matched) {
-            animatedProps.contains($0.name) || $0.name == "all"
+            animatedProps.contains($0.name) || $0.name == "all" || (animatesFlex && $0.name == "flex")
+        }
+        if let flexDecls = propCandidates.removeValue(forKey: "flex") {
+            for prop in flexLonghands where animatedProps.contains(prop) {
+                propCandidates[prop, default: []] += flexDecls
+            }
         }
         if let resets = propCandidates.removeValue(forKey: "all") {
             for prop in animatedProps {

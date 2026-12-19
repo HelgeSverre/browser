@@ -49,7 +49,9 @@ struct KeyframesRule: Sendable {
                 for declaration in expanded {
                     let prop = declaration.name
                     if prop == "animation-timing-function" {
-                        frame.timing = declaration.value
+                        if Self.isValidKeyframeTiming(declaration.value) {
+                            frame.timing = declaration.value
+                        }
                         continue
                     }
                     // CSS Animations 1 §3: ignore animation-* except animation-timing-function
@@ -119,7 +121,7 @@ struct KeyframesRule: Sendable {
             let component =
                 ["initial", "unset"].contains(value.lowercased()) ? 1 : normalizedComponent(value)
             guard let component else { return nil }
-            let timing = frame.timing.flatMap { resolver.substituting($0) }.flatMap(TimingFunction.parse)
+            let timing = Self.resolveKeyframeTiming(frame.timing, resolver: &resolver)
             return OpacityKeyframe(offset: offset, opacity: component, timing: timing)
         }
     }
@@ -130,7 +132,7 @@ struct KeyframesRule: Sendable {
     ) -> [String: [CSSKeyframeStop]] {
         var result: [String: [CSSKeyframeStop]] = [:]
         for (offset, frame) in frames {
-            let timing = frame.timing.flatMap { resolver.substituting($0) }.flatMap(TimingFunction.parse)
+            let timing = Self.resolveKeyframeTiming(frame.timing, resolver: &resolver)
             var pendingExpansions: [String: [Declaration]] = [:]
             for (prop, decl) in frame.declarations {
                 let rawValue: String?
@@ -158,6 +160,31 @@ struct KeyframesRule: Sendable {
             }
         }
         return result
+    }
+
+    private static func isValidKeyframeTiming(_ value: String) -> Bool {
+        let trimmed = value.trimmingCharacters(in: .cssWhitespace)
+        let lower = trimmed.lowercased()
+        if lower.contains("var(") || CSSPropertyValue.cssWideKeywords.contains(lower) {
+            return true
+        }
+        guard CSSComponentScanner.splitTopLevel(trimmed, separator: ",", keepEmptyLast: true).count == 1
+        else { return false }
+        return TimingFunction.parse(trimmed) != nil
+    }
+
+    private static func resolveKeyframeTiming(
+        _ raw: String?,
+        resolver: inout CustomPropertyResolver
+    ) -> TimingFunction? {
+        guard let raw, let substituted = resolver.substituting(raw) else { return nil }
+        let trimmed = substituted.trimmingCharacters(in: .cssWhitespace)
+        switch trimmed.lowercased() {
+        case "initial", "unset":
+            return .ease
+        default:
+            return TimingFunction.parse(trimmed)
+        }
     }
 
     private static func resolveValue(
@@ -419,19 +446,22 @@ extension StyleSheet {
     }
 
     package func cssTransition(for property: String, style: [String: String]) -> CSSTransition? {
-        guard style["display"]?.lowercased() != "none" else { return nil }
+        let isDisplayNone = style["display"]?.lowercased() == "none"
         let target = canonicalCSSProperty(property)
+        if isDisplayNone && target != "display" { return nil }
         let lists = MotionLists(style, shorthand: .transition)
         let properties = lists.values["transition-property"] ?? ["all"]
         guard
             let index = properties.lastIndex(where: { Self.transitionEntry($0, matches: target) })
         else { return nil }
+        let allowDiscrete = lists["transition-behavior", index]?.lowercased() == "allow-discrete"
+        if isDisplayNone && !allowDiscrete { return nil }
         return CSSTransition(
             property: target,
             duration: lists["transition-duration", index].flatMap(seconds) ?? 0,
             delay: lists["transition-delay", index].flatMap(seconds) ?? 0,
             timing: lists["transition-timing-function", index].flatMap(TimingFunction.parse) ?? .ease,
-            allowDiscrete: lists["transition-behavior", index]?.lowercased() == "allow-discrete"
+            allowDiscrete: allowDiscrete
         )
     }
 
@@ -440,21 +470,28 @@ extension StyleSheet {
         style: [String: String],
         properties candidates: Set<String>
     ) -> [String: CSSTransition] {
-        guard style["display"]?.lowercased() != "none", !candidates.isEmpty else { return [:] }
+        guard !candidates.isEmpty else { return [:] }
+        let isDisplayNone = style["display"]?.lowercased() == "none"
+        if isDisplayNone && !candidates.contains(where: { canonicalCSSProperty($0) == "display" }) {
+            return [:]
+        }
         let lists = MotionLists(style, shorthand: .transition)
         let declared = lists.values["transition-property"] ?? ["all"]
         var result: [String: CSSTransition] = [:]
         for candidate in candidates {
             let target = canonicalCSSProperty(candidate)
+            if isDisplayNone && target != "display" { continue }
             guard
                 let index = declared.lastIndex(where: { Self.transitionEntry($0, matches: target) })
             else { continue }
+            let allowDiscrete = lists["transition-behavior", index]?.lowercased() == "allow-discrete"
+            if isDisplayNone && !allowDiscrete { continue }
             result[target] = CSSTransition(
                 property: target,
                 duration: lists["transition-duration", index].flatMap(seconds) ?? 0,
                 delay: lists["transition-delay", index].flatMap(seconds) ?? 0,
                 timing: lists["transition-timing-function", index].flatMap(TimingFunction.parse) ?? .ease,
-                allowDiscrete: lists["transition-behavior", index]?.lowercased() == "allow-discrete"
+                allowDiscrete: allowDiscrete
             )
         }
         return result

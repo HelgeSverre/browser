@@ -248,6 +248,19 @@ package enum CSSInterpolation {
             let f = from.trimmingCharacters(in: .cssWhitespace).lowercased()
             let t = to.trimmingCharacters(in: .cssWhitespace).lowercased()
             return f == "visible" || t == "visible"
+        case .transform:
+            let fLower = from.trimmingCharacters(in: .cssWhitespace).lowercased()
+            let tLower = to.trimmingCharacters(in: .cssWhitespace).lowercased()
+            if fLower == "none" && tLower == "none" { return true }
+            guard
+                let result = TransformInterpolation.interpolate(
+                    from: from,
+                    to: to,
+                    progress: 0.5,
+                    context: context
+                )
+            else { return false }
+            return !result.usedDiscreteFallback
         default:
             return interpolateContinuous(type: type, from: from, to: to, progress: 0.5, context: context)
                 != nil
@@ -298,11 +311,7 @@ package enum CSSInterpolation {
             return abs(ca.x - cb.x) < 1e-4 && abs(ca.y - cb.y) < 1e-4
                 && abs(ca.z - cb.z) < 1e-4 && abs(ca.w - cb.w) < 1e-4
         case .transform:
-            if a.lowercased() == "none" && b.lowercased() == "none" { return true }
-            guard let ra = TransformInterpolation.interpolate(from: a, to: a, progress: 0, context: context),
-                let rb = TransformInterpolation.interpolate(from: b, to: b, progress: 0, context: context)
-            else { return a.lowercased() == b.lowercased() }
-            return ra.cssText == rb.cssText
+            return TransformInterpolation.listsEqual(a, b, context: context)
         default:
             return a.lowercased() == b.lowercased()
         }
@@ -354,13 +363,14 @@ package enum CSSInterpolation {
     ) -> SIMD4<Float> {
         let a1 = clamp01(Double(c1.w))
         let a2 = clamp01(Double(c2.w))
-        let a = clamp01(a1 + (a2 - a1) * p)
-        if a <= 1e-9 { return SIMD4<Float>(0, 0, 0, 0) }
+        let aRaw = a1 + (a2 - a1) * p
+        guard p.isFinite, aRaw.isFinite, aRaw > 1e-9 else { return SIMD4<Float>(0, 0, 0, 0) }
         let w1 = a1 * (1 - p)
         let w2 = a2 * p
-        let r = clamp01((Double(c1.x) * w1 + Double(c2.x) * w2) / a)
-        let g = clamp01((Double(c1.y) * w1 + Double(c2.y) * w2) / a)
-        let b = clamp01((Double(c1.z) * w1 + Double(c2.z) * w2) / a)
+        let r = clamp01((Double(c1.x) * w1 + Double(c2.x) * w2) / aRaw)
+        let g = clamp01((Double(c1.y) * w1 + Double(c2.y) * w2) / aRaw)
+        let b = clamp01((Double(c1.z) * w1 + Double(c2.z) * w2) / aRaw)
+        let a = clamp01(aRaw)
         return SIMD4<Float>(Float(r), Float(g), Float(b), Float(a))
     }
 
@@ -393,13 +403,16 @@ package enum CSSInterpolation {
             return formatNumber(value)
 
         case .integer(let minimum):
-            guard let a = cssNumber(from.trimmingCharacters(in: .cssWhitespace)),
-                let b = cssNumber(to.trimmingCharacters(in: .cssWhitespace))
+            guard p.isFinite,
+                let a = cssNumber(from.trimmingCharacters(in: .cssWhitespace)), a.isFinite,
+                let b = cssNumber(to.trimmingCharacters(in: .cssWhitespace)), b.isFinite
             else { return nil }
             // CSS Values 4 §11: half-way rounds toward +infinity.
             var value = floor((a + (b - a) * p) + 0.5)
+            guard value.isFinite else { return nil }
             if let minimum { value = max(minimum, value) }
-            return String(Int(value))
+            let clamped = min(Double(Int32.max), max(Double(Int32.min), value))
+            return String(Int(clamped))
 
         case .nonNegativeNumber:
             guard let a = cssNumber(from.trimmingCharacters(in: .cssWhitespace)),
@@ -543,16 +556,43 @@ package enum CSSInterpolation {
         var percent: Double
     }
 
-    private static func parseLinearLengthPercent(
+    private static let nonLinearMathFunctions: [String] = [
+        "min(", "max(", "clamp(", "round(", "mod(", "rem(", "abs(", "sign(",
+        "sin(", "cos(", "tan(", "asin(", "acos(", "atan(", "atan2(",
+        "sqrt(", "pow(", "hypot(", "log(", "exp(",
+    ]
+
+    private static func containsNonLinearMathFunction(_ lower: String) -> Bool {
+        for fn in nonLinearMathFunctions {
+            var searchStart = lower.startIndex
+            while let range = lower.range(of: fn, range: searchStart..<lower.endIndex) {
+                if range.lowerBound == lower.startIndex {
+                    return true
+                }
+                let prev = lower[lower.index(before: range.lowerBound)]
+                if !(prev.isLetter || prev.isNumber || prev == "-" || prev == "_") {
+                    return true
+                }
+                searchStart = range.upperBound
+            }
+        }
+        return false
+    }
+
+    static func parseLinearLengthPercent(
         _ raw: String,
         context: CSSInterpolationContext,
         allowsPercent: Bool = true
     ) -> LinearLengthPercent? {
         let text = raw.trimmingCharacters(in: .cssWhitespace)
         guard !text.isEmpty else { return nil }
-        if !allowsPercent && text.contains("%") { return nil }
+        let hasPercent = text.contains("%")
+        if !allowsPercent && hasPercent { return nil }
         let lower = text.lowercased()
         if lower == "normal" || lower == "auto" || lower == "none" || lower == "baseline" {
+            return nil
+        }
+        if hasPercent && containsNonLinearMathFunction(lower) {
             return nil
         }
         // Reject bare non-zero unitless numbers for length properties.
@@ -560,9 +600,9 @@ package enum CSSInterpolation {
             return num == 0 ? LinearLengthPercent(px: 0, percent: 0) : nil
         }
         let lengths = context.cssLength
-        guard let v0 = lengths.resolve(text, basis: 0),
-            let v100 = lengths.resolve(text, basis: 100),
-            let v200 = lengths.resolve(text, basis: 200)
+        guard let v0 = lengths.resolve(text, basis: 0), v0.isFinite,
+            let v100 = lengths.resolve(text, basis: 100), v100.isFinite,
+            let v200 = lengths.resolve(text, basis: 200), v200.isFinite
         else { return nil }
         let pct = v100 - v0
         // Confirm expression is affine in percentage basis (rejects non-linear min/max/clamp with %).
@@ -1137,12 +1177,18 @@ package enum CSSInterpolation {
         var tokens = splitWhitespace(value)
         guard !tokens.isEmpty else { return nil }
         var z: Double?
-        if allowsZ && tokens.count == 3 {
-            let last = tokens.removeLast()
-            guard !last.contains("%"), let pz = context.cssLength.resolve(last, basis: 0) else { return nil }
-            z = pz
+        if allowsZ {
+            guard (1...3).contains(tokens.count) else { return nil }
+            if tokens.count == 3 {
+                let last = tokens.removeLast()
+                guard !last.contains("%"), let pz = context.cssLength.resolve(last, basis: 0) else {
+                    return nil
+                }
+                z = pz
+            }
+        } else {
+            guard (1...4).contains(tokens.count) else { return nil }
         }
-        guard (1...4).contains(tokens.count) else { return nil }
 
         func edgeCoordinate(_ edge: String, offset: String?) -> LinearLengthPercent? {
             let base: LinearLengthPercent
@@ -1204,6 +1250,7 @@ package enum CSSInterpolation {
         var idx = 0
         var x: LinearLengthPercent?
         var y: LinearLengthPercent?
+        var centerCount = 0
         while idx < tokens.count {
             let edge = tokens[idx].lowercased()
             idx += 1
@@ -1223,15 +1270,22 @@ package enum CSSInterpolation {
                 guard y == nil else { return nil }
                 y = coord
             case "center":
-                if x == nil { x = coord } else if y == nil { y = coord } else { return nil }
+                centerCount += 1
             default:
                 return nil
             }
         }
-        guard let finalX = x ?? (y != nil ? LinearLengthPercent(px: 0, percent: 50) : nil) else {
-            return nil
+        let center = LinearLengthPercent(px: 0, percent: 50)
+        for _ in 0..<centerCount {
+            if x == nil {
+                x = center
+            } else if y == nil {
+                y = center
+            } else {
+                return nil
+            }
         }
-        let finalY = y ?? LinearLengthPercent(px: 0, percent: 50)
+        guard let finalX = x, let finalY = y else { return nil }
         return ParsedPosition(x: finalX, y: finalY, z: z)
     }
 

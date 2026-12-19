@@ -11,6 +11,8 @@ struct RuleInterfaces {
     private let mediaList: JSObject
     private let keyframes: JSObject
     private let keyframe: JSObject
+    let ruleList: JSObject
+    let styleSheetList: JSObject
     private let mediaSlot = JSHostSlot("media")
 
     init(_ context: JSContext) {
@@ -32,6 +34,12 @@ struct RuleInterfaces {
         media = Self.installMediaRule(in: context, group: group, slot: mediaSlot)
         keyframe = Self.installKeyframeRule(in: context, rule: rule)
         keyframes = Self.installKeyframesRule(in: context, rule: rule)
+        ruleList = context.installHostInterface("CSSRuleList") { interface in
+            context.installArrayLikeIterator(on: interface.prototype)
+        }
+        styleSheetList = context.installHostInterface("StyleSheetList") { interface in
+            context.installArrayLikeIterator(on: interface.prototype)
+        }
     }
 
     private static func installKeyframeRule(in context: JSContext, rule: JSObject) -> JSObject {
@@ -221,8 +229,15 @@ private final class KeyframesRuleBinding: JSReferenceHolder {
     }
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
+        frames.claimStorage()
         graph.visit(cssRulesList)
         for frame in frames { graph.visit(.object(frame.object)) }
+    }
+
+    func releaseReferences() {
+        for frame in frames { frame.binding.parent = nil }
+        frames.removeAll()
+        cssRulesList = .undefined
     }
 
     static func from(_ receiver: JSValue) throws -> KeyframesRuleBinding {
@@ -461,6 +476,7 @@ extension ScriptBridge {
             let (object, node) = try root(receiver)
             if let list = associated[object] { return list }
             let list = makeRuleList(
+                prototype: ruleInterfaces.styleSheetList,
                 count: { [weak self] in self?.authorSheets.snapshot(for: node).sheets.count ?? 0 },
                 item: { [weak self] index in
                     guard let self else { return .null }
@@ -653,15 +669,19 @@ extension ScriptBridge {
             )
             kfBinding.frames = initial.cssRules.map { makeKeyframeRule($0, in: kfBinding) }
             kfBinding.cssRulesList = makeRuleList(
-                count: { kfBinding.frames.count },
-                item: { .object(kfBinding.frames[$0].object) }
+                count: { [weak kfBinding] in kfBinding?.frames.count ?? 0 },
+                item: { [weak kfBinding] index in
+                    guard let kfBinding, kfBinding.frames.indices.contains(index) else { return .null }
+                    return .object(kfBinding.frames[index].object)
+                }
             )
             object.hostState = kfBinding
             object.defineLiveProperties(
                 indexed: true,
-                keys: { kfBinding.frames.indices.map(String.init) },
-                value: { key in
-                    guard let index = Int(key), String(index) == key, kfBinding.frames.indices.contains(index)
+                keys: { [weak kfBinding] in kfBinding?.frames.indices.map(String.init) ?? [] },
+                value: { [weak kfBinding] key in
+                    guard let kfBinding, let index = Int(key), String(index) == key,
+                        kfBinding.frames.indices.contains(index)
                     else { return nil }
                     return .object(kfBinding.frames[index].object)
                 }
@@ -721,10 +741,15 @@ extension ScriptBridge {
         return (binding, object)
     }
 
-    private func makeRuleList(count: @escaping () -> Int, item: @escaping (Int) -> JSValue) -> JSValue {
-        let list = JSObject()
+    private func makeRuleList(
+        prototype: JSObject? = nil,
+        count: @escaping () -> Int,
+        item: @escaping (Int) -> JSValue
+    ) -> JSValue {
+        let list = context.makeHostObject(prototype: prototype ?? ruleInterfaces.ruleList)
         list.defineAccessor("length", getter: { .number(Double(count())) })
         list.defineLiveProperties(
+            indexed: true,
             keys: { (0..<count()).map(String.init) },
             value: { key in
                 guard let index = Int(key), String(index) == key, (0..<count()).contains(index) else {
@@ -739,7 +764,6 @@ extension ScriptBridge {
             let index = Int(try context.int32(value))
             return (0..<count()).contains(index) ? item(index) : .null
         }
-        context.installArrayLikeIterator(on: list)
         return .object(list)
     }
 }

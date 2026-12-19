@@ -46,13 +46,15 @@ extension Page {
         while clock.now < end {
             try Task.checkCancellation()
             let (deadline, _) = observeTasks(wake)
-            if let deadline, deadline <= clock.now {
-                let update = try await runDueTask(session: session, isolation: isolation)
-                syncLayout(applying: update)
-                continue
+            if let deadline, deadline <= frameClock() {
+                if let update = try await runDueTask(session: session, isolation: isolation) {
+                    syncLayout(applying: update)
+                    continue
+                }
             }
             let poll = clock.now + .milliseconds(10)
-            try await Task.sleep(until: min(deadline ?? poll, poll, end), clock: clock)
+            let future = deadline.flatMap { $0 > clock.now ? $0 : nil }
+            try await Task.sleep(until: min(future ?? poll, poll, end), clock: clock)
         }
     }
 }

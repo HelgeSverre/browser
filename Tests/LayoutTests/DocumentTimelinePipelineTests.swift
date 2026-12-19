@@ -92,7 +92,7 @@ struct DocumentTimelinePipelineTests {
         #expect(abs(groups[0].0.width - 20) < 1e-4)
         #expect(abs(groups[0].0.height - 60) < 1e-4)
 
-        // Verify getComputedStyle transform matrix matches Chrome 159 at 25%, 50%, 75%.
+        // Verify computed transform matrices at 25% (90°), 50% (180°), and 75% (270°).
         clock.withLock { $0 = quarter }
         #expect(
             timeline.computedStyle(for: spinNode, pseudo: nil, base: [:])["transform"]
@@ -451,5 +451,203 @@ struct DocumentTimelinePipelineTests {
         #expect(timeline.cancel(handle))
         #expect(timeline.animation(for: handle)?.playState == .idle)
         #expect(timeline.activeAnimations(for: div).count == 2)
+
+        // Setting currentTime on an idle animation transitions it to paused (Web Animations 1 §6.4.3).
+        #expect(timeline.setCurrentTime(250, for: handle))
+        let resumed = try #require(timeline.animation(for: handle))
+        #expect(resumed.playState == .paused)
+        #expect(resumed.startTime == nil)
+        #expect(resumed.currentTime.map { abs($0 - 250) < 1e-6 } == true)
+    }
+
+    @Test func tinyAnimationDurationDoesNotTrapAndEndedAnimationDoesNotEmitCancel() throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let timeline = DocumentTimeline(now: { clock.withLock { $0 } })
+        let (document, sheet, _) = makeLayout(
+            html: "<div id='tiny'></div><div id='inf'></div><div id='done'></div>",
+            css: """
+                @keyframes a { from { opacity: 0 } to { opacity: 1 } }
+                #tiny { animation: a 1e-20s linear 1 }
+                #inf { animation: a 1e-20s linear infinite }
+                #done { animation: a 100ms linear }
+                """,
+            timeline: timeline
+        )
+
+        // Advance well past 1e-20s and 100ms without having polled first.
+        clock.withLock { $0 = start + .milliseconds(200) }
+        let doneNode = try #require(document.descendants.first { $0["id"] == "done" })
+        doneNode.attributes["style"] = "display: none"
+        _ = makeEngine(document, sheet: sheet, timeline: timeline)
+
+        let events = timeline.pollLifecycleEvents().compactMap { event -> (String, String)? in
+            guard case .animation(let e) = event else { return nil }
+            return (e.target["id"] ?? "", e.kind.rawValue)
+        }
+        #expect(events.contains { $0.0 == "tiny" && $0.1 == "animationend" })
+        #expect(events.contains { $0.0 == "inf" && $0.1 == "animationiteration" })
+        #expect(events.contains { $0.0 == "done" && $0.1 == "animationend" })
+        #expect(!events.contains { $0.0 == "done" && $0.1 == "animationcancel" })
+    }
+
+    @Test func percentageTransformTransitionPreservesReferenceBoxAcrossLayoutRebuild() throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let timeline = DocumentTimeline(now: { clock.withLock { $0 } })
+        let (document, sheet, _) = makeLayout(
+            html: "<div></div>",
+            css: """
+                body { margin: 0 }
+                div { width: 200px; height: 40px; transform: translateX(0px);
+                      transition: transform 1s linear }
+                """,
+            timeline: timeline
+        )
+        let div = try #require(document.descendants.first { $0.tag == "div" })
+
+        // Trigger percentage transform transition via full layout rebuild (new boxes start at .zero).
+        div.attributes["style"] = "transform: translateX(50%)"
+        let layout2 = makeEngine(document, sheet: sheet, timeline: timeline)
+
+        clock.withLock { $0 = start + .milliseconds(500) }
+        // 50% of 200px = 100px; midpoint is 50px.
+        let cs = timeline.computedStyle(for: div, pseudo: nil, base: [:])
+        #expect(cs["transform"] == "matrix(1, 0, 0, 1, 50, 0)")
+
+        // clientBoxes() reflects the live animated transformEffect as well.
+        let rect = try #require(layout2.clientBoxes(scroll: 0)[ObjectIdentifier(div)]?.rects.first)
+        #expect(abs(rect.minX - 50) < 1e-4)
+        #expect(abs(rect.width - 200) < 1e-4)
+    }
+
+    @Test func webAnimationBeforeLayoutAndDisplayNonePreservationAndCleanup() throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let timeline = DocumentTimeline(now: { clock.withLock { $0 } })
+        let document = HTMLParser.parse("<div id='target'></div>")
+        let sheet = LayoutEngine.styleSheet(
+            css: """
+                @keyframes fade { from { opacity: 0 } to { opacity: 1 } }
+                #target { width: 100px; height: 20px; background-color: rgb(255, 0, 0);
+                          transition: background-color 1s linear;
+                          animation: fade 1s linear }
+                """,
+            scriptingEnabled: false,
+            viewportWidth: viewport.width
+        )
+        let target = try #require(document.descendants.first { $0["id"] == "target" })
+
+        // Add Web Animation BEFORE initial layout creates a placeholder State.
+        let webEffect = CSSAnimationEffect(
+            name: "",
+            properties: [
+                "opacity": [
+                    CSSKeyframeStop(offset: 0, value: "0.2"), CSSKeyframeStop(offset: 1, value: "0.8"),
+                ]
+            ],
+            duration: 1.0,
+            timing: .linear,
+            fill: .none
+        )
+        let webSnap = timeline.addWebAnimation(on: target, effect: webEffect, id: "wa-pre")
+
+        // Initial layout must NOT trigger a bogus background-color CSS transition.
+        _ = makeEngine(document, sheet: sheet, timeline: timeline)
+        let afterInitial = timeline.activeAnimations(for: target)
+        #expect(!afterInitial.contains { $0.kind == .cssTransition(property: "background-color") })
+        #expect(afterInitial.contains { $0.kind == .cssAnimation(name: "fade") })
+        #expect(afterInitial.contains { $0.kind == .webAnimation })
+
+        // Hiding with display: none cancels the CSS animation but preserves the connected Web Animation.
+        clock.withLock { $0 = start + .milliseconds(250) }
+        target.attributes["style"] = "display: none"
+        _ = makeEngine(document, sheet: sheet, timeline: timeline)
+        let whileHidden = timeline.activeAnimations(for: target)
+        #expect(whileHidden.count == 1)
+        #expect(whileHidden.first?.kind == .webAnimation)
+        #expect(timeline.animation(for: webSnap.handle)?.playState == .running)
+
+        // Showing again restores layout without bogus transitions and keeps the Web Animation running.
+        clock.withLock { $0 = start + .milliseconds(500) }
+        target.attributes["style"] = nil
+        _ = makeEngine(document, sheet: sheet, timeline: timeline)
+        #expect(
+            !timeline.activeAnimations(for: target).contains {
+                $0.kind == .cssTransition(property: "background-color")
+            }
+        )
+        #expect(timeline.computedStyle(for: target, pseudo: nil, base: [:])["opacity"] == "0.5")
+
+        // After finishing with fill: none, removeWebAnimationIfInactive cleans up the handle.
+        clock.withLock { $0 = start + .seconds(2) }
+        #expect(timeline.animation(for: webSnap.handle)?.playState == .finished)
+        timeline.removeWebAnimationIfInactive(webSnap.handle)
+        #expect(timeline.animation(for: webSnap.handle) == nil)
+    }
+
+    @Test func inheritedAnimatedColorPropagatesIntoNestedElementsAndSurvivesPaintUpdates() throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let timeline = DocumentTimeline(now: { clock.withLock { $0 } })
+        let (document, _, layout) = makeLayout(
+            html: "<div id='host'><span id='inherit'>Hello</span><span id='explicit'>World</span></div>",
+            css: """
+                body { margin: 0 }
+                @keyframes hue {
+                  from { color: rgb(255, 0, 0); cursor: default }
+                  to { color: rgb(0, 0, 255); cursor: pointer }
+                }
+                #host { color: rgb(255, 0, 0); cursor: default; animation: hue 1s linear }
+                #host[data-flag] { background-color: rgb(240, 240, 240); cursor: wait }
+                #explicit { color: rgb(0, 128, 0) }
+                """,
+            timeline: timeline
+        )
+        let host = try #require(document.descendants.first { $0["id"] == "host" })
+        let inheritSpan = try #require(document.descendants.first { $0["id"] == "inherit" })
+        let explicitSpan = try #require(document.descendants.first { $0["id"] == "explicit" })
+
+        clock.withLock { $0 = start + .milliseconds(500) }
+        #expect(layout.refreshAnimatedStyles() == .rebuild)
+
+        var inheritBox: Box?
+        var inheritText: Box?
+        var explicitBox: Box?
+        layout.root.visitStyleTree { box in
+            if box.node === inheritSpan {
+                inheritBox = box
+                inheritText = box.styleChildren.first { $0.node.tag == "#text" }
+            } else if box.node === explicitSpan {
+                explicitBox = box
+            }
+        }
+        // Inheriting nested span and its #text child receive midpoint purple (128, 0, 128).
+        let spanColor = try #require(inheritBox?.color)
+        let textColor = try #require(inheritText?.color)
+        #expect(abs(spanColor.x - (128.0 / 255.0)) < 0.02)
+        #expect(abs(spanColor.z - (128.0 / 255.0)) < 0.02)
+        #expect(abs(textColor.x - (128.0 / 255.0)) < 0.02)
+        #expect(abs(textColor.z - (128.0 / 255.0)) < 0.02)
+        // Explicit child keeps its own green color.
+        let ownColor = try #require(explicitBox?.color)
+        #expect(ownColor.x < 0.01 && abs(ownColor.y - (128.0 / 255.0)) < 0.02)
+
+        // Paint-only attribute update changing host's base cursor must NOT clobber animated inherited cursor/color.
+        host.attributes["data-flag"] = "1"
+        #expect(layout.updateAttributeStyles() == .paint)
+        #expect(inheritBox?.style["cursor"] == "pointer")
+        #expect(inheritText?.style["cursor"] == "pointer")
+        #expect(abs((inheritText?.color.z ?? 0) - (128.0 / 255.0)) < 0.02)
+
+        // When the non-filling animation finishes, nested span and #text restore cleanly to base values.
+        clock.withLock { $0 = start + .seconds(2) }
+        #expect(layout.refreshAnimatedStyles() == .rebuild)
+        let restoredSpan = try #require(inheritBox?.color)
+        let restoredText = try #require(inheritText?.color)
+        #expect(abs(restoredSpan.x - 1.0) < 0.02 && restoredSpan.z < 0.02)
+        #expect(abs(restoredText.x - 1.0) < 0.02 && restoredText.z < 0.02)
+        #expect(inheritBox?.style["cursor"] == "wait")
+        #expect(inheritText?.style["cursor"] == "wait")
     }
 }

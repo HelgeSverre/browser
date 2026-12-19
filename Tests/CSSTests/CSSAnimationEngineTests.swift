@@ -613,4 +613,305 @@ struct CSSAnimationEngineTests {
         #expect(kf.findRule("50%")?.style.value(for: "color") == "red")
         #expect(kf.cssText.hasPrefix("@keyframes spin {"))
     }
+
+    // MARK: - Edge-Case & Safety Regressions
+
+    @Test func clampsLargeIntegerInterpolationAndPreservesColorOvershoot() {
+        // Large integer endpoints clamp safely without trapping.
+        #expect(
+            CSSInterpolation.interpolate(property: "z-index", from: "0", to: "1e30", progress: 0.5)
+                == String(Int32.max)
+        )
+        #expect(
+            CSSInterpolation.interpolate(property: "z-index", from: "-1e30", to: "0", progress: 0.5)
+                == String(Int32.min)
+        )
+        #expect(
+            CSSInterpolation.interpolate(property: "z-index", from: "-1e308", to: "1e308", progress: 0.5)
+                == "1e308"
+        )
+        #expect(
+            CSSInterpolation.interpolate(property: "column-count", from: "1", to: "1e30", progress: 0.5)
+                == String(Int32.max)
+        )
+
+        // Premultiplied sRGB overshoot unpremultiplies by unclamped alpha before clamping channels.
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "background-color",
+                from: "rgba(100, 0, 0, 0.5)",
+                to: "rgb(100, 0, 0)",
+                progress: 1.5
+            ) == "rgb(100, 0, 0)"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "background-color",
+                from: "rgba(255, 0, 0, 0.2)",
+                to: "rgba(255, 0, 0, 0.8)",
+                progress: -0.5
+            ) == "rgba(0, 0, 0, 0)"
+        )
+    }
+
+    @Test func transformEqualitySingularFallbacksOverflowAndRotateIdentitySafety() throws {
+        // Quaternion slerp with opposite-sign / identity 360deg endpoints never emits NaN axis.
+        #expect(
+            TransformInterpolation.interpolateRotate(from: "x 360deg", to: "y 360deg", progress: 0.5)
+                == "0deg"
+        )
+        #expect(
+            TransformInterpolation.interpolateRotate(from: "x 0deg", to: "y 0deg", progress: 0.5) == "0deg"
+        )
+
+        // Structural transform list equality preserves unnormalized turns and distinguishes % from px.
+        #expect(TransformInterpolation.listsEqual("none", "none"))
+        #expect(!TransformInterpolation.listsEqual("rotate(0deg)", "rotate(360deg)"))
+        #expect(!TransformInterpolation.listsEqual("translateX(0px)", "translateX(50%)"))
+        #expect(TransformInterpolation.listsEqual("translateX(10px)", "translateX(10.0px)"))
+        #expect(TransformInterpolation.listsEqual("rotate(0deg)", "rotate(0rad)"))
+        #expect(TransformInterpolation.listsEqual("rotate(0deg)", "rotate(0turn)"))
+
+        let transformTransition = CSSTransition(property: "transform", duration: 1, timing: .linear)
+        #expect(transformTransition.start(from: "rotate(0deg)", to: "rotate(360deg)") != nil)
+        #expect(transformTransition.start(from: "translateX(0px)", to: "translateX(50%)") != nil)
+        #expect(transformTransition.start(from: "rotate(0deg)", to: "rotate(0rad)") == nil)
+
+        // Singular matrix decomposition falls back discretely and reports !canSmoothlyInterpolate.
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "transform",
+                from: "matrix(0, 0, 0, 0, 0, 0)",
+                to: "matrix(1, 0, 0, 1, 0, 0)"
+            )
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "transform",
+                from: "scale(0)",
+                to: "rotate(90deg)"
+            )
+        )
+        #expect(
+            CSSInterpolation.canSmoothlyInterpolate(
+                property: "transform",
+                from: "scale(0)",
+                to: "scale(1)"
+            )
+        )
+
+        // Overflowing 2D/3D matrices fail decomposition cleanly without producing NaN/Inf.
+        let big2D = try #require(
+            TransformInterpolation.interpolate(
+                from: "matrix(1e308, 0, 0, 1e308, 0, 0)",
+                to: "matrix(1, 0, 0, 1, 0, 0)",
+                progress: 0.5
+            )
+        )
+        #expect(big2D.usedDiscreteFallback)
+        #expect(!big2D.cssText.lowercased().contains("nan"))
+        #expect(!big2D.cssText.lowercased().contains("inf"))
+
+        let big3D = try #require(
+            TransformInterpolation.interpolate(
+                from: "matrix3d(1e308, 0, 0, 0, 0, 1e308, 0, 0, 0, 0, 1e308, 0, 0, 0, 0, 1)",
+                to: "rotateX(90deg)",
+                progress: 0.5
+            )
+        )
+        #expect(big3D.usedDiscreteFallback)
+        #expect(!big3D.cssText.lowercased().contains("nan"))
+        #expect(!big3D.cssText.lowercased().contains("inf"))
+
+        // Negative overshoot on perspective clamps invDepth to <= 0.
+        let overshotPersp = try #require(
+            TransformInterpolation.interpolate(
+                from: "perspective(none)",
+                to: "perspective(500px)",
+                progress: -0.5
+            )
+        )
+        #expect(overshotPersp.matrix[2][3] <= 0)
+
+        // Non-finite matrices sanitize back to identity.
+        var nanMatrix = matrix_identity_double4x4
+        nanMatrix[0][0] = .nan
+        #expect(TransformInterpolation.matrixString(for: nanMatrix, is2D: true) == "matrix(1, 0, 0, 1, 0, 0)")
+    }
+
+    @Test func displayNoneAllowDiscreteAndNonLinearMathLengthChecks() throws {
+        let sheet = StyleSheet(
+            """
+            .hiding {
+                display: none;
+                transition: display 1s linear allow-discrete, opacity 1s linear;
+            }
+            .hiding-normal {
+                display: none;
+                transition: display 1s linear;
+            }
+            """,
+            viewportWidth: 800
+        )
+        let hidingStyle = sheet.style(for: Node(tag: "div", attributes: ["class": "hiding"]))
+        let displayTrans = try #require(sheet.cssTransition(for: "display", style: hidingStyle))
+        #expect(displayTrans.allowDiscrete)
+        #expect(displayTrans.duration == 1)
+        #expect(sheet.cssTransition(for: "opacity", style: hidingStyle) == nil)
+        let batch = sheet.cssTransitions(style: hidingStyle, properties: ["display", "opacity"])
+        #expect(batch["display"] != nil)
+        #expect(batch["opacity"] == nil)
+
+        let normalStyle = sheet.style(for: Node(tag: "div", attributes: ["class": "hiding-normal"]))
+        #expect(sheet.cssTransition(for: "display", style: normalStyle) == nil)
+        #expect(sheet.cssTransitions(style: normalStyle, properties: ["display"]).isEmpty)
+
+        // Non-linear CSS math functions with % are rejected by linear length-percent interpolation.
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "width",
+                from: "min(50%, 500px)",
+                to: "100px"
+            )
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "width",
+                from: "clamp(200px, 50%, 800px)",
+                to: "400px"
+            )
+        )
+        #expect(
+            CSSInterpolation.canSmoothlyInterpolate(
+                property: "width",
+                from: "calc(50% + 10px)",
+                to: "100px"
+            )
+        )
+        #expect(
+            CSSInterpolation.canSmoothlyInterpolate(
+                property: "width",
+                from: "min(100px, 200px)",
+                to: "200px"
+            )
+        )
+    }
+
+    @Test func zeroDurationInfiniteIterationsPositionsTimingAndImportantRules() throws {
+        // Zero duration + infinite iterations with alternate-reverse avoids NaN and stays reversed.
+        #expect(AnimationDirection.alternateReverse.isReversed(iteration: .infinity))
+        #expect(!AnimationDirection.alternate.isReversed(iteration: .infinity))
+
+        let zeroInf = CSSAnimationEffect(
+            name: "zeroInf",
+            properties: [
+                "opacity": [
+                    CSSKeyframeStop(offset: 0, value: "0"),
+                    CSSKeyframeStop(offset: 1, value: "1"),
+                ]
+            ],
+            duration: 0,
+            iterations: .infinity,
+            direction: .alternateReverse,
+            fill: .forwards
+        )
+        let sample = zeroInf.timingSample(elapsed: 0)
+        #expect(sample.phase == .after)
+        #expect(sample.iterationProgress == 0)
+        #expect(zeroInf.sampleProperty("opacity", elapsed: 0, underlying: "0.5").value == "0")
+        let iterElapsed = zeroInf.iterationEventElapsedTime(iteration: .infinity)
+        #expect(iterElapsed.isFinite && iterElapsed == 0)
+
+        // Position edge-offset with leading `center` and 4-token transform-origin rejection.
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "background-position",
+                from: "center left 10px",
+                to: "left 30px center",
+                progress: 0.5
+            ) == "20px 50%"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "background-position",
+                from: "center top 10px",
+                to: "center top 30px",
+                progress: 0.5
+            ) == "50% 20px"
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "transform-origin",
+                from: "left 10px top 20px",
+                to: "50% 50%"
+            )
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "transform-origin",
+                from: "left top 0px",
+                to: "right bottom 20px",
+                progress: 0.5
+            ) == "50% 50% 10px"
+        )
+
+        // Invalid comma-list animation-timing-function does not clobber prior easing; `initial` resolves to `.ease`.
+        // `flex: 2 !important` suppresses animated flex longhands.
+        let sheet = StyleSheet(
+            """
+            @keyframes timingAndFlex {
+                0% {
+                    animation-timing-function: linear;
+                    animation-timing-function: ease-in, ease-out;
+                    opacity: 0;
+                    flex: 1;
+                }
+                50% {
+                    animation-timing-function: initial;
+                    opacity: 0.5;
+                }
+                to {
+                    opacity: 1;
+                    flex: 3;
+                }
+            }
+            .box {
+                animation: timingAndFlex 2s linear;
+                flex: 2 !important;
+            }
+            """,
+            viewportWidth: 800
+        )
+        let node = Node(tag: "div", attributes: ["class": "box"])
+        let style = sheet.style(for: node)
+        let (rules, important) = sheet.cssAnimations(for: node, style: style)
+        let effect = try #require(rules.first)
+        let opacityStops = try #require(effect.properties["opacity"])
+        #expect(opacityStops[0].timing == .linear)
+        #expect(opacityStops[1].timing == .ease)
+        #expect(important.contains("flex-grow"))
+        #expect(important.contains("flex-shrink"))
+        #expect(important.contains("flex-basis"))
+        #expect(!important.contains("opacity"))
+
+        // Keyframe inlineStyle strips !important declarations.
+        let keyframeStyle = StyleSheet.inlineStyle("opacity: 0.5 !important; color: red;", in: .keyframe)
+        #expect(keyframeStyle.value(for: "opacity") == "")
+        #expect(keyframeStyle.value(for: "color") == "red")
+
+        // CSSKeyframesRule safely serializes special/keyword/empty names as quoted CSS strings.
+        #expect(CSSKeyframesRule(name: "my anim").cssText == "@keyframes \"my anim\" { }")
+        #expect(CSSKeyframesRule(name: "none").cssText == "@keyframes \"none\" { }")
+        #expect(CSSKeyframesRule(name: "initial").cssText == "@keyframes \"initial\" { }")
+        #expect(CSSKeyframesRule(name: "").cssText == "@keyframes \"\" { }")
+        #expect(CSSKeyframesRule(name: "a\"b\\c").cssText == "@keyframes \"a\\\"b\\\\c\" { }")
+        let injected = CSSKeyframesRule(name: "x} body { color: red } @keyframes y{")
+        #expect(injected.cssText == "@keyframes \"x} body { color: red } @keyframes y{\" { }")
+        let roundTrip = StyleSheet.cssRules(
+            in: CSSKeyframesRule(name: "my anim", body: "from { opacity: 0; }").cssText,
+            viewportWidth: 800
+        )
+        #expect(roundTrip.count == 1)
+        #expect(roundTrip.first?.keyframesRule?.name == "my anim")
+    }
 }

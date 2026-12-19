@@ -1,5 +1,6 @@
 import DOM
 import Foundation
+import Graphics
 
 /// Logical CSS pixels and the rendering settings that affect layout at that size.
 public struct LayoutViewport: Sendable, Equatable {
@@ -117,7 +118,12 @@ extension Box {
 
     /// CSSOM View uses unsnapped, unclipped border boxes, even for invisible content.
     /// Walk the formatting tree in content order without painting or entering child pages.
-    func clientBoxes(scroll: Double, scale: Double, viewport: CGSize) -> [ObjectIdentifier: ClientBox] {
+    func clientBoxes(
+        scroll: Double,
+        scale: Double,
+        viewport: CGSize,
+        at time: ContinuousClock.Instant = .now
+    ) -> [ObjectIdentifier: ClientBox] {
         var boxes: [ObjectIdentifier: ClientBox] = [:]
         let root = node.nodeDocument?.firstElementChild
         let initial = OffsetContext(scroll: scroll)
@@ -131,12 +137,26 @@ extension Box {
             _ box: Box,
             at point: CGPoint,
             in parent: PaintSpace,
+            transform: Transform3D,
+            parentPerspective: Transform3D?,
             parentSize: CGSize,
             offsets: OffsetContext
         ) {
             guard !box.isGenerated, box.node.tag != "#text" else { return }
             let space = parent.translated(by: box)
             let local = box.positionedFrame(at: point, parentSize: parentSize)
+            let pageBounds = space.map(local)
+            let boxTransform: Transform3D
+            if let live = box.resolvedTransformEffect(in: pageBounds, parentPerspective: parentPerspective) {
+                let sampled = live.sample(time).transform
+                boxTransform = sampled.isIdentity ? transform : transform.concatenating(sampled)
+            } else {
+                boxTransform = transform
+            }
+            let mappedBounds =
+                boxTransform.isIdentity
+                ? pageBounds
+                : (boxTransform.projectedBounds(of: pageBounds) ?? pageBounds)
             var offsets = offsets
             if box.positioning == .fixed { offsets.scroll = .zero }
             let layout = local.offsetBy(dx: offsets.scroll.x, dy: offsets.scroll.y)
@@ -146,7 +166,7 @@ extension Box {
                 if let fragments {
                     boxes[id] = ClientBox(rects: fragments.rects)
                 } else {
-                    boxes[id, default: ClientBox()].rects.append(space.map(local))
+                    boxes[id, default: ClientBox()].rects.append(mappedBounds)
                     if box.usesTextControl || box.node.isRangeInput { boxes[id]?.control = box }
                     if !box.isInlineContainer {
                         // CSSOM View measures the padding edge before transforms.
@@ -185,7 +205,11 @@ extension Box {
             offsets.scroll.x += box.scrollOffset.x
             offsets.scroll.y += box.scrollOffset.y
             for (fragment, target) in box.interactionFragments {
-                let rect = fragment.offsetBy(dx: origin.x, dy: origin.y)
+                let localRect = fragment.offsetBy(dx: origin.x, dy: origin.y)
+                let rect =
+                    boxTransform.isIdentity
+                    ? localRect
+                    : (boxTransform.projectedBounds(of: localRect) ?? localRect)
                 let start = CGPoint(
                     x: fragment.minX + content.minX + offsets.scroll.x,
                     y: fragment.minY + content.minY + offsets.scroll.y
@@ -194,12 +218,15 @@ extension Box {
                     lines[id, default: InlineRects(origin: start)].rects.appendFragment(rect)
                 }
             }
+            let childPerspective = box.childPerspective(in: pageBounds)
             for child in box.children {
                 let fixed = child.positioning == .fixed
                 visit(
                     child,
                     at: fixed ? .zero : content.origin,
                     in: fixed ? viewportSpace : space,
+                    transform: fixed ? .identity : boxTransform,
+                    parentPerspective: fixed ? nil : childPerspective,
                     parentSize: local.size,
                     offsets: offsets
                 )
@@ -209,6 +236,8 @@ extension Box {
             self,
             at: CGPoint(x: 0, y: -scroll),
             in: viewportSpace,
+            transform: .identity,
+            parentPerspective: nil,
             parentSize: viewport,
             offsets: initial
         )
