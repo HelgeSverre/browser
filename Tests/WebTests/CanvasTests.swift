@@ -1,5 +1,6 @@
 import Foundation
 import Graphics
+import ImageIO
 import Networking
 import Testing
 import Web
@@ -190,6 +191,148 @@ import Web
         let denied = "SecurityError|SecurityError|SecurityError|0,0,0,0"
         #expect(page.title == "255,0,0,128|255,0,0,128|0,0,0,0|0,0,0,0|\(denied)|\(denied)")
         #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func canvas2DDrawingStateTransformsPathsAndClipRenderAccurately() async throws {
+        let page = Page(
+            html: """
+                <canvas width=60 height=40></canvas>
+                <script>
+                  const c = document.querySelector("canvas");
+                  const ctx = c.getContext("2d");
+                  const px = (x, y) => Array.from(ctx.getImageData(x, y, 1, 1).data).join(",");
+
+                  // Background fill + invalid style values ignored
+                  ctx.fillStyle = "#eeeeee";
+                  ctx.fillStyle = "not-a-color";
+                  ctx.lineWidth = -5;
+                  ctx.globalAlpha = 2;
+                  ctx.lineCap = "invalid";
+                  ctx.lineJoin = "invalid";
+                  ctx.globalCompositeOperation = "invalid";
+                  ctx.fillRect(0, 0, 60, 40);
+
+                  // Save/restore + translate + scale + clip
+                  ctx.save();
+                  ctx.translate(10, 5);
+                  ctx.scale(2, 2);
+                  ctx.beginPath();
+                  ctx.rect(0, 0, 10, 10);
+                  ctx.clip();
+                  ctx.fillStyle = "#005cba";
+                  ctx.fillRect(0, 0, 20, 20);
+                  ctx.restore();
+
+                  // Clear a region inside the blue square
+                  ctx.clearRect(12, 7, 4, 4);
+
+                  // Path stroke + arc (clockwise in Y-down: 0..PI/2 fills bottom-right quadrant)
+                  ctx.strokeStyle = "#d93025";
+                  ctx.lineWidth = 4;
+                  ctx.lineJoin = "round";
+                  ctx.beginPath();
+                  ctx.moveTo(5, 34);
+                  ctx.lineTo(55, 34);
+                  ctx.stroke();
+
+                  ctx.fillStyle = "#00aa00";
+                  ctx.beginPath();
+                  ctx.moveTo(45, 15);
+                  ctx.arc(45, 15, 10, 0, Math.PI / 2, false);
+                  ctx.closePath();
+                  ctx.fill();
+
+                  // Resize resets state stack and transform
+                  const beforeReset = [
+                    ctx.fillStyle, ctx.lineWidth, ctx.globalAlpha, ctx.lineCap, ctx.lineJoin,
+                    px(1, 1), px(18, 12), px(34, 12), px(14, 9), px(30, 34), px(50, 20), px(50, 10)
+                  ].join("|");
+                  ctx.save();
+                  ctx.translate(20, 20);
+                  ctx.fillStyle = "#ff0000";
+                  c.width = 10;
+                  ctx.fillRect(0, 0, 10, 10);
+                  const afterReset = [ctx.fillStyle, ctx.lineWidth, px(1, 1)].join("|");
+                  document.title = beforeReset + "||" + afterReset;
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        let parts = page.title.components(separatedBy: "||")
+        #expect(parts.count == 2)
+        let before = parts[0].components(separatedBy: "|")
+        #expect(before[0] == "#00aa00")
+        #expect(before[1] == "4")
+        #expect(before[2] == "1")
+        #expect(before[3] == "butt")
+        #expect(before[4] == "round")
+        #expect(before[5] == "238,238,238,255")  // background
+        #expect(before[6] == "0,92,186,255")  // transformed + clipped blue square (10..30, 5..25)
+        #expect(before[7] == "238,238,238,255")  // outside clip stays background
+        #expect(before[8] == "0,0,0,0")  // cleared rect
+        #expect(before[9] == "217,48,37,255")  // red stroked path
+        #expect(before[10] == "0,170,0,255")  // arc bottom-right quadrant (clockwise in Y-down)
+        #expect(before[11] == "238,238,238,255")  // arc top-right untouched
+        #expect(parts[1] == "#000000|1|0,0,0,255")
+    }
+
+    @Test func drawImageRespectsTransformsAndToDataURLHandlesEncodingZeroAndTaint() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CanvasImageProtocol.self]
+        let session = BrowserSession(configuration: config)
+        let page = Page(
+            html: """
+                <img id=cross src="https://other.test/pixel">
+                <canvas id=src width=4 height=4></canvas>
+                <canvas id=dst width=20 height=20></canvas>
+                <canvas id=zero width=0 height=10></canvas>
+                """,
+            url: url
+        )
+        try await page.prepare(session: session)
+        _ = try await page.evaluateConsole(
+            """
+            const src = document.getElementById("src");
+            const sctx = src.getContext("2d");
+            sctx.fillStyle = "#102030";
+            sctx.fillRect(0, 0, 4, 4);
+
+            const dst = document.getElementById("dst");
+            const dctx = dst.getContext("2d");
+            dctx.save();
+            dctx.translate(6, 4);
+            dctx.scale(2, 2);
+            dctx.globalAlpha = 1;
+            dctx.imageSmoothingEnabled = false;
+            dctx.drawImage(src, 0, 0);
+            dctx.restore();
+
+            const inside = Array.from(dctx.getImageData(10, 8, 1, 1).data).join(",");
+            const outside = Array.from(dctx.getImageData(2, 2, 1, 1).data).join(",");
+            const png = dst.toDataURL();
+            const zero = document.getElementById("zero").toDataURL();
+
+            dctx.drawImage(document.getElementById("cross"), 0, 0);
+            let tainted = "none";
+            try { dst.toDataURL(); } catch (e) { tainted = e.name; }
+            dst.setAttribute("data-png", png);
+            document.title = [inside, outside, png.startsWith("data:image/png;base64,"), zero, tainted].join("|");
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "16,32,48,255|0,0,0,0|true|data:,|SecurityError")
+        let dstNode = try #require(page.document.descendants.first { $0["id"] == "dst" })
+        let encoded = try #require(dstNode["data-png"])
+        let prefix = "data:image/png;base64,"
+        #expect(encoded.hasPrefix(prefix))
+        let pngData = try #require(Data(base64Encoded: String(encoded.dropFirst(prefix.count))))
+        let source = try #require(CGImageSourceCreateWithData(pngData as CFData, nil))
+        let decoded = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        #expect(decoded.width == 20 && decoded.height == 20)
     }
 }
 
