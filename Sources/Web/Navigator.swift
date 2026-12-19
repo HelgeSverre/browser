@@ -19,7 +19,8 @@ enum Navigator: String {
         timers: ScriptTimers,
         activation: WindowActivation?,
         isSecureContext: Bool,
-        allowsHighEntropyValues: Bool
+        allowsHighEntropyValues: Bool,
+        overrides: NavigatorOverrides? = nil
     ) -> Installed {
         let preferred = Locale.preferredLanguages
         let languages = preferred.isEmpty ? [Locale.current.identifier(.bcp47)] : preferred
@@ -61,13 +62,20 @@ enum Navigator: String {
             attribute("appCodeName") { .string("Mozilla") }
             attribute("appName") { .string("Netscape") }
             attribute("appVersion") { .string(UserAgentIdentity.current.uaFullVersion) }
-            attribute("platform") { .string(BrowserSession.platform) }
+            attribute("platform") { .string(overrides?.platform ?? BrowserSession.platform) }
             attribute("product") { .string("Gecko") }
-            attribute("userAgent") { .string(BrowserSession.userAgent) }
-            attribute("language") { .string(languages[0]) }
-            attribute("languages") { try frozen.get() }
+            attribute("userAgent") { .string(overrides?.userAgent ?? BrowserSession.userAgent) }
+            attribute("language") { .string(overrides?.languages?.first ?? languages[0]) }
+            attribute("languages") { [weak context] in
+                if let custom = overrides?.languages, let context {
+                    let freeze = try context.objectFreeze().get()
+                    let array = try context.makeArray(custom.map(JSValue.string))
+                    return try context.invoke(freeze, arguments: [array])
+                }
+                return try frozen.get()
+            }
             // HTML reports online unless the environment is known to be offline.
-            attribute("onLine") { .boolean(true) }
+            attribute("onLine") { .boolean(!(overrides?.offline ?? false)) }
             attribute("hardwareConcurrency") {
                 .number(Double(max(1, ProcessInfo.processInfo.processorCount)))
             }
@@ -95,7 +103,7 @@ enum Navigator: String {
             attribute("productSub") { .string("20100101") }
             attribute("vendor") { .string("") }
             attribute("vendorSub") { .string("") }
-            attribute("oscpu") { .string(BrowserSession.platform) }
+            attribute("oscpu") { .string(overrides?.platform ?? BrowserSession.platform) }
             method("taintEnabled") { _ in .boolean(false) }
             attribute("cookieEnabled") { .boolean(true) }
             attribute("webdriver") { .boolean(false) }
@@ -105,7 +113,11 @@ enum Navigator: String {
             let (plugins, mimeTypes) = Self.installPluginInterfaces(in: context)
             attribute("plugins") { .object(plugins) }
             attribute("mimeTypes") { .object(mimeTypes) }
-            let geolocation = Self.installGeolocationInterfaces(in: context, timers: timers)
+            let geolocation = Self.installGeolocationInterfaces(
+                in: context,
+                timers: timers,
+                overrides: overrides
+            )
             attribute("geolocation") { .object(geolocation) }
             // [Replaceable] shadows only the global property; window.navigator keeps the interface object.
             context.globalObject.defineThrowingAccessor(
@@ -234,7 +246,8 @@ enum Navigator: String {
 
     private static func installGeolocationInterfaces(
         in context: JSContext,
-        timers: ScriptTimers
+        timers: ScriptTimers,
+        overrides: NavigatorOverrides? = nil
     ) -> JSObject {
         let errorPrototype = context.installHostInterface("GeolocationPositionError") { interface in
             interface.defineConstants([
@@ -256,8 +269,10 @@ enum Navigator: String {
             let geolocation = context.makeHostObject(prototype: interface.prototype)
             geolocationInstance = geolocation
 
-            func parseArguments(_ arguments: [JSValue], in context: JSContext) throws -> JSCallback? {
-                _ = try context.callback(from: arguments.first ?? .undefined)
+            func parseArguments(_ arguments: [JSValue], in context: JSContext) throws -> (
+                success: JSCallback, error: JSCallback?
+            ) {
+                let successCallback = try context.callback(from: arguments.first ?? .undefined)
                 let errorCallback: JSCallback?
                 if let second = arguments.dropFirst().first,
                     case .undefined = second
@@ -278,7 +293,22 @@ enum Navigator: String {
                     default: throw JSError.type("Expected PositionOptions dictionary")
                     }
                 }
-                return errorCallback
+                return (successCallback, errorCallback)
+            }
+
+            func makePosition(_ geo: PageGeolocationOverride, in context: JSContext) throws -> JSObject {
+                let coords = try context.makeObject()
+                coords["latitude"] = .number(geo.latitude)
+                coords["longitude"] = .number(geo.longitude)
+                coords["accuracy"] = .number(geo.accuracy)
+                coords["altitude"] = .null
+                coords["altitudeAccuracy"] = .null
+                coords["heading"] = .null
+                coords["speed"] = .null
+                let position = try context.makeObject()
+                position["coords"] = .object(coords)
+                position["timestamp"] = .number((Date().timeIntervalSince1970 * 1000).rounded())
+                return position
             }
 
             func makeUnavailableError(in context: JSContext) -> JSObject {
@@ -296,8 +326,13 @@ enum Navigator: String {
                     throw JSError.type("Geolocation.getCurrentPosition requires a Geolocation receiver")
                 }
                 guard let context else { return .undefined }
-                let errorCallback = try parseArguments(arguments, in: context)
-                if let errorCallback, let timers, let owner = geolocation {
+                let (successCallback, errorCallback) = try parseArguments(arguments, in: context)
+                if let geo = overrides?.geolocation, let timers, let owner = geolocation {
+                    timers.queueTask(for: owner) { context in
+                        let position = try makePosition(geo, in: context)
+                        _ = try context.invoke(successCallback, arguments: [.object(position)])
+                    }
+                } else if let errorCallback, let timers, let owner = geolocation {
                     timers.queueTask(for: owner) { context in
                         let error = makeUnavailableError(in: context)
                         _ = try context.invoke(errorCallback, arguments: [.object(error)])
@@ -312,11 +347,17 @@ enum Navigator: String {
                     throw JSError.type("Geolocation.watchPosition requires a Geolocation receiver")
                 }
                 guard let context else { return .number(0) }
-                let errorCallback = try parseArguments(arguments, in: context)
+                let (successCallback, errorCallback) = try parseArguments(arguments, in: context)
                 let id = state.nextWatchID
                 state.nextWatchID = id == .max ? 1 : id + 1
                 state.activeWatches.insert(id)
-                if let errorCallback, let timers, let owner = geolocation {
+                if let geo = overrides?.geolocation, let timers, let owner = geolocation {
+                    timers.queueTask(for: owner) { context in
+                        guard state.activeWatches.contains(id) else { return }
+                        let position = try makePosition(geo, in: context)
+                        _ = try context.invoke(successCallback, arguments: [.object(position)])
+                    }
+                } else if let errorCallback, let timers, let owner = geolocation {
                     timers.queueTask(for: owner) { context in
                         guard state.activeWatches.contains(id) else { return }
                         let error = makeUnavailableError(in: context)

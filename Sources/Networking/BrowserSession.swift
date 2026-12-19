@@ -110,6 +110,8 @@ public enum BrowserSessionError: Error, Sendable, Equatable {
     case policyRejected
     case responseTooLarge
     case corsRejected
+    case offline
+    case blockedByClient
 }
 
 /// Controls whether a script-initiated read may send and receive cookies.
@@ -259,7 +261,8 @@ public actor BrowserSession {
     // Fetch's HTTP-redirect fetch algorithm rejects the next hop after twenty redirects.
     private static let maximumRedirects = 20
     private let session: URLSession
-    private var cookieStore = CookieStore()
+    var cookieStore = CookieStore()
+    var automation = SessionAutomationControls()
     private var clientHints = ClientHintStore()
     private let networkHints = NetworkHints()
     private var preflights = CORSPreflightCache()
@@ -299,7 +302,11 @@ public actor BrowserSession {
         requestPolicy: ResourceRequestPolicy? = nil
     ) async throws -> WebSocketConnection {
         try Task.checkCancellation()
+        guard !automation.offline else { throw BrowserSessionError.offline }
         let destination = try WebSocketHandshake.httpURL(for: url)
+        guard !automation.isBlocked(url) && !automation.isBlocked(destination) else {
+            throw BrowserSessionError.blockedByClient
+        }
         guard let client = HTTPOrigin(owner) else { throw BrowserSessionError.policyRejected }
         let secure =
             owner.scheme?.lowercased() == "https"
@@ -315,8 +322,11 @@ public actor BrowserSession {
         let context: CookieContext = sameSite ? .sameSite : .crossSiteSubresource
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpShouldHandleCookies = false
-        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(automation.userAgentOverride ?? Self.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue(opaqueOrigin ? "null" : client.serialized, forHTTPHeaderField: "Origin")
+        for (name, value) in automation.extraHTTPHeaders {
+            request.setValue(value, forHTTPHeaderField: name)
+        }
         if !protocols.isEmpty {
             request.setValue(protocols.joined(separator: ", "), forHTTPHeaderField: "Sec-WebSocket-Protocol")
         }
@@ -624,6 +634,8 @@ public actor BrowserSession {
             do {
                 try Task.checkCancellation()
                 guard current.isHTTP else { throw BrowserSessionError.unsupportedScheme(current.scheme) }
+                guard !automation.offline else { throw BrowserSessionError.offline }
+                guard !automation.isBlocked(current) else { throw BrowserSessionError.blockedByClient }
                 let check = try script?.prepare(for: current)
                 guard !requiresHTTPS || current.scheme?.lowercased() == "https" else {
                     throw BrowserSessionError.mixedContent
@@ -634,11 +646,17 @@ public actor BrowserSession {
                 let cookieContext: CookieContext =
                     crossedSite ? kind.crossSiteContext(for: method) : .sameSite
                 guard requestPolicy?.allows(current) ?? true else { throw BrowserSessionError.policyRejected }
+                let effectiveCachePolicy: URLRequest.CachePolicy =
+                    (restartTime != nil || automation.cacheDisabled)
+                    ? .reloadIgnoringLocalCacheData : cachePolicy
                 var request = URLRequest(
                     url: current,
-                    cachePolicy: restartTime != nil ? .reloadIgnoringLocalCacheData : cachePolicy
+                    cachePolicy: effectiveCachePolicy
                 )
-                request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+                request.setValue(
+                    automation.userAgentOverride ?? Self.userAgent,
+                    forHTTPHeaderField: "User-Agent"
+                )
                 request.httpShouldHandleCookies = false
                 if !opaqueImport, let script {
                     script.apply(to: &request)
@@ -683,6 +701,9 @@ public actor BrowserSession {
                         request.setValue(value, forHTTPHeaderField: hint.rawValue)
                     }
                 }
+                for (name, value) in automation.extraHTTPHeaders {
+                    request.setValue(value, forHTTPHeaderField: name)
+                }
                 hop?.prepare(&request)
                 let collector = ResponseCollector(
                     limit: max(0, maxBytes),
@@ -690,7 +711,7 @@ public actor BrowserSession {
                     transfers: downloadTransfers,
                     hop: hop,
                     streaming: streaming,
-                    allowCaching: script?.cacheMode != .noStore,
+                    allowCaching: !automation.cacheDisabled && script?.cacheMode != .noStore,
                     networkHints: hints?.network,
                     timingForDocument: document
                 )
@@ -839,6 +860,12 @@ public actor BrowserSession {
         hop: NetworkLog.Hop?
     ) async throws -> Response {
         var request = preflight.request(referrer: referrer)
+        if let userAgent = automation.userAgentOverride {
+            request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        }
+        for (name, value) in automation.extraHTTPHeaders {
+            request.setValue(value, forHTTPHeaderField: name)
+        }
         hop?.prepare(&request)
         let collector = ResponseCollector(
             limit: .max,
@@ -965,11 +992,11 @@ private enum RequestKind {
     }
 }
 
-private enum CookieSource: Hashable {
+enum CookieSource: Hashable {
     case network(CookieContext)
     case script
 }
-private enum SameSite: Sendable, Equatable {
+enum SameSite: Sendable, Equatable {
     case strict, lax, none
 
     var cookieStoreValue: String {
@@ -990,7 +1017,7 @@ private enum SameSite: Sendable, Equatable {
     }
 }
 
-private enum CookieContext: Hashable {
+enum CookieContext: Hashable {
     case sameSite
     case crossSiteNavigation(safe: Bool)
     case crossSiteSubresource
@@ -1008,7 +1035,7 @@ private enum CookieContext: Hashable {
     }
 }
 
-private struct Cookie: Sendable {
+struct Cookie: Sendable {
     let name: String
     let value: String
     let domain: String
@@ -1047,11 +1074,11 @@ private struct Cookie: Sendable {
     }
 }
 
-private struct CookieStore: Sendable {
-    private var entries: [Cookie] = []
-    private var nextCreationOrder: UInt64 = 0
+struct CookieStore: Sendable {
+    var entries: [Cookie] = []
+    var nextCreationOrder: UInt64 = 0
     // Reuse repeated document reads without retaining the path of every visited resource.
-    private var lastLookup: CachedCookieValue?
+    var lastLookup: CachedCookieValue?
 
     mutating func receive(_ fields: [String], for url: URL, context: CookieContext) {
         for field in fields {
@@ -1389,14 +1416,14 @@ private struct CookieStore: Sendable {
         return value
     }
 
-    private mutating func removeExpired(_ now: Date = .now) -> Bool {
+    mutating func removeExpired(_ now: Date = .now) -> Bool {
         let oldCount = entries.count
         entries.removeAll { $0.expired(now: now) }
         return entries.count != oldCount
     }
 }
 
-private struct CookieLookup: Equatable, Sendable {
+struct CookieLookup: Equatable, Sendable {
     let secure: Bool
     let host: String
     let path: String
@@ -1412,7 +1439,7 @@ private struct CookieLookup: Equatable, Sendable {
     }
 }
 
-private struct CachedCookieValue: Sendable {
+struct CachedCookieValue: Sendable {
     let key: CookieLookup
     let value: String
     let expires: Date?
@@ -1476,17 +1503,17 @@ private struct ParsedCookie {
     }
 }
 
-private func domainMatches(_ host: String, _ domain: String) -> Bool {
+func domainMatches(_ host: String, _ domain: String) -> Bool {
     host == domain || (!isIPAddress(host) && host.hasSuffix("." + domain))
 }
 
-private func pathMatches(_ requested: String, _ cookie: String) -> Bool {
+func pathMatches(_ requested: String, _ cookie: String) -> Bool {
     if requested == cookie { return true }
     guard requested.hasPrefix(cookie) else { return false }
     return cookie.hasSuffix("/") || requested.dropFirst(cookie.count).first == "/"
 }
 
-private func defaultPath(for url: URL) -> String {
+func defaultPath(for url: URL) -> String {
     let path = url.path
     guard path.hasPrefix("/"), path.count > 1, let slash = path.lastIndex(of: "/"), slash != path.startIndex
     else { return "/" }

@@ -12,6 +12,12 @@ final class ScriptBridge {
 
     let context = JSContext(limits: .init(), redactThrownValues: true)
     let prompt = ConsolePrompt()
+    let automation = AutomationScriptSession()
+    var dialogHandler: ((PageDialogRequest) -> PageDialogResponse)?
+    var selectedFiles: ((Node) -> [SelectedFile])?
+    var clearSelectedFiles: ((Node) -> Void)?
+    var cachedFileSnapshots: [ObjectIdentifier: [SelectedFile]] = [:]
+    var emulatedMediaType: (() -> String?)?
     let loader: DocumentLoader
     let modules: DocumentModules
     var imageRequests: DocumentImages { loader.images }
@@ -186,7 +192,8 @@ final class ScriptBridge {
         screen: ScreenMetrics = ScreenMetrics(size: .zero),
         timeline: DocumentTimeline? = nil,
         computedStyle: @escaping (Node, String?) -> [String: String],
-        workerScriptLoader: WorkerScriptLoader? = nil
+        workerScriptLoader: WorkerScriptLoader? = nil,
+        navigatorOverrides: NavigatorOverrides? = nil
     ) {
         self.loader = loader
         modules = DocumentModules(context: context)
@@ -239,7 +246,8 @@ final class ScriptBridge {
             isWindow: true,
             activation: self.windowDocument.activation,
             isSecureContext: policy.isSecureContext,
-            allowsHighEntropyValues: policy.network?.clientHints.policy?.allowsHighEntropyValues ?? true
+            allowsHighEntropyValues: policy.network?.clientHints.policy?.allowsHighEntropyValues ?? true,
+            navigatorOverrides: navigatorOverrides
         )
         textEncoding = shared.textEncoding
         webAssembly = shared.webAssembly
@@ -325,6 +333,8 @@ final class ScriptBridge {
         installViewportMetrics()
         self.screen.install(in: self)
         installMediaQueries()
+        installEmulatedMatchMedia()
+        installWindowDialogs()
         installComputedStyle()
         animationFrames.install(in: context)
         idleCallbacks.install(in: context)
@@ -723,6 +733,8 @@ final class ScriptBridge {
         resizeObservers.close()
         attributeInterfaces.close()
         canvases.close()
+        automation.releaseAll()
+        cachedFileSnapshots.removeAll()
         context.invalidate()
         objects.removeAll()
         nodes.removeAll()

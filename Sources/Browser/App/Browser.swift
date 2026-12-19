@@ -1,4 +1,6 @@
 import AppKit
+import Automation
+import Darwin
 import Networking
 import Profile
 import Web
@@ -8,6 +10,10 @@ import Workspace
 @MainActor
 final class Browser: NSObject, NSApplicationDelegate {
     private let session: BrowserSession
+    var browserSession: BrowserSession { session }
+    private let launchOptions: AutomationLaunchOptions
+    private var automationServer: AutomationServer?
+    private var automationStartupTask: Task<Void, Never>?
     private let auxiliaryCommands = AsyncStream.makeStream(of: AuxiliaryCommand.self)
     let icons = PageIcons()
     /// The user's settings, bookmarks and favorites. It is in memory unless `main()` chose a directory.
@@ -36,10 +42,12 @@ final class Browser: NSObject, NSApplicationDelegate {
     init(
         session: BrowserSession = BrowserSession(),
         profile: UserProfile = UserProfile(),
-        appearance: Settings.ColorMode? = nil
+        appearance: Settings.ColorMode? = nil,
+        launchOptions: AutomationLaunchOptions = AutomationLaunchOptions()
     ) {
         self.session = session
         self.profile = profile
+        self.launchOptions = launchOptions
         windowSession = WindowSession(profile: profile)
         super.init()
         Task { [weak self, stream = auxiliaryCommands.stream] in
@@ -79,8 +87,12 @@ final class Browser: NSObject, NSApplicationDelegate {
     }
 
     static func main() {
-        let app = NSApplication.shared
         let arguments = CommandLine.arguments
+        let launchOptions = AutomationLaunchOptions.parse(arguments)
+        if launchOptions.headless {
+            runHeadless(options: launchOptions)
+        }
+        let app = NSApplication.shared
         let location = profileLocation(
             arguments: arguments,
             bundleIdentifier: Bundle.main.bundleIdentifier,
@@ -92,11 +104,110 @@ final class Browser: NSObject, NSApplicationDelegate {
         )
         let delegate = Browser(
             profile: UserProfile(location: location),
-            appearance: ThemeBridge.colorMode(in: arguments)
+            appearance: ThemeBridge.colorMode(in: arguments),
+            launchOptions: launchOptions
         )
         app.delegate = delegate
         app.setActivationPolicy(.regular)
         withExtendedLifetime(delegate) { app.run() }
+    }
+
+    private nonisolated static func writeStderr(_ line: String) {
+        fputs(line + "\n", stderr)
+        fflush(stderr)
+    }
+
+    private nonisolated static func resolveHeadlessInitialURL(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "about:blank" }
+        if let url = URL(string: trimmed), url.scheme != nil {
+            return trimmed
+        }
+        return "https://\(trimmed)"
+    }
+
+    private nonisolated static func runHeadless(options: AutomationLaunchOptions) -> Never {
+        let (shutdownStream, shutdownContinuation) = AsyncStream<Bool>.makeStream()
+        let signalQueue = DispatchQueue(label: "browser.headless.signals")
+        signal(SIGTERM, SIG_IGN)
+        signal(SIGINT, SIG_IGN)
+        let sigterm = DispatchSource.makeSignalSource(signal: SIGTERM, queue: signalQueue)
+        let sigint = DispatchSource.makeSignalSource(signal: SIGINT, queue: signalQueue)
+        sigterm.setEventHandler { shutdownContinuation.yield(false) }
+        sigint.setEventHandler { shutdownContinuation.yield(false) }
+        sigterm.resume()
+        sigint.resume()
+
+        Task.detached {
+            let viewport = options.windowSize ?? CGSize(width: 1280, height: 800)
+            let host = HeadlessBrowserHost(defaultViewport: viewport)
+            let hostEvents = await host.events()
+            let closeWatcher = Task {
+                for await _ in hostEvents {}
+                shutdownContinuation.yield(true)
+            }
+
+            let initialURL = options.initialAddress.map(resolveHeadlessInitialURL) ?? "about:blank"
+            do {
+                _ = try await host.createTarget(
+                    url: initialURL,
+                    width: nil,
+                    height: nil,
+                    userContextId: nil
+                )
+            } catch {
+                if initialURL != "about:blank" {
+                    _ = try? await host.createTarget(
+                        url: "about:blank",
+                        width: nil,
+                        height: nil,
+                        userContextId: nil
+                    )
+                }
+            }
+
+            var server: AutomationServer?
+            if let port = options.remoteDebuggingPort {
+                let candidate = AutomationServer.makeDefault(
+                    backend: host,
+                    host: options.remoteDebuggingAddress,
+                    port: port
+                )
+                do {
+                    _ = try await candidate.start()
+                    server = candidate
+                    if let devtoolsURL = await candidate.webSocketDebuggerURL {
+                        writeStderr("DevTools listening on \(devtoolsURL)")
+                    }
+                    if let bidiURL = await candidate.bidiWebSocketURL {
+                        writeStderr("WebDriver BiDi listening on \(bidiURL)")
+                    }
+                } catch {
+                    writeStderr("Failed to start automation server: \(error)")
+                    closeWatcher.cancel()
+                    await host.closeBrowser()
+                    sigterm.cancel()
+                    sigint.cancel()
+                    exit(1)
+                }
+            }
+
+            var iterator = shutdownStream.makeAsyncIterator()
+            let closedByClient = await iterator.next() ?? false
+            closeWatcher.cancel()
+            if closedByClient {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            if let server {
+                await server.stop()
+            }
+            await host.closeBrowser()
+            sigterm.cancel()
+            sigint.cancel()
+            exit(0)
+        }
+
+        dispatchMain()
     }
 
     /// Development builds keep their own profile, apart from the installed build's.
@@ -133,6 +244,34 @@ final class Browser: NSObject, NSApplicationDelegate {
         NSApp.windowsMenu = menus.window
         openInitialWindows(address: Self.initialAddress(in: CommandLine.arguments))
         NSApp.activate(ignoringOtherApps: true)
+        startAutomationServerIfNeeded()
+    }
+
+    private func startAutomationServerIfNeeded() {
+        guard let port = launchOptions.remoteDebuggingPort, automationServer == nil else { return }
+        let adapter = BrowserAutomationAdapter(browser: self) {
+            NSApp.terminate(nil)
+        }
+        let server = AutomationServer.makeDefault(
+            backend: adapter,
+            host: launchOptions.remoteDebuggingAddress,
+            port: port
+        )
+        automationServer = server
+        automationStartupTask = Task { [weak self] in
+            do {
+                _ = try await server.start()
+                if let devtoolsURL = await server.webSocketDebuggerURL {
+                    Self.writeStderr("DevTools listening on \(devtoolsURL)")
+                }
+                if let bidiURL = await server.bidiWebSocketURL {
+                    Self.writeStderr("WebDriver BiDi listening on \(bidiURL)")
+                }
+            } catch {
+                Self.writeStderr("Failed to start automation server: \(error)")
+                self?.automationServer = nil
+            }
+        }
     }
 
     func applicationDidHide(_ notification: Notification) {
@@ -171,20 +310,60 @@ final class Browser: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         windowSession.isTerminating = true
+        let server = automationServer
+        automationServer = nil
+        automationStartupTask?.cancel()
+        automationStartupTask = nil
         let pending = session.downloadTransfers.cancelForTermination {
-            sender.reply(toApplicationShouldTerminate: true)
+            if let server {
+                Task {
+                    await server.stop()
+                    sender.reply(toApplicationShouldTerminate: true)
+                }
+            } else {
+                sender.reply(toApplicationShouldTerminate: true)
+            }
         }
-        return pending ? .terminateLater : .terminateNow
+        if pending {
+            return .terminateLater
+        }
+        if let server {
+            Task {
+                await server.stop()
+                sender.reply(toApplicationShouldTerminate: true)
+            }
+            return .terminateLater
+        }
+        return .terminateNow
     }
 
     nonisolated static func initialAddress(in arguments: [String]) -> String? {
-        arguments.dropFirst().first { !$0.isEmpty && !$0.hasPrefix("-") }
+        AutomationLaunchOptions.parse(arguments).initialAddress
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationWillTerminate(_ notification: Notification) {
+        automationStartupTask?.cancel()
+        automationStartupTask = nil
+        if let server = automationServer {
+            automationServer = nil
+            Task { await server.stop() }
+        }
         profile.flush()
+    }
+
+    /// Open a tab ready for automation navigation without flashing a start page view.
+    @discardableResult
+    func openAutomationTab() -> BrowserTab {
+        let front = windows.first { $0.window?.isMainWindow == true } ?? windows.last
+        guard let window = front else {
+            let window = makeWindow()
+            let tab = window.openTab(showing: nil)
+            show(window)
+            return tab
+        }
+        return window.openTab(selected: true, showing: nil)
     }
 
     /// Open a tab in the window showing `source`, else in the front window, else in a new one.

@@ -163,11 +163,12 @@ actor Content {
     private let executor = DocumentExecutor.Serial()
     nonisolated var unownedExecutor: UnownedSerialExecutor { executor.asUnownedSerialExecutor() }
 
-    private let session: BrowserSession
+    let session: BrowserSession
     /// The tab's request log, handed to every document it loads. It records nothing until asked.
-    private let networkLog: NetworkLog
+    let networkLog: NetworkLog
     nonisolated let clipboard: ClipboardBackend
-    private var page: Page?
+    private(set) var page: Page?
+    var automationState: LiveContentAutomation?
     private var layout: LayoutEngine?
     private var paintedLayout: LayoutEngine?
     private var textSelection = ViewportSelection()
@@ -307,10 +308,21 @@ actor Content {
         layout = nil
         paintedLayout = nil
         textSelection = ViewportSelection()
+        automationState?.resetDocumentState()
         return Navigation(loaded)
     }
 
+    func installAutomationPage(_ loaded: Page) -> Navigation {
+        install(loaded)
+    }
+
+    func invalidateLayout() {
+        layout = nil
+        paintedLayout = nil
+    }
+
     func close() {
+        automationState?.close()
         page?.close()
         page = nil
         layout = nil
@@ -329,7 +341,7 @@ actor Content {
 
     /// Wait for a turn at the document. Its own tasks and code from the console run one at a
     /// time, since each reads what changed from state the other would reset while it is suspended.
-    private func beginTask() async {
+    func beginTask() async {
         guard runsTask else {
             runsTask = true
             return
@@ -337,7 +349,7 @@ actor Content {
         await withCheckedContinuation { taskWaiters.append($0) }
     }
 
-    private func endTask() {
+    func endTask() {
         if taskWaiters.isEmpty { runsTask = false } else { taskWaiters.removeFirst().resume() }
     }
 
@@ -470,7 +482,8 @@ actor Content {
         if let screen = request.screen { page.updateScreen(screen) }
         let size = request.cssSize
         let scale = request.rasterScale
-        if page.viewportDidResize(to: size, scale: scale, preferences: request.preferences) {
+        let effectivePreferences = automationState?.emulatedPreferences ?? request.preferences
+        if page.viewportDidResize(to: size, scale: scale, preferences: effectivePreferences) {
             layout = nil
         }
         if let layout {

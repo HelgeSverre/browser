@@ -43,7 +43,7 @@ public final class Page {
     package var history: NavigationHistory { location.history }
     var sessionStorage: LocalStorage { inlineFrameContext.sessionStorage ?? history.sessionStorage }
     public let navigationContext: NavigationContext
-    private let scriptingEnabled: Bool
+    let scriptingEnabled: Bool
     let interaction: DocumentInteraction
     let audio = DocumentAudio()
     // Native observers can subscribe before script and frame loads start dispatching events.
@@ -79,7 +79,10 @@ public final class Page {
     private var shadowSheets: [[String]: StyleSheet] = [:]
     package private(set) var authorSheetParseCount = 0
     private(set) var screenMetrics = ScreenMetrics(size: .zero)
-    private var viewportWidth: Double = 0
+    var viewportWidth: Double = 0
+    package var automationOptions = PageAutomationOptions()
+    let navigatorOverrides = NavigatorOverrides()
+    var selectedFiles: [ObjectIdentifier: [SelectedFile]] = [:]
     private var computedStyleInputs: (selectors: UInt64, sheets: UInt64, width: Double) = (0, 0, 0)
     private var computedStyles: [DocumentTimeline.Target: [String: String]] = [:]
     private var hiddenStyleRoots = Set<ObjectIdentifier>()
@@ -211,7 +214,7 @@ public final class Page {
     /// Resolves the element's author and user-agent cascade at the current
     /// viewport. Script-visible computed style reads the same cascade that
     /// layout will use for its next paint.
-    private func computedStyle(for node: Node, pseudoElement: String? = nil) -> [String: String] {
+    func computedStyle(for node: Node, pseudoElement: String? = nil) -> [String: String] {
         let inputs = (document.selectorRevision, authorSheets.revision, viewportWidth)
         if computedStyleInputs != inputs {
             computedStyles.removeAll(keepingCapacity: true)
@@ -500,6 +503,7 @@ public final class Page {
         audio.close()
         computedStyles.removeAll()
         hiddenStyleRoots.removeAll()
+        selectedFiles.removeAll()
         console.close()
         imageUpdate = nil
         if scripts == nil { loader.cancelAll() }
@@ -546,7 +550,7 @@ public final class Page {
         return layout
     }
 
-    private func installClientGeometry(viewport: LayoutViewport?) {
+    func installClientGeometry(viewport: LayoutViewport?) {
         let geometry = ClientGeometry(viewport: viewport) { [weak self] viewport in
             self?.buildLayout(
                 viewport: viewport.size,
@@ -606,7 +610,7 @@ public final class Page {
     }
 
     // Synchronous script reads can reflow without dispatching resize events or observing a paint.
-    private func buildLayout(
+    func buildLayout(
         viewport: CGSize,
         scale: Double,
         scrollbarStyle: ScrollbarStyle
@@ -736,6 +740,7 @@ public final class Page {
         observeIcons: Bool = false,
         preview: LoadingPreview? = nil,
         waitingFor completion: LoadCompletion = .interactive,
+        automation: PageAutomationOptions? = nil,
         isolation: isolated (any Actor)? = #isolation,
         progress: @escaping ProgressHandler = { _ in }
     ) async throws -> sending Page {
@@ -773,7 +778,8 @@ public final class Page {
                 history: history,
                 replacing: entry,
                 restoring: restoring,
-                waitingFor: completion
+                waitingFor: completion,
+                automation: automation
             )
             try Task.checkCancellation()
             form = nil
@@ -835,7 +841,8 @@ public final class Page {
         history: NavigationHistory,
         replacing entry: NavigationHistory.Entry?,
         restoring: Bool,
-        waitingFor completion: LoadCompletion
+        waitingFor completion: LoadCompletion,
+        automation: PageAutomationOptions? = nil
     ) async throws -> sending Page {
         let timeOrigin = ContinuousClock.now
         var hints = ClientHintContext.navigation
@@ -897,6 +904,7 @@ public final class Page {
         provisional.commit(response.url, replacing: entry, restoring: restoring)
         page.location.history = provisional
         page.location.restoreScroll()
+        if let automation { page.applyAutomationOptions(automation) }
         await progress(.parsed)
         try await page.prepare(
             response: response,
@@ -1066,9 +1074,10 @@ public final class Page {
         authorSheets.begin(elements)
         let needsScripts =
             permitsScripting
-            && elements.contains {
-                ($0.tag == "script" && $0.scriptKind != nil) || ScriptBridge.hasContentHandler($0)
-            }
+            && (!automationOptions.preloadScripts.isEmpty
+                || elements.contains {
+                    ($0.tag == "script" && $0.scriptKind != nil) || ScriptBridge.hasContentHandler($0)
+                })
         var policy =
             inheritedPolicy
             ?? ScriptPolicy(
@@ -1146,6 +1155,13 @@ public final class Page {
         guard documentFonts === fonts else { throw CancellationError() }
         if fetched.count != addresses.count { record(.resourceLoadFailure) }
         let bridge = needsScripts ? try installScripts(policy: policy, session: session) : nil
+        if let bridge, !automationOptions.preloadScripts.isEmpty {
+            for source in automationOptions.preloadScripts {
+                try await runTask(using: bridge, session: session) {
+                    try bridge.evaluate(source, sourceName: "preload")
+                }
+            }
+        }
         var deferred: [(Node, DocumentScript, ScriptPolicy)] = []
         var original = elements.makeIterator()
         var inserted: [Node] = []
@@ -1384,7 +1400,7 @@ public final class Page {
         windowDocument.fetchClient.update(url: url, base: linkBaseURL, policy: policy)
     }
 
-    private func installScripts(policy: ScriptPolicy, session: BrowserSession) throws -> ScriptBridge {
+    func installScripts(policy: ScriptPolicy, session: BrowserSession) throws -> ScriptBridge {
         let bridge = ScriptBridge(
             document: document,
             loader: loader,
@@ -1406,8 +1422,21 @@ public final class Page {
             computedStyle: { [weak self] node, pseudo in
                 self?.computedStyle(for: node, pseudoElement: pseudo) ?? [:]
             },
-            workerScriptLoader: workerScriptLoader
+            workerScriptLoader: workerScriptLoader,
+            navigatorOverrides: navigatorOverrides
         )
+        bridge.dialogHandler = { [weak self] request in
+            self?.automationOptions.dialogHandler?(request) ?? PageDialogResponse(accept: false)
+        }
+        bridge.selectedFiles = { [weak self] node in
+            self?.selectedFiles[ObjectIdentifier(node)] ?? []
+        }
+        bridge.clearSelectedFiles = { [weak self] node in
+            self?.selectedFiles.removeValue(forKey: ObjectIdentifier(node))
+        }
+        bridge.emulatedMediaType = { [weak self] in
+            self?.automationOptions.emulatedMediaType
+        }
         bridge.animations.syncAnimations = { [weak self] scope in
             self?.syncAnimations(for: scope)
         }
@@ -2693,7 +2722,7 @@ public final class Page {
         }
     }
 
-    private func runTask(
+    func runTask(
         using bridge: ScriptBridge?,
         session: BrowserSession,
         currentScript: Node? = nil,
@@ -2707,7 +2736,7 @@ public final class Page {
         try await commit(writes, using: bridge, session: session)
     }
 
-    private func commit(
+    func commit(
         _ writes: [ScriptCookieWrite],
         using bridge: ScriptBridge,
         session: BrowserSession,
@@ -2741,7 +2770,7 @@ public final class Page {
         bridge.context.withInterruptionCheck({ Task.isCancelled }, operation: operation)
     }
 
-    private func performTask(
+    func performTask(
         using bridge: ScriptBridge,
         cookies: CookieView,
         currentScript: Node? = nil,

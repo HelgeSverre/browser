@@ -44,6 +44,13 @@ let package = Package(
                 "DOM", "HTML", "CSS", "JavaScript", "WebAssemblyBindings", "Networking", "Layout", "Graphics",
             ]
         ),
+        .target(
+            name: "Automation",
+            dependencies: [
+                "DOM", "HTML", "CSS", "JavaScript", "Networking", "Layout", "Graphics", "Rendering",
+                "PixelTest", "Web", "Platform",
+            ]
+        ),
         // The shell libraries depend on nothing in this package, and no engine target imports them.
         .target(name: "Interface"),
         .target(name: "Workspace"),
@@ -51,7 +58,7 @@ let package = Package(
         .executableTarget(
             name: "Browser",
             dependencies: [
-                "Web", "Rendering", "Networking", "Layout", "DOM", "HTML", "Graphics",
+                "Web", "Rendering", "Networking", "Layout", "DOM", "HTML", "Graphics", "Automation",
                 "Interface", "Workspace", "Profile",
             ]
         ),
@@ -108,7 +115,15 @@ let package = Package(
         .testTarget(name: "PixelTestTests", dependencies: ["PixelTest"]),
         .testTarget(
             name: "BrowserTests",
-            dependencies: ["Browser", "DOM", "Layout", "Networking", "Interface", "Workspace", "Profile"]
+            dependencies: [
+                "Browser", "DOM", "Layout", "Networking", "Automation", "Interface", "Workspace", "Profile",
+            ]
+        ),
+        .testTarget(
+            name: "AutomationTests",
+            dependencies: [
+                "Automation", "Web", "DOM", "HTML", "CSS", "Layout", "Networking", "Graphics", "Rendering",
+            ]
         ),
         .testTarget(name: "InterfaceTests", dependencies: ["Interface"]),
         .testTarget(name: "WorkspaceTests", dependencies: ["Workspace"]),
