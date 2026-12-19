@@ -690,6 +690,39 @@ struct FlexTests {
         #expect(shrunk.width == 90)
     }
 
+    @Test("flex-flow and -webkit-flex-flow control flex direction and wrapping")
+    func flexFlowShorthandLayout() {
+        for property in ["flex-flow", "-webkit-flex-flow"] {
+            let column = flexFixture(
+                container: "display:flex; \(property):column; width:100px",
+                items: ["width:40px; height:20px", "width:40px; height:30px"]
+            )
+            let columnResult = LayoutEngine.render(
+                column.document,
+                css: column.css,
+                viewport: CGSize(width: 200, height: 200)
+            )
+            let colFirst = frame(of: column.items[0], in: columnResult)
+            let colSecond = frame(of: column.items[1], in: columnResult)
+            #expect(colSecond.minX == colFirst.minX)
+            #expect(colSecond.minY == colFirst.maxY)
+        }
+
+        let wrapped = flexFixture(
+            container: "display:flex; flex-flow:row wrap; width:100px",
+            items: ["flex:none; width:60px; height:20px", "flex:none; width:60px; height:25px"]
+        )
+        let wrappedResult = LayoutEngine.render(
+            wrapped.document,
+            css: wrapped.css,
+            viewport: CGSize(width: 200, height: 200)
+        )
+        let wrapFirst = frame(of: wrapped.items[0], in: wrappedResult)
+        let wrapSecond = frame(of: wrapped.items[1], in: wrappedResult)
+        #expect(wrapSecond.minX == wrapFirst.minX)
+        #expect(wrapSecond.minY == wrapFirst.maxY)
+    }
+
     private func flexFixture(
         container: String,
         items: [String],

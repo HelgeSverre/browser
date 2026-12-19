@@ -335,6 +335,9 @@ extension CSSParser {
         case "background":
             if expandPendingOrWide(longhands: backgroundLonghands) { return }
             output.append(contentsOf: background(value, make: declaration))
+        case "flex-flow", "-webkit-flex-flow":
+            if expandPendingOrWide("flex-flow", longhands: flexFlowLonghands) { return }
+            output.append(contentsOf: flexFlow(value, make: declaration))
         case "font":
             if expandPendingOrWide(longhands: fontLonghands) { return }
             output.append(contentsOf: font(value, make: declaration))
@@ -363,6 +366,7 @@ private let borderLonghands = [
     "border-top-style", "border-right-style", "border-bottom-style", "border-left-style",
     "border-top-color", "border-right-color", "border-bottom-color", "border-left-color",
 ]
+private let flexFlowLonghands = ["flex-direction", "flex-wrap"]
 private let fontLonghands = [
     "font-style", "font-variant", "font-weight", "font-width", "font-size", "line-height",
     "font-family",
@@ -570,6 +574,31 @@ private func borderQuad(component: String, values: [String], make: (String, Stri
     return zip(["top", "right", "bottom", "left"], expandedQuad(values)).map {
         make("border-\($0.0)-\(component)", $0.1)
     }
+}
+
+/// CSS Flexbox 1 §5.3. Grammar: `<'flex-direction'> || <'flex-wrap'>`.
+private func flexFlow(_ value: String, make: (String, String) -> Declaration) -> [Declaration] {
+    let tokens = splitWhitespace(value)
+    guard (1...2).contains(tokens.count) else { return [] }
+    var direction: String?
+    var wrap: String?
+    for token in tokens {
+        let lower = token.asciiLowercased
+        switch lower {
+        case "row", "row-reverse", "column", "column-reverse":
+            guard direction == nil else { return [] }
+            direction = lower
+        case "nowrap", "wrap", "wrap-reverse":
+            guard wrap == nil else { return [] }
+            wrap = lower
+        default:
+            return []
+        }
+    }
+    return [
+        make("flex-direction", direction ?? "row"),
+        make("flex-wrap", wrap ?? "nowrap"),
+    ]
 }
 
 private func font(_ value: String, make: (String, String) -> Declaration) -> [Declaration] {

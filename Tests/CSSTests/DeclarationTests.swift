@@ -314,4 +314,88 @@ struct DeclarationTests {
         #expect(StyleSheet.supports("container-type: size"))
         #expect(!StyleSheet.supports("container-type: invalid"))
     }
+
+    @Test("flex-flow and -webkit-flex-flow expand, reset defaults, reject invalid values, and defer var()")
+    func flexFlowShorthandExpansion() {
+        let sheet = StyleSheet(
+            """
+            .col { flex-direction: row-reverse; flex-wrap: wrap; flex-flow: column; }
+            .wrap { flex-direction: column-reverse; flex-wrap: nowrap; flex-flow: wrap; }
+            .both { flex-flow: column-reverse wrap; }
+            .reordered { flex-flow: wrap-reverse row; }
+            .upper { flex-flow: ROW-REVERSE WRAP; }
+            .webkit { flex-direction: row-reverse; flex-wrap: wrap; -webkit-flex-flow: column; }
+            .invalid {
+                flex-flow: column wrap;
+                flex-flow: row column;
+                flex-flow: wrap nowrap;
+                flex-flow: column wrap extra;
+                flex-flow: unknown;
+                flex-flow: row / wrap;
+                flex-flow: ;
+            }
+            .var-single { --flow: column-reverse wrap; flex-direction: row; flex-wrap: nowrap; flex-flow: var(--flow); }
+            .var-partial { --dir: column; flex-flow: var(--dir) wrap-reverse; }
+            .wide-parent { flex-direction: column; flex-wrap: wrap; }
+            .wide-inherit { flex-direction: row-reverse; flex-wrap: nowrap; flex-flow: inherit; }
+            .wide-initial { flex-direction: column; flex-wrap: wrap; flex-flow: initial; }
+            .wide-unset { flex-direction: column; flex-wrap: wrap; flex-flow: unset; }
+            .wide-revert { flex-direction: column; flex-wrap: wrap; flex-flow: revert; }
+            .wide-revert-layer { flex-direction: column; flex-wrap: wrap; flex-flow: revert-layer; }
+            """,
+            viewportWidth: 800
+        )
+
+        func style(for className: String, inheriting parent: [String: String] = [:]) -> [String: String] {
+            let node = Node(tag: "div", attributes: ["class": className])
+            return sheet.style(for: node, inheriting: parent)
+        }
+
+        let col = style(for: "col")
+        #expect(col["flex-direction"] == "column")
+        #expect(col["flex-wrap"] == "nowrap")
+
+        let wrap = style(for: "wrap")
+        #expect(wrap["flex-direction"] == "row")
+        #expect(wrap["flex-wrap"] == "wrap")
+
+        let both = style(for: "both")
+        #expect(both["flex-direction"] == "column-reverse")
+        #expect(both["flex-wrap"] == "wrap")
+
+        let reordered = style(for: "reordered")
+        #expect(reordered["flex-direction"] == "row")
+        #expect(reordered["flex-wrap"] == "wrap-reverse")
+
+        let upper = style(for: "upper")
+        #expect(upper["flex-direction"] == "row-reverse")
+        #expect(upper["flex-wrap"] == "wrap")
+
+        let webkit = style(for: "webkit")
+        #expect(webkit["flex-direction"] == "column")
+        #expect(webkit["flex-wrap"] == "nowrap")
+
+        let invalid = style(for: "invalid")
+        #expect(invalid["flex-direction"] == "column")
+        #expect(invalid["flex-wrap"] == "wrap")
+
+        let varSingle = style(for: "var-single")
+        #expect(varSingle["flex-direction"] == "column-reverse")
+        #expect(varSingle["flex-wrap"] == "wrap")
+
+        let varPartial = style(for: "var-partial")
+        #expect(varPartial["flex-direction"] == "column")
+        #expect(varPartial["flex-wrap"] == "wrap-reverse")
+
+        let parentStyle = style(for: "wide-parent")
+        let wideInherit = style(for: "wide-inherit", inheriting: parentStyle)
+        #expect(wideInherit["flex-direction"] == "column")
+        #expect(wideInherit["flex-wrap"] == "wrap")
+
+        for cls in ["wide-initial", "wide-unset", "wide-revert", "wide-revert-layer"] {
+            let resolved = style(for: cls)
+            #expect(resolved["flex-direction"] != "column")
+            #expect(resolved["flex-wrap"] != "wrap")
+        }
+    }
 }
