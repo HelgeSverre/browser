@@ -393,14 +393,29 @@ struct CSSAnimationEngineTests {
             ) == "rgba(255, 0, 0, 0.5) 5px 10px 2px 1px"
         )
 
-        // Inset vs non-inset shadow falls back to discrete 50% flip
+        // Inset vs non-inset shadow falls back to discrete 50% flip in canonical CSSOM order
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "box-shadow",
+                from: "10px 10px 0px 0px rgb(255, 0, 0)",
+                to: "inset 20px 20px 0px 0px rgb(0, 0, 255)"
+            )
+        )
         #expect(
             CSSInterpolation.interpolate(
                 property: "box-shadow",
-                from: "inset 0px 0px 4px black",
-                to: "0px 0px 4px black",
-                progress: 0.25
-            ) == "inset 0px 0px 4px black"
+                from: "10px 10px 0px 0px rgb(255, 0, 0)",
+                to: "inset 20px 20px 0px 0px rgb(0, 0, 255)",
+                progress: 0.49
+            ) == "rgb(255, 0, 0) 10px 10px 0px 0px"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "box-shadow",
+                from: "10px 10px 0px 0px rgb(255, 0, 0)",
+                to: "inset 20px 20px 0px 0px rgb(0, 0, 255)",
+                progress: 0.5
+            ) == "rgb(0, 0, 255) 20px 20px 0px 0px inset"
         )
 
         // clip-path: inset(...)

@@ -333,7 +333,15 @@ package enum CSSInterpolation {
             ) {
                 return value
             }
-            return progress < 0.5 ? from : to
+            let chosen = progress < 0.5 ? from : to
+            switch type {
+            case .boxShadow:
+                return canonicalShadowList(chosen, isBoxShadow: true, context: context) ?? chosen
+            case .textShadow:
+                return canonicalShadowList(chosen, isBoxShadow: false, context: context) ?? chosen
+            default:
+                return chosen
+            }
         }
     }
 
@@ -900,6 +908,29 @@ package enum CSSInterpolation {
         )
     }
 
+    private static func serializeShadow(_ shadow: ParsedShadow, isBoxShadow: Bool) -> String {
+        let color = serializeColor(shadow.color)
+        if isBoxShadow {
+            let suffix = shadow.inset ? " inset" : ""
+            return
+                "\(color) \(formatNumber(shadow.offsetX))px \(formatNumber(shadow.offsetY))px \(formatNumber(shadow.blur))px \(formatNumber(shadow.spread))px\(suffix)"
+        }
+        return
+            "\(color) \(formatNumber(shadow.offsetX))px \(formatNumber(shadow.offsetY))px \(formatNumber(shadow.blur))px"
+    }
+
+    private static func canonicalShadowList(
+        _ source: String,
+        isBoxShadow: Bool,
+        context: CSSInterpolationContext
+    ) -> String? {
+        guard let list = parseShadowList(source, isBoxShadow: isBoxShadow, context: context) else {
+            return nil
+        }
+        if list.isEmpty { return "none" }
+        return list.map { serializeShadow($0, isBoxShadow: isBoxShadow) }.joined(separator: ", ")
+    }
+
     private static func interpolateShadows(
         from: String,
         to: String,
@@ -940,19 +971,15 @@ package enum CSSInterpolation {
         var out: [String] = []
         for (lhs, rhs) in zip(a, b) {
             guard lhs.inset == rhs.inset else { return nil }
-            let x = lhs.offsetX + (rhs.offsetX - lhs.offsetX) * p
-            let y = lhs.offsetY + (rhs.offsetY - lhs.offsetY) * p
-            let blur = max(0, lhs.blur + (rhs.blur - lhs.blur) * p)
-            let spread = lhs.spread + (rhs.spread - lhs.spread) * p
-            let color = serializeColor(interpolateColor(from: lhs.color, to: rhs.color, progress: p))
-            if isBoxShadow {
-                let suffix = lhs.inset ? " inset" : ""
-                out.append(
-                    "\(color) \(formatNumber(x))px \(formatNumber(y))px \(formatNumber(blur))px \(formatNumber(spread))px\(suffix)"
-                )
-            } else {
-                out.append("\(color) \(formatNumber(x))px \(formatNumber(y))px \(formatNumber(blur))px")
-            }
+            let interpolated = ParsedShadow(
+                inset: lhs.inset,
+                offsetX: lhs.offsetX + (rhs.offsetX - lhs.offsetX) * p,
+                offsetY: lhs.offsetY + (rhs.offsetY - lhs.offsetY) * p,
+                blur: max(0, lhs.blur + (rhs.blur - lhs.blur) * p),
+                spread: lhs.spread + (rhs.spread - lhs.spread) * p,
+                color: interpolateColor(from: lhs.color, to: rhs.color, progress: p)
+            )
+            out.append(serializeShadow(interpolated, isBoxShadow: isBoxShadow))
         }
         return out.joined(separator: ", ")
     }
