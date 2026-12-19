@@ -81,6 +81,7 @@ extension Node {
     package var excludedFromInteraction: Bool {
         if tag == "input", self["type"]?.lowercased() == "hidden" { return true }
         if isDisabledFormControl { return true }
+        if isBlockedByModalDialog { return true }
         var current: Node? = self
         var previous: Node?
         while let ancestor = current {

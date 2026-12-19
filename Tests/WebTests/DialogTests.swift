@@ -1,0 +1,541 @@
+import DOM
+import Foundation
+import Graphics
+import Layout
+import Networking
+import Testing
+
+@testable import Web
+
+@Suite struct DialogTests {
+    private let origin = URL(string: "https://example.test/")!
+
+    private func sendKey(
+        _ key: String,
+        code: String,
+        down: Bool = true,
+        isRepeat: Bool = false,
+        on page: Page,
+        session: BrowserSession
+    ) async throws -> Page.TaskUpdate? {
+        var details = KeyboardEventDetails(key: key, code: code)
+        details.isRepeat = isRepeat
+        let input = DocumentInput(
+            documentID: ObjectIdentifier(page.document),
+            action: .key(details, down: down)
+        )
+        return try await page.runDueTask(session: session, input: input)
+    }
+
+    private func drainDueTasks(on page: Page, session: BrowserSession, limit: Int = 10) async throws {
+        for _ in 0..<limit {
+            if try await page.runDueTask(session: session) == nil { break }
+        }
+    }
+
+    @Test func prototypeChainWindowOnlyExposureAndReceiverValidation() async throws {
+        let worker = DedicatedWorkerRuntime()
+        let inWorker = await worker.run(#"typeof HTMLDialogElement === "undefined""#)
+        #expect(inWorker == .value("true"))
+
+        let page = Page(
+            html: """
+                <dialog id=d></dialog><div id=other></div>
+                <script>
+                  const d = document.getElementById("d");
+                  const created = document.createElement("dialog");
+                  const other = document.getElementById("other");
+                  const checks = [
+                    typeof HTMLDialogElement === "function",
+                    d instanceof HTMLDialogElement,
+                    d instanceof HTMLElement,
+                    created instanceof HTMLDialogElement,
+                    Object.getPrototypeOf(HTMLDialogElement.prototype) === HTMLElement.prototype,
+                    d.open === false,
+                    d.returnValue === "",
+                    d.closedBy === "none",
+                    d.show.length === 0,
+                    d.showModal.length === 0,
+                    d.close.length === 0,
+                    d.requestClose.length === 0,
+                  ];
+                  for (const fn of ["show", "showModal", "close", "requestClose"]) {
+                    try {
+                      HTMLDialogElement.prototype[fn].call(other);
+                      checks.push(false);
+                    } catch (error) {
+                      checks.push(error instanceof TypeError);
+                    }
+                  }
+                  for (const prop of ["open", "returnValue", "closedBy"]) {
+                    const desc = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, prop);
+                    try {
+                      desc.get.call(other);
+                      checks.push(false);
+                    } catch (error) {
+                      checks.push(error instanceof TypeError);
+                    }
+                  }
+                  document.title = checks.every(Boolean) ? "ok" : checks.join(",");
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ok")
+    }
+
+    @Test func showShowModalOpenReflectionReturnValueAndClosedBy() async throws {
+        let page = Page(
+            html: """
+                <dialog id=d></dialog>
+                <script>
+                  const d = document.getElementById("d");
+                  const detached = document.createElement("dialog");
+                  const log = [];
+
+                  // Disconnected showModal() throws InvalidStateError.
+                  try {
+                    detached.showModal();
+                    log.push("no-error-detached");
+                  } catch (e) {
+                    log.push("detached:" + (e instanceof DOMException && e.name === "InvalidStateError"));
+                  }
+
+                  // Non-modal show() sets open="" and does not match :modal.
+                  d.show();
+                  log.push("show:" + d.open + ":" + (d.getAttribute("open") === "") + ":" + d.matches(":modal"));
+
+                  // showModal() on already-open non-modal dialog throws InvalidStateError.
+                  try {
+                    d.showModal();
+                    log.push("no-error-nonmodal");
+                  } catch (e) {
+                    log.push("nonmodal:" + (e instanceof DOMException && e.name === "InvalidStateError"));
+                  }
+
+                  // close() with value updates returnValue; close() when already closed is a no-op.
+                  d.close("first");
+                  log.push("closed1:" + d.open + ":" + d.returnValue);
+                  d.close("ignored");
+                  log.push("closed2:" + d.returnValue);
+
+                  // showModal() opens as modal; show() and showModal() while modal are no-ops.
+                  d.showModal();
+                  d.show();
+                  d.showModal();
+                  log.push("modal:" + d.open + ":" + d.matches(":modal") + ":" + d.closedBy);
+
+                  // close(undefined) preserves existing returnValue.
+                  d.close(undefined);
+                  log.push("preserved:" + d.open + ":" + d.matches(":modal") + ":" + d.returnValue);
+
+                  // open boolean reflection and removeAttribute("open") clear modal state without firing close.
+                  let closeEvents = 0;
+                  d.addEventListener("close", () => { closeEvents++; });
+                  d.showModal();
+                  d.open = false;
+                  log.push("propFalse:" + d.open + ":" + d.matches(":modal"));
+                  d.showModal();
+                  d.removeAttribute("open");
+                  log.push("remAttr:" + d.open + ":" + d.matches(":modal"));
+                  d.open = true;
+                  log.push("propTrue:" + d.open + ":" + d.matches(":modal"));
+                  d.open = false;
+
+                  // closedBy reflects closedby attribute with computed defaults.
+                  d.closedBy = "ANY";
+                  log.push("cbAny:" + d.closedBy + ":" + d.getAttribute("closedby"));
+                  d.closedBy = "invalid";
+                  log.push("cbInvalid:" + d.closedBy);
+                  d.closedBy = "none";
+                  log.push("cbNone:" + d.closedBy);
+
+                  document.title = log.join("|");
+                  setTimeout(() => {
+                    if (closeEvents !== 2) document.title = "unexpected-closes:" + closeEvents;
+                  }, 0);
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        try await drainDueTasks(on: page, session: session)
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == [
+                    "detached:true",
+                    "show:true:true:false",
+                    "nonmodal:true",
+                    "closed1:false:first",
+                    "closed2:first",
+                    "modal:true:true:closerequest",
+                    "preserved:false:false:first",
+                    "propFalse:false:false",
+                    "remAttr:false:false",
+                    "propTrue:true:false",
+                    "cbAny:any:ANY",
+                    "cbInvalid:none",
+                    "cbNone:none",
+                ].joined(separator: "|")
+        )
+    }
+
+    @Test func closeAndRequestCloseEventsOrderingCancelabilityAndBubbling() async throws {
+        let page = Page(
+            html: """
+                <div id=parent>
+                  <dialog id=d oncancel="events.push('attr-cancel')" onclose="events.push('attr-close')"></dialog>
+                </div>
+                <script>
+                  const parent = document.getElementById("parent");
+                  const d = document.getElementById("d");
+                  const events = [];
+                  parent.addEventListener("cancel", () => events.push("parent-cancel"));
+                  parent.addEventListener("close", () => events.push("parent-close"));
+
+                  // requestClose on closed dialog is a no-op.
+                  d.requestClose("never");
+
+                  d.show();
+                  let blockCancel = true;
+                  d.addEventListener("cancel", e => {
+                    events.push("cancel:" + e.bubbles + ":" + e.cancelable + ":" + e.isTrusted);
+                    if (blockCancel) e.preventDefault();
+                  });
+                  d.addEventListener("close", e => {
+                    events.push("close:" + e.bubbles + ":" + e.cancelable + ":" + e.isTrusted + ":" + d.returnValue);
+                  });
+
+                  // Canceled requestClose leaves dialog open and returnValue untouched.
+                  d.requestClose("blocked");
+                  events.push("after-blocked:" + d.open + ":" + d.returnValue);
+
+                  // Uncanceled requestClose closes synchronously and queues close after microtasks.
+                  blockCancel = false;
+                  d.requestClose("accepted");
+                  events.push("after-accepted:" + d.open + ":" + d.returnValue);
+                  Promise.resolve().then(() => events.push("microtask"));
+                  setTimeout(() => {
+                    document.title = events.join("|");
+                  }, 0);
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        try await drainDueTasks(on: page, session: session)
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == [
+                    "attr-cancel",
+                    "cancel:false:true:true",
+                    "after-blocked:true:",
+                    "attr-cancel",
+                    "cancel:false:true:true",
+                    "after-accepted:false:accepted",
+                    "microtask",
+                    "attr-close",
+                    "close:false:false:true:accepted",
+                ].joined(separator: "|")
+        )
+    }
+
+    @Test func dialogFocusStepsInertBlockingAndRestoration() async throws {
+        let page = Page(
+            html: """
+                <button id=opener>Open</button>
+                <dialog id=d>
+                  <button id=first>First</button>
+                  <button id=auto autofocus>Auto</button>
+                </dialog>
+                <dialog id=plain>
+                  <button id=inPlain>InPlain</button>
+                </dialog>
+                <script>
+                  const opener = document.getElementById("opener");
+                  const d = document.getElementById("d");
+                  const auto = document.getElementById("auto");
+                  const plain = document.getElementById("plain");
+                  const inPlain = document.getElementById("inPlain");
+                  const steps = [];
+
+                  opener.focus();
+                  steps.push(document.activeElement.id);
+
+                  // showModal focuses autofocus descendant and blocks outside focus.
+                  d.showModal();
+                  steps.push(document.activeElement.id);
+                  opener.focus();
+                  steps.push(document.activeElement.id);
+
+                  // close restores previously focused element.
+                  d.close("done");
+                  steps.push(document.activeElement.id + ":" + d.returnValue);
+
+                  // Non-modal show focuses first focusable descendant when no autofocus is present.
+                  plain.show();
+                  steps.push(document.activeElement.id);
+                  opener.focus();
+                  steps.push(document.activeElement.id);
+                  plain.close();
+                  // Outside focus is not stolen when closing non-modal dialog.
+                  steps.push(document.activeElement.id);
+
+                  document.title = steps.join("|");
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "opener|auto|auto|opener:done|inPlain|opener|opener")
+    }
+
+    @Test func userAgentStylesHideClosedDialogsAndCenterModalDialogs() async throws {
+        let page = Page(
+            html: """
+                <dialog id=closed>Closed</dialog>
+                <dialog id=nonmodal open>NonModal</dialog>
+                <dialog id=modal style="width:120px;height:60px;padding:0;border:0">Modal</dialog>
+                <script>
+                  const closed = document.getElementById("closed");
+                  const nonmodal = document.getElementById("nonmodal");
+                  const modal = document.getElementById("modal");
+                  modal.showModal();
+                  const csClosed = getComputedStyle(closed);
+                  const csNonModal = getComputedStyle(nonmodal);
+                  const csModal = getComputedStyle(modal);
+                  document.title = [
+                    csClosed.display,
+                    csNonModal.display,
+                    csNonModal.position,
+                    nonmodal.matches(":modal"),
+                    csModal.display,
+                    csModal.position,
+                    modal.matches(":modal"),
+                  ].join("|");
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        let viewport = CGSize(width: 400, height: 300)
+        try await page.prepare(session: session, viewport: LayoutViewport(size: viewport))
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "none|block|absolute|false|block|fixed|true")
+
+        let layout = page.layout(viewport: viewport)
+        let closedNode = try #require(page.document.descendants.first { $0["id"] == "closed" })
+        let modalNode = try #require(page.document.descendants.first { $0["id"] == "modal" })
+        #expect(layout.frames[ObjectIdentifier(closedNode)] == nil)
+        let modalFrame = try #require(layout.frames[ObjectIdentifier(modalNode)])
+        #expect(modalFrame.width == 120)
+        #expect(modalFrame.height == 60)
+        #expect(modalFrame.minX == 140)
+        #expect(modalFrame.minY == 120)
+    }
+
+    @Test func nestedModalStackAndEscapeDismissalRespectCancelAndKeydownPrevention() async throws {
+        let page = Page(
+            html: """
+                <dialog id=nonmodal open><button id=nmBtn>NM</button></dialog>
+                <dialog id=d1><button id=b1>One</button></dialog>
+                <dialog id=d2><button id=b2>Two</button></dialog>
+                <dialog id=locked closedby=none><button id=b3>Locked</button></dialog>
+                <script>
+                  const nonmodal = document.getElementById("nonmodal");
+                  const d1 = document.getElementById("d1");
+                  const d2 = document.getElementById("d2");
+                  const locked = document.getElementById("locked");
+                  const log = [];
+                  window.log = log;
+                  window.blockKeydown = false;
+                  window.blockD2Cancel = true;
+
+                  document.addEventListener("keydown", e => {
+                    if (e.key === "Escape" && window.blockKeydown) {
+                      e.preventDefault();
+                      log.push("keydown-prevented");
+                    }
+                  });
+                  for (const dialog of [nonmodal, d1, d2, locked]) {
+                    dialog.addEventListener("cancel", e => {
+                      log.push(dialog.id + ":cancel");
+                      if (dialog === d2 && window.blockD2Cancel) e.preventDefault();
+                    });
+                    dialog.addEventListener("close", () => {
+                      log.push(dialog.id + ":close");
+                      document.title = log.join("|");
+                    });
+                  }
+                  d1.showModal();
+                  d2.showModal();
+                  document.title = "ready";
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        #expect(page.diagnostics.isEmpty)
+
+        let nonmodal = try #require(page.document.descendants.first { $0["id"] == "nonmodal" })
+        let d1 = try #require(page.document.descendants.first { $0["id"] == "d1" })
+        let d2 = try #require(page.document.descendants.first { $0["id"] == "d2" })
+        let locked = try #require(page.document.descendants.first { $0["id"] == "locked" })
+        #expect(
+            page.document.openModalDialogs.map(ObjectIdentifier.init) == [
+                ObjectIdentifier(d1), ObjectIdentifier(d2),
+            ]
+        )
+
+        // 1. Escape with keydown preventDefault() does not dismiss d2.
+        _ = try await page.evaluateConsole("window.blockKeydown = true", in: page.console, session: session)
+        let preventedKey = try await sendKey("Escape", code: "Escape", on: page, session: session)
+        #expect(preventedKey?.canceled == true)
+        #expect(d2["open"] != nil && d2.isModalDialog)
+
+        // 2. Escape with cancel preventDefault() fires cancel on d2 but keeps d2 open.
+        _ = try await page.evaluateConsole("window.blockKeydown = false", in: page.console, session: session)
+        let canceledDismiss = try await sendKey("Escape", code: "Escape", on: page, session: session)
+        #expect(canceledDismiss?.handledKeyboardActivation == true)
+        #expect(d2["open"] != nil && d2.isModalDialog)
+        try await drainDueTasks(on: page, session: session)
+        #expect(page.title == "ready")
+
+        // 3. Uncanceled Escape dismisses topmost modal (d2) and leaves d1 open.
+        _ = try await page.evaluateConsole("window.blockD2Cancel = false", in: page.console, session: session)
+        let dismissD2 = try await sendKey("Escape", code: "Escape", on: page, session: session)
+        #expect(dismissD2?.handledKeyboardActivation == true)
+        #expect(dismissD2?.needsLayout == true)
+        #expect(d2["open"] == nil && !d2.isModalDialog)
+        #expect(d1["open"] != nil && d1.isModalDialog)
+        #expect(page.document.topModalDialog === d1)
+        try await drainDueTasks(on: page, session: session)
+        #expect(page.title == "keydown-prevented|d2:cancel|d2:cancel|d2:close")
+
+        // 4. Modal with closedby="none" is not dismissed by Escape.
+        _ = try await page.evaluateConsole(
+            "document.getElementById('locked').showModal()",
+            in: page.console,
+            session: session
+        )
+        #expect(page.document.topModalDialog === locked)
+        _ = try await sendKey("Escape", code: "Escape", on: page, session: session)
+        #expect(locked["open"] != nil && locked.isModalDialog)
+        _ = try await page.evaluateConsole(
+            "document.getElementById('locked').close()",
+            in: page.console,
+            session: session
+        )
+        try await drainDueTasks(on: page, session: session)
+        #expect(page.document.topModalDialog === d1)
+
+        // 5. Next Escape dismisses d1; non-modal dialog remains open.
+        _ = try await sendKey("Escape", code: "Escape", on: page, session: session)
+        #expect(d1["open"] == nil && !d1.isModalDialog)
+        #expect(page.document.topModalDialog == nil)
+        #expect(nonmodal["open"] != nil)
+        try await drainDueTasks(on: page, session: session)
+        #expect(
+            page.title == "keydown-prevented|d2:cancel|d2:cancel|d2:close|locked:close|d1:cancel|d1:close"
+        )
+
+        // 6. Another Escape does not dismiss the non-modal dialog.
+        _ = try await sendKey("Escape", code: "Escape", on: page, session: session)
+        #expect(nonmodal["open"] != nil)
+    }
+
+    @Test func removingModalDialogOrAncestorClearsModalStateWithoutRetainingDetachedNode() async throws {
+        let page = Page(
+            html: """
+                <div id=wrap><dialog id=d1></dialog></div>
+                <div id=wrap2><dialog id=d2></dialog></div>
+                <script>
+                  const wrap = document.getElementById("wrap");
+                  const d1 = document.getElementById("d1");
+                  const d2 = document.getElementById("d2");
+                  d1.showModal();
+                  d2.showModal();
+                  // Removing an ancestor disconnects d1 and clears its modal state while keeping [open].
+                  wrap.remove();
+                  const afterAncestor = [d1.open, d1.matches(":modal"), d2.matches(":modal")].join(":");
+                  // Direct removal clears d2's modal state too.
+                  d2.remove();
+                  const afterDirect = [d2.open, d2.matches(":modal")].join(":");
+                  // Re-inserting keeps open attribute as non-modal.
+                  document.body.append(d1);
+                  const afterReinsert = [d1.open, d1.matches(":modal")].join(":");
+                  document.title = afterAncestor + "|" + afterDirect + "|" + afterReinsert;
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true:false:true|true:false|true:false")
+        #expect(page.document.topModalDialog == nil)
+
+        // Verify the document's modal stack holds only weak references to removed dialogs.
+        weak var releasedDialog: Node?
+        do {
+            let ephemeral = Node(tag: "dialog", attributes: ["open": ""])
+            releasedDialog = ephemeral
+            let body = try #require(page.document.descendants.first { $0.tag == "body" })
+            body.append(ephemeral)
+            ephemeral.setModalDialog(true)
+            #expect(page.document.topModalDialog === ephemeral)
+            body.remove(ephemeral)
+            #expect(page.document.topModalDialog == nil)
+        }
+        #expect(releasedDialog == nil)
+    }
+
+    @Test func formMethodDialogClosesAncestorDialogWithSubmitterValue() async throws {
+        let page = Page(
+            html: """
+                <dialog id=d>
+                  <form method=dialog>
+                    <button id=confirm value=approved>Approve</button>
+                    <button id=plain>Plain</button>
+                  </form>
+                </dialog>
+                <script>
+                  const d = document.getElementById("d");
+                  const events = [];
+                  d.addEventListener("close", () => {
+                    events.push("close:" + d.returnValue);
+                    document.title = events.join("|");
+                  });
+                  d.showModal();
+                  document.getElementById("confirm").click();
+                  events.push("after1:" + d.open + ":" + d.matches(":modal") + ":" + d.returnValue);
+                  d.showModal();
+                  document.getElementById("plain").click();
+                  events.push("after2:" + d.open + ":" + d.returnValue);
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        try await drainDueTasks(on: page, session: session)
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.location.pending == nil)
+        #expect(page.title == "after1:false:false:approved|after2:false:|close:|close:")
+    }
+}

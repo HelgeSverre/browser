@@ -352,7 +352,8 @@ struct FocusTargetTests {
             )
         )
         #expect(result.focusTargets.map(\.href) == ["/answer", "/transparent", ""])
-        #expect(result.links.map(\.href) == ["/answer", "/transparent", ""])
+        // Open dialogs are positioned by UA styles and paint after in-flow siblings.
+        #expect(result.links.map(\.href) == ["/transparent", "", "/answer"])
     }
 
     @Test func includesExplicitStopsAndEnabledControls() {
