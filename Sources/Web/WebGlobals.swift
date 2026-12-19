@@ -43,6 +43,7 @@ enum WebGlobals {
         install(in: context, isSecureContext: isSecureContext)
         let navigator = (isWindow ? Navigator.window : Navigator.worker).install(
             in: context,
+            events: events,
             timers: timers,
             activation: activation,
             isSecureContext: isSecureContext,

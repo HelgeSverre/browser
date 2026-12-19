@@ -1,0 +1,662 @@
+import Foundation
+import Networking
+import Synchronization
+import Testing
+
+@testable import Web
+
+private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
+    struct Stub: Sendable {
+        let status: Int
+        let headers: [String: String]
+        let body: Data
+    }
+
+    private static let routes = Mutex<[String: Stub]>([:])
+
+    static func register(_ url: String, status: Int = 200, headers: [String: String] = [:], body: String = "")
+    {
+        routes.withLock {
+            $0[url] = Stub(status: status, headers: headers, body: Data(body.utf8))
+        }
+    }
+
+    static func makeSession() -> BrowserSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [CoordinationStubProtocol.self]
+        return BrowserSession(configuration: configuration)
+    }
+
+    private static func key(for url: URL) -> String {
+        String(url.absoluteString.prefix { $0 != "#" })
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        guard let url = request.url else { return false }
+        let lookup = key(for: url)
+        return routes.withLock { $0[lookup] != nil }
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url,
+            let stub = Self.routes.withLock({ $0[Self.key(for: url)] }),
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: stub.status,
+                httpVersion: "HTTP/1.1",
+                headerFields: stub.headers
+            )
+        else {
+            client?.urlProtocol(self, didFailWithError: URLError(.fileDoesNotExist))
+            return
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        if !stub.body.isEmpty {
+            client?.urlProtocol(self, didLoad: stub.body)
+        }
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+@Suite struct NavigatorCoordinationTests {
+    private static let jsHelpers = """
+        function assert(cond, msg) {
+          if (!cond) throw new Error("Assertion failed: " + msg);
+        }
+        function assertEq(actual, expected, msg) {
+          if (actual !== expected) {
+            throw new Error(msg + ": expected " + JSON.stringify(expected) + ", got " + JSON.stringify(actual));
+          }
+        }
+        function assertThrowsTypeError(fn, msg) {
+          let threw = false;
+          let actual = "";
+          try {
+            fn();
+          } catch (e) {
+            threw = true;
+            actual = e && e.name ? e.name : String(e);
+          }
+          if (!threw) throw new Error(msg + ": expected TypeError");
+          if (actual !== "TypeError") throw new Error(msg + ": expected TypeError, got " + actual);
+        }
+        async function assertRejects(promise, expectedName, msg) {
+          let rejected = false;
+          let actualName = "";
+          try {
+            await promise;
+          } catch (e) {
+            rejected = true;
+            actualName = e && e.name ? e.name : String(e);
+          }
+          if (!rejected) throw new Error(msg + ": expected rejection with " + expectedName);
+          if (actualName !== expectedName) {
+            throw new Error(msg + ": expected " + expectedName + ", got " + actualName);
+          }
+        }
+        """
+
+    private func runPage(
+        _ script: String,
+        url: URL,
+        session: BrowserSession = BrowserSession(),
+        maxTicks: Int = 200
+    ) async throws -> String {
+        let page = Page(
+            html: """
+                <title>pending</title>
+                <script>
+                  \(Self.jsHelpers)
+                  (async () => {
+                    \(script)
+                  })().then(
+                    () => { if (document.title === "pending") document.title = "ok"; },
+                    e => { document.title = "err:" + (e && e.name ? e.name + ":" : "") + (e && e.message ? e.message : String(e)); }
+                  );
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        for _ in 0..<maxTicks {
+            if page.title != "pending" { break }
+            let ran = try await page.runDueTask(session: session)
+            if ran == nil {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        #expect(page.diagnostics.isEmpty, Comment(rawValue: "diagnostics: \(page.diagnostics)"))
+        return page.title
+    }
+
+    private func uniqueOrigin(prefix: String = "coord") -> URL {
+        URL(string: "https://\(prefix)-\(UUID().uuidString.lowercased()).example.test/")!
+    }
+
+    // MARK: - Exposure & SecureContext Gating
+
+    @Test(arguments: [
+        ("https://secure.example.test/", true),
+        ("http://127.0.0.1:8080/", true),
+        ("http://insecure.example.test/", false),
+    ])
+    func windowExposureMatchesSecureContext(address: String, secure: Bool) async throws {
+        let result = try await runPage(
+            """
+            const hasLocks = "locks" in navigator;
+            const hasLockManager = typeof LockManager === "function";
+            const hasLock = typeof Lock === "function";
+            const hasStorage = "storage" in navigator;
+            const hasStorageManager = typeof StorageManager === "function";
+            const hasPermissions = "permissions" in navigator;
+            const hasPermissionsIface = typeof Permissions === "function";
+            const hasPermissionStatus = typeof PermissionStatus === "function";
+
+            assert(hasPermissions && hasPermissionsIface && hasPermissionStatus, "permissions always exposed");
+            assert(navigator.permissions instanceof Permissions, "permissions instanceof");
+            assert(navigator.permissions === navigator.permissions, "permissions stable");
+
+            if (\(secure ? "true" : "false")) {
+              assert(hasLocks && hasLockManager && hasLock, "locks exposed");
+              assert(navigator.locks instanceof LockManager, "locks instanceof");
+              assert(navigator.locks === navigator.locks, "locks stable");
+              assert(hasStorage && hasStorageManager, "storage exposed");
+              assert(navigator.storage instanceof StorageManager, "storage instanceof");
+              assert(navigator.storage === navigator.storage, "storage stable");
+              assertEq(typeof navigator.storage.persist, "function", "persist on window");
+            } else {
+              assert(!hasLocks && !hasLockManager && !hasLock, "locks hidden in insecure");
+              assert(!hasStorage && !hasStorageManager, "storage hidden in insecure");
+            }
+            """,
+            url: try #require(URL(string: address))
+        )
+        #expect(result == "ok", Comment(rawValue: result))
+    }
+
+    @Test func workerExposureMatchesSecureContext() async throws {
+        let insecure = DedicatedWorkerRuntime(isSecureContext: false)
+        defer { insecure.terminate() }
+        let insecureCheck = await insecure.run(
+            "[('locks' in navigator), typeof LockManager, typeof Lock, ('storage' in navigator), typeof StorageManager, ('permissions' in navigator), typeof Permissions, typeof PermissionStatus].join(',')"
+        )
+        #expect(insecureCheck == .value("false,undefined,undefined,false,undefined,true,function,function"))
+
+        let secure = DedicatedWorkerRuntime(isSecureContext: true)
+        defer { secure.terminate() }
+        let secureCheck = await secure.run(
+            """
+            [
+              navigator.locks instanceof LockManager,
+              typeof Lock,
+              navigator.locks === navigator.locks,
+              navigator.storage instanceof StorageManager,
+              navigator.storage === navigator.storage,
+              'persist' in navigator.storage,
+              typeof navigator.storage.estimate,
+              typeof navigator.storage.persisted,
+              navigator.permissions instanceof Permissions,
+              typeof PermissionStatus,
+              PermissionStatus.prototype instanceof EventTarget
+            ].join(',')
+            """
+        )
+        #expect(
+            secureCheck == .value("true,function,true,true,true,false,function,function,true,function,true")
+        )
+    }
+
+    @Test func illegalConstructorsAndBrandChecks() async throws {
+        let result = try await runPage(
+            """
+            assertThrowsTypeError(() => new LockManager(), "new LockManager");
+            assertThrowsTypeError(() => new Lock(), "new Lock");
+            assertThrowsTypeError(() => new StorageManager(), "new StorageManager");
+            assertThrowsTypeError(() => new Permissions(), "new Permissions");
+            assertThrowsTypeError(() => new PermissionStatus(), "new PermissionStatus");
+
+            const navDesc = (k) => Object.getOwnPropertyDescriptor(Navigator.prototype, k).get;
+            assertThrowsTypeError(() => navDesc("locks").call({}), "Navigator.locks brand");
+            assertThrowsTypeError(() => navDesc("storage").call({}), "Navigator.storage brand");
+            assertThrowsTypeError(() => navDesc("permissions").call({}), "Navigator.permissions brand");
+
+            const lockName = Object.getOwnPropertyDescriptor(Lock.prototype, "name").get;
+            const lockMode = Object.getOwnPropertyDescriptor(Lock.prototype, "mode").get;
+            assertThrowsTypeError(() => lockName.call({}), "Lock.name brand");
+            assertThrowsTypeError(() => lockMode.call({}), "Lock.mode brand");
+
+            await assertRejects(LockManager.prototype.request.call({}, "x", () => {}), "TypeError", "request brand");
+            await assertRejects(LockManager.prototype.query.call({}), "TypeError", "query brand");
+
+            await assertRejects(StorageManager.prototype.estimate.call({}), "TypeError", "estimate brand");
+            await assertRejects(StorageManager.prototype.persisted.call({}), "TypeError", "persisted brand");
+            await assertRejects(StorageManager.prototype.persist.call({}), "TypeError", "persist brand");
+
+            await assertRejects(Permissions.prototype.query.call({}, { name: "geolocation" }), "TypeError", "permissions.query brand");
+
+            const statusName = Object.getOwnPropertyDescriptor(PermissionStatus.prototype, "name").get;
+            const statusState = Object.getOwnPropertyDescriptor(PermissionStatus.prototype, "state").get;
+            const statusOnChange = Object.getOwnPropertyDescriptor(PermissionStatus.prototype, "onchange");
+            assertThrowsTypeError(() => statusName.call({}), "PermissionStatus.name brand");
+            assertThrowsTypeError(() => statusState.call({}), "PermissionStatus.state brand");
+            assertThrowsTypeError(() => statusOnChange.get.call({}), "PermissionStatus.onchange get brand");
+            assertThrowsTypeError(() => statusOnChange.set.call({}, null), "PermissionStatus.onchange set brand");
+            """,
+            url: uniqueOrigin(prefix: "brands")
+        )
+        #expect(result == "ok", Comment(rawValue: result))
+    }
+
+    // MARK: - Web Locks
+
+    @Test func locksExclusiveSerializationAndQuery() async throws {
+        let result = try await runPage(
+            """
+            const log = [];
+            let releaseFirst;
+            const p1 = navigator.locks.request("res", async lock => {
+              assert(lock instanceof Lock, "lock instance");
+              assertEq(lock.name, "res", "lock name");
+              assertEq(lock.mode, "exclusive", "lock mode");
+              log.push("start1");
+              await new Promise(r => { releaseFirst = r; });
+              log.push("end1");
+              return 1;
+            });
+            const p2 = navigator.locks.request("res", async lock => {
+              log.push("start2");
+              return 2;
+            });
+
+            const mid = await navigator.locks.query();
+            assertEq(mid.held.length, 1, "one held");
+            assertEq(mid.held[0].name, "res", "held name");
+            assertEq(mid.held[0].mode, "exclusive", "held mode");
+            assert(typeof mid.held[0].clientId === "string" && mid.held[0].clientId.length > 0, "held clientId");
+            assertEq(mid.pending.length, 1, "one pending");
+            assertEq(mid.pending[0].name, "res", "pending name");
+            assertEq(mid.pending[0].mode, "exclusive", "pending mode");
+
+            // Wait until first callback has started and set releaseFirst.
+            while (!releaseFirst) {
+              await new Promise(r => setTimeout(r, 1));
+            }
+            assertEq(log.join(","), "start1", "second blocked while first holds");
+            releaseFirst();
+
+            const [r1, r2] = await Promise.all([p1, p2]);
+            assertEq(r1, 1, "p1 value");
+            assertEq(r2, 2, "p2 value");
+            assertEq(log.join(","), "start1,end1,start2", "strict FIFO serialization");
+
+            const after = await navigator.locks.query();
+            assertEq(after.held.length, 0, "none held after");
+            assertEq(after.pending.length, 0, "none pending after");
+            """,
+            url: uniqueOrigin(prefix: "locks-excl")
+        )
+        #expect(result == "ok", Comment(rawValue: result))
+    }
+
+    @Test func locksSharedConcurrencyAndExclusiveBarrier() async throws {
+        let result = try await runPage(
+            """
+            const log = [];
+            let releaseS1, releaseS2, releaseE;
+            const s1 = navigator.locks.request("r", { mode: "shared" }, async lock => {
+              assertEq(lock.mode, "shared", "s1 shared");
+              log.push("s1+");
+              await new Promise(r => { releaseS1 = r; });
+              log.push("s1-");
+            });
+            const s2 = navigator.locks.request("r", { mode: "shared" }, async lock => {
+              assertEq(lock.mode, "shared", "s2 shared");
+              log.push("s2+");
+              await new Promise(r => { releaseS2 = r; });
+              log.push("s2-");
+            });
+            const ex = navigator.locks.request("r", { mode: "exclusive" }, async lock => {
+              assertEq(lock.mode, "exclusive", "ex exclusive");
+              log.push("ex+");
+              await new Promise(r => { releaseE = r; });
+              log.push("ex-");
+            });
+            const s3 = navigator.locks.request("r", { mode: "shared" }, async () => {
+              log.push("s3+");
+            });
+
+            const q = await navigator.locks.query();
+            assertEq(q.held.length, 2, "both shared held");
+            assertEq(q.pending.length, 2, "exclusive and later shared pending");
+
+            while (!releaseS1 || !releaseS2) {
+              await new Promise(r => setTimeout(r, 1));
+            }
+            assertEq(log.length, 2, "s3 must not leapfrog queued exclusive");
+            releaseS1();
+            releaseS2();
+            await Promise.all([s1, s2]);
+
+            while (!releaseE) {
+              await new Promise(r => setTimeout(r, 1));
+            }
+            assert(log.includes("ex+") && !log.includes("s3+"), "ex runs before s3");
+            releaseE();
+            await Promise.all([ex, s3]);
+            assertEq(log[log.length - 1], "s3+", "s3 runs after ex releases");
+            """,
+            url: uniqueOrigin(prefix: "locks-shared")
+        )
+        #expect(result == "ok", Comment(rawValue: result))
+    }
+
+    @Test func locksIfAvailableAndSteal() async throws {
+        let result = try await runPage(
+            """
+            let release1;
+            let cb1Finished = false;
+            const p1 = navigator.locks.request("item", async lock => {
+              await new Promise(r => { release1 = r; });
+              cb1Finished = true;
+              return "first";
+            });
+            const p1Caught = p1.then(
+              () => "resolved",
+              e => e.name
+            );
+
+            // While held, ifAvailable invokes callback with null.
+            const avail = await navigator.locks.request("item", { ifAvailable: true }, lock => {
+              return lock === null ? "unavailable" : "got-lock";
+            });
+            assertEq(avail, "unavailable", "ifAvailable got null while held");
+
+            // Queue a waiter that must NOT run before steal.
+            const order = [];
+            const pWaiter = navigator.locks.request("item", async () => {
+              order.push("waiter");
+            });
+
+            // Steal breaks held lock and grants immediately ahead of waiter.
+            const stolen = await navigator.locks.request("item", { steal: true }, async lock => {
+              assertEq(lock.name, "item", "stolen lock name");
+              order.push("steal");
+              return "stole-it";
+            });
+            assertEq(stolen, "stole-it", "steal result");
+            assertEq(await p1Caught, "AbortError", "broken lock rejected with AbortError");
+
+            await pWaiter;
+            assertEq(order.join(","), "steal,waiter", "steal ran ahead of queued waiter");
+
+            // First callback was NOT cancelled and finishes cleanly.
+            while (!release1) {
+              await new Promise(r => setTimeout(r, 1));
+            }
+            release1();
+            await new Promise(r => setTimeout(r, 5));
+            assertEq(cb1Finished, true, "broken lock callback still completed");
+
+            // Now free, ifAvailable grants the lock.
+            const availFree = await navigator.locks.request("item", { ifAvailable: true }, lock => {
+              assert(lock instanceof Lock && lock.name === "item", "ifAvailable granted when free");
+              return "granted";
+            });
+            assertEq(availFree, "granted", "ifAvailable granted result");
+            """,
+            url: uniqueOrigin(prefix: "locks-opts")
+        )
+        #expect(result == "ok", Comment(rawValue: result))
+    }
+
+    @Test func locksAbortSignalAndCallbackErrorsReleaseLock() async throws {
+        let result = try await runPage(
+            """
+            // Pre-aborted signal rejects with its reason without invoking callback.
+            const pre = new AbortController();
+            const customReason = new Error("pre-aborted");
+            pre.abort(customReason);
+            let preCalled = false;
+            let preErr;
+            try {
+              await navigator.locks.request("a", { signal: pre.signal }, () => { preCalled = true; });
+            } catch (e) { preErr = e; }
+            assertEq(preCalled, false, "pre-aborted callback not called");
+            assertEq(preErr, customReason, "pre-aborted preserves exact reason");
+
+            // Abort pending exclusive request unblocks later shared request.
+            let release1;
+            const p1 = navigator.locks.request("b", { mode: "shared" }, async () => {
+              await new Promise(r => { release1 = r; });
+            });
+            const ac = new AbortController();
+            const pAborted = navigator.locks.request("b", { signal: ac.signal }, () => "never");
+            const pShared = navigator.locks.request("b", { mode: "shared" }, () => "unblocked");
+
+            const abortReason = { code: 42 };
+            ac.abort(abortReason);
+            let caughtReason;
+            try { await pAborted; } catch (e) { caughtReason = e; }
+            assertEq(caughtReason, abortReason, "abort while pending preserves reason");
+            assertEq(await pShared, "unblocked", "aborting exclusive waiter unblocks later shared");
+
+            while (!release1) { await new Promise(r => setTimeout(r, 1)); }
+            release1();
+            await p1;
+
+            // Synchronous throw releases lock for next waiter.
+            const syncErr = new Error("boom-sync");
+            const t1 = navigator.locks.request("c", () => { throw syncErr; });
+            const t2 = navigator.locks.request("c", () => "after-sync-throw");
+            let caughtSync;
+            try { await t1; } catch (e) { caughtSync = e; }
+            assertEq(caughtSync, syncErr, "sync throw propagated");
+            assertEq(await t2, "after-sync-throw", "sync throw released lock");
+
+            // Async rejection releases lock for next waiter.
+            const asyncErr = new Error("boom-async");
+            const a1 = navigator.locks.request("d", async () => { throw asyncErr; });
+            const a2 = navigator.locks.request("d", () => "after-async-reject");
+            let caughtAsync;
+            try { await a1; } catch (e) { caughtAsync = e; }
+            assertEq(caughtAsync, asyncErr, "async reject propagated");
+            assertEq(await a2, "after-async-reject", "async reject released lock");
+            """,
+            url: uniqueOrigin(prefix: "locks-abort")
+        )
+        #expect(result == "ok", Comment(rawValue: result))
+    }
+
+    @Test func locksValidationAndOriginIsolation() async throws {
+        let originA = uniqueOrigin(prefix: "locks-a")
+        let originB = uniqueOrigin(prefix: "locks-b")
+        let session = BrowserSession()
+
+        let validation = try await runPage(
+            """
+            await assertRejects(navigator.locks.request("-reserved", () => {}), "NotSupportedError", "dash prefix");
+            await assertRejects(navigator.locks.request("x", { steal: true, ifAvailable: true }, () => {}), "NotSupportedError", "steal+ifAvailable");
+            await assertRejects(navigator.locks.request("x", { steal: true, mode: "shared" }, () => {}), "NotSupportedError", "steal+shared");
+            const ac = new AbortController();
+            await assertRejects(navigator.locks.request("x", { steal: true, signal: ac.signal }, () => {}), "NotSupportedError", "steal+signal");
+            await assertRejects(navigator.locks.request("x", { ifAvailable: true, signal: ac.signal }, () => {}), "NotSupportedError", "ifAvailable+signal");
+            await assertRejects(navigator.locks.request("x", { mode: "invalid" }, () => {}), "TypeError", "invalid mode");
+            await assertRejects(navigator.locks.request("x", { signal: {} }, () => {}), "TypeError", "invalid signal");
+            await assertRejects(navigator.locks.request("x", 123, () => {}), "TypeError", "non-object options");
+            await assertRejects(navigator.locks.request("x", "not-fn"), "TypeError", "non-function callback");
+            await assertRejects(navigator.locks.request("x"), "TypeError", "missing callback");
+            """,
+            url: originA,
+            session: session
+        )
+        #expect(validation == "ok", Comment(rawValue: validation))
+
+        // Opaque origin (file://) rejects with SecurityError.
+        let opaque = try await runPage(
+            """
+            assertEq(isSecureContext, true, "file is secure context");
+            await assertRejects(navigator.locks.request("x", () => {}), "SecurityError", "opaque request");
+            await assertRejects(navigator.locks.query(), "SecurityError", "opaque query");
+            """,
+            url: URL(string: "file:///tmp/locks-opaque.html")!,
+            session: session
+        )
+        #expect(opaque == "ok", Comment(rawValue: opaque))
+
+        // Cross-origin isolation in the same session: Worker holds lock on originA, originB sees none.
+        let pageA = Page(
+            html: """
+                <title>pending</title>
+                <script>
+                  navigator.locks.request("cross", async () => {
+                    document.title = "holding";
+                    await new Promise(() => {});
+                  });
+                </script>
+                """,
+            url: originA
+        )
+        defer { pageA.close() }
+        try await pageA.prepare(session: session)
+        for _ in 0..<50 {
+            if pageA.title == "holding" { break }
+            _ = try await pageA.runDueTask(session: session)
+        }
+        #expect(pageA.title == "holding")
+
+        let originBResult = try await runPage(
+            """
+            const q = await navigator.locks.query();
+            assertEq(q.held.length, 0, "originB does not see originA lock");
+            const got = await navigator.locks.request("cross", { ifAvailable: true }, lock => lock !== null);
+            assertEq(got, true, "originB acquires lock independently");
+            """,
+            url: originB,
+            session: session
+        )
+        #expect(originBResult == "ok", Comment(rawValue: originBResult))
+
+        // Cross-session isolation on the same origin.
+        let otherSessionResult = try await runPage(
+            """
+            const q = await navigator.locks.query();
+            assertEq(q.held.length, 0, "separate session does not see lock");
+            """,
+            url: originA,
+            session: BrowserSession()
+        )
+        #expect(otherSessionResult == "ok", Comment(rawValue: otherSessionResult))
+    }
+
+    @Test func dedicatedWorkerSharesSameOriginLocks() async throws {
+        let origin = uniqueOrigin(prefix: "worker-locks")
+        let base = origin.absoluteString
+        CoordinationStubProtocol.register(
+            "\(base)lock-worker.js",
+            status: 200,
+            headers: ["Content-Type": "application/javascript"],
+            body: """
+                (async () => {
+                  const q = await navigator.locks.query();
+                  const busy = await navigator.locks.request("shared-lock", { ifAvailable: true }, l => l === null);
+                  postMessage({ heldCount: q.held.length, heldName: q.held[0] && q.held[0].name, busy });
+                })().catch(e => postMessage({ err: e.name + ":" + e.message }));
+                """
+        )
+
+        let session = CoordinationStubProtocol.makeSession()
+        let result = try await runPage(
+            """
+            let release;
+            const held = navigator.locks.request("shared-lock", async () => {
+              const msg = await new Promise((resolve, reject) => {
+                const w = new Worker("/lock-worker.js");
+                w.onmessage = e => { w.terminate(); resolve(e.data); };
+                w.onerror = e => reject(new Error(e.message || "worker error"));
+              });
+              assert(!msg.err, "worker error: " + msg.err);
+              assertEq(msg.heldCount, 1, "worker sees window held lock");
+              assertEq(msg.heldName, "shared-lock", "worker sees lock name");
+              assertEq(msg.busy, true, "worker ifAvailable saw lock busy");
+            });
+            await held;
+            """,
+            url: origin,
+            session: session,
+            maxTicks: 200
+        )
+        #expect(result == "ok", Comment(rawValue: result))
+    }
+
+    // MARK: - StorageManager
+
+    @Test func storageManagerEstimatePersistedPersistAndOpaqueOrigin() async throws {
+        let result = try await runPage(
+            """
+            const est = await navigator.storage.estimate();
+            assert(typeof est.usage === "number" && Number.isFinite(est.usage) && est.usage >= 0, "valid usage");
+            assert(typeof est.quota === "number" && Number.isFinite(est.quota) && est.quota > 0, "valid quota");
+            assertEq(await navigator.storage.persisted(), false, "persisted defaults false");
+            assertEq(await navigator.storage.persist(), false, "persist returns false without prompt");
+            """,
+            url: uniqueOrigin(prefix: "storage")
+        )
+        #expect(result == "ok", Comment(rawValue: result))
+
+        let opaque = try await runPage(
+            """
+            await assertRejects(navigator.storage.estimate(), "SecurityError", "opaque estimate");
+            await assertRejects(navigator.storage.persisted(), "SecurityError", "opaque persisted");
+            await assertRejects(navigator.storage.persist(), "SecurityError", "opaque persist");
+            """,
+            url: URL(string: "file:///tmp/storage-opaque.html")!
+        )
+        #expect(opaque == "ok", Comment(rawValue: opaque))
+    }
+
+    // MARK: - Permissions
+
+    @Test func permissionsQueryAndPermissionStatusBehavior() async throws {
+        let result = try await runPage(
+            """
+            const geo = await navigator.permissions.query({ name: "geolocation" });
+            assert(geo instanceof PermissionStatus, "geo instanceof PermissionStatus");
+            assert(geo instanceof EventTarget, "geo instanceof EventTarget");
+            assertEq(geo.name, "geolocation", "geo name");
+            assertEq(geo.state, "prompt", "geo state");
+            assertEq(geo.onchange, null, "onchange default null");
+
+            let fired = 0;
+            geo.addEventListener("change", () => { fired++; });
+            geo.onchange = () => { fired += 10; };
+            geo.dispatchEvent(new Event("change"));
+            assertEq(fired, 11, "EventTarget listener and onchange both fired");
+
+            const clip = await navigator.permissions.query({ name: "clipboard-read" });
+            assertEq(clip.name, "clipboard-read", "clipboard-read name");
+            assertEq(clip.state, "prompt", "clipboard-read state");
+
+            const cam = await navigator.permissions.query({ name: "camera" });
+            assertEq(cam.state, "denied", "camera denied");
+
+            const pushOk = await navigator.permissions.query({ name: "push", userVisibleOnly: true });
+            assertEq(pushOk.state, "denied", "push denied");
+
+            await assertRejects(navigator.permissions.query({ name: "push", userVisibleOnly: false }), "TypeError", "push userVisibleOnly false");
+            await assertRejects(navigator.permissions.query({ name: "unknown-permission" }), "TypeError", "unknown permission name");
+            await assertRejects(navigator.permissions.query({}), "TypeError", "missing name");
+            await assertRejects(navigator.permissions.query(null), "TypeError", "null descriptor");
+            await assertRejects(navigator.permissions.query(undefined), "TypeError", "undefined descriptor");
+            await assertRejects(navigator.permissions.query("geolocation"), "TypeError", "primitive descriptor");
+            await assertRejects(navigator.permissions.query(), "TypeError", "missing descriptor");
+            """,
+            url: uniqueOrigin(prefix: "perms")
+        )
+        #expect(result == "ok", Comment(rawValue: result))
+    }
+}
