@@ -58,6 +58,21 @@ package final class JSHostInterface {
 }
 
 extension JSContext {
+    /// A receiver-aware host method installed on an individual object rather
+    /// than an interface prototype. Function.prototype.call and extracted
+    /// methods still receive the object they were invoked with.
+    package func defineHostMethod(
+        _ name: String,
+        length: Int,
+        on object: JSObject,
+        _ body: @escaping (JSValue, [JSValue]) throws -> JSValue
+    ) {
+        let method = interpreter.makeBuiltin(name, length) { interpreter, receiver, arguments, _ in
+            try interpreter.callHost({ try body(receiver, $0) }, arguments: arguments)
+        }
+        object[name] = .object(method)
+    }
+
     /// Install Web IDL value iterator methods on a fresh interface prototype.
     /// The array intrinsics read length and indexed properties from their receiver.
     package func installValueIterable(on prototype: JSObject) {

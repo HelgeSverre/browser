@@ -521,6 +521,56 @@ struct FramePolicyTests {
         #expect(page.title == "start:load:null:file:///assets/item")
     }
 
+    @Test func popupEscapeSandboxTokenKeepsSameOriginAccess() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <title>start</title>
+                <iframe sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
+                        srcdoc="<p>Inside</p>"></iframe>
+                <script>
+                const frame = document.querySelector('iframe');
+                frame.onload = () => {
+                  try {
+                    const body = frame.contentWindow.document.body;
+                    frame.style.height = body.scrollHeight + 50 + 'px';
+                    document.title = [body.textContent, frame.contentDocument.body.textContent,
+                      frame.style.height].join('|');
+                  } catch (error) {
+                    document.title = error.name;
+                  }
+                };
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        while page.nextTaskDeadline != nil { _ = try await page.runDueTask(session: session) }
+        #expect(page.title.hasPrefix("Inside|Inside|"))
+    }
+
+    @Test func scriptlessSrcdocExposesLayoutMetricsToItsEmbedder() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <title>start</title>
+                <iframe sandbox="allow-same-origin allow-popups-to-escape-sandbox"
+                        srcdoc="<style>body{margin:0}</style><div style='height:240px'>Inside</div>"></iframe>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        _ = page.layout(viewport: CGSize(width: 800, height: 600))
+        _ = try await page.evaluateConsole(
+            "document.title = String(document.querySelector('iframe').contentWindow.document.body.scrollHeight)",
+            in: page.console,
+            session: session
+        )
+        #expect(page.title == "240")
+    }
+
     @Test(arguments: [false, true])
     func frameNavigationUsesParentPolicyAndSubresourcesRequireDelegation(_ delegated: Bool) async throws {
         FramePolicyProtocol.reset()

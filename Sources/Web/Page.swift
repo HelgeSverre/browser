@@ -436,6 +436,11 @@ public final class Page {
         scrollbarStyle: ScrollbarStyle = .overlay
     ) -> LayoutEngine {
         _ = viewportDidResize(to: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
+        if clientGeometry == nil {
+            installClientGeometry(
+                viewport: LayoutViewport(size: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
+            )
+        }
         synchronizeDocument()
         let layout = buildLayout(viewport: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
         // The first observer (or script realm) can appear after the first paint.
@@ -457,6 +462,21 @@ public final class Page {
             }
         }
         return layout
+    }
+
+    private func installClientGeometry(viewport: LayoutViewport?) {
+        let geometry = ClientGeometry(viewport: viewport) { [weak self] viewport in
+            self?.buildLayout(
+                viewport: viewport.size,
+                scale: viewport.scale,
+                scrollbarStyle: viewport.scrollbarStyle
+            )
+        }
+        clientGeometry = geometry
+        interaction.focus.textEditing.geometry = geometry
+        interaction.rangeInteraction.geometry = geometry
+        interaction.focus.textEditing.scrollOffsets = scrollOffsets
+        scrollOffsets.didScroll = { [weak geometry] node in geometry?.elementDidScroll(node) }
     }
 
     private var canvasProvider: LayoutEngine.CanvasProvider? {
@@ -934,21 +954,12 @@ public final class Page {
             for element in elements { element.hideNonce() }
         }
         if permitsScripting
+            || !inlineFrameContext.ancestorURLs.isEmpty
             || elements.contains(where: {
                 $0.isTextEntryControl || $0.isRangeInput || ResponsiveImage($0) != nil
             })
         {
-            clientGeometry = ClientGeometry(viewport: viewport) { [weak self] viewport in
-                self?.buildLayout(
-                    viewport: viewport.size,
-                    scale: viewport.scale,
-                    scrollbarStyle: viewport.scrollbarStyle
-                )
-            }
-            interaction.focus.textEditing.geometry = clientGeometry
-            interaction.rangeInteraction.geometry = clientGeometry
-            interaction.focus.textEditing.scrollOffsets = scrollOffsets
-            scrollOffsets.didScroll = { [weak clientGeometry] node in clientGeometry?.elementDidScroll(node) }
+            installClientGeometry(viewport: viewport)
         }
         frameClock = now
         timeline = DocumentTimeline(now: now)
