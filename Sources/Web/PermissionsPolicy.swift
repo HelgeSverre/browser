@@ -84,13 +84,7 @@ extension ScriptBridge {
             return nil
         }
         if node === document { return parent }
-        // The declared origin depends only on the attributes, even if the
-        // loader cannot support some of the other sandbox flags.
-        let sandboxed =
-            policy.opaqueOrigin
-            || node["sandbox"].map {
-                !classTokens($0.asciiLowercased).contains("allow-same-origin")
-            } == true
+        let sandboxed = policy.opaqueOrigin || !FrameSandbox.parse(node["sandbox"]).preservesOrigin
         let declared: URL
         if case .external(let source) = InlineFrameSource(node),
             let record = URLRecord.parse(source, base: documentBaseURL)

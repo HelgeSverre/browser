@@ -114,8 +114,7 @@ final class FrameNavigation {
                     baseURL = base
                 }
                 try Task.checkCancellation()
-                let allowScripts =
-                    scripting && policy.sandbox?.allowsScripts == true
+                let allowScripts = scripting && policy.sandbox.allowsScripts
 
                 let child = Page(
                     html: String(decoding: response.data, as: UTF8.self),
