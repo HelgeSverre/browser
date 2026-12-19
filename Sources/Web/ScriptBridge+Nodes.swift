@@ -244,6 +244,16 @@ extension ScriptBridge {
         into parent: Node,
         at position: Node.ChildInsertion
     ) throws {
+        // A same-origin caller can insert into another document. Run
+        // connection steps, including scripts, under the destination policy.
+        if parent.nodeDocument !== document, let frames, let page = frames.owner(of: parent),
+            let owner = try page.scriptRealm(using: frames.session)
+        {
+            try owner.insertChildren(children, into: parent, at: position)
+            if frames.owner(of: parent) === page { page.startFrameNavigations(using: frames.session) }
+            invalidateLayout()
+            return
+        }
         let removed = position.removedChildren(of: parent)
         let changed =
             !removed.isEmpty
