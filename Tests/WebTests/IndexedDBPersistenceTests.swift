@@ -477,4 +477,86 @@ struct IndexedDBPersistenceTests {
             _ = (session1, session2)
         }
     }
+
+    @Test func persistsMapSetAndBlobEndToEndAcrossBrowserSessions() async throws {
+        let profileDir = FileManager.default.temporaryDirectory
+            .appending(path: "idb-e2e-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: profileDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: profileDir) }
+
+        let url = URL(string: "https://persist-e2e.example/")!
+
+        // Session 1: write Map, Set, and Blob via live window.indexedDB.
+        do {
+            let session1 = BrowserSession(storageDirectory: profileDir)
+            let page1 = Page(
+                html: """
+                    <script>
+                      const req = indexedDB.open("app-db", 1);
+                      req.onupgradeneeded = () => {
+                        req.result.createObjectStore("items", { keyPath: "id" });
+                      };
+                      req.onsuccess = () => {
+                        const db = req.result;
+                        const tx = db.transaction("items", "readwrite");
+                        tx.objectStore("items").put({
+                          id: "r1",
+                          map: new Map([["k1", 10], ["k2", 20]]),
+                          set: new Set(["a", "b"]),
+                          blob: new Blob(["hello-disk"], { type: "text/plain" }),
+                        });
+                        tx.oncomplete = () => { db.close(); document.title = "written"; };
+                        tx.onerror = () => { document.title = "err:" + tx.error; };
+                      };
+                    </script>
+                    """,
+                url: url
+            )
+            defer { page1.close() }
+            try await page1.prepare(session: session1)
+            while try await page1.runDueTask(session: session1) != nil {}
+            #expect(page1.diagnostics.isEmpty)
+            #expect(page1.title == "written")
+        }
+
+        // Session 2: brand new BrowserSession pointing to the same profile directory reads it back!
+        do {
+            let session2 = BrowserSession(storageDirectory: profileDir)
+            let page2 = Page(
+                html: """
+                    <script>
+                      const req = indexedDB.open("app-db", 1);
+                      req.onsuccess = () => {
+                        const db = req.result;
+                        const tx = db.transaction("items", "readonly");
+                        const getReq = tx.objectStore("items").get("r1");
+                        getReq.onsuccess = async () => {
+                          const v = getReq.result;
+                          const text = await v.blob.text();
+                          const ok =
+                            v.map instanceof Map && v.map.get("k1") === 10 && v.map.get("k2") === 20 &&
+                            v.set instanceof Set && v.set.has("a") && v.set.has("b") && v.set.size === 2 &&
+                            v.blob instanceof Blob && v.blob.type === "text/plain" && text === "hello-disk";
+                          db.close();
+                          document.title = ok ? "reloaded-ok" : "mismatch";
+                        };
+                      };
+                    </script>
+                    """,
+                url: url
+            )
+            defer { page2.close() }
+            try await page2.prepare(session: session2)
+            let deadline = ContinuousClock.now + .seconds(2)
+            while page2.title != "reloaded-ok" && !page2.title.hasPrefix("mismatch"),
+                ContinuousClock.now < deadline
+            {
+                if try await page2.runDueTask(session: session2) == nil {
+                    try await Task.sleep(for: .milliseconds(5))
+                }
+            }
+            #expect(page2.diagnostics.isEmpty)
+            #expect(page2.title == "reloaded-ok")
+        }
+    }
 }

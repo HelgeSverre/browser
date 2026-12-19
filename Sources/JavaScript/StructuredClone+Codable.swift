@@ -253,6 +253,26 @@ extension JSStructuredCloneNode.ViewKind: Codable {
     }
 }
 
+extension JSStructuredCloneMapEntry: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case key = "k"
+        case value = "v"
+    }
+
+    package init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let key = try container.decode(JSStructuredCloneValue.self, forKey: .key)
+        let value = try container.decode(JSStructuredCloneValue.self, forKey: .value)
+        self.init(key: key, value: value)
+    }
+
+    package func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(key, forKey: .key)
+        try container.encode(value, forKey: .value)
+    }
+}
+
 extension JSStructuredCloneNode: Codable {
     private enum CodingKeys: String, CodingKey {
         case kind = "k"
@@ -268,6 +288,8 @@ extension JSStructuredCloneNode: Codable {
         case buffer = "bf"
         case byteOffset = "bo"
         case byteLength = "bl"
+        case mapEntries = "me"
+        case setValues = "sv"
     }
 
     private enum Kind: String, Codable {
@@ -278,6 +300,8 @@ extension JSStructuredCloneNode: Codable {
         case arrayBuffer
         case hostObject
         case view
+        case map
+        case set
     }
 
     package init(from decoder: any Decoder) throws {
@@ -318,6 +342,12 @@ extension JSStructuredCloneNode: Codable {
             let byteOffset = try container.decode(Int.self, forKey: .byteOffset)
             let byteLength = try container.decode(Int.self, forKey: .byteLength)
             self = .view(viewKind, buffer: buffer, byteOffset: byteOffset, byteLength: byteLength)
+        case .map:
+            let entries = try container.decode([JSStructuredCloneMapEntry].self, forKey: .mapEntries)
+            self = .map(entries)
+        case .set:
+            let values = try container.decode([JSStructuredCloneValue].self, forKey: .setValues)
+            self = .set(values)
         }
     }
 
@@ -371,6 +401,12 @@ extension JSStructuredCloneNode: Codable {
             try container.encode(buffer, forKey: .buffer)
             try container.encode(byteOffset, forKey: .byteOffset)
             try container.encode(byteLength, forKey: .byteLength)
+        case .map(let entries):
+            try container.encode(Kind.map, forKey: .kind)
+            try container.encode(entries, forKey: .mapEntries)
+        case .set(let values):
+            try container.encode(Kind.set, forKey: .kind)
+            try container.encode(values, forKey: .setValues)
         }
     }
 }

@@ -409,13 +409,47 @@ enum IndexedDBPersistence {
         }
     }
 
+    private struct PersistedBlobPayload: Codable {
+        let bytes: Data
+        let type: String
+        let name: IDBPersistedString?
+        let lastModified: IDBPersistedDouble?
+    }
+
+    private static let hostCodec = JSStructuredCloneHostCodec(
+        encode: { state in
+            guard let blob = state as? ScriptBlob else { return nil }
+            let payload = PersistedBlobPayload(
+                bytes: blob.bytes,
+                type: blob.type,
+                name: blob.name.map(IDBPersistedString.init),
+                lastModified: blob.fileLastModified.map(IDBPersistedDouble.init)
+            )
+            let data = try JSONEncoder().encode(payload)
+            return JSHostCloneEncoding(type: "Blob", payload: data)
+        },
+        decode: { encoded in
+            guard encoded.type == "Blob" else { return nil }
+            let payload = try JSONDecoder().decode(PersistedBlobPayload.self, from: encoded.payload)
+            return ScriptBlob.restored(
+                bytes: payload.bytes,
+                type: payload.type,
+                name: payload.name?.value,
+                lastModified: payload.lastModified?.value
+            )
+        }
+    )
+
     private static func makeEncoder() -> JSONEncoder {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        encoder.userInfo[.jsStructuredCloneHostCodec] = hostCodec
         return encoder
     }
 
     private static func makeDecoder() -> JSONDecoder {
-        JSONDecoder()
+        let decoder = JSONDecoder()
+        decoder.userInfo[.jsStructuredCloneHostCodec] = hostCodec
+        return decoder
     }
 }
