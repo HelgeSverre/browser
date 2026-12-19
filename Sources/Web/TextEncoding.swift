@@ -100,12 +100,19 @@ final class TextEncodingInstaller {
         let fatal: Bool
         let ignoreBOM: Bool
         var pending: [UInt8] = []
+        var utf16LeadSurrogate: UInt16?
         var sawBOM = false
 
         init(encoding: WebTextEncoding = .utf8, fatal: Bool, ignoreBOM: Bool) {
             self.encoding = encoding
             self.fatal = fatal
             self.ignoreBOM = ignoreBOM
+        }
+
+        func reset() {
+            pending = []
+            utf16LeadSurrogate = nil
+            sawBOM = false
         }
     }
 
@@ -233,16 +240,13 @@ final class TextEncodingInstaller {
                 hasInput
                 ? try context.bufferSourceBytes(source, operation: operation, detachedAsEmpty: true) : []
             defer {
-                if !stream {
-                    state.pending = []
-                    state.sawBOM = false
-                }
+                if !stream { state.reset() }
             }
             return .string(try Self.decode(input, state: state, stream: stream))
         }
     }
 
-    private static func stringArgument(
+    static func stringArgument(
         _ value: JSValue,
         in context: JSContext,
         defaultingTo fallback: String
@@ -251,13 +255,16 @@ final class TextEncodingInstaller {
         return try context.string(value)
     }
 
-    private static func argument(at index: Int, in arguments: [JSValue]) -> JSValue {
+    static func argument(at index: Int, in arguments: [JSValue]) -> JSValue {
         arguments.indices.contains(index) ? arguments[index] : .undefined
     }
 
-    private static func option(_ name: String, in value: JSValue, context: JSContext) throws -> Bool {
-        if case .undefined = value { return false }
-        return try context.property(name, of: value).isTruthy
+    static func option(_ name: String, in value: JSValue, context: JSContext) throws -> Bool {
+        switch value {
+        case .undefined, .null: return false
+        case .object: return try context.property(name, of: value).isTruthy
+        default: throw JSError.type("Options argument must be an object")
+        }
     }
 
     private static func encodeInto(_ input: String, capacity: Int) -> (read: Int, bytes: [UInt8]) {
@@ -284,9 +291,79 @@ final class TextEncodingInstaller {
             return encoding.decode(input) { "\u{FFFD}" }
         case .utf8:
             return try decodeUTF8(input, state: state, stream: stream)
-        case .utf16LE, .utf16BE:
-            preconditionFailure("TextDecoder does not construct UTF-16 decoder states")
+        case .utf16LE:
+            return try decodeUTF16(input, state: state, stream: stream, bigEndian: false)
+        case .utf16BE:
+            return try decodeUTF16(input, state: state, stream: stream, bigEndian: true)
         }
+    }
+
+    private static func decodeUTF16(
+        _ input: [UInt8],
+        state: DecoderState,
+        stream: Bool,
+        bigEndian: Bool
+    ) throws -> String {
+        var scalars = String.UnicodeScalarView()
+        var leadByte = state.pending.first
+        state.pending = []
+
+        func failure() throws {
+            if state.fatal {
+                state.sawBOM = false
+                throw JSError.type("The encoded data was not valid \(state.encoding.name)")
+            }
+            append("\u{FFFD}", to: &scalars, state: state)
+        }
+
+        func emit(_ codeUnit: UInt16) throws {
+            var pendingUnit: UInt16? = codeUnit
+            while let unit = pendingUnit {
+                pendingUnit = nil
+                if let leadSurrogate = state.utf16LeadSurrogate {
+                    state.utf16LeadSurrogate = nil
+                    if (0xDC00...0xDFFF).contains(unit) {
+                        let codePoint =
+                            0x10000
+                            + ((UInt32(leadSurrogate) - 0xD800) << 10)
+                            + (UInt32(unit) - 0xDC00)
+                        append(UnicodeScalar(codePoint)!, to: &scalars, state: state)
+                    } else {
+                        try failure()
+                        // Reprocess the non-trail code unit per WHATWG Encoding §14.4.1.
+                        pendingUnit = unit
+                    }
+                } else if (0xD800...0xDBFF).contains(unit) {
+                    state.utf16LeadSurrogate = unit
+                } else if (0xDC00...0xDFFF).contains(unit) {
+                    try failure()
+                } else {
+                    append(UnicodeScalar(unit)!, to: &scalars, state: state)
+                }
+            }
+        }
+
+        for byte in input {
+            if let first = leadByte {
+                leadByte = nil
+                let unit =
+                    bigEndian
+                    ? (UInt16(first) << 8) | UInt16(byte)
+                    : (UInt16(byte) << 8) | UInt16(first)
+                try emit(unit)
+            } else {
+                leadByte = byte
+            }
+        }
+
+        if stream {
+            if let leadByte { state.pending = [leadByte] }
+        } else if leadByte != nil || state.utf16LeadSurrogate != nil {
+            state.utf16LeadSurrogate = nil
+            try failure()
+        }
+
+        return String(scalars)
     }
 
     private static func decodeUTF8(_ input: [UInt8], state: DecoderState, stream: Bool) throws -> String {

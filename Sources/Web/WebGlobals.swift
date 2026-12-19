@@ -51,6 +51,7 @@ enum WebGlobals {
         URLBindings.install(in: context, fetches: fetches)
         fetches.now = timers.now
         fetches.installStreams(in: context, events: events)
+        TextEncodingStreams.install(in: context)
         ScriptAbortSignal.installTimeout(in: context, events: events, timers: timers)
         ScriptFileReader.install(in: context, events: events, timers: timers, isWindow: isWindow)
         ImageBitmap.install(in: context)

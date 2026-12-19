@@ -152,10 +152,10 @@ extension JSContext {
     }
 
     /// Invoke a script constructor inside the current host call, preserving thrown values.
-    package func construct(_ constructor: JSObject) throws -> JSValue {
+    package func construct(_ constructor: JSObject, arguments: [JSValue] = []) throws -> JSValue {
         try requireLive()
         guard isConstructor(constructor) else { throw JSError.type("Expected a constructor") }
-        return try interpreter.construct(constructor, [])
+        return try interpreter.construct(constructor, arguments)
     }
 
     package func setPrototype(of object: JSObject, to prototype: JSObject) throws {
