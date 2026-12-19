@@ -56,8 +56,9 @@ final class DocumentLocation {
     }
     var url: URL { history.current!.url }
     let inheritedBaseURL: URL?
+    private let inheritedDocumentURL: URL?
     var documentURL: URL {
-        inheritedBaseURL == nil || windowDocument?.initialHref != nil ? url : URL(string: "about:srcdoc")!
+        windowDocument?.initialHref == nil ? inheritedDocumentURL ?? url : url
     }
     var pending: DocumentNavigation?
     enum Scroll {
@@ -68,8 +69,11 @@ final class DocumentLocation {
     var fragmentChanged: ((URL, URL) -> Void)?
     private(set) var rejected = false
 
-    init(url: URL, inheritedBaseURL: URL? = nil) {
+    init(url: URL, inheritedBaseURL: URL? = nil, initialBlank: Bool = false) {
         self.inheritedBaseURL = inheritedBaseURL
+        inheritedDocumentURL = inheritedBaseURL.map { _ in
+            URL(string: initialBlank ? "about:blank" : "about:srcdoc")!
+        }
         history = NavigationHistory()
         history.commit(url)
         pendingScroll = url.fragment(percentEncoded: true).map(Scroll.fragment)

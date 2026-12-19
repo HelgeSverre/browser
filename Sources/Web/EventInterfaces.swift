@@ -135,6 +135,28 @@ final class EventInterfaces {
         return wrapNode(endpoint)
     }
 
+    func initializeConstructedEvent(_ object: JSObject, arguments: [JSValue]) throws -> JSValue {
+        guard let first = arguments.first else { throw JSError.type("Missing event type") }
+        let type = try context.string(first)
+        let options = arguments.dropFirst().first ?? .undefined
+        func member(_ key: String) throws -> JSValue {
+            switch options {
+            case .null, .undefined: return .undefined
+            case .object: return try context.property(key, of: options)
+            default: throw JSError.type("Expected an event options dictionary")
+            }
+        }
+        let event = try DOMEvent(
+            type: type,
+            bubbles: member("bubbles").isTruthy,
+            cancelable: member("cancelable").isTruthy
+        )
+        event.composed = try member("composed").isTruthy
+        event.isTrusted = false
+        bind(object, to: event)
+        return options
+    }
+
     private func bind(_ object: JSObject, to event: DOMEvent, created: ContinuousClock.Instant? = nil) {
         wrappers.setObject(object, forKey: event)
         object.hostState = event

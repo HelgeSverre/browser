@@ -374,7 +374,7 @@ extension JSInterpreter {
     // MARK: Constructor
 
     /// `ProxyCreate`.
-    fileprivate func makeProxy(_ target: JSValue, _ handler: JSValue) throws -> JSObject {
+    func makeProxy(_ target: JSValue, _ handler: JSValue) throws -> JSObject {
         guard case .object(let targetObject) = target, case .object(let handlerObject) = handler else {
             throw JSError.type("a proxy needs an object as its target and as its handler")
         }
@@ -412,7 +412,8 @@ extension JSContext {
     /// A host view whose visible properties and permissions may change between
     /// calls. Only named assignments explicitly handled by the host can succeed.
     package func makeHostProxy(
-        keys: @escaping () -> [String],
+        keys: @escaping () throws -> [String],
+        has: @escaping (String) throws -> Bool,
         read: @escaping (String) throws -> JSValue?,
         checkWrite: @escaping () throws -> Void,
         write: @escaping (String, JSValue) throws -> Bool
@@ -427,7 +428,8 @@ extension JSContext {
             try lookup(args[1]) ?? .undefined
         }
         interpreter.method(handler, "has", 2) { _, _, args, _ in
-            .boolean(try lookup(args[1]) != nil)
+            guard case .string(let name) = args[1] else { return .boolean(false) }
+            return .boolean(try has(name.text))
         }
         interpreter.method(handler, "getOwnPropertyDescriptor", 2) { vm, _, args, _ in
             guard let value = try lookup(args[1]) else { return .undefined }
@@ -437,7 +439,7 @@ extension JSContext {
             return .object(descriptor)
         }
         interpreter.method(handler, "ownKeys", 1) { vm, _, _, _ in
-            .object(vm.makeArray(keys().map(JSValue.string)))
+            .object(vm.makeArray(try keys().map(JSValue.string)))
         }
         interpreter.method(handler, "set", 4) { _, _, args, _ in
             try checkWrite()

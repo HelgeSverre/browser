@@ -27,7 +27,11 @@ final class ScriptBridge {
         keyOptions: [.weakMemory, .objectPointerPersonality],
         valueOptions: .strongMemory
     )
-    var frameWindow: ((Node) -> WindowIdentity?)?
+    var frames: FrameAccess?
+    let frameObjects = NSMapTable<JSObject, JSObject>(
+        keyOptions: [.weakMemory, .objectPointerPersonality],
+        valueOptions: .weakMemory
+    )
     /// The page replaces this with the capture state its input handling uses.
     var pointerCapture = PointerCapture()
 
@@ -237,6 +241,7 @@ final class ScriptBridge {
         installMediaQueries()
         installComputedStyle()
         animationFrames.install(in: context)
+        ScriptWebRTC.install(in: context, events: events)
         installMessaging()
         fetches.install(in: context, isWindow: true) { [weak self] in
             (self?.location.url ?? url, { [weak self] in self?.documentBaseURL }, self?.policy ?? policy)
@@ -499,6 +504,7 @@ final class ScriptBridge {
         windowDocument.listening.store(false, ordering: .releasing)
         windowDocument.inbox.removeAll { _ in true }
         windowProxies.removeAllObjects()
+        frameObjects.removeAllObjects()
 
         closeStorage()
         fetches.cancelAll()
@@ -589,8 +595,8 @@ final class ScriptBridge {
         return bind(node, to: object)
     }
 
-    func wrapNewDocument(_ node: Node, origin: HTTPOrigin?) -> JSValue {
-        bind(node, origin: origin)
+    func wrapNewDocument(_ node: Node, origin: HTTPOrigin?, using instance: JSObject? = nil) -> JSValue {
+        bind(node, to: instance, origin: origin)
     }
 
     func parseHTMLDocument(_ source: String) -> JSValue {
@@ -645,14 +651,28 @@ final class ScriptBridge {
         let id = ObjectIdentifier(target)
         if let cached = objects[id] { return .object(cached) }
         guard let node = target as? Node else { return .null }
+        if node.tag == "#document", node !== document, let page = frames?.owner(of: node) {
+            return wrapFrameDocument(page)
+        }
         return bind(node)
+    }
+
+    func wrapFrameDocument(_ page: Page) -> JSValue {
+        if let cached = objects[ObjectIdentifier(page.document)] { return .object(cached) }
+        return bind(
+            page.document,
+            origin: page.windowDocument.origin.httpOrigin,
+            address: page.location.documentURL.absoluteString,
+            framePage: page
+        )
     }
 
     private func bind(
         _ node: Node,
         to instance: JSObject? = nil,
         origin: HTTPOrigin? = nil,
-        address: String = "about:blank"
+        address: String = "about:blank",
+        framePage: Page? = nil
     ) -> JSValue {
         let object = instance ?? context.makeHostObject(prototype: nodeInterfaces.prototype(for: node))
         objects[ObjectIdentifier(node)] = object
@@ -662,7 +682,7 @@ final class ScriptBridge {
         installNodeOperations(on: object, node: node)
         if node.tag == "#document" {
             node.installControlValidators()
-            installDocument(on: object, for: node, origin: origin, address: address)
+            installDocument(on: object, for: node, origin: origin, address: address, framePage: framePage)
             return .object(object)
         }
         guard node.isElement else { return .object(object) }

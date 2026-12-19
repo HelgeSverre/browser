@@ -559,7 +559,8 @@ struct ResourceLoadingTests {
         }
     }
 
-    @Test func bufferedFetchUploadsPreserveTheRequestBytesAndMediaType() async throws {
+    @Test(arguments: [false, true])
+    func bufferedUploadsPreserveTheRequestBytesAndMediaType(useXHR: Bool) async throws {
         try await withLoopbackServer { line, headers, body in
             let untypedPut = line.hasPrefix("PUT /echo ") && headers["content-type"] == nil
             guard line.hasPrefix("POST /echo ") || untypedPut else { return ("400 Bad Request", "") }
@@ -571,22 +572,41 @@ struct ResourceLoadingTests {
                 html: #"""
                     <script>
                     (async () => {
+                      function send({method = "POST", headers = {}, body}) {
+                        if (!\#(useXHR)) {
+                          const request = new Request("/echo", {method, headers, body});
+                          return fetch(request.clone());
+                        }
+                        return new Promise((resolve, reject) => {
+                          const x = new XMLHttpRequest();
+                          x.open(method, "/echo");
+                          x.responseType = "arraybuffer";
+                          for (const [name, value] of Object.entries(headers)) x.setRequestHeader(name, value);
+                          x.onerror = reject;
+                          x.onload = () => resolve(new Response(x.response, {
+                            headers: {"Content-Type": x.getResponseHeader("Content-Type") || ""}
+                          }));
+                          x.send(body);
+                        });
+                      }
+
                       const fields = new FormData();
                       fields.append("label", "original");
                       fields.append("file", new Blob(["café"]), "note");
-                      const request = new Request("/echo", {method:"POST", body:fields});
+                      const pending = send({body: fields});
                       fields.set("label", "changed");
-                      const response = await fetch(request.clone());
-                      const parsed = await response.formData();
+                      const parsed = await (await pending).formData();
                       const values = [parsed.get("label"), await parsed.get("file").text()];
                       for (const init of [
                         {body: new URLSearchParams({x:"a b"})},
                         {body: new Blob(["y"], {type:"text/csv"})},
                         {body: "{}", headers: {"Content-Type":"application/json"}},
                         {body: new Uint8Array([65, 0, 66]).subarray(1)},
-                        {method: "PUT", body: new Uint8Array([67])}
+                        {body: new DataView(new Uint8Array([7, 8, 9]).buffer, 1, 1)},
+                        {body: new Blob(["z"], {type:"text/csv"}), headers: {"Content-Type":"text/txt;charset=ascii"}},
+                        {method: "PUT", body: new Uint8Array([67]).buffer}
                       ]) {
-                        const reply = await fetch("/echo", {method:"POST", ...init});
+                        const reply = await send(init);
                         const type = reply.headers.get("content-type") || "";
                         values.push(type, type ? await reply.text() : [...await reply.bytes()].join());
                       }
@@ -601,7 +621,7 @@ struct ResourceLoadingTests {
             try await drainImports(on: page, session: session)
             #expect(
                 page.title
-                    == "original|café|application/x-www-form-urlencoded;charset=UTF-8|x=a+b|text/csv|y|application/json|{}||0,66||67"
+                    == "original|café|application/x-www-form-urlencoded;charset=UTF-8|x=a+b|text/csv|y|application/json|{}||0,66||8|text/txt;charset=ascii|z||67"
             )
         }
     }
