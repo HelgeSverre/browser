@@ -266,6 +266,7 @@ final class EventInterfaces {
         on receiver: JSObject,
         data: JSValue,
         origin: String,
+        lastEventID: String = "",
         source: JSValue = .null,
         ports: [JSValue] = []
     ) throws {
@@ -275,6 +276,7 @@ final class EventInterfaces {
                 in: context,
                 data: data,
                 origin: origin,
+                lastEventID: lastEventID,
                 source: source,
                 ports: ports
             )

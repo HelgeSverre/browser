@@ -177,8 +177,11 @@ final class ScriptFetches {
     private(set) var readers: [Int: Reader] = [:]
     private var sockets: [Int: ScriptWebSocket.Registration] = [:]
     private var pendingSockets: [Int] = []
+    private var eventSources: [Int: ScriptEventSource.Registration] = [:]
 
-    var hasPending: Bool { !consumers.isEmpty || !active.isEmpty || !readers.isEmpty || !sockets.isEmpty }
+    var hasPending: Bool {
+        !consumers.isEmpty || !active.isEmpty || !readers.isEmpty || !sockets.isEmpty || !eventSources.isEmpty
+    }
     var nextDeadline: ContinuousClock.Instant? {
         guard hasPending else { return nil }
         let ready = inbox.nextDeadline
@@ -388,6 +391,23 @@ final class ScriptFetches {
         }
     }
 
+    func register(_ source: ScriptEventSource, on object: JSObject) -> Int {
+        nextID &+= 1
+        let id = nextID
+        eventSources[id] = ScriptEventSource.Registration(object)
+        source.unregister = { [weak self] in
+            self?.eventSources[id] = nil
+            self?.deadlines.remove(id)
+        }
+        return id
+    }
+
+    func scheduleReconnect(_ id: Int, after delay: Duration) {
+        guard eventSources[id] != nil else { return }
+        let instant = now()
+        deadlines.set(id, deadline: instant + delay, now: instant)
+    }
+
     /// Start at a task boundary, after any document.cookie writes have committed.
     func startPending(session: BrowserSession, now: @escaping @Sendable () -> ContinuousClock.Instant) {
         if !pendingBeacons.isEmpty {
@@ -548,12 +568,22 @@ final class ScriptFetches {
         // even when a long script delayed the document's next networking task.
         let limit = min(cutoff, expiry?.value ?? cutoff)
         guard let reply = inbox.take(before: limit)?.message else {
-            guard let expiry, expiry.value <= cutoff, case .stream(let update) = consumers[expiry.key] else {
-                return false
+            guard let expiry, expiry.value <= cutoff else { return false }
+            if case .stream(let update) = consumers[expiry.key] {
+                cancel(expiry.key)
+                try update(.timeout)
+                return true
             }
-            cancel(expiry.key)
-            try update(.timeout)
-            return true
+            if let entry = eventSources[expiry.key] {
+                deadlines.remove(expiry.key)
+                if let object = entry.object {
+                    entry.source?.reconnect(on: object, in: context)
+                } else {
+                    eventSources[expiry.key] = nil
+                }
+                return true
+            }
+            return false
         }
         switch reply.delivery {
         case .socket(let update):
@@ -611,6 +641,8 @@ final class ScriptFetches {
     }
 
     func cancelAll() {
+        for entry in eventSources.values { entry.source?.discard() }
+        eventSources.removeAll()
         for entry in sockets.values { entry.socket?.discard() }
         sockets.removeAll()
         pendingSockets.removeAll()

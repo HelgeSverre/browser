@@ -65,6 +65,8 @@ final class ScriptEventListeners {
         }
     }
 
+    var hasAny: Bool { !registrations.isEmpty }
+
     func observes(_ type: String) -> Bool {
         registrations[type] != nil
     }

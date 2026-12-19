@@ -14,6 +14,7 @@ extension ScriptFetches {
         }
         blobURLs = settings().policy.blobURLs
         ScriptWebSocket.install(in: context, events: events, fetches: self, settings: settings)
+        ScriptEventSource.install(in: context, events: events, fetches: self, settings: settings)
         ScriptXMLHttpRequest.install(
             in: context,
             events: events,
