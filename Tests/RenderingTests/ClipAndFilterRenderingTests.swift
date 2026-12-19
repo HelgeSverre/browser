@@ -541,7 +541,10 @@ struct ClipAndFilterRenderingTests {
         // Omitted color defaults to currentcolor; `none` and negative blur cast no shadow.
         let inheritedColor = try text("color: blue; text-shadow: 0 60px")
         #expect(rows(inheritedColor, 60..<120) == rows(moved, 60..<120))
-        for ignored in ["none", "0 60px -2px blue", "0 60px 0 4px blue"] {
+        for ignored in [
+            "none", "0 60px -2px blue", "0 60px 0 4px blue",
+            "0 60px blue,", ", 0 60px blue", "0 60px blue, , 0 80px red",
+        ] {
             let result = try text("color: black; text-shadow: \(ignored)")
             #expect(result == plain)
         }

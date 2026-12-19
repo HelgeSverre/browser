@@ -1714,8 +1714,8 @@ extension Box {
     /// Text Decoration §4 takes the blur radius from the Backgrounds rule:
     /// a Gaussian with a standard deviation of half the radius.
     var textShadows: [CastShadow]? {
-        let value = self["text-shadow"]
-        guard !value.isEmpty, value.lowercased() != "none" else { return nil }
+        let value = self["text-shadow"].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, value.lowercased() != "none", value.last != "," else { return nil }
         var shadows: [CastShadow] = []
         for entry in splitTopLevel(value, separator: ",") {
             // The color may precede or follow the two or three adjacent lengths.
