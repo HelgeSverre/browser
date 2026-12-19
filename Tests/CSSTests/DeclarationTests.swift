@@ -1,6 +1,7 @@
-import CSS
 import DOM
 import Testing
+
+@testable import CSS
 
 @Suite("CSS declaration recovery")
 struct DeclarationTests {
@@ -397,5 +398,45 @@ struct DeclarationTests {
             #expect(resolved["flex-direction"] != "column")
             #expect(resolved["flex-wrap"] != "wrap")
         }
+    }
+
+    @Test("cursor validates UI keywords and image fallback lists")
+    func cursorValidation() {
+        let keywords = [
+            "auto", "default", "none", "context-menu", "help", "pointer", "progress", "wait",
+            "cell", "crosshair", "text", "vertical-text", "alias", "copy", "move", "no-drop",
+            "not-allowed", "grab", "grabbing", "e-resize", "n-resize", "ne-resize", "nw-resize",
+            "s-resize", "se-resize", "sw-resize", "w-resize", "ew-resize", "ns-resize",
+            "nesw-resize", "nwse-resize", "col-resize", "row-resize", "all-scroll", "zoom-in",
+            "zoom-out",
+        ]
+        for keyword in keywords {
+            let node = Node(tag: "div")
+            let sheet = StyleSheet("div { cursor: \(keyword); }", viewportWidth: 800)
+            #expect(sheet.style(for: node)["cursor"] == keyword)
+        }
+
+        let node = Node(tag: "div")
+        let fallback = StyleSheet(
+            #"div { cursor: url("a.cur") 4 8, POINTER; }"#,
+            viewportWidth: 800
+        )
+        #expect(fallback.style(for: node)["cursor"] == #"url("a.cur") 4 8, POINTER"#)
+        #expect(
+            CSSParser.normalizedValue(#"url("a.cur") 4 8, POINTER"#, for: "cursor")
+                == #"url("a.cur") 4 8, pointer"#
+        )
+
+        let invalid = StyleSheet(
+            "div { cursor: pointer; cursor: invalid-cursor; cursor: url(a.cur); }",
+            viewportWidth: 800
+        )
+        #expect(invalid.style(for: node)["cursor"] == "pointer")
+
+        let rejected = StyleSheet("div { cursor: invalid-cursor; }", viewportWidth: 800)
+        #expect(rejected.style(for: node)["cursor"] == nil)
+
+        let variable = StyleSheet("div { cursor: var(--c, help); }", viewportWidth: 800)
+        #expect(variable.style(for: node)["cursor"] == "help")
     }
 }

@@ -134,6 +134,29 @@ package enum CSSFontWeight {
 /// layout parser owns its richer grammars, while this layer covers the scalar
 /// values whose grammar CSSOM can validate without depending on layout.
 enum CSSPropertyValue {
+    /// CSS UI §6.1 and UI 4 cursor keywords.
+    private static let cursorKeywords: Set<String> = [
+        "auto", "default", "none", "context-menu", "help", "pointer", "progress", "wait", "cell",
+        "crosshair", "text", "vertical-text", "alias", "copy", "move", "no-drop", "not-allowed",
+        "grab", "grabbing", "e-resize", "n-resize", "ne-resize", "nw-resize", "s-resize",
+        "se-resize", "sw-resize", "w-resize", "ew-resize", "ns-resize", "nesw-resize",
+        "nwse-resize", "col-resize", "row-resize", "all-scroll", "zoom-in", "zoom-out",
+    ]
+
+    /// `[ <image> [ <x> <y> ]? , ]* <keyword>`: image fallbacks precede a mandatory keyword.
+    private static func normalizedCursor(_ input: String) -> String? {
+        var items = splitTopLevel(input, separator: ",").map {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard let last = items.popLast(), cursorKeywords.contains(last.asciiLowercased) else { return nil }
+        for image in items {
+            let lower = image.asciiLowercased
+            guard lower.hasPrefix("url(") || lower.hasPrefix("image-set(") || lower.hasPrefix("src(")
+            else { return nil }
+        }
+        return (items + [last.asciiLowercased]).joined(separator: ", ")
+    }
+
     /// Returns a canonical spelling for a recognized primitive value.
     ///
     /// `nil` means that a property with a known primitive grammar rejected the
@@ -156,6 +179,8 @@ enum CSSPropertyValue {
             "transition-property", "transition-duration", "transition-delay", "transition-timing-function",
             "transition-behavior":
             return MotionShorthand.validList(input, for: name) ? input : nil
+        case "cursor":
+            return normalizedCursor(input)
         case "all":
             // Only CSS-wide keywords and pending substitutions (above) are valid.
             return nil

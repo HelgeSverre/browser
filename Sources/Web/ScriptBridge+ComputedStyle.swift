@@ -148,6 +148,7 @@ private let cssOMInitialValues = [
     "z-index": "auto",
     "content": "normal",
     "content-visibility": "visible",
+    "cursor": "auto",
     "display": "inline",
     "height": "auto",
     "position": "static",

@@ -974,7 +974,10 @@ final class ScriptBridge {
             installElementFocus(on: object, node: node)
         case .other: break
         }
-        for (key, attribute) in [("id", "id"), ("className", "class")] {
+        // HTML §3.2.6: `title` and `lang` are IDL attributes of HTMLElement.
+        var reflected = [("id", "id"), ("className", "class")]
+        if node.namespace == .html { reflected += [("title", "title"), ("lang", "lang")] }
+        for (key, attribute) in reflected {
             if node.namespace == .svg && key == "className" { continue }
             object.defineAccessor(
                 key,

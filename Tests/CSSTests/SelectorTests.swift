@@ -754,4 +754,72 @@ import Testing
         #expect(rtl.matches(shadowChild))
         #expect(!ElementSelector(":dir(unknown)").matches(html))
     }
+
+    @Test func langMatchesInheritedAndSubtaggedLanguageRanges() throws {
+        let html = Node(tag: "html", attributes: ["lang": "fr"])
+        let englishWord = Node(tag: "div", attributes: ["lang": "english"])
+        let british = Node(tag: "div", attributes: ["lang": "en-GB"])
+        let child = Node(tag: "p")
+        let cleared = Node(tag: "span", attributes: ["lang": ""])
+        let extended = Node(tag: "div", attributes: ["lang": "en-Latn-US"])
+        let xmlLang = Node(tag: "div", attributes: ["xml:lang": "de-AT"])
+        let shadowHost = Node(tag: "div", attributes: ["lang": "es-MX"])
+        let shadow = try #require(shadowHost.attachShadow(.init(mode: .open)))
+        let shadowChild = Node(tag: "p")
+
+        html.append(englishWord)
+        html.append(british)
+        british.append(child)
+        child.append(cleared)
+        html.append(extended)
+        html.append(xmlLang)
+        html.append(shadowHost)
+        shadow.append(shadowChild)
+
+        let langEn = ElementSelector(":lang(en)")
+        #expect(!langEn.matches(html))
+        #expect(!langEn.matches(englishWord))
+        #expect(langEn.matches(british))
+        #expect(langEn.matches(child))
+        #expect(!langEn.matches(cleared))
+        #expect(ElementSelector(":lang(EN-us)").matches(extended))
+        #expect(ElementSelector(":lang(\"*-US\")").matches(extended))
+        #expect(ElementSelector(":lang(fr, de)").matches(xmlLang))
+        #expect(ElementSelector(":lang(es)").matches(shadowChild))
+        #expect(Selector.list(":lang()").isEmpty)
+        #expect(Selector.list(":lang(en,)").isEmpty)
+
+        // |= matches exact value or hyphen-separated prefix, case-sensitively on class.
+        let dashDiv = Node(tag: "div", attributes: ["class": "widget-tree"])
+        let upperDiv = Node(tag: "div", attributes: ["class": "WIDGET"])
+        let dashSelector = ElementSelector("[class|=widget]")
+        #expect(dashSelector.matches(dashDiv))
+        #expect(!dashSelector.matches(upperDiv))
+    }
+
+    @Test func emptyIgnoresCommentsProcessingInstructionsAndEmptyText() {
+        let empty = ElementSelector(":empty")
+        let p = Node(tag: "p")
+        #expect(empty.matches(p))
+
+        p.append(Node(tag: "#comment", data: "note"))
+        #expect(empty.matches(p))
+
+        p.append(Node(tag: "#processing-instruction", data: "target data"))
+        #expect(empty.matches(p))
+
+        let emptyText = Node(tag: "#text", data: "")
+        p.append(emptyText)
+        #expect(empty.matches(p))
+
+        let whitespace = Node(tag: "#text", data: " ")
+        p.append(whitespace)
+        #expect(!empty.matches(p))
+
+        p.remove(whitespace)
+        #expect(empty.matches(p))
+
+        p.append(Node(tag: "span"))
+        #expect(!empty.matches(p))
+    }
 }
