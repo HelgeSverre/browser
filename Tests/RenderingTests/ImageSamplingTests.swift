@@ -111,4 +111,43 @@ struct ImageSamplingTests {
             _ = try rasterDimensions(size: CGSize(width: side + 1, height: 1), scale: 1)
         }
     }
+
+    @Test func resourceCacheEvictsLeastRecentlyUsedWithinCostAndCountLimits() {
+        let cache = ResourceCache<String, Int>(totalCostLimit: 100, countLimit: 3)
+        var builds = 0
+        func fetch(_ key: String, cost: Int, valid: Bool = true) -> Int {
+            cache.value(
+                for: key,
+                isValid: { _ in valid },
+                make: {
+                    builds += 1
+                    return (builds, cost)
+                }
+            )
+        }
+        // Populate 3 entries totaling cost 90.
+        #expect(fetch("a", cost: 30) == 1)
+        #expect(fetch("b", cost: 30) == 2)
+        #expect(fetch("c", cost: 30) == 3)
+        #expect(cache.count == 3 && cache.totalCost == 90)
+
+        // Touch "a" so "b" becomes least recently used.
+        #expect(fetch("a", cost: 30) == 1)
+        #expect(builds == 3)
+
+        // Adding "d" (cost 30) exceeds both countLimit (3) and totalCostLimit (100), evicting "b".
+        #expect(fetch("d", cost: 30) == 4)
+        #expect(cache.count == 3 && cache.totalCost == 90)
+        #expect(cache.existingValue(for: "b") == nil)
+        #expect(cache.existingValue(for: "a") == 1)
+
+        // Invalidation replaces the entry and updates total cost cleanly.
+        #expect(fetch("c", cost: 20, valid: false) == 5)
+        #expect(cache.totalCost == 80)
+
+        // Oversized single entry is returned without thrashing existing entries.
+        #expect(fetch("huge", cost: 500) == 6)
+        #expect(cache.existingValue(for: "huge") == nil)
+        #expect(cache.count == 3)
+    }
 }

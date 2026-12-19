@@ -4,6 +4,7 @@ import Foundation
 import Graphics
 import Metal
 import MetalPerformanceShaders
+import os
 
 struct FilterPipelines {
     let colorMatrix: any MTLComputePipelineState
@@ -23,6 +24,10 @@ private struct DropShadowUniforms {
 
 private enum CompositorConstants {
     static let quadVertexCount = 6
+    static let atlasSize = 1024
+    static let maxAtlasRunSide = 512
+    static let inlineByteLimit = 4096
+    static let defaultArenaCapacity = 256 * 1024
 }
 
 extension TilePattern {
@@ -36,18 +41,40 @@ extension TilePattern {
     }
 }
 
-/// Mirrors the Metal DrawUniforms layout, including the alignment of the SIMD fields.
+/// Mirrors the Metal DrawUniforms layout, including the alignment of the SIMD fields (128 bytes).
 private struct DrawUniforms {
     var rect: SIMD4<Float>
     var visible: SIMD4<Float>
     var color: SIMD4<Float>
     var canvas: SIMD4<Float>
     var radii: CornerRadii
+    var uvOrigin: SIMD2<Float>
     var lineWidth: Float
     var aspectRatio: Float
     var kind: Int32
     var parameterCount: UInt32
     var clipCount: UInt32
+    var pad: UInt32 = 0
+}
+
+/// Mirrors the Metal BatchUniforms layout (32 bytes).
+private struct BatchUniforms {
+    var canvas: SIMD4<Float>
+    var clipCount: UInt32
+    var pad0: UInt32 = 0
+    var pad1: UInt32 = 0
+    var pad2: UInt32 = 0
+}
+
+/// Mirrors the Metal BatchInstance layout (96 bytes).
+private struct BatchInstance {
+    var rect: SIMD4<Float>
+    var visible: SIMD4<Float>
+    var color: SIMD4<Float>
+    var radii: CornerRadii
+    var uvOrigin: SIMD2<Float>
+    var lineWidth: Float
+    var kind: Int32
 }
 
 private struct ClipRegion {
@@ -73,43 +100,425 @@ private struct ClipRegion {
             : CGRect(x: CGFloat(rect.x), y: CGFloat(rect.y), width: CGFloat(rect.z), height: CGFloat(rect.w))
     }
 
+    var isShape: Bool { radii != .zero || exclude != 0 }
+
     var isIntegral: Bool { exclude == 0 && radii == .zero && bounds == bounds.integral }
 }
 
-private struct TextTextureKey: Hashable {
+/// Tracks the clip stack with O(1) current bounds, shape-clip list, and integrality checks
+/// to avoid per-draw `clips.filter` and `clips.reduce` allocations.
+private struct ClipStack {
+    private(set) var regions: [ClipRegion] = []
+    private(set) var shapeRegions: [ClipRegion] = []
+    private var boundsStack: [CGRect]
+    private var nonIntegralCount = 0
+
+    init(viewport: CGRect) {
+        boundsStack = [viewport]
+    }
+
+    var currentBounds: CGRect { boundsStack[boundsStack.count - 1] }
+    var allIntegral: Bool { nonIntegralCount == 0 }
+    var hasShapeClips: Bool { !shapeRegions.isEmpty }
+
+    mutating func push(_ region: ClipRegion) {
+        regions.append(region)
+        boundsStack.append(currentBounds.intersection(region.bounds))
+        if region.isShape { shapeRegions.append(region) }
+        if !region.isIntegral { nonIntegralCount += 1 }
+    }
+
+    @discardableResult
+    mutating func pop() -> Bool {
+        guard let removed = regions.popLast() else { return false }
+        boundsStack.removeLast()
+        if removed.isShape { shapeRegions.removeLast() }
+        if !removed.isIntegral { nonIntegralCount -= 1 }
+        return true
+    }
+
+    func allowsGlyphMask(in bounds: CGRect) -> Bool {
+        if allIntegral { return true }
+        return regions.allSatisfy {
+            $0.exclude == 0 && BitmapClip($0.bounds, radii: $0.radii).allowsGlyphMask(in: bounds)
+        }
+    }
+}
+
+private struct MaskRunKey: Hashable {
+    let text: String
+    let font: ObjectIdentifier
+    let spacing: TextSpacing
+    let scale: Double
+    let phaseX: UInt8
+    let positionsHash: Int
+}
+
+private struct ColorTextKey: Hashable {
     let text: String
     let font: ObjectIdentifier
     let color: Color
     let spacing: TextSpacing
     let scale: Double
-    let phase: SIMD2<Double>
+    let phaseX: Double
 }
 
-private struct TextTexture {
+private struct StandaloneMaskRun {
     // Keep the key's font identity alive for the lifetime of the texture.
     let font: CTFont
     let texture: any MTLTexture
     let bounds: CGRect
-    let canUseMask: Bool
+}
+
+private struct ColorTextTexture {
+    // Keep the key's font identity alive for the lifetime of the texture.
+    let font: CTFont
+    let texture: any MTLTexture
+    let bounds: CGRect
+}
+
+private struct AtlasGlyphEntry {
+    // Keep the key's font identity alive for the lifetime of the cached entry.
+    let font: CTFont
+    let atlasX: Int
+    let atlasY: Int
+    let offsetX: Int
+    let offsetY: Int
+    let width: Int
+    let height: Int
+
+    var isEmpty: Bool { width == 0 || height == 0 }
+}
+
+private struct AtlasRunEntry {
+    // Keep the key's font identity alive for the lifetime of the cached entry.
+    let font: CTFont
+    let atlasX: Int
+    let atlasY: Int
+    let bounds: CGRect
+}
+
+/// Persistent shelf-packed `.r8Unorm` glyph and text mask atlas.
+/// Generations are strictly append-only so resetting allocates a fresh `MTLTexture`
+/// and never overwrites slots referenced by an in-flight `MTLCommandBuffer`.
+private final class GlyphAtlas {
+    private struct Shelf {
+        let y: Int
+        let height: Int
+        var nextX: Int
+    }
+
+    private let device: any MTLDevice
+    let size: Int
+    private(set) var texture: any MTLTexture
+    private(set) var generation: UInt64 = 0
+    private var shelves: [Shelf] = []
+    private var nextShelfY = 0
+    private var glyphs: [GlyphCoverageKey: AtlasGlyphEntry] = [:]
+    private var runs: [MaskRunKey: AtlasRunEntry] = [:]
+    private var scratch = GrayScratchContext()
+
+    init(device: any MTLDevice, size: Int = CompositorConstants.atlasSize) throws {
+        self.device = device
+        self.size = size
+        self.texture = try Self.makeAtlasTexture(device: device, size: size)
+    }
+
+    private static func makeAtlasTexture(device: any MTLDevice, size: Int) throws -> any MTLTexture {
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .r8Unorm,
+            width: size,
+            height: size,
+            mipmapped: false
+        )
+        descriptor.usage = [.shaderRead]
+        descriptor.storageMode = .shared
+        guard let texture = device.makeTexture(descriptor: descriptor) else {
+            throw RenderingError.textureCreationFailed
+        }
+        return texture
+    }
+
+    private func reset() throws {
+        texture = try Self.makeAtlasTexture(device: device, size: size)
+        generation &+= 1
+        shelves.removeAll(keepingCapacity: true)
+        nextShelfY = 0
+        glyphs.removeAll(keepingCapacity: true)
+        runs.removeAll(keepingCapacity: true)
+    }
+
+    private func allocate(width: Int, height: Int) -> (x: Int, y: Int)? {
+        let paddedW = width + 1
+        let paddedH = height + 1
+        guard paddedW <= size, paddedH <= size else { return nil }
+        for index in shelves.indices {
+            let shelf = shelves[index]
+            if shelf.height >= paddedH, shelf.height <= paddedH + 8, shelf.nextX + paddedW <= size {
+                let x = shelf.nextX
+                shelves[index].nextX = x + paddedW
+                return (x, shelf.y)
+            }
+        }
+        if nextShelfY + paddedH <= size {
+            let y = nextShelfY
+            shelves.append(Shelf(y: y, height: paddedH, nextX: paddedW))
+            nextShelfY = y + paddedH
+            return (0, y)
+        }
+        return nil
+    }
+
+    func glyph(
+        font: CTFont,
+        fontID: ObjectIdentifier,
+        glyph: CGGlyph,
+        glyphBounds: CGRect,
+        phase: UInt8,
+        scale: Double,
+        onBeforeReset: () throws -> Void
+    ) throws -> AtlasGlyphEntry? {
+        let key = GlyphCoverageKey(font: fontID, glyph: glyph, phase: phase, scale: scale)
+        if let hit = glyphs[key] { return hit }
+        var created: AtlasGlyphEntry?
+        let ok = try scratch.rasterizeGlyph(
+            font: font,
+            glyph: glyph,
+            glyphBounds: glyphBounds,
+            phase: phase,
+            scale: scale
+        ) { offsetX, offsetY, width, height, basePtr, bytesPerRow in
+            if width == 0 || height == 0 || basePtr == nil {
+                let empty = AtlasGlyphEntry(
+                    font: font,
+                    atlasX: 0,
+                    atlasY: 0,
+                    offsetX: 0,
+                    offsetY: 0,
+                    width: 0,
+                    height: 0
+                )
+                glyphs[key] = empty
+                created = empty
+                return
+            }
+            guard width + 1 <= size, height + 1 <= size else { return }
+            let slot: (x: Int, y: Int)
+            if let existing = allocate(width: width, height: height) {
+                slot = existing
+            } else {
+                try onBeforeReset()
+                try reset()
+                guard let fresh = allocate(width: width, height: height) else { return }
+                slot = fresh
+            }
+            texture.replace(
+                region: MTLRegionMake2D(slot.x, slot.y, width, height),
+                mipmapLevel: 0,
+                withBytes: basePtr!,
+                bytesPerRow: bytesPerRow
+            )
+            let entry = AtlasGlyphEntry(
+                font: font,
+                atlasX: slot.x,
+                atlasY: slot.y,
+                offsetX: offsetX,
+                offsetY: offsetY,
+                width: width,
+                height: height
+            )
+            glyphs[key] = entry
+            created = entry
+        }
+        return ok ? created : nil
+    }
+
+    func runMask(
+        key: MaskRunKey,
+        line: GlyphLine,
+        bounds: CGRect,
+        pixelsOrigin: CGPoint,
+        font: CTFont,
+        onBeforeReset: () throws -> Void
+    ) throws -> AtlasRunEntry? {
+        if let hit = runs[key] { return hit }
+        let width = Int(bounds.width)
+        let height = Int(bounds.height)
+        guard width > 0, height > 0,
+            width <= CompositorConstants.maxAtlasRunSide,
+            height <= CompositorConstants.maxAtlasRunSide,
+            let mask = scratch.bitmap(width: width, height: height),
+            let buffer = mask.data
+        else { return nil }
+        let pitch = mask.bytesPerRow
+        for y in 0..<height { memset(buffer + y * pitch, 0, width) }
+        line.draw(in: mask, maskBounds: bounds)
+        mask.flush()
+
+        let slot: (x: Int, y: Int)
+        if let existing = allocate(width: width, height: height) {
+            slot = existing
+        } else {
+            try onBeforeReset()
+            try reset()
+            guard let fresh = allocate(width: width, height: height) else { return nil }
+            slot = fresh
+        }
+        texture.replace(
+            region: MTLRegionMake2D(slot.x, slot.y, width, height),
+            mipmapLevel: 0,
+            withBytes: buffer,
+            bytesPerRow: pitch
+        )
+        let entry = AtlasRunEntry(
+            font: font,
+            atlasX: slot.x,
+            atlasY: slot.y,
+            bounds: bounds.offsetBy(dx: -pixelsOrigin.x, dy: -pixelsOrigin.y)
+        )
+        runs[key] = entry
+        return entry
+    }
+
+    func makeStandaloneR8Texture(for line: GlyphLine, bounds: CGRect) throws -> any MTLTexture {
+        let width = Int(bounds.width)
+        let height = Int(bounds.height)
+        _ = try rasterDimensions(size: bounds.size, scale: 1)
+        guard let mask = scratch.bitmap(width: width, height: height), let buffer = mask.data else {
+            throw RenderingError.bitmapContextCreationFailed
+        }
+        let pitch = mask.bytesPerRow
+        for y in 0..<height { memset(buffer + y * pitch, 0, width) }
+        line.draw(in: mask, maskBounds: bounds)
+        mask.flush()
+
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .r8Unorm,
+            width: width,
+            height: height,
+            mipmapped: false
+        )
+        descriptor.usage = [.shaderRead]
+        descriptor.storageMode = .shared
+        guard let tex = device.makeTexture(descriptor: descriptor) else {
+            throw RenderingError.textureCreationFailed
+        }
+        tex.replace(
+            region: MTLRegionMake2D(0, 0, width, height),
+            mipmapLevel: 0,
+            withBytes: buffer,
+            bytesPerRow: pitch
+        )
+        return tex
+    }
+}
+
+private struct RecycledBuffers: @unchecked Sendable {
+    let buffers: [any MTLBuffer]
+}
+
+/// Thread-safe recycle pool for shared GPU batch buffers returned once their
+/// `MTLCommandBuffer` finishes executing.
+private final class BufferPool: @unchecked Sendable {
+    private let lock = OSAllocatedUnfairLock()
+    private var available: [any MTLBuffer] = []
+    private let maxCachedBuffers = 4
+
+    func acquire(device: any MTLDevice, minimumLength: Int) throws -> any MTLBuffer {
+        lock.lock()
+        if let index = available.firstIndex(where: { $0.length >= minimumLength }) {
+            let buffer = available.remove(at: index)
+            lock.unlock()
+            return buffer
+        }
+        lock.unlock()
+
+        let length = max(minimumLength, CompositorConstants.defaultArenaCapacity)
+        guard length <= device.maxBufferLength,
+            let buffer = device.makeBuffer(length: length, options: .storageModeShared)
+        else {
+            throw RenderingError.bufferCreationFailed
+        }
+        return buffer
+    }
+
+    func recycle(_ recycled: RecycledBuffers) {
+        guard !recycled.buffers.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        for buffer in recycled.buffers {
+            if available.count < maxCachedBuffers {
+                available.append(buffer)
+            } else if let smallest = available.indices.min(by: {
+                available[$0].length < available[$1].length
+            }), available[smallest].length < buffer.length {
+                available[smallest] = buffer
+            }
+        }
+    }
+}
+
+/// Per-command-buffer linear arena allocator backed by `BufferPool`.
+private final class FrameArena {
+    private let device: any MTLDevice
+    private let pool: BufferPool
+    private(set) var usedBuffers: [any MTLBuffer] = []
+    private var current: (any MTLBuffer)?
+    private var offset = 0
+
+    init(device: any MTLDevice, pool: BufferPool) {
+        self.device = device
+        self.pool = pool
+    }
+
+    func write(_ bytes: UnsafeRawBufferPointer) throws -> (buffer: any MTLBuffer, offset: Int) {
+        let alignedOffset = (offset + 15) & ~15
+        if let current, alignedOffset + bytes.count <= current.length {
+            current.contents().advanced(by: alignedOffset).copyMemory(
+                from: bytes.baseAddress!,
+                byteCount: bytes.count
+            )
+            offset = alignedOffset + bytes.count
+            return (current, alignedOffset)
+        }
+        let fresh = try pool.acquire(device: device, minimumLength: bytes.count)
+        fresh.contents().copyMemory(from: bytes.baseAddress!, byteCount: bytes.count)
+        usedBuffers.append(fresh)
+        current = fresh
+        offset = bytes.count
+        return (fresh, 0)
+    }
+}
+
+private enum ActivePipeline {
+    case none
+    case item
+    case batch
 }
 
 private final class EncodeContext {
     let target: any MTLTexture
     let snapshot: (any MTLTexture)?
     let commandBuffer: any MTLCommandBuffer
+    let arena: FrameArena
     let canvas: SIMD4<Float>
     let viewport: CGRect
     var encoder: (any MTLRenderCommandEncoder)?
+    var activePipeline: ActivePipeline = .none
+    var boundTextureID: ObjectIdentifier?
+    var pendingBatch: [BatchInstance] = []
 
     init(
         target: any MTLTexture,
         snapshot: (any MTLTexture)?,
         commandBuffer: any MTLCommandBuffer,
+        arena: FrameArena,
         origin: CGPoint
     ) {
         self.target = target
         self.snapshot = snapshot
         self.commandBuffer = commandBuffer
+        self.arena = arena
         canvas = SIMD4(Float(target.width), Float(target.height), Float(origin.x), Float(origin.y))
         viewport = CGRect(origin: origin, size: CGSize(width: target.width, height: target.height))
     }
@@ -117,6 +526,8 @@ private final class EncodeContext {
     func endEncoding() {
         encoder?.endEncoding()
         encoder = nil
+        activePipeline = .none
+        boundTextureID = nil
     }
 
     /// A device without attachment reads needs a distinct, completed source.
@@ -143,34 +554,62 @@ private final class EncodeContext {
     }
 }
 
+private struct OffscreenKey: Equatable {
+    let width: Int
+    let height: Int
+    let pixelFormat: MTLPixelFormat
+    let shaderRead: Bool
+}
+
 final class GPUCompositor {
     private let images = ImageResourceCache<any MTLTexture>()
-    private let text = ResourceCache<TextTextureKey, TextTexture>()
+    private let shapedRuns = ResourceCache<ShapedRunKey, ShapedLine>(
+        totalCostLimit: 8 * 1024 * 1024,
+        countLimit: 4096
+    )
+    private let standaloneMasks = ResourceCache<MaskRunKey, StandaloneMaskRun>(
+        totalCostLimit: 16 * 1024 * 1024,
+        countLimit: 1024
+    )
+    private let colorText = ResourceCache<ColorTextKey, ColorTextTexture>(
+        totalCostLimit: 16 * 1024 * 1024,
+        countLimit: 1024
+    )
+    private let glyphAtlas: GlyphAtlas
+    private let bufferPool = BufferPool()
     private let device: any MTLDevice
     private let commandQueue: any MTLCommandQueue
+    private let library: any MTLLibrary
     private let pipeline: any MTLRenderPipelineState
+    private let batchPipeline: (any MTLRenderPipelineState)?
     private let presentation: (any MTLRenderPipelineState)?
-    private let filterPipelines: FilterPipelines
+    private var cachedFilterPipelines: FilterPipelines?
     private let backdrop: MetalRenderer.Backdrop
     private let pixelFormat: MTLPixelFormat
     private let transparentTexture: any MTLTexture
+    private var cachedOffscreenTarget: (key: OffscreenKey, texture: any MTLTexture)?
+    private var cachedOffscreenReadback: (key: OffscreenKey, buffer: any MTLBuffer)?
+    private var placedAtlasGlyphs: [(entry: AtlasGlyphEntry, destX: Int, destY: Int)] = []
 
     init(
         device: any MTLDevice,
         commandQueue: any MTLCommandQueue,
+        library: any MTLLibrary,
         pipeline: any MTLRenderPipelineState,
+        batchPipeline: (any MTLRenderPipelineState)?,
         presentation: (any MTLRenderPipelineState)?,
-        filterPipelines: FilterPipelines,
         backdrop: MetalRenderer.Backdrop,
         pixelFormat: MTLPixelFormat
     ) throws {
         self.device = device
         self.commandQueue = commandQueue
+        self.library = library
         self.pipeline = pipeline
+        self.batchPipeline = batchPipeline
         self.presentation = presentation
-        self.filterPipelines = filterPipelines
         self.backdrop = backdrop
         self.pixelFormat = pixelFormat
+        self.glyphAtlas = try GlyphAtlas(device: device)
         let transparent = [UInt8](repeating: 0, count: RenderLimits.bytesPerPixel)
         self.transparentTexture = try transparent.withUnsafeBytes { bytes in
             try Self.makeSharedTexture(
@@ -180,6 +619,29 @@ final class GPUCompositor {
                 bytes: bytes.baseAddress!,
                 bytesPerRow: RenderLimits.bytesPerPixel
             )
+        }
+    }
+
+    private func filterPipelines() throws -> FilterPipelines {
+        if let cachedFilterPipelines { return cachedFilterPipelines }
+        guard let colorMatrixFn = library.makeFunction(name: "filterColorMatrix"),
+            let blur1DFn = library.makeFunction(name: "filterBlur1D"),
+            let dropShadowFn = library.makeFunction(name: "filterDropShadowComposite")
+        else {
+            throw RenderingError.shaderCompilationFailed(
+                "The filter compute shader entry points are missing."
+            )
+        }
+        do {
+            let compiled = FilterPipelines(
+                colorMatrix: try device.makeComputePipelineState(function: colorMatrixFn),
+                blur1D: try device.makeComputePipelineState(function: blur1DFn),
+                dropShadowComposite: try device.makeComputePipelineState(function: dropShadowFn)
+            )
+            cachedFilterPipelines = compiled
+            return compiled
+        } catch {
+            throw RenderingError.pipelineCreationFailed(error.localizedDescription)
         }
     }
 
@@ -217,6 +679,39 @@ final class GPUCompositor {
         return try image(width: width, height: height, pixels: pixels)
     }
 
+    private func reusableOffscreenTarget(
+        width: Int,
+        height: Int,
+        shaderRead: Bool
+    ) throws -> any MTLTexture {
+        let key = OffscreenKey(width: width, height: height, pixelFormat: pixelFormat, shaderRead: shaderRead)
+        if let cached = cachedOffscreenTarget, cached.key == key {
+            return cached.texture
+        }
+        let texture = try makeRenderTarget(width: width, height: height, shaderRead: shaderRead)
+        cachedOffscreenTarget = (key, texture)
+        return texture
+    }
+
+    private func reusableOffscreenReadback(
+        width: Int,
+        height: Int,
+        shaderRead: Bool,
+        length: Int
+    ) throws -> any MTLBuffer {
+        let key = OffscreenKey(width: width, height: height, pixelFormat: pixelFormat, shaderRead: shaderRead)
+        if let cached = cachedOffscreenReadback, cached.key == key, cached.buffer.length >= length {
+            return cached.buffer
+        }
+        guard length <= device.maxBufferLength,
+            let buffer = device.makeBuffer(length: length, options: .storageModeShared)
+        else {
+            throw RenderingError.bufferCreationFailed
+        }
+        cachedOffscreenReadback = (key, buffer)
+        return buffer
+    }
+
     private func renderTile(
         _ list: DisplayList,
         scale: Double,
@@ -226,14 +721,16 @@ final class GPUCompositor {
         into output: UnsafeMutableRawPointer,
         rowStride: Int
     ) throws {
-        let target = try makeRenderTarget(width: width, height: height, shaderRead: presentation != nil)
+        let shaderRead = presentation != nil
+        let target = try reusableOffscreenTarget(width: width, height: height, shaderRead: shaderRead)
         let bytesPerRow = alignedBytesPerRow(for: width)
         let readbackLength = try checkedByteCount(bytesPerRow: bytesPerRow, height: height)
-        guard readbackLength <= device.maxBufferLength,
-            let readback = device.makeBuffer(length: readbackLength, options: .storageModeShared)
-        else {
-            throw RenderingError.bufferCreationFailed
-        }
+        let readback = try reusableOffscreenReadback(
+            width: width,
+            height: height,
+            shaderRead: shaderRead,
+            length: readbackLength
+        )
         let commandBuffer = try draw(list, scale: scale, into: target, origin: origin) { buffer in
             guard let blit = buffer.makeBlitCommandEncoder() else {
                 throw RenderingError.commandBufferCreationFailed
@@ -255,11 +752,16 @@ final class GPUCompositor {
         try checkCommandStatus(commandBuffer)
         withExtendedLifetime(readback) {
             let source = readback.contents()
-            for row in 0..<height {
-                output.advanced(by: row * rowStride).copyMemory(
-                    from: source.advanced(by: row * bytesPerRow),
-                    byteCount: width * RenderLimits.bytesPerPixel
-                )
+            let copyBytes = width * RenderLimits.bytesPerPixel
+            if bytesPerRow == rowStride && copyBytes == rowStride {
+                output.copyMemory(from: source, byteCount: bytesPerRow * height)
+            } else {
+                for row in 0..<height {
+                    output.advanced(by: row * rowStride).copyMemory(
+                        from: source.advanced(by: row * bytesPerRow),
+                        byteCount: copyBytes
+                    )
+                }
             }
         }
     }
@@ -305,6 +807,7 @@ final class GPUCompositor {
         guard let buffer = commandQueue.makeCommandBuffer() else {
             throw RenderingError.commandBufferCreationFailed
         }
+        let arena = FrameArena(device: device, pool: bufferPool)
         // Every isolated group is clipped to its parent. A single private
         // texture therefore fits every draw, even through nested passes.
         let snapshot =
@@ -316,9 +819,18 @@ final class GPUCompositor {
             snapshot: snapshot,
             origin: origin,
             commandBuffer: buffer,
+            arena: arena,
             scale: scale
         )
         try finish(buffer)
+        let usedBuffers = arena.usedBuffers
+        if !usedBuffers.isEmpty {
+            let pool = bufferPool
+            let recycled = RecycledBuffers(buffers: usedBuffers)
+            buffer.addCompletedHandler { _ in
+                pool.recycle(recycled)
+            }
+        }
         buffer.commit()
         return buffer
     }
@@ -329,6 +841,7 @@ final class GPUCompositor {
         snapshot: (any MTLTexture)?,
         origin: CGPoint,
         commandBuffer: any MTLCommandBuffer,
+        arena: FrameArena,
         scale: Double,
         layer: GroupEffects? = nil
     ) throws {
@@ -336,52 +849,91 @@ final class GPUCompositor {
             target: target,
             snapshot: snapshot,
             commandBuffer: commandBuffer,
+            arena: arena,
             origin: origin
         )
-        defer { pass.endEncoding() }
+        var clips = ClipStack(viewport: pass.viewport)
+        defer {
+            try? flushBatch(clips: clips, context: pass)
+            pass.endEncoding()
+        }
         _ = try beginPass(pass, action: .clear)
         let plainLayer = layer?.isPlainLayer == true
         let hasFilters = layer.map { $0.hasSpatialFilters || !($0.colorMatrices?.isEmpty ?? true) } ?? false
         let transparencyLayer = layer != nil && !hasFilters && !plainLayer
-        var clips: [ClipRegion] = []
         for command in commands {
             let isolated = command.isolatedText(
-                underIntegralClip: !transparencyLayer && clips.allSatisfy(\.isIntegral)
-                    ? pixelRect(clips.reduce(pass.viewport) { $0.intersection($1.bounds) }, scale: 1 / scale)
+                underIntegralClip: !transparencyLayer && clips.allIntegral
+                    ? pixelRect(clips.currentBounds, scale: 1 / scale)
                     : nil
             )
             switch isolated ?? command {
             case .clipOut(let rect, let radii):
-                clips.append(ClipRegion(rect: rect, radii: radii, scale: scale, exclude: true))
+                try flushBatch(clips: clips, context: pass)
+                clips.push(ClipRegion(rect: rect, radii: radii, scale: scale, exclude: true))
             case .clip(let rect, let radii):
-                clips.append(ClipRegion(rect: rect, radii: radii, scale: scale))
+                try flushBatch(clips: clips, context: pass)
+                clips.push(ClipRegion(rect: rect, radii: radii, scale: scale))
             case .restore:
-                if !clips.isEmpty { clips.removeLast() }
+                try flushBatch(clips: clips, context: pass)
+                clips.pop()
             case .fill(let rect, let color, let radii):
-                try encodeItem(
-                    pixelRect(rect, scale: scale),
-                    color: color,
-                    kind: .fill,
-                    radii: radii.scaled(by: scale),
-                    clips: clips,
-                    context: pass
-                )
+                let bounds = pixelRect(rect, scale: scale)
+                let scaledRadii = radii.scaled(by: scale)
+                if batchPipeline != nil {
+                    enqueueBatchItem(
+                        bounds,
+                        color: color,
+                        kind: .fill,
+                        radii: scaledRadii,
+                        clips: clips,
+                        context: pass
+                    )
+                } else {
+                    try encodeItem(
+                        bounds,
+                        color: color,
+                        kind: .fill,
+                        radii: scaledRadii,
+                        clips: clips,
+                        context: pass
+                    )
+                }
             case .stroke(let rect, let color, let lineWidth, let radii):
                 guard lineWidth > 0 else { continue }
-                let inner = rect.insetBy(dx: lineWidth, dy: lineWidth)
-                try encodeItem(
-                    pixelRect(rect, scale: scale),
-                    color: color,
-                    kind: .stroke,
-                    radii: radii.scaled(by: scale),
-                    parameterCount: radii.uniform == nil ? 2 : nil,
-                    lineWidth: Float(lineWidth * scale),
-                    clips: clips,
-                    context: pass
-                ) { encoder in
-                    if radii.uniform == nil {
-                        var inset = radii.inset(from: rect, to: inner).scaled(by: scale)
-                        encoder.setFragmentBytes(&inset, length: MemoryLayout<CornerRadii>.stride, index: 1)
+                let bounds = pixelRect(rect, scale: scale)
+                let scaledRadii = radii.scaled(by: scale)
+                let scaledWidth = Float(lineWidth * scale)
+                if batchPipeline != nil, radii.uniform != nil {
+                    enqueueBatchItem(
+                        bounds,
+                        color: color,
+                        kind: .stroke,
+                        radii: scaledRadii,
+                        lineWidth: scaledWidth,
+                        clips: clips,
+                        context: pass
+                    )
+                } else {
+                    let inner = rect.insetBy(dx: lineWidth, dy: lineWidth)
+                    try encodeItem(
+                        bounds,
+                        color: color,
+                        kind: .stroke,
+                        radii: scaledRadii,
+                        parameterCount: radii.uniform == nil ? 2 : nil,
+                        lineWidth: scaledWidth,
+                        clips: clips,
+                        context: pass
+                    ) { encoder in
+                        if radii.uniform == nil {
+                            var inset = radii.inset(from: rect, to: inner).scaled(by: scale)
+                            encoder.setFragmentBytes(
+                                &inset,
+                                length: MemoryLayout<CornerRadii>.stride,
+                                index: 1
+                            )
+                        }
                     }
                 }
             case .gradient(let gradient, let rect):
@@ -436,58 +988,23 @@ final class GPUCompositor {
                     context: pass
                 )
             case .text(let string, let font, let color, let textOrigin, let spacing):
-                let position = SIMD2(textOrigin.x, textOrigin.y) * scale
-                guard position.x.isFinite, position.y.isFinite, spacing.letter.isFinite,
-                    spacing.word.isFinite,
-                    color.x.isFinite, color.y.isFinite, color.z.isFinite, color.w.isFinite
-                else { continue }
-                let pixels = position.rounded(.down)
-                let key = TextTextureKey(
-                    text: string,
-                    font: ObjectIdentifier(font),
+                try encodeText(
+                    string,
+                    font: font,
                     color: color,
+                    origin: textOrigin,
                     spacing: spacing,
                     scale: scale,
-                    phase: position - pixels
-                )
-                let run = try text.value(for: key) {
-                    let line = GlyphLine(
-                        string,
-                        font: font,
-                        color: color,
-                        origin: textOrigin,
-                        spacing: spacing,
-                        scale: scale
-                    )
-                    let bounds = line.bounds
-                    let texture = try makeTexture(from: line.rasterize(in: bounds))
-                    let run = TextTexture(
-                        font: font,
-                        texture: texture,
-                        bounds: bounds.offsetBy(dx: -pixels.x, dy: -pixels.y),
-                        canUseMask: line.canUseMask
-                    )
-                    return (run, texture.allocatedSize + string.utf8.count)
-                }
-                let bounds = run.bounds.offsetBy(dx: pixels.x, dy: pixels.y)
-                let mask =
-                    run.canUseMask && !transparencyLayer
-                    && clips.allSatisfy {
-                        $0.exclude == 0 && BitmapClip($0.bounds, radii: $0.radii).allowsGlyphMask(in: bounds)
-                    }
-                let glyphKind: RenderKind =
-                    isolated != nil ? .isolatedGlyphMask : plainLayer ? .layerGlyphMask : .glyphMask
-                try encodeItem(
-                    bounds,
-                    color: color,
-                    kind: mask ? glyphKind : .pixelAlignedTexture,
-                    texture: run.texture,
                     clips: clips,
+                    transparencyLayer: transparencyLayer,
+                    plainLayer: plainLayer,
+                    isolated: isolated != nil,
                     context: pass
                 )
             case .shadow(let value):
-                let clip = clips.reduce(pass.viewport) { $0.intersection($1.bounds) }
-                guard let shadow = try ShadowRaster(value, scale: scale, clip: clip) else { continue }
+                guard let shadow = try ShadowRaster(value, scale: scale, clip: clips.currentBounds) else {
+                    continue
+                }
                 try encodeItem(
                     shadow.bounds,
                     color: SIMD4(1, 1, 1, 1),
@@ -501,10 +1018,10 @@ final class GPUCompositor {
                 // Keep ancestor clips for the final composite. Cropping the isolated
                 // surface to a fractional clip would apply its edge coverage before
                 // group opacity and change the resulting color.
-                let allocationBounds = clips.reduce(pixelRect(bounds, scale: scale)) {
-                    $0.intersection($1.bounds)
-                }
-                let groupBounds = allocationBounds.intersection(pass.viewport).integral
+                let groupBounds = pixelRect(bounds, scale: scale)
+                    .intersection(clips.currentBounds)
+                    .intersection(pass.viewport)
+                    .integral
                 guard !groupBounds.isEmpty, !groupBounds.isNull else { continue }
                 if effects.needsRasterization {
                     // Rasterize just this isolated layer. Ancestor clips and
@@ -520,6 +1037,7 @@ final class GPUCompositor {
                     )
                     continue
                 }
+                try flushBatch(clips: clips, context: pass)
                 pass.endEncoding()
                 if effects.hasSpatialFilters {
                     let contentBounds = DrawCommand.paintBounds(of: commands).map {
@@ -556,6 +1074,7 @@ final class GPUCompositor {
                         snapshot: groupSnapshot,
                         origin: inputBounds.origin,
                         commandBuffer: commandBuffer,
+                        arena: arena,
                         scale: scale,
                         layer: effects
                     )
@@ -584,6 +1103,7 @@ final class GPUCompositor {
                     snapshot: snapshot,
                     origin: groupBounds.origin,
                     commandBuffer: commandBuffer,
+                    arena: arena,
                     scale: scale,
                     layer: effects
                 )
@@ -601,6 +1121,363 @@ final class GPUCompositor {
                 }
             }
         }
+        try flushBatch(clips: clips, context: pass)
+    }
+
+    private func encodeText(
+        _ string: String,
+        font: CTFont,
+        color: Color,
+        origin textOrigin: CGPoint,
+        spacing: TextSpacing,
+        scale: Double,
+        clips: ClipStack,
+        transparencyLayer: Bool,
+        plainLayer: Bool,
+        isolated: Bool,
+        context: EncodeContext
+    ) throws {
+        let position = SIMD2(textOrigin.x, textOrigin.y) * scale
+        guard position.x.isFinite, position.y.isFinite, spacing.letter.isFinite,
+            spacing.word.isFinite,
+            color.x.isFinite, color.y.isFinite, color.z.isFinite, color.w.isFinite
+        else { return }
+
+        let baselinePxDouble = floor(position.y + 0.5)
+        let line = GlyphLine(
+            string,
+            font: font,
+            color: color,
+            origin: textOrigin,
+            spacing: spacing,
+            scale: scale,
+            shapedCache: shapedRuns
+        )
+        let lineBounds = line.bounds
+        guard !lineBounds.isNull, !lineBounds.isEmpty else { return }
+        guard !lineBounds.intersection(clips.currentBounds).isEmpty else { return }
+
+        if line.canUseMask, let shaped = line.shaped {
+            let maskAllowed = !transparencyLayer && clips.allowsGlyphMask(in: lineBounds)
+            let renderKind: RenderKind =
+                if maskAllowed {
+                    isolated ? .isolatedGlyphMask : plainLayer ? .layerGlyphMask : .glyphMask
+                } else {
+                    .alphaMaskText
+                }
+            let limit = Double(Int.max / 8)
+            let snapScale = scale * 4
+
+            // Per-glyph R8 atlas path for non-overlapping runs.
+            if abs(baselinePxDouble) < limit {
+                let baselinePx = Int(baselinePxDouble)
+                var attempt = 0
+                while attempt < 2 {
+                    attempt += 1
+                    let startGeneration = glyphAtlas.generation
+                    placedAtlasGlyphs.removeAll(keepingCapacity: true)
+                    var runningMaxX = Int.min
+                    var fallbackToWholeRun = false
+                    outer: for run in shaped.runs {
+                        let fontID = ObjectIdentifier(run.font)
+                        let count = run.glyphs.count
+                        for i in 0..<count {
+                            let qVal = floor((textOrigin.x + run.relativeX[i]) * snapScale + 0.5)
+                            guard qVal.isFinite, abs(qVal) < limit else {
+                                fallbackToWholeRun = true
+                                break outer
+                            }
+                            let q = Int(qVal)
+                            let intPx = q >> 2
+                            let phase = UInt8(q & 3)
+                            guard
+                                let entry = try glyphAtlas.glyph(
+                                    font: run.font,
+                                    fontID: fontID,
+                                    glyph: run.glyphs[i],
+                                    glyphBounds: run.glyphBounds[i],
+                                    phase: phase,
+                                    scale: scale,
+                                    onBeforeReset: {
+                                        try flushBatch(clips: clips, context: context)
+                                    }
+                                )
+                            else {
+                                fallbackToWholeRun = true
+                                break outer
+                            }
+                            if glyphAtlas.generation != startGeneration {
+                                // Atlas reset mid-line: re-collect all glyphs on the fresh generation.
+                                fallbackToWholeRun = true
+                                break outer
+                            }
+                            if entry.isEmpty { continue }
+                            let gx = intPx + entry.offsetX
+                            let gy = baselinePx + entry.offsetY
+                            if gx < runningMaxX {
+                                fallbackToWholeRun = true
+                                break outer
+                            }
+                            runningMaxX = gx + entry.width
+                            placedAtlasGlyphs.append((entry, gx, gy))
+                        }
+                    }
+                    if glyphAtlas.generation != startGeneration {
+                        continue
+                    }
+                    if !fallbackToWholeRun {
+                        for placed in placedAtlasGlyphs {
+                            let bounds = CGRect(
+                                x: placed.destX,
+                                y: placed.destY,
+                                width: placed.entry.width,
+                                height: placed.entry.height
+                            )
+                            let uvOrigin = SIMD2<Float>(
+                                Float(placed.entry.atlasX),
+                                Float(placed.entry.atlasY)
+                            )
+                            if batchPipeline != nil {
+                                enqueueBatchItem(
+                                    bounds,
+                                    color: color,
+                                    kind: renderKind,
+                                    uvOrigin: uvOrigin,
+                                    clips: clips,
+                                    context: context
+                                )
+                            } else {
+                                try encodeItem(
+                                    bounds,
+                                    color: color,
+                                    kind: renderKind,
+                                    uvOrigin: uvOrigin,
+                                    texture: glyphAtlas.texture,
+                                    clips: clips,
+                                    context: context
+                                )
+                            }
+                        }
+                        return
+                    }
+                    break
+                }
+            }
+
+            // Overlapping maskable run (italics / negative tracking) or oversized glyph:
+            // cache as color-independent `.r8Unorm` mask with snapped baselineY (`phase.y == 0`)
+            // and quarter-pixel quantized `phaseX`.
+            let originQVal = floor(textOrigin.x * snapScale + 0.5)
+            let originQ = (originQVal.isFinite && abs(originQVal) < limit) ? Int(originQVal) : 0
+            let intX = originQ >> 2
+            let phaseX = UInt8(originQ & 3)
+            var hasher = Hasher()
+            for run in shaped.runs {
+                for relX in run.relativeX {
+                    let qVal = floor((textOrigin.x + relX) * snapScale + 0.5)
+                    let q = (qVal.isFinite && abs(qVal) < limit) ? Int(qVal) - intX * 4 : 0
+                    hasher.combine(q)
+                }
+            }
+            let maskKey = MaskRunKey(
+                text: string,
+                font: ObjectIdentifier(font),
+                spacing: spacing,
+                scale: scale,
+                phaseX: phaseX,
+                positionsHash: hasher.finalize()
+            )
+            let pixelsOrigin = CGPoint(x: CGFloat(intX), y: baselinePxDouble)
+            if Int(lineBounds.width) <= CompositorConstants.maxAtlasRunSide,
+                Int(lineBounds.height) <= CompositorConstants.maxAtlasRunSide,
+                let atlasRun = try glyphAtlas.runMask(
+                    key: maskKey,
+                    line: line,
+                    bounds: lineBounds,
+                    pixelsOrigin: pixelsOrigin,
+                    font: font,
+                    onBeforeReset: {
+                        try flushBatch(clips: clips, context: context)
+                    }
+                )
+            {
+                let bounds = atlasRun.bounds.offsetBy(dx: pixelsOrigin.x, dy: pixelsOrigin.y)
+                let uvOrigin = SIMD2<Float>(Float(atlasRun.atlasX), Float(atlasRun.atlasY))
+                if batchPipeline != nil {
+                    enqueueBatchItem(
+                        bounds,
+                        color: color,
+                        kind: renderKind,
+                        uvOrigin: uvOrigin,
+                        clips: clips,
+                        context: context
+                    )
+                } else {
+                    try encodeItem(
+                        bounds,
+                        color: color,
+                        kind: renderKind,
+                        uvOrigin: uvOrigin,
+                        texture: glyphAtlas.texture,
+                        clips: clips,
+                        context: context
+                    )
+                }
+                return
+            }
+
+            let standalone = try standaloneMasks.value(for: maskKey) {
+                let texture = try glyphAtlas.makeStandaloneR8Texture(for: line, bounds: lineBounds)
+                let run = StandaloneMaskRun(
+                    font: font,
+                    texture: texture,
+                    bounds: lineBounds.offsetBy(dx: -pixelsOrigin.x, dy: -pixelsOrigin.y)
+                )
+                return (run, texture.allocatedSize + string.utf8.count)
+            }
+            let bounds = standalone.bounds.offsetBy(dx: pixelsOrigin.x, dy: pixelsOrigin.y)
+            try encodeItem(
+                bounds,
+                color: color,
+                kind: renderKind,
+                texture: standalone.texture,
+                clips: clips,
+                context: context
+            )
+            return
+        }
+
+        // Non-maskable text (color emoji, RTL, translucent ink, non-identity matrix):
+        // color-keyed RGBA8 texture with snapped baselineY (`phase.y == 0`).
+        let pixels = SIMD2(floor(position.x), baselinePxDouble)
+        let colorKey = ColorTextKey(
+            text: string,
+            font: ObjectIdentifier(font),
+            color: color,
+            spacing: spacing,
+            scale: scale,
+            phaseX: position.x - pixels.x
+        )
+        let run = try colorText.value(for: colorKey) {
+            let texture = try makeTexture(from: line.rasterize(in: lineBounds))
+            let entry = ColorTextTexture(
+                font: font,
+                texture: texture,
+                bounds: lineBounds.offsetBy(dx: -pixels.x, dy: -pixels.y)
+            )
+            return (entry, texture.allocatedSize + string.utf8.count)
+        }
+        let bounds = run.bounds.offsetBy(dx: pixels.x, dy: pixels.y)
+        try encodeItem(
+            bounds,
+            color: color,
+            kind: .pixelAlignedTexture,
+            texture: run.texture,
+            clips: clips,
+            context: context
+        )
+    }
+
+    private func enqueueBatchItem(
+        _ bounds: CGRect,
+        color: Color,
+        kind: RenderKind,
+        radii: CornerRadii = .zero,
+        uvOrigin: SIMD2<Float> = .zero,
+        lineWidth: Float = 0,
+        clips: ClipStack,
+        context: EncodeContext
+    ) {
+        guard bounds.width > 0, bounds.height > 0, bounds.minX.isFinite, bounds.minY.isFinite else {
+            return
+        }
+        let visible = bounds.intersection(clips.currentBounds)
+        guard !visible.isEmpty, !visible.isNull else { return }
+        let scissor = visible.offsetBy(dx: -context.viewport.minX, dy: -context.viewport.minY)
+            .integral.intersection(CGRect(origin: .zero, size: context.viewport.size))
+        guard !scissor.isEmpty, !scissor.isNull else { return }
+        context.pendingBatch.append(
+            BatchInstance(
+                rect: SIMD4(
+                    Float(bounds.minX),
+                    Float(bounds.minY),
+                    Float(bounds.width),
+                    Float(bounds.height)
+                ),
+                visible: SIMD4(
+                    Float(visible.minX),
+                    Float(visible.minY),
+                    Float(visible.maxX),
+                    Float(visible.maxY)
+                ),
+                color: color,
+                radii: radii,
+                uvOrigin: uvOrigin,
+                lineWidth: lineWidth,
+                kind: kind.rawValue
+            )
+        )
+    }
+
+    private func flushBatch(clips: ClipStack, context: EncodeContext) throws {
+        guard !context.pendingBatch.isEmpty, let batchPipeline else { return }
+        defer { context.pendingBatch.removeAll(keepingCapacity: true) }
+
+        let viewport = context.viewport
+        let scissor = clips.currentBounds.offsetBy(dx: -viewport.minX, dy: -viewport.minY)
+            .integral.intersection(CGRect(origin: .zero, size: viewport.size))
+        guard !scissor.isEmpty, !scissor.isNull else { return }
+
+        let encoder = try context.encoder ?? beginPass(context, action: .load)
+        if context.activePipeline != .batch {
+            encoder.setRenderPipelineState(batchPipeline)
+            context.activePipeline = .batch
+        }
+        encoder.setScissorRect(
+            MTLScissorRect(
+                x: Int(scissor.minX),
+                y: Int(scissor.minY),
+                width: Int(scissor.width),
+                height: Int(scissor.height)
+            )
+        )
+        let atlasTexture = glyphAtlas.texture
+        let atlasID = ObjectIdentifier(atlasTexture)
+        if context.boundTextureID != atlasID {
+            encoder.setFragmentTexture(atlasTexture, index: 0)
+            context.boundTextureID = atlasID
+        }
+        let shapeCount: UInt32
+        if clips.hasShapeClips {
+            guard let count = UInt32(exactly: clips.shapeRegions.count) else {
+                throw RenderingError.bufferCreationFailed
+            }
+            shapeCount = count
+            try bind(clips.shapeRegions, to: encoder, at: 2)
+        } else {
+            shapeCount = 0
+        }
+        var uniforms = BatchUniforms(canvas: context.canvas, clipCount: shapeCount)
+        encoder.setVertexBytes(&uniforms, length: MemoryLayout<BatchUniforms>.stride, index: 0)
+        encoder.setFragmentBytes(&uniforms, length: MemoryLayout<BatchUniforms>.stride, index: 0)
+
+        let instanceCount = context.pendingBatch.count
+        try context.pendingBatch.withUnsafeBytes { bytes in
+            if bytes.count <= CompositorConstants.inlineByteLimit {
+                encoder.setVertexBytes(bytes.baseAddress!, length: bytes.count, index: 1)
+                encoder.setFragmentBytes(bytes.baseAddress!, length: bytes.count, index: 1)
+            } else {
+                let allocation = try context.arena.write(bytes)
+                encoder.setVertexBuffer(allocation.buffer, offset: allocation.offset, index: 1)
+                encoder.setFragmentBuffer(allocation.buffer, offset: allocation.offset, index: 1)
+            }
+        }
+        encoder.drawPrimitives(
+            type: .triangle,
+            vertexStart: 0,
+            vertexCount: CompositorConstants.quadVertexCount,
+            instanceCount: instanceCount
+        )
     }
 
     private func beginPass(
@@ -613,6 +1490,8 @@ final class GPUCompositor {
             loadAction: action
         )
         encoder.setRenderPipelineState(pipeline)
+        context.activePipeline = .item
+        context.boundTextureID = nil
         if backdrop != .framebuffer {
             encoder.setFragmentTexture(context.snapshot ?? context.target, index: 1)
         }
@@ -673,7 +1552,7 @@ final class GPUCompositor {
     ) throws {
         guard !values.isEmpty else { return }
         try values.withUnsafeBytes { bytes in
-            if bytes.count <= 4096 {
+            if bytes.count <= CompositorConstants.inlineByteLimit {
                 encoder.setFragmentBytes(bytes.baseAddress!, length: bytes.count, index: index)
             } else {
                 guard bytes.count <= device.maxBufferLength,
@@ -725,6 +1604,7 @@ final class GPUCompositor {
         destination: any MTLTexture,
         scratch: any MTLTexture,
         sigma: Double,
+        filterPipelines: FilterPipelines,
         commandBuffer: any MTLCommandBuffer
     ) throws {
         if sigma > directGaussianMaxSigma {
@@ -749,7 +1629,7 @@ final class GPUCompositor {
         }
         encoder.setComputePipelineState(filterPipelines.blur1D)
         try weights.withUnsafeBytes { bytes in
-            if bytes.count <= 4096 {
+            if bytes.count <= CompositorConstants.inlineByteLimit {
                 encoder.setBytes(bytes.baseAddress!, length: bytes.count, index: 1)
             } else {
                 guard bytes.count <= device.maxBufferLength,
@@ -785,6 +1665,7 @@ final class GPUCompositor {
         scale: Double,
         commandBuffer: any MTLCommandBuffer
     ) throws -> any MTLTexture {
+        let pipelines = try filterPipelines()
         let width = source.width
         let height = source.height
         var current: any MTLTexture = source
@@ -820,11 +1701,11 @@ final class GPUCompositor {
                 guard let encoder = commandBuffer.makeComputeCommandEncoder() else {
                     throw RenderingError.commandBufferCreationFailed
                 }
-                encoder.setComputePipelineState(filterPipelines.colorMatrix)
+                encoder.setComputePipelineState(pipelines.colorMatrix)
                 encoder.setTexture(current, index: 0)
                 encoder.setTexture(destination, index: 1)
                 encoder.setBytes(&matrix, length: MemoryLayout<simd_float4x4>.stride, index: 0)
-                dispatch(filterPipelines.colorMatrix, width: width, height: height, on: encoder)
+                dispatch(pipelines.colorMatrix, width: width, height: height, on: encoder)
                 encoder.endEncoding()
                 current = destination
 
@@ -838,6 +1719,7 @@ final class GPUCompositor {
                     destination: destination,
                     scratch: scratch,
                     sigma: sigma,
+                    filterPipelines: pipelines,
                     commandBuffer: commandBuffer
                 )
                 current = destination
@@ -863,6 +1745,7 @@ final class GPUCompositor {
                         destination: blurred,
                         scratch: destination,
                         sigma: sigma,
+                        filterPipelines: pipelines,
                         commandBuffer: commandBuffer
                     )
                     blurredSource = blurred
@@ -881,12 +1764,12 @@ final class GPUCompositor {
                     ),
                     offset: SIMD2(Float(dx), Float(dy))
                 )
-                encoder.setComputePipelineState(filterPipelines.dropShadowComposite)
+                encoder.setComputePipelineState(pipelines.dropShadowComposite)
                 encoder.setTexture(current, index: 0)
                 encoder.setTexture(blurredSource, index: 1)
                 encoder.setTexture(destination, index: 2)
                 encoder.setBytes(&uniforms, length: MemoryLayout<DropShadowUniforms>.stride, index: 0)
-                dispatch(filterPipelines.dropShadowComposite, width: width, height: height, on: encoder)
+                dispatch(pipelines.dropShadowComposite, width: width, height: height, on: encoder)
                 encoder.endEncoding()
                 current = destination
             }
@@ -900,11 +1783,12 @@ final class GPUCompositor {
         color: Color,
         kind: RenderKind,
         radii: CornerRadii = .zero,
+        uvOrigin: SIMD2<Float> = .zero,
         parameterCount: Int? = nil,
         lineWidth: Float = 0,
         aspectRatio: Float = 1,
         texture: (any MTLTexture)? = nil,
-        clips: [ClipRegion],
+        clips: ClipStack,
         context: EncodeContext,
         bindParameters: (any MTLRenderCommandEncoder) throws -> Void = { _ in }
     ) throws {
@@ -912,12 +1796,14 @@ final class GPUCompositor {
             return
         }
         let viewport = context.viewport
-        let clipBounds = clips.reduce(viewport) { $0.intersection($1.bounds) }
-        var visible = bounds.intersection(clipBounds)
+        var visible = bounds.intersection(clips.currentBounds)
         if let drawBounds { visible = visible.intersection(drawBounds) }
         let scissor = visible.offsetBy(dx: -viewport.minX, dy: -viewport.minY)
             .integral.intersection(CGRect(origin: .zero, size: viewport.size))
         guard !scissor.isEmpty, !scissor.isNull else { return }
+
+        try flushBatch(clips: clips, context: context)
+
         let region = MTLScissorRect(
             x: Int(scissor.minX),
             y: Int(scissor.minY),
@@ -926,17 +1812,28 @@ final class GPUCompositor {
         )
         try context.snapshotBackdrop(in: region)
         let encoder = try context.encoder ?? beginPass(context, action: .load)
+        if context.activePipeline != .item {
+            encoder.setRenderPipelineState(pipeline)
+            context.activePipeline = .item
+        }
         if backdrop == .textureBarrier {
             encoder.memoryBarrier(scope: .renderTargets, after: .fragment, before: .fragment)
         }
         encoder.setScissorRect(region)
         try bindParameters(encoder)
-        // Straight clips already intersect the scissor and visible rectangle.
-        let shapes = clips.filter { $0.radii != .zero || $0.exclude != 0 }
-        guard let clipCount = UInt32(exactly: shapes.count),
-            let count = UInt32(exactly: parameterCount ?? 0)
-        else { throw RenderingError.bufferCreationFailed }
-        try bind(shapes, to: encoder, at: 2)
+        let clipCount: UInt32
+        if clips.hasShapeClips {
+            guard let count = UInt32(exactly: clips.shapeRegions.count) else {
+                throw RenderingError.bufferCreationFailed
+            }
+            clipCount = count
+            try bind(clips.shapeRegions, to: encoder, at: 2)
+        } else {
+            clipCount = 0
+        }
+        guard let count = UInt32(exactly: parameterCount ?? 0) else {
+            throw RenderingError.bufferCreationFailed
+        }
         var uniforms = DrawUniforms(
             rect: SIMD4(
                 Float(bounds.minX),
@@ -953,6 +1850,7 @@ final class GPUCompositor {
             color: color,
             canvas: context.canvas,
             radii: radii,
+            uvOrigin: uvOrigin,
             lineWidth: lineWidth,
             aspectRatio: aspectRatio,
             kind: kind.rawValue,
@@ -961,7 +1859,12 @@ final class GPUCompositor {
         )
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<DrawUniforms>.stride, index: 0)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<DrawUniforms>.stride, index: 0)
-        encoder.setFragmentTexture(texture ?? transparentTexture, index: 0)
+        let boundTexture = texture ?? transparentTexture
+        let textureID = ObjectIdentifier(boundTexture)
+        if context.boundTextureID != textureID {
+            encoder.setFragmentTexture(boundTexture, index: 0)
+            context.boundTextureID = textureID
+        }
         encoder.drawPrimitives(
             type: .triangle,
             vertexStart: 0,
