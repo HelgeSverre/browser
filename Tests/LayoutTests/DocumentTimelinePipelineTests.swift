@@ -650,4 +650,57 @@ struct DocumentTimelinePipelineTests {
         #expect(inheritBox?.style["cursor"] == "wait")
         #expect(inheritText?.style["cursor"] == "wait")
     }
+
+    @Test func animatedFilterContainingBlockTriggersRelayoutAndClipPathInvalidatesTextIndex() throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let timeline = DocumentTimeline(now: { clock.withLock { $0 } })
+        let (document, _, layout) = makeLayout(
+            html: """
+                <div id='host'><div id='fixed'></div></div>
+                <div id='clipped'>Hello</div>
+                """,
+            css: """
+                body { margin: 0 }
+                @keyframes blurIn { from { filter: none } to { filter: blur(4px) } }
+                @keyframes hideClip {
+                  from { clip-path: inset(0px) }
+                  to { clip-path: inset(0px 0px 100px 0px) }
+                }
+                #host { width: 120px; height: 60px; margin-top: 20px; animation: blurIn 1s linear 100ms }
+                #fixed { position: fixed; top: 0; left: 0; width: 20px; height: 20px }
+                #clipped { width: 100px; height: 100px; animation: hideClip 1s linear forwards }
+                """,
+            timeline: timeline
+        )
+
+        let beforeSelection = try #require(layout.selectAllText())
+        #expect(layout.selectedText(in: beforeSelection) == "Hello")
+
+        // At t = 600ms: #host enters active phase (`filter: blur(2px)`), flipping
+        // establishesFixedContainingBlock from false -> true on an ancestor of a position: fixed child.
+        clock.withLock { $0 = start + .milliseconds(600) }
+        #expect(layout.refreshAnimatedStyles() == .rebuild)
+        let host = try #require(document.descendants.first { $0["id"] == "host" })
+        var hostBox: Box?
+        layout.root.visitStyleTree { if $0.node === host { hostBox = $0 } }
+        #expect(hostBox?.establishesFixedContainingBlock == true)
+
+        // Populate textIndex again while #clipped still shows the top 40px containing "Hello".
+        let midSelection = try #require(layout.selectAllText())
+        #expect(layout.selectedText(in: midSelection) == "Hello")
+        #expect(!layout.selectionRects(for: midSelection, scroll: 0).isEmpty)
+
+        // At t = 1000ms: #host remains blurred while #clipped clips its entire 100px height ->
+        // paint-only refresh must clear textIndex so selection rects & text hit-testing update.
+        clock.withLock { $0 = start + .milliseconds(1000) }
+        #expect(layout.refreshAnimatedStyles() == .paint)
+        #expect(layout.selectionRects(for: midSelection, scroll: 0).isEmpty)
+
+        // At t = 1200ms: #host's non-filling filter animation ends and restores filter to none ->
+        // establishesFixedContainingBlock flips back to false and triggers .rebuild.
+        clock.withLock { $0 = start + .milliseconds(1200) }
+        #expect(layout.refreshAnimatedStyles() == .rebuild)
+        #expect(hostBox?.establishesFixedContainingBlock == false)
+    }
 }

@@ -222,7 +222,7 @@ final class ScriptStream: JSReferenceHolder {
         }
         let object = try controller
         guard let method = methods[name]?[object] else {
-            if name == "transform", let value = arguments.first { try enqueue(value) }
+            if name == "transform", finishPromise == nil, let value = arguments.first { try enqueue(value) }
             return .undefined
         }
         return try context.invokeCallback(

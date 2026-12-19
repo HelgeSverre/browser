@@ -379,6 +379,7 @@ private final class PaintPass {
                 )
             }
         }
+        let filterStart = result.displayList.commands.count
         let imageStart = recording?.uncachedImages.count ?? 0
         let effects = engine.groupEffects(
             for: box,
@@ -403,7 +404,6 @@ private final class PaintPass {
         if let ellipsized { elidedAtomics.formUnion(ellipsized.hidden) }
         // Transparent boxes retain their hit regions and focusability.
         defer {
-            if clipPath != nil { result.displayList.commands.append(.restore) }
             // Elision affects only paint. Preserve all child geometry and
             // hit regions, including those behind the marker.
             if !elidedAtomics.isEmpty, elidedAtomics.contains(ObjectIdentifier(box)) {
@@ -414,20 +414,71 @@ private final class PaintPass {
                         if imageStart < recording.uncachedImages.count {
                             recording.supported = false
                         }
-                    } else if !effects.transform.isIdentity {
+                    } else if effects.hasSpatialFilters || !effects.transform.isIdentity {
                         for i in imageStart..<recording.uncachedImages.count {
-                            recording.uncachedImages[i] =
-                                effects.transform.projectedBounds(of: recording.uncachedImages[i]) ?? canvas
+                            var imageRect = recording.uncachedImages[i]
+                            if effects.hasSpatialFilters {
+                                imageRect = effects.filterOutputBounds(for: imageRect)
+                            }
+                            if !effects.transform.isIdentity {
+                                imageRect = effects.transform.projectedBounds(of: imageRect) ?? canvas
+                            }
+                            recording.uncachedImages[i] = imageRect
                         }
                     }
                 }
-                result.displayList.commands.isolate(
-                    effects,
-                    from: start,
-                    clippedTo: inTransform ? .infinite : canvas,
-                    in3DContext: in3DContext,
-                    recording: recording
-                )
+                if clipPath != nil, !effects.filters.isEmpty {
+                    if effects.isAlwaysTransparent {
+                        result.displayList.commands.removeSubrange(start...)
+                    } else {
+                        // CSS Filter Effects 1 / Masking 1: apply filter before clip-path,
+                        // then mask/opacity/transform outside the clip.
+                        let filterOnly = GroupEffects(opacity: 1, filters: effects.filters)
+                        let innerClip =
+                            (inTransform || !effects.transform.isIdentity
+                                || effects.transformEffect != nil || effects.preserves3D)
+                            ? CGRect.infinite : canvas
+                        result.displayList.commands.isolate(
+                            filterOnly,
+                            from: filterStart,
+                            clippedTo: innerClip,
+                            in3DContext: false,
+                            recording: recording
+                        )
+                        result.displayList.commands.append(.restore)
+                        var outerEffects = effects
+                        outerEffects.filters = []
+                        let needsOuterGroup =
+                            in3DContext
+                            || outerEffects.opacity < 1
+                            || outerEffects.opacityEffect != nil
+                            || outerEffects.mask != nil
+                            || !outerEffects.transform.isIdentity
+                            || outerEffects.transformEffect != nil
+                            || outerEffects.preserves3D
+                            || outerEffects.hidesBackface
+                        if needsOuterGroup {
+                            result.displayList.commands.isolate(
+                                outerEffects,
+                                from: start,
+                                clippedTo: inTransform ? .infinite : canvas,
+                                in3DContext: in3DContext,
+                                recording: recording
+                            )
+                        }
+                    }
+                } else {
+                    if clipPath != nil { result.displayList.commands.append(.restore) }
+                    result.displayList.commands.isolate(
+                        effects,
+                        from: start,
+                        clippedTo: inTransform ? .infinite : canvas,
+                        in3DContext: in3DContext,
+                        recording: recording
+                    )
+                }
+            } else if clipPath != nil {
+                result.displayList.commands.append(.restore)
             }
             recording?.record(
                 box,

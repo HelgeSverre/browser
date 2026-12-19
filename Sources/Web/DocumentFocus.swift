@@ -48,12 +48,12 @@ final class DocumentFocus {
     }
 
     func focus(_ target: Node?, visible: Bool, preventScroll: Bool = false) {
-        if let focused, !accepts(focused) {
+        let next = target.flatMap { accepts($0) ? $0 : nil }
+        if target == nil || next != nil {
+            transition(to: next, visible: visible, preventScroll: preventScroll)
+        } else if let focused, !accepts(focused) {
             transition(to: nil, visible: false, preventScroll: preventScroll)
         }
-        let next = target.flatMap { accepts($0) ? $0 : nil }
-        guard target == nil || next != nil else { return }
-        transition(to: next, visible: visible, preventScroll: preventScroll)
     }
 
     /// Applies pointer focus without creating a visible focus indicator for controls

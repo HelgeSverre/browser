@@ -344,38 +344,6 @@ public struct StyleSheet: Sendable {
         style(for: match(node), inheriting: parent)
     }
 
-    package func opacityAnimations(
-        for node: Node,
-        style: [String: String],
-        pseudoElement: String? = nil
-    ) -> (rules: [OpacityAnimation], suppressed: Bool) {
-        guard let names = style["animation-name"], names.lowercased() != "none",
-            style["display"]?.lowercased() != "none"
-        else { return ([], false) }
-        // Animation declarations lose to !important. The computed string alone
-        // cannot tell us the priority or the tree scope of the winning name.
-        let matched = match(node, pseudoElement: pseudoElement)
-        var candidates = cascadeCandidates(for: matched) {
-            $0.name == "opacity" || $0.name == "animation-name" || $0.name == "all"
-        }
-        if let resets = candidates.removeValue(forKey: "all") {
-            candidates["opacity", default: []] += resets
-            candidates["animation-name", default: []] += resets
-        }
-        let suppressed = Candidate.winner(candidates["opacity"] ?? [])?.important == true
-        var scope = matched.scope
-        if Candidate.winner(candidates["animation-name"] ?? [])?.fromHost == true {
-            scope = node.shadowRoot.map(ObjectIdentifier.init)
-        }
-        let sheet = scope.flatMap { shadowSheets[$0] } ?? self
-        let rules = Self.animations(
-            style: style,
-            rules: sheet.keyframes,
-            registrations: sheet.registeredProperties
-        )
-        return (rules, suppressed)
-    }
-
     /// Returns all matched multi-property CSS Animations 1 effects on `node`
     /// along with the subset of animated properties overridden by an `!important`
     /// cascade declaration (which suppresses only those properties' animations).

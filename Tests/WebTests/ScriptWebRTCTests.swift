@@ -388,6 +388,154 @@ struct ScriptWebRTCTests {
         )
     }
 
+    @Test func negotiationFencingRollbackReentrancyAndRejectedSetLocalDescription() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <script>
+                (async () => {
+                  const flushTasks = () => new Promise(resolve => setTimeout(resolve, 0));
+                  const rejectName = async p => {
+                    try { await p; return "ok"; } catch (e) { return e instanceof TypeError ? "TypeError" : e.name; }
+                  };
+                  const extractUfrag = sdp => sdp.match(/a=ice-ufrag:([^\\r\\n]+)/)?.[1] ?? "";
+
+                  // 1. Rollback clears negotiationneeded (both after stale task aborts and before tasks drain)
+                  const pc1 = new RTCPeerConnection();
+                  let pc1NegCount = 0;
+                  pc1.onnegotiationneeded = () => { pc1NegCount += 1; };
+                  pc1.createDataChannel("a");
+                  const offer1 = await pc1.createOffer();
+                  await pc1.setLocalDescription(offer1);
+                  await flushTasks();
+                  await pc1.setLocalDescription({ type: "rollback" });
+                  pc1.restartIce();
+                  await flushTasks();
+                  const rollbackAfterAbort = pc1NegCount === 1;
+
+                  const pc1b = new RTCPeerConnection();
+                  let pc1bNegCount = 0;
+                  pc1b.onnegotiationneeded = () => { pc1bNegCount += 1; };
+                  pc1b.createDataChannel("b");
+                  const offer1b = await pc1b.createOffer();
+                  await pc1b.setLocalDescription(offer1b);
+                  await pc1b.setLocalDescription({ type: "rollback" });
+                  pc1b.restartIce();
+                  await flushTasks();
+                  const rollbackBeforeAbort = pc1bNegCount === 1;
+
+                  // 2. Offer/answer completion + restartIce before macrotasks drain fires negotiationneeded once
+                  const pc2a = new RTCPeerConnection();
+                  const pc2b = new RTCPeerConnection();
+                  let pc2NegCount = 0;
+                  pc2a.onnegotiationneeded = () => { pc2NegCount += 1; };
+                  pc2a.createDataChannel("c");
+                  const offer2 = await pc2a.createOffer();
+                  await pc2a.setLocalDescription(offer2);
+                  await pc2b.setRemoteDescription(offer2);
+                  const answer2 = await pc2b.createAnswer();
+                  await pc2b.setLocalDescription(answer2);
+                  await pc2a.setRemoteDescription(answer2);
+                  pc2a.restartIce();
+                  await flushTasks();
+                  const fencedAfterAnswer = pc2NegCount === 1;
+
+                  // 3. Reentrant rollback inside onsignalingstatechange suppresses ICE gathering
+                  const pc3 = new RTCPeerConnection();
+                  let pc3GatheringEvents = 0;
+                  let pc3CandidateEvents = 0;
+                  pc3.onicegatheringstatechange = () => { pc3GatheringEvents += 1; };
+                  pc3.onicecandidate = () => { pc3CandidateEvents += 1; };
+                  pc3.onsignalingstatechange = () => {
+                    if (pc3.signalingState === "have-local-offer") {
+                      pc3.setLocalDescription({ type: "rollback" });
+                    }
+                  };
+                  await pc3.setLocalDescription();
+                  await flushTasks();
+                  await flushTasks();
+                  const reentrantRollbackClean =
+                    pc3.signalingState === "stable" &&
+                    pc3.localDescription === null &&
+                    pc3.iceGatheringState === "new" &&
+                    pc3GatheringEvents === 0 &&
+                    pc3CandidateEvents === 0;
+
+                  // 4. Failed setLocalDescription({ type: "offer" }) in have-remote-offer preserves iceRestartPending
+                  const pc4Remote = new RTCPeerConnection();
+                  const pc4 = new RTCPeerConnection();
+                  pc4Remote.createDataChannel("d");
+                  const remoteOffer4 = await pc4Remote.createOffer();
+                  await pc4.setRemoteDescription(remoteOffer4);
+                  const answerBefore = await pc4.createAnswer();
+                  const ufragBefore = extractUfrag(answerBefore.sdp);
+                  pc4.restartIce();
+                  const badLocalOfferErr = await rejectName(pc4.setLocalDescription({ type: "offer" }));
+                  const answerAfter = await pc4.createAnswer();
+                  const ufragAfterReject = extractUfrag(answerAfter.sdp);
+                  await pc4.setLocalDescription(answerAfter);
+                  const restartedOffer4 = await pc4.createOffer({ offerToReceiveAudio: true });
+                  const ufragAfterRestart = extractUfrag(restartedOffer4.sdp);
+                  const preservedIceRestart =
+                    badLocalOfferErr === "InvalidStateError" &&
+                    ufragBefore.length > 0 &&
+                    ufragAfterReject === ufragBefore &&
+                    ufragAfterRestart.length > 0 &&
+                    ufragAfterRestart !== ufragBefore;
+
+                  // 5. Reentrant setRemoteDescription inside setLocalDescription's signalingstatechange still runs ICE gathering
+                  const pc5a = new RTCPeerConnection();
+                  const pc5b = new RTCPeerConnection();
+                  pc5a.createDataChannel("e");
+                  const offer5 = await pc5a.createOffer();
+                  await pc5b.setRemoteDescription(offer5);
+                  const answer5 = await pc5b.createAnswer();
+                  let pc5Complete = false;
+                  pc5a.onsignalingstatechange = () => {
+                    if (pc5a.signalingState === "have-local-offer") {
+                      pc5a.setRemoteDescription(answer5);
+                    }
+                  };
+                  pc5a.onicecandidate = ev => { if (ev.candidate === null) pc5Complete = true; };
+                  await pc5a.setLocalDescription(offer5);
+                  await flushTasks();
+                  await flushTasks();
+                  await flushTasks();
+                  const reentrantRemoteGathers =
+                    pc5a.signalingState === "stable" &&
+                    pc5a.iceGatheringState === "complete" &&
+                    pc5Complete;
+                  pc5a.close();
+                  pc5b.close();
+
+                  pc1.close();
+                  pc1b.close();
+                  pc2a.close();
+                  pc2b.close();
+                  pc3.close();
+                  pc4Remote.close();
+                  pc4.close();
+
+                  document.title = [
+                    rollbackAfterAbort,
+                    rollbackBeforeAbort,
+                    fencedAfterAnswer,
+                    reentrantRollbackClean,
+                    preservedIceRestart,
+                    reentrantRemoteGathers
+                  ].join("|");
+                })();
+                </script>
+                """,
+            url: URL(string: "https://embedder.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true|true|true|true|true|true")
+    }
+
     @Test func statsReportCertificatesAndClosedStateRejections() async throws {
         let session = BrowserSession()
         let page = Page(
@@ -536,6 +684,41 @@ struct ScriptWebRTCTests {
             context.collectCycles()
             #expect(weakPC == nil)
             #expect(weakDC == nil)
+        }
+
+        // 1b. Unobserved wrappers with queued tasks are reclaimed before timers drain.
+        do {
+            let context = JSContext()
+            let events = EventInterfaces(context: context)
+            let timers = ScriptTimers(now: { .now })
+            defer { withExtendedLifetime(events) { context.invalidate() } }
+            DOMException.install(in: context)
+            ScriptWebRTC.install(in: context, events: events, timers: timers)
+            weak var weakPC: JSObject?
+            weak var weakDC: JSObject?
+            context.setHostFunction("track") { args in
+                if case .object(let pc) = args.first { weakPC = pc }
+                if case .object(let dc) = args.dropFirst().first { weakDC = dc }
+                return .undefined
+            }
+            try autoreleasepool {
+                try context.evaluate(
+                    """
+                    (() => {
+                      const pc = new RTCPeerConnection();
+                      const dc = pc.createDataChannel("ephemeral");
+                      track(pc, dc);
+                      pc.setLocalDescription();
+                      dc.close();
+                    })();
+                    """
+                )
+                try context.performMicrotaskCheckpoint()
+            }
+            context.collectCycles()
+            #expect(weakPC == nil)
+            #expect(weakDC == nil)
+            #expect(!timers.isDue)
         }
 
         // 2. Page.close() releases active peer connections, channels, descriptions, and pending tasks.

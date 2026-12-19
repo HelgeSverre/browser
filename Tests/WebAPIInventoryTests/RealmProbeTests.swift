@@ -19,14 +19,20 @@ struct RealmProbeTests {
     func capturesActualHostAndSecureContext(worker: Bool, secure: Bool) async throws {
         let snapshot = try await RealmProbe.capture(
             interfaces: [
-                "CDATASection", "CSSConditionRule", "CSSMediaRule", "CloseEvent", "Crypto", "Document",
+                "Animation", "AnimationEvent", "AnimationPlaybackEvent",
+                "CDATASection", "CSSConditionRule", "CSSKeyframeRule", "CSSKeyframesRule", "CSSMediaRule",
+                "CloseEvent", "CompressionStream", "Crypto", "DecompressionStream", "Document",
                 "FormDataEvent",
-                "HTMLInputElement", "Location", "MediaList", "MimeTypeArray", "NavigatorUAData", "Node",
+                "HTMLDialogElement", "HTMLInputElement", "Location", "MediaList", "MimeTypeArray",
+                "NavigatorUAData", "Node",
                 "PerformanceMeasure",
                 "PerformanceNavigationTiming", "PerformanceResourceTiming", "PermissionsPolicy",
                 "PluginArray",
-                "ProcessingInstruction", "ReadableStreamBYOBRequest", "StorageEvent",
-                "SubmitEvent", "URL", "URLSearchParams", "UserActivation", "ValidityState",
+                "ProcessingInstruction",
+                "RTCDataChannel", "RTCDataChannelEvent", "RTCIceCandidate", "RTCPeerConnection",
+                "RTCPeerConnectionIceErrorEvent", "RTCPeerConnectionIceEvent", "RTCSessionDescription",
+                "ReadableStreamBYOBRequest", "StorageEvent",
+                "SubmitEvent", "TransitionEvent", "URL", "URLSearchParams", "UserActivation", "ValidityState",
                 "WebAssembly.Instance", "WebAssembly.Module", "WebSocket", "Worker", "XMLDocument",
             ],
             worker: worker,
@@ -44,6 +50,15 @@ struct RealmProbeTests {
             #expect(snapshot.instances["PluginArray"] == nil)
             #expect(snapshot.instances["MimeTypeArray"] == nil)
             #expect(snapshot.instances["UserActivation"] == nil)
+            for name in [
+                "Animation", "AnimationEvent", "AnimationPlaybackEvent", "TransitionEvent",
+                "CSSKeyframesRule", "CSSKeyframeRule", "HTMLDialogElement",
+                "RTCPeerConnection", "RTCDataChannel", "RTCSessionDescription", "RTCIceCandidate",
+                "RTCPeerConnectionIceEvent", "RTCPeerConnectionIceErrorEvent", "RTCDataChannelEvent",
+            ] {
+                #expect(snapshot.instances[name] == nil, "\(name)")
+                #expect(snapshot.sampleErrors[name] == nil, "\(name)")
+            }
         } else {
             #expect(snapshot.global["importScripts"] == nil)
             #expect(snapshot.global["document"] != nil)
@@ -71,6 +86,20 @@ struct RealmProbeTests {
             #expect(snapshot.instances["PerformanceResourceTiming"]?["responseStatus"]?.accessor == true)
             #expect(snapshot.sampleMismatches["PerformanceNavigationTiming"] == nil)
             #expect(snapshot.sampleMismatches["PerformanceResourceTiming"] == nil)
+            for (name, member) in [
+                ("Animation", "playState"), ("AnimationEvent", "animationName"),
+                ("AnimationPlaybackEvent", "currentTime"), ("TransitionEvent", "propertyName"),
+                ("CSSKeyframesRule", "appendRule"), ("CSSKeyframeRule", "keyText"),
+                ("HTMLDialogElement", "showModal"),
+                ("RTCPeerConnection", "createDataChannel"), ("RTCDataChannel", "readyState"),
+                ("RTCSessionDescription", "sdp"), ("RTCIceCandidate", "candidate"),
+                ("RTCPeerConnectionIceEvent", "candidate"),
+                ("RTCPeerConnectionIceErrorEvent", "errorCode"), ("RTCDataChannelEvent", "channel"),
+            ] {
+                #expect(snapshot.instances[name]?[member] != nil, "\(name).\(member)")
+                #expect(snapshot.sampleErrors[name] == nil, "\(name)")
+                #expect(snapshot.sampleMismatches[name] == nil, "\(name)")
+            }
         }
         if secure {
             #expect(snapshot.instances["Crypto"]?["randomUUID"]?.callable == true)
@@ -93,6 +122,13 @@ struct RealmProbeTests {
         if !worker || snapshot.prototypes["Worker"] != nil {
             #expect(snapshot.instances["Worker"]?["terminate"]?.callable == true)
             #expect(snapshot.sampleMismatches["Worker"] == nil)
+        }
+        for (name, member) in [
+            ("CompressionStream", "readable"), ("DecompressionStream", "writable"),
+        ] {
+            #expect(snapshot.instances[name]?[member] != nil, "\(name).\(member)")
+            #expect(snapshot.sampleErrors[name] == nil, "\(name)")
+            #expect(snapshot.sampleMismatches[name] == nil, "\(name)")
         }
         for (name, member) in [
             ("CSSConditionRule", "conditionText"), ("CSSMediaRule", "media"), ("MediaList", "mediaText"),

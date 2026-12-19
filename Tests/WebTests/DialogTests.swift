@@ -538,4 +538,251 @@ import Testing
         #expect(page.location.pending == nil)
         #expect(page.title == "after1:false:false:approved|after2:false:|close:|close:")
     }
+
+    @Test func modalDialogBlocksPointerHitTestingHoverAndActivationOnBackground() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  body { margin: 0 }
+                  #bgBtn { position: fixed; left: 10px; top: 10px; width: 80px; height: 30px; }
+                  #bgLink { position: fixed; left: 10px; top: 50px; width: 80px; height: 20px; display: block; }
+                  #modal { position: fixed; left: 150px; top: 10px; width: 120px; height: 80px; margin: 0; padding: 0; border: 0; }
+                  #insideBtn { width: 100px; height: 30px; }
+                </style>
+                <button id=bgBtn>Outside</button>
+                <a id=bgLink href="/outside">Link</a>
+                <dialog id=modal><button id=insideBtn>Inside</button></dialog>
+                <script>
+                  const log = [];
+                  for (const id of ["bgBtn", "bgLink", "insideBtn"]) {
+                    const el = document.getElementById(id);
+                    for (const type of ["pointerover", "mouseover", "pointermove", "pointerdown", "mousedown", "pointerup", "mouseup", "click"]) {
+                      el.addEventListener(type, () => {
+                        log.push(id + ":" + type);
+                        document.title = log.join(",");
+                      });
+                    }
+                  }
+                  document.getElementById("modal").showModal();
+                  document.title = "ready";
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        let viewport = CGSize(width: 320, height: 140)
+        try await page.prepare(session: session, viewport: LayoutViewport(size: viewport))
+        #expect(page.diagnostics.isEmpty)
+
+        let bgBtn = try #require(page.document.descendants.first { $0["id"] == "bgBtn" })
+        let bgLink = try #require(page.document.descendants.first { $0["id"] == "bgLink" })
+        let insideBtn = try #require(page.document.descendants.first { $0["id"] == "insideBtn" })
+
+        let layout = page.layout(viewport: viewport)
+        #expect(!layout.hitRegions.contains { $0.nodeID == ObjectIdentifier(bgBtn) })
+        #expect(!layout.hitRegions.contains { $0.nodeID == ObjectIdentifier(bgLink) })
+        #expect(layout.links.isEmpty)
+        let insideHit = try #require(layout.hitRegions.last { $0.nodeID == ObjectIdentifier(insideBtn) })
+
+        let bgBtnFrame = try #require(layout.frames[ObjectIdentifier(bgBtn)])
+        let bgPoint = CGPoint(x: bgBtnFrame.midX, y: bgBtnFrame.midY)
+        #expect(layout.hitRegions.last { $0.contains(bgPoint) } == nil)
+
+        func sendPointer(
+            _ phase: DocumentInput.PointerPhase,
+            at point: CGPoint,
+            buttons: Int
+        ) async throws {
+            let hit = layout.hitRegions.last { $0.contains(point) }
+            var mouse = MouseEventDetails()
+            mouse.clientX = point.x
+            mouse.clientY = point.y
+            mouse.buttons = buttons
+            let input = DocumentInput(
+                documentID: ObjectIdentifier(page.document),
+                action: .pointer(phase, target: hit?.nodeID, focus: hit?.focusID, mouse: mouse)
+            )
+            _ = try await page.runDueTask(session: session, input: input)
+        }
+
+        // Hover and press over the background button should not hit or activate it.
+        try await sendPointer(.move, at: bgPoint, buttons: 0)
+        try await sendPointer(.down, at: bgPoint, buttons: 1)
+        #expect(!bgBtn.userActionState.contains(.hover))
+        #expect(!bgBtn.userActionState.contains(.active))
+        try await sendPointer(.up, at: bgPoint, buttons: 0)
+        #expect(page.title == "ready")
+
+        // Clicking inside the modal dialog still delivers hover, active, pointer, mouse, and click events.
+        let insidePoint = CGPoint(x: insideHit.rect.midX, y: insideHit.rect.midY)
+        try await sendPointer(.move, at: insidePoint, buttons: 0)
+        #expect(insideBtn.userActionState.contains(.hover))
+        try await sendPointer(.down, at: insidePoint, buttons: 1)
+        #expect(insideBtn.userActionState.contains(.active))
+        try await sendPointer(.up, at: insidePoint, buttons: 0)
+        #expect(!insideBtn.userActionState.contains(.active))
+        #expect(page.title.contains("insideBtn:pointerdown"))
+        #expect(page.title.contains("insideBtn:click"))
+        #expect(!page.title.contains("bgBtn:"))
+        #expect(!page.title.contains("bgLink:"))
+    }
+
+    @Test func modalDialogExcludesBackgroundTextFromFindAndSelection() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  body { margin: 0; font: 16px monospace; }
+                  #bg { position: fixed; left: 10px; top: 10px; }
+                  #modal { position: fixed; left: 10px; top: 80px; width: 220px; height: 80px; margin: 0; padding: 0; border: 0; }
+                  #inModal { margin: 0; }
+                </style>
+                <div id=bg>Outside alpha target</div>
+                <div id=wrap>
+                  Wrapper alpha text
+                  <dialog id=modal>
+                    <p id=inModal>Dialog alpha target</p>
+                    <p inert>Inert alpha inside</p>
+                  </dialog>
+                </div>
+                <script>
+                  document.getElementById("modal").showModal();
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        let viewport = CGSize(width: 300, height: 220)
+        try await page.prepare(session: BrowserSession(), viewport: LayoutViewport(size: viewport))
+        #expect(page.diagnostics.isEmpty)
+
+        let layout = page.makeLayout(viewport: viewport)
+        let painted = layout.paint(scroll: 0)
+
+        let alphaMatches = PageSearch(query: "alpha").results(in: layout)
+        #expect(alphaMatches.matches.count == 1)
+        #expect(PageSearch(query: "Outside").results(in: layout).matches.isEmpty)
+        #expect(PageSearch(query: "Wrapper").results(in: layout).matches.isEmpty)
+        #expect(PageSearch(query: "Inert").results(in: layout).matches.isEmpty)
+        #expect(PageSearch(query: "Dialog").results(in: layout).matches.count == 1)
+
+        let all = try #require(layout.selectAllText())
+        #expect(layout.selectedText(in: all) == "Dialog alpha target")
+
+        let bgNode = try #require(page.document.descendants.first { $0["id"] == "bg" })
+        let bgFrame = try #require(painted.frames[ObjectIdentifier(bgNode)])
+        #expect(layout.textPosition(at: CGPoint(x: bgFrame.minX + 10, y: bgFrame.midY), scroll: 0) == nil)
+
+        let inModalNode = try #require(page.document.descendants.first { $0["id"] == "inModal" })
+        let inModalFrame = try #require(painted.frames[ObjectIdentifier(inModalNode)])
+        #expect(
+            layout.textPosition(at: CGPoint(x: inModalFrame.minX + 10, y: inModalFrame.midY), scroll: 0)
+                != nil
+        )
+    }
+
+    @Test func showModalThrowsInvalidStateErrorInInactiveDocuments() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const log = [];
+                  const createdDoc = document.implementation.createHTMLDocument("inactive");
+                  const createdDialog = createdDoc.createElement("dialog");
+                  createdDoc.body.appendChild(createdDialog);
+                  try {
+                    createdDialog.showModal();
+                    log.push("created:no-error");
+                  } catch (e) {
+                    log.push("created:" + (e instanceof DOMException && e.name === "InvalidStateError") + ":" + createdDialog.open);
+                  }
+
+                  const parsedDoc = new DOMParser().parseFromString("<dialog id=p></dialog>", "text/html");
+                  const parsedDialog = parsedDoc.getElementById("p");
+                  try {
+                    parsedDialog.showModal();
+                    log.push("parsed:no-error");
+                  } catch (e) {
+                    log.push("parsed:" + (e instanceof DOMException && e.name === "InvalidStateError") + ":" + parsedDialog.open);
+                  }
+
+                  document.title = log.join("|");
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "created:true:false|parsed:true:false")
+    }
+
+    @Test func showModalFocusTransitionPreservesRelatedTargetAndBlurRedirection() async throws {
+        let page = Page(
+            html: """
+                <input id=outside>
+                <dialog id=d1>
+                  <button id=first1>First1</button>
+                </dialog>
+                <dialog id=d2>
+                  <button id=first2>First2</button>
+                  <button id=second2>Second2</button>
+                </dialog>
+                <script>
+                  const outside = document.getElementById("outside");
+                  const d1 = document.getElementById("d1");
+                  const first1 = document.getElementById("first1");
+                  const d2 = document.getElementById("d2");
+                  const first2 = document.getElementById("first2");
+                  const second2 = document.getElementById("second2");
+                  const log = [];
+
+                  let redirect = false;
+                  outside.addEventListener("blur", e => {
+                    log.push("blur:" + (e.relatedTarget ? e.relatedTarget.id : "null"));
+                    if (redirect) second2.focus();
+                  });
+                  outside.addEventListener("focusout", e => {
+                    log.push("focusout:" + (e.relatedTarget ? e.relatedTarget.id : "null"));
+                  });
+                  first1.addEventListener("focus", e => {
+                    log.push("focus1:" + (e.relatedTarget ? e.relatedTarget.id : "null"));
+                  });
+                  first2.addEventListener("focus", () => {
+                    log.push("focus2-clobbered");
+                  });
+                  second2.addEventListener("focus", e => {
+                    log.push("focusSecond2:" + (e.relatedTarget ? e.relatedTarget.id : "null"));
+                  });
+
+                  outside.focus();
+                  d1.showModal();
+                  log.push("active1:" + document.activeElement.id);
+                  d1.close();
+
+                  redirect = true;
+                  outside.focus();
+                  d2.showModal();
+                  log.push("active2:" + document.activeElement.id);
+
+                  document.title = log.join("|");
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == [
+                    "blur:first1",
+                    "focusout:first1",
+                    "focus1:outside",
+                    "active1:first1",
+                    "blur:first2",
+                    "focusSecond2:null",
+                    "active2:second2",
+                ].joined(separator: "|")
+        )
+    }
 }

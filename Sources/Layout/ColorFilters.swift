@@ -54,18 +54,6 @@ func filterOperations(
     return operations
 }
 
-/// Convert color-only CSS filter functions to ordered transforms on premultiplied sRGB pixels.
-func colorFilters(_ source: String) -> [simd_float4x4]? {
-    guard let operations = filterOperations(source) else { return nil }
-    var matrices: [simd_float4x4] = []
-    matrices.reserveCapacity(operations.count)
-    for operation in operations {
-        guard case .colorMatrix(let matrix) = operation else { return nil }
-        matrices.append(matrix)
-    }
-    return matrices
-}
-
 private func brightness(_ amount: Float) -> simd_float4x4 {
     return diagonal(amount, amount, amount, 1)
 }
@@ -91,7 +79,8 @@ private func grayscale(_ amount: Float) -> simd_float4x4 {
 }
 
 private func hueRotate(_ degrees: Double) -> simd_float4x4 {
-    let radians = Float(degrees * .pi / 180)
+    let normalized = degrees.truncatingRemainder(dividingBy: 360)
+    let radians = Float(normalized * .pi / 180)
     let cosine = cos(radians)
     let sine = sin(radians)
     return matrix(

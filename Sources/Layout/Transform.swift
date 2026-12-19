@@ -35,7 +35,7 @@ extension Box {
         let opacity = self["opacity"]
         if !opacity.isEmpty, opacity != "1", (normalizedComponent(opacity) ?? 1) < 1 { return false }
         let filter = self["filter"]
-        if !filter.isEmpty, filter != "none", !(colorFilters(filter) ?? []).isEmpty { return false }
+        if !filter.isEmpty, filter != "none", !(CSSColorFilter.parse(filter) ?? []).isEmpty { return false }
         if self["isolation"].lowercased() == "isolate" { return false }
         return true
     }
@@ -73,16 +73,17 @@ extension Box {
 
         let rotateValue = self["rotate"]
         if !rotateValue.isEmpty, rotateValue != "none",
-            let op = parseRotateProperty(rotateValue)
+            let parsed = TransformInterpolation.parseRotateProperty(rotateValue), !parsed.isNone
         {
-            matrix = matrix * op.matrix
+            matrix =
+                matrix * AbsoluteTransformList.Operation.rotate(parsed.axis, degrees: parsed.degrees).matrix
         }
 
         let scaleValue = self["scale"]
         if !scaleValue.isEmpty, scaleValue != "none",
-            let op = parseScaleProperty(scaleValue)
+            let factors = TransformInterpolation.parseScaleProperty(scaleValue)
         {
-            matrix = matrix * op.matrix
+            matrix = matrix * AbsoluteTransformList.Operation.scale(factors).matrix
         }
 
         let transformValue = self["transform"]
@@ -150,60 +151,21 @@ extension Box {
     }
 
     func hasDepthTranslation(_ value: String) -> Bool {
-        let components = splitWhitespace(value)
-        guard components.count == 3, !components[2].contains("%"),
-            let z = lengths.resolve(components[2], basis: 0)
+        guard let components = TransformInterpolation.parseTranslateProperty(value),
+            let z = lengths.resolve(components.z, basis: 0)
         else { return false }
         return z != 0
     }
 
     private func depthTranslation(_ value: String, size: CGSize) -> SIMD3<Double>? {
-        let components = splitWhitespace(value)
-        guard components.count == 3, !components[2].contains("%"),
-            let x = lengths.resolve(components[0], basis: size.width),
-            let y = lengths.resolve(components[1], basis: size.height),
-            let z = lengths.resolve(components[2], basis: 0),
-            z != 0
+        guard
+            let offset = TransformInterpolation.resolveTranslateProperty(
+                value,
+                lengths: lengths,
+                size: size
+            ),
+            offset.z != 0
         else { return nil }
-        return SIMD3(x, y, z)
-    }
-
-    private func parseRotateProperty(_ value: String) -> AbsoluteTransformList.Operation? {
-        let tokens = splitWhitespace(value)
-        switch tokens.count {
-        case 1:
-            guard let angle = cssAngle(tokens[0]) else { return nil }
-            return .rotate(SIMD3(0, 0, 1), degrees: angle)
-        case 2:
-            guard let angle = cssAngle(tokens[1]) else { return nil }
-            switch tokens[0].lowercased() {
-            case "x": return .rotate(SIMD3(1, 0, 0), degrees: angle)
-            case "y": return .rotate(SIMD3(0, 1, 0), degrees: angle)
-            case "z": return .rotate(SIMD3(0, 0, 1), degrees: angle)
-            default: return nil
-            }
-        case 4:
-            guard let x = cssNumber(tokens[0]), let y = cssNumber(tokens[1]),
-                let z = cssNumber(tokens[2]), let angle = cssAngle(tokens[3])
-            else { return nil }
-            return .rotate(SIMD3(x, y, z), degrees: angle)
-        default:
-            return nil
-        }
-    }
-
-    private func parseScaleProperty(_ value: String) -> AbsoluteTransformList.Operation? {
-        func component(_ text: String) -> Double? {
-            if text.hasSuffix("%") { return cssNumber(String(text.dropLast())).map { $0 / 100 } }
-            return cssNumber(text)
-        }
-        let tokens = splitWhitespace(value)
-        guard (1...3).contains(tokens.count) else { return nil }
-        let values = tokens.compactMap(component)
-        guard values.count == tokens.count else { return nil }
-        let x = values[0]
-        let y = values.count > 1 ? values[1] : x
-        let z = values.count > 2 ? values[2] : 1
-        return .scale(SIMD3(x, y, z))
+        return offset
     }
 }

@@ -481,4 +481,37 @@ struct TransformAnimationTests {
         let endClient = try #require(engine.clientBoxes(scroll: 0)[ObjectIdentifier(drawer)]?.rects.first)
         #expect(abs(endClient.minX - 0) < 1e-4)
     }
+
+    @Test func staticRotatePropertyAcceptsAngleBeforeAxis() throws {
+        func transform(for rotate: String) throws -> Transform3D {
+            let result = LayoutEngine.render(
+                HTMLParser.parse("<div></div>"),
+                css: """
+                    body { margin: 0 }
+                    div { width: 40px; height: 20px; background: red; rotate: \(rotate) }
+                    """,
+                viewport: CGSize(width: 100, height: 100)
+            )
+            let group = result.displayList.commands.compactMap { command -> Transform3D? in
+                if case .group(_, let effects, _) = command { return effects.transform }
+                return nil
+            }.first
+            return try #require(group)
+        }
+
+        let axisFirstKeyword = try transform(for: "x 45deg")
+        let angleFirstKeyword = try transform(for: "45deg x")
+        let axisFirstVector = try transform(for: "1 0 0 45deg")
+        let angleFirstVector = try transform(for: "45deg 1 0 0")
+
+        #expect(!axisFirstKeyword.isIdentity)
+        #expect(angleFirstKeyword == axisFirstKeyword)
+        #expect(angleFirstVector == axisFirstVector)
+        #expect(axisFirstKeyword == axisFirstVector)
+
+        let generalAxisFirst = try transform(for: "1 2 3 60deg")
+        let generalAngleFirst = try transform(for: "60deg 1 2 3")
+        #expect(!generalAxisFirst.isIdentity)
+        #expect(generalAngleFirst == generalAxisFirst)
+    }
 }

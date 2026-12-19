@@ -1,0 +1,65 @@
+# Code Cleanup & Refactoring Sweep (`#1098`)
+
+## Scope & Baseline
+
+- **Repository:** `HelgeSverre/browser` (Swift 6, macOS 15.6 / arm64e, Swift 6.4.3)
+- **Baseline revision:** `1cdcbe54` (`main`, clean working tree, post PRs `#1088`, `#1093`–`#1097`)
+- **Worktree / branch:** `/Users/helge/code/helge-browser-cleanup` (`chore/code-cleanup-sweep`)
+- **Included scope:** Recently added/expanded subsystems across `Sources/CSS/`, `Sources/DOM/`, `Sources/Graphics/`, `Sources/JavaScript/`, `Sources/Layout/`, `Sources/Rendering/`, `Sources/Web/`, `Sources/WebAPIInventory/`, and their corresponding test suites.
+- **Excluded scope:** Shell UI (`Sources/Browser/Shell`, `Sources/Interface`, `Sources/Profile`, `Sources/Workspace`), `Sources/Networking/`, `Sources/WebAssembly*`, upstream pinned specs under `agent/specs/`.
+- **Deferred (out-of-scope feature work):** Full CSS Top-Layer paint/stacking elevation + `::backdrop` pseudo-element for `<dialog:modal>` (tracked as a separate layout/paint feature; pointer/selection inertness and focus/cross-document bugs are fixed in this sweep).
+
+## Machine Inventory
+
+| ID | Owner | State Representation | Entry Points | Terminal / Cleanup | Final Disposition |
+| --- | --- | --- | --- | --- | --- |
+| **M1** | `ScriptRTCPeerConnection` (`Sources/Web/ScriptRTCPeerConnection.swift`) | `signalingState`, `iceGatheringState`, `iceConnectionState`, `connectionState`, 4 `StoredDescription?`, `channels: [WeakChannel]`, `negotiationNeeded`, `negotiationGeneration`, `signalingGeneration`, `iceRestartPending`, `gatheringGeneration`, `TaskRetainer` | `createDataChannel`, `createOffer`/`Answer`, `setLocal`/`RemoteDescription`, `addIceCandidate`, `restartIce`, `close` | `.closed`; `releaseReferences()` cancels timer tasks and drops retainers | **Fixed & Verified (A-10, V-1)** |
+| **M2** | `ScriptRTCDataChannel` (`Sources/Web/ScriptRTCPeerConnection.swift`) | `readyState`, `timers?`, `wrapperObject?`, `listeners`, `TaskRetainer` | `createDataChannel`, `send`, `close` | `.closed`; `releaseReferences()` | **Fixed & Verified (A-10)** |
+| **M3** | `LegacyCallbackHolder` (`Sources/Web/ScriptWebRTC.swift`) | `success`, `failure`, `resultPromise?` | `promiseOrLegacyResult` / `attachLegacyCallbacks` | `releaseReferences()` on settle / GC | **Verified (clean)** |
+| **M4** | HTML `<dialog>` & Modal Stack (`Sources/DOM/Dialog.swift`, `Sources/Web/ScriptDialog.swift`, `Sources/Web/Page.swift`) | `dialogState` (`isModal`, `returnValue`, `weak previouslyFocused`), `Node["open"]`, `Document.modalDialogs: [WeakNode]` | `show`, `showModal`, `close`, `requestClose`, `Escape`, `<form method="dialog">`, DOM disconnect | `open == nil`, `isModal == false`, popped from stack | **Fixed & Verified (A-8, A-9, B-4)** |
+| **M5** | `DocumentFocus` (`Sources/Web/DocumentFocus.swift`) | `focused?`, `focusedPath`, `generation` | `focus`, `focusDialog`, `restoreFocusAfterClosingDialog` | `focused == nil` | **Fixed & Verified (A-9)** |
+| **M6** | `ZlibTransform` + `ScriptStream` (`Sources/Web/ScriptCompressionStreams.swift`, `Sources/Web/ScriptStreams*.swift`) | `z_stream`, `active`, `reachedEnd`; `TransformStream` `methods`, `finishPromise`, `writeError` | `transform`, `flush`, `cancel` | `active == false` (`deflateEnd`/`inflateEnd`) | **Fixed & Verified (A-11)** |
+| **M7** | `JSArrayFromAsync` (`Sources/JavaScript/Intrinsics+Array.swift`) | `promise`, `mode?` (`iterable`/`arrayLike`), `result?`, `mapper?`, `index`, `pendingRejection?` | `Array.fromAsync`, `awaitValue` continuations | `clear()` on resolve/reject/fatal | **Fixed & Verified (A-11)** |
+| **M8** | `JSDestructuring` / `AsyncFromSyncIterator` (`Sources/JavaScript/Patterns.swift`) | `levels`, `JSIteratorRecord`, adapter builtins | `bind`, `getAsyncIterator`, `createAsyncFromSyncIterator` | `levels.isEmpty` / `iteratorClose` | **Verified (clean)** |
+| **M9** | `DocumentTimeline` (`Sources/Layout/DocumentTimeline.swift`) | `states`, `animatedTargets`, `handleIndex`, `pendingEvents`, `terminatedHandles`, per-instance clocks/flags (`isPaused`, `isCanceled`, `hasExplicitPlayState`, `hasDispatchedStart/End`, `lastIteration`) | `update`, `updateStyle`, `discardSubtree`, `addWebAnimation`, playback controls, `pollLifecycleEvents`, `pruneTerminatedHandles`, `close` | `hideOrDiscardState`, `removeWebAnimationIfInactive`, `close()` | **Fixed & Verified (A-5, A-6, A-7, B-4, V-2, V-4)** |
+| **M10** | `ScriptAnimations` / `ScriptAnimation` (`Sources/Web/ScriptAnimations.swift`) | `tracked`, `timelineWrappers`, `liveWrappers` (weak), `pendingPlaybackEvents` (monotonic `id`); `startTimeMs?`, `holdTimeMs?`, `finishedSettled`, `finishedEventFired` | `new Animation`, `Element.animate`, `getAnimations`, playback methods, `deliverDue`, `close` | `close()`, `pruneIrrelevant()` | **Fixed & Verified (A-4, A-5, A-6, B-4, V-2)** |
+| **M11** | Filter / Transform Paint & Raster Pipeline (`DisplayList.swift`, `Paint.swift`, `Transform.swift`, `Renderer.swift`, `FilterRaster.swift`, `GPUCompositor.swift`) | `GroupEffects` (`filters`, `transform`, `transformEffect`), `requiredInputBounds`, `filterOutputBounds`, offscreen bitmap/texture allocations, 1D padded box-blur scratch | `Paint`, `SoftwarePass`, `GPUCompositor` | Frame completion | **Fixed & Verified (A-1, A-2, A-3, V-5, V-6)** |
+
+## Sweep A & Verify Repair Issue Records
+
+| ID | Priority | Shared Root Cause / Invariant | Batch | Current Status |
+| --- | --- | --- | --- | --- |
+| **A-1** | Critical | Unbounded spatial filter buffer expansion & unguarded `Int(...)` / `Float(sigma)` conversions in `DisplayList`, `FilterRaster`, `GPUCompositor`, `Renderer`. | A1 (`a1485f18`) | **Fixed & Verified** |
+| **A-2** | Critical | Near-singular 2D affine transforms (`scaleX(1e-9)`) OOM in `SoftwarePass.paint` + missing post-`.integral` zero-size guards (`bitmapContextCreationFailed`). | A1 (`a1485f18`) | **Fixed & Verified** |
+| **A-3** | High | `Box.preserves3D` failed to flatten on spatial `filter`; `clip-path` emitted inside `filter` group; `ScrollSnapshot` deferred-image bounds ignored spatial filter expansion. | A1 (`a1485f18`) | **Fixed & Verified** |
+| **A-4** | High | `ScriptAnimation.settleFinished` ran `afterCallback()` before setting `finishedEventFired = true` and queuing `"finish"`; `deliverDue()` sliced with pre-microtask index. | A2 (`a1485f18`) | **Fixed & Verified** |
+| **A-5** | High | `DocumentTimeline` dropped handles without notifying `ScriptAnimations` (hanging `finished` and bricking `Element.animate()` across disconnect/reconnect). | A2 (`a1485f18`) | **Fixed & Verified** |
+| **A-6** | High | `AnimationInstance.play`/`TransitionInstance.play` didn't reset lifecycle flags after `cancel()`; `resolve()` ignored `hasExplicitPlayState`/`isCanceled`; standalone `new Animation()` wedged after finish+seek or rate `0 -> 1`. | A2 (`a1485f18`) | **Fixed & Verified** |
+| **A-7** | Medium | Main-thread animated `filter`/`perspective` skipped containing-block relayout; `refreshAnimatedStyles(.paint)` left `textIndex` stale; `Page.close()` omitted `DocumentTimeline` teardown. | A2 (`a1485f18`) | **Fixed & Verified** |
+| **A-8** | High | Modal `<dialog>` inertness (`isBlockedByModalDialog`) bypassed by pointer hit-testing/hover (`FocusTarget.swift`) and text selection/find (`RenderedText.swift`). | A3 (`a1485f18`) | **Fixed & Verified** |
+| **A-9** | Medium | `HTMLDialogElement.showModal()` accepted inactive documents (`createHTMLDocument`); `DocumentFocus.focus` split modal focus transfer into two transitions. | A3 (`a1485f18`) | **Fixed & Verified** |
+| **A-10** | High | `ScriptRTCPeerConnection` `negotiationNeeded` wedged on rollback & lacked `negotiationGeneration`; `setLocalDescription` lacked reentrancy guard & synthesized offers before state validation; timer closures captured wrappers strongly. | A4 (`a1485f18`) | **Fixed & Verified** |
+| **A-11** | Medium | `Array.fromAsync` skipped `AsyncIteratorClose` when `arrayFromConstructor` threw; `ScriptStream.finish(.cancel)` cleared `methods` before `errorWritable`, hitting identity fallback on immediate `write()`. | A4 (`a1485f18`) | **Fixed & Verified** |
+| **V-1** | Medium | Verify Round caught `setRemoteDescription` incrementing `signalingGeneration`, suppressing ICE gathering on reentrant `setRemoteDescription` inside `setLocalDescription`'s `signalingstatechange`. | Verify repair | **Fixed & Verified** |
+| **V-2** | Medium | Verify Round caught `DocumentTimeline.terminatedHandles` accumulating on scripted pages without JS animation wrappers + moving `clock.now()` deadline in `ScriptAnimations.nextDeadline`. | Verify repair | **Fixed & Verified** |
+| **V-3** | Medium | Verify Round caught `CSSKeyframesRule.cssRules` losing `[SameObject]` expando persistence when cached weakly (restored strong cycle-collector-traced `cssRulesListObject` + `KeyframesRuleListBinding`). | Verify repair | **Fixed & Verified** |
+| **V-4** | Low-Med | Verify Round caught finished reversed `CSSTransition` recording `.canceled` instead of `.finished(0ms)` when removed/retargeted in `resolve()`. | Verify repair | **Fixed & Verified** |
+| **V-5** | High | Verify Round caught `DisplayList.requiredInputBounds` omitting the intermediate blurred-alpha region for offset blurred `.dropShadow`, hard-clipping the trailing blur halo. | Verify repair | **Fixed & Verified** |
+| **V-6** | Medium | Verify Round caught CPU 3-pass box blur (`sigma > 32`) losing boundary energy without 1D scratch padding when `requiredInputBounds` trims padding; padded 1D scratch buffers in `FilterRaster.swift` (`O(W+d)`). | Verify repair | **Fixed & Verified** |
+
+## Sweep B — Module Depth & Refactoring Inventory
+
+| ID | Cluster | Owner Decision & Deletion Test | Removed / Consolidated Surface | Final Disposition |
+| --- | --- | --- | --- | --- |
+| **B-1** | Legacy opacity-only animation stack (`OpacityTiming.swift`, `Keyframes.swift`, `CSS.swift`) | Zero production callers; deleted parallel types & methods, migrated `OpacityTimingTests` + `StyleSheetTests` onto `CSSAnimationEffect` / `CSSTransition`. | Deleted `OpacityKeyframe`, `OpacityAnimation`, `OpacityTransition`, `RunningOpacityTransition`, `KeyframesRule.opacityFrames`, `StyleSheet.opacityAnimations`, `StyleSheet.animations`, `StyleSheet.opacityTransition`. | **Done & Verified (`02d6c785`)** |
+| **B-2** | CSS `filter` parsing + `colorFilters(_:)` (`ColorFilter.swift`, `CSSInterpolation.swift`, `Layout/ColorFilters.swift`) | Single CSS owner (`CSSColorFilter.parse`) preserving raw `hue-rotate` degrees; deleted parallel `CSSInterpolation.parseFilterOp` and dead `Layout/colorFilters(_:)`. | Deleted `parseFilterOp`, `colorFilters(_:)`; migrated `ColorFilterTests` onto `filterOperations(_:)`. | **Done & Verified (`02d6c785`)** |
+| **B-3** | Individual transform parsers (`rotate`/`scale`/`translate`) (`TransformInterpolation.swift`, `Layout/Transform.swift`) | Single CSS owner (`TransformInterpolation.parse{Translate,Rotate,Scale}Property`); deleted Layout duplicates (also fixed static `rotate: <angle> <axis>`). | Deleted `Box.parseRotateProperty` / `Box.parseScaleProperty`. | **Done & Verified (`02d6c785`)** |
+| **B-4** | Shared formatting, timing, dialog close, WebRTC glue, `DocumentTimeline` box sync | Consolidated verbatim copies behind single owners (`CSSInterpolation.formatNumber`, `CSSAnimationEffect.hasEnded`, `DocumentTimeline.safeAdd`, `DocumentTimeline.syncBoxTree`, `performDialog{Request,}Close`, WebRTC generic `require<T>` + `promiseOrLegacyResult`). | Deleted `formatMatrixNumber`, `formatScaleNumber`, `formatOpacity`, duplicate `safeAdd`, 6 `require*` helpers, duplicate dialog close flow & redundant `clearModalState()`, dead `formatRotate` branch. | **Done & Verified (`02d6c785`)** |
+| **B-5** | `WebAPIInventory/InstanceSamples.swift` | Added Window/Worker instance sample factories for 16 newly exposed APIs (`CompressionStream`, `DecompressionStream`, WebRTC, Web Animations, `CSSKeyframesRule`/`CSSKeyframeRule`) + `RealmProbeTests` assertions. | Additive coverage (also caught `CSSKeyframeRule` chaining lifetime bug). | **Done & Verified (`02d6c785`)** |
+
+## Round Log
+
+- **Round 1 (Sweep A — Discover @ `1cdcbe54`):** Three independent read-only reviewers (Lifecycle, Retries/Reentrancy, Cross-Machine/Depth) audited M1–M11; synthesized A-1..A-11 and B-1..B-5.
+- **Round 2 (Sweep A Implementation @ `a1485f18`):** Fixed A-1..A-11 in 4 disjoint batches + added regression tests; verified with `swift-format lint --strict`, `SpecGen --check`, and targeted + JavaScript/Test262 + SourceIndependence suites.
+- **Round 3 (Sweep B Implementation @ `02d6c785`):** Completed B-1..B-5 in 3 disjoint batches (net −105 lines); fixed `CSSKeyframeRule` chaining lifetime bug surfaced by new `WebAPIInventory` sample; verified all suites green.
+- **Round 4 (3-Agent Rotated Challenge & Verify @ `02d6c785`):** Three rotated read-only reviewers verified A-1..A-11 and B-1..B-5 and caught 6 targeted polish defects (V-1..V-6). All 6 repaired with regression tests and re-verified on the final commit.

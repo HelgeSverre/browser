@@ -61,7 +61,7 @@ package enum CSSColorFilter: Equatable, Sendable {
             self = parsed
             return
         case "hue-rotate":
-            guard let angle = argument.isEmpty ? 0 : cssAngle(argument.lowercased()) else { return nil }
+            guard let angle = argument.isEmpty ? 0 : cssRawAngle(argument) else { return nil }
             self = .hueRotate(angle)
             return
         default:
