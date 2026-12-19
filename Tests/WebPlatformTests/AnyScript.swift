@@ -7,13 +7,17 @@ extension Manifest {
         var worker: (path: String, data: Data)?
 
         init(source: String, variants: inout any UnkeyedDecodingContainer) throws {
+            let isWindowScript = source.hasSuffix(".window.js")
             let stem = String(source.dropLast(3))
             let windowPath = stem + ".html"
             let workerPath = stem + ".worker.html"
             // A null URL with jsshell: true denotes the original .any.js file.
-            var unlisted: Set<String?> = [
-                windowPath, workerPath, stem + ".sharedworker.html", stem + ".serviceworker.html", nil,
-            ]
+            var unlisted: Set<String?> =
+                isWindowScript
+                ? [windowPath]
+                : [
+                    windowPath, workerPath, stem + ".sharedworker.html", stem + ".serviceworker.html", nil,
+                ]
             var metadata: [[String]]?
             while !variants.isAtEnd {
                 var item = try variants.nestedUnkeyedContainer()
@@ -36,7 +40,7 @@ extension Manifest {
             guard let metadata, !unlisted.contains(windowPath) else {
                 throw InvalidManifest("Missing \(windowPath)")
             }
-            let hasWorker = !unlisted.contains(workerPath)
+            let hasWorker = !isWindowScript && !unlisted.contains(workerPath)
 
             func tag(_ path: String) throws -> String {
                 guard path.hasSuffix(".js"), !path.hasPrefix("//"),
@@ -51,6 +55,9 @@ extension Manifest {
                 guard pair.count == 2 else { throw InvalidManifest("Invalid metadata for \(source)") }
                 switch pair[0] {
                 case "global":
+                    guard !isWindowScript else {
+                        throw InvalidManifest("Unsupported global metadata for \(source)")
+                    }
                     let globals = pair[1].split(separator: ",").map {
                         $0.trimmingCharacters(in: .whitespaces)
                     }
@@ -85,10 +92,10 @@ extension Manifest {
                 <script src="/resources/testharness.js"></script>
                 <script src="/resources/testharnessreport.js"></script>
                 """
+            let globalScript = isWindowScript ? "" : "<script>\(global(worker: false))</script>\n"
             let window = """
                 \(header)
-                <script>\(global(worker: false))</script>
-                \(harness)
+                \(globalScript)\(harness)
                 \(scripts.joined(separator: "\n"))
                 <div id=log></div>
                 \(try tag(source))
