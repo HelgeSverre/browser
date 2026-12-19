@@ -98,6 +98,8 @@ final class JSInterpreter {
     let typedArrayPrototype: JSObject
     var typedArrayIntrinsics: [JSTypedElementKind: (prototype: JSObject, constructor: JSObject)] = [:]
     let dataViewPrototype: JSObject
+    var mapPrototype: JSObject?
+    var setPrototype: JSObject?
     let symbols = JSWellKnownSymbols()
     /// The global symbol registry behind `Symbol.for`.
     var symbolRegistry: [String: JSSymbol] = [:]
