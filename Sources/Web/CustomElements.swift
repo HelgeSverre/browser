@@ -322,6 +322,23 @@ final class CustomElements {
         return { for element in removed { self.invoke("disconnectedCallback", on: element) } }
     }
 
+    func moveReactions(_ node: Node, into parent: Node) -> (() -> Void)? {
+        guard !upgraded.isEmpty, parent.root(composed: true) === bridge.document else { return nil }
+        let moved = candidates([node])
+        guard !moved.isEmpty else { return nil }
+        return {
+            for element in moved {
+                guard let definition = self.upgraded[ObjectIdentifier(element)] else { continue }
+                if definition.callbacks["connectedMoveCallback"] != nil {
+                    self.invoke("connectedMoveCallback", on: element)
+                } else {
+                    self.invoke("disconnectedCallback", on: element)
+                    self.invoke("connectedCallback", on: element)
+                }
+            }
+        }
+    }
+
     /// Capture fragment children before insertion. Failed insertions discard these reactions.
     func insertionReactions(_ children: [Node], into parent: Node, removing replaced: [Node]) -> (() -> Void)?
     {
