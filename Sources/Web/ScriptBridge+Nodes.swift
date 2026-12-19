@@ -337,7 +337,10 @@ extension ScriptBridge {
             let owner = try page.scriptRealm(using: frames.session)
         {
             try owner.insertChildren(children, into: parent, at: position)
-            if frames.owner(of: parent) === page { page.startFrameNavigations(using: frames.session) }
+            if frames.owner(of: parent) === page {
+                page.startFrameNavigations(using: frames.session)
+                page.updatePendingResources(using: frames.session)
+            }
             invalidateLayout()
             return
         }

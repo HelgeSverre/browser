@@ -773,6 +773,56 @@ import Web
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "true,true,true,true,true,true,true")
     }
+
+    @Test func documentCollectionsTrackLinksImagesAndAnchorsInTreeOrder() async throws {
+        let page = Page(
+            html: """
+                <a name="top">anchor</a><a href="one">one</a><img alt="first">
+                <map><area href="two" alt=""><area alt=""></map><svg><a href="three"></a></svg>
+                <script>
+                  const links = document.links, images = document.images;
+                  const before = [links.length, links[1].localName, images.length, document.anchors.length];
+                  const added = document.body.appendChild(document.createElement("a"));
+                  added.href = "four";
+                  const image = document.body.insertBefore(new Image(), document.body.firstChild);
+                  const after = [links.length, links[2] === added, images.length, images[0] === image];
+                  document.title = [links === document.links, ...before, ...after].join();
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true,2,area,1,1,3,true,2,true")
+    }
+
+    @Test func objectDataResolvesAndSVGDocumentRequiresAnSVGRoot() async throws {
+        let page = Page(
+            html: """
+                <base href="https://example.org/dir/"><iframe srcdoc="<p>html</p>"></iframe><script>
+                  const object = document.createElement("object");
+                  object.setAttribute("data", "item.svg");
+                  const relative = document.createElement("object");
+                  relative.data = "./item.svg";
+                  const frame = document.querySelector("iframe");
+                  frame.onload = () => {
+                    const before = frame.getSVGDocument();
+                    const doc = frame.contentDocument;
+                    doc.replaceChild(doc.createElementNS("http://www.w3.org/2000/svg", "svg"), doc.documentElement);
+                    document.title = [object.data, object.data === relative.data, object.getSVGDocument(),
+                      before, frame.getSVGDocument() === doc].join();
+                  };
+                </script>
+                """,
+            url: url
+        )
+        let session = BrowserSession()
+        defer { page.close() }
+        try await page.prepare(session: session)
+        while page.nextTaskDeadline != nil { _ = try await page.runDueTask(session: session) }
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "https://example.org/dir/item.svg,true,,,true")
+    }
 }
 
 private final class ReferrerEchoProtocol: URLProtocol, @unchecked Sendable {

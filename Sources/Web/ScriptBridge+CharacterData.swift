@@ -37,7 +37,7 @@ extension ScriptBridge {
                 } else {
                     node.domData = try context.domString(value)
                 }
-                needsLayout = true
+                invalidateLayout(rendering: node)
             }
         )
         prototype.getter("length") { [weak self] receiver in
@@ -66,7 +66,7 @@ extension ScriptBridge {
                     if method == "substringData" { return .domString(node.domData.substring(range)) }
                     node.replaceData(offset: range.lowerBound, count: range.count, with: data)
                 }
-                needsLayout = true
+                invalidateLayout(rendering: node)
                 return .undefined
             }
         }

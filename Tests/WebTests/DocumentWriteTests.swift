@@ -148,4 +148,77 @@ import Web
         #expect(page.document.descendants.first { $0.tag == "p" }?.textContent == "content")
         #expect(page.document.descendants.allSatisfy { $0.tag != "b" })
     }
+
+    @Test func openReplacesADocumentWithClosedWrittenMarkup() async throws {
+        let page = Page(
+            html: #"""
+                <title>pending</title><script>
+                  const doc = document.implementation.createHTMLDocument("old");
+                  const old = doc.documentElement;
+                  const results = [doc.open() === doc, doc.childNodes.length];
+                  doc.write('<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN">');
+                  doc.writeln("<title>new</title><span>");
+                  doc.write("<b>x</b>");
+                  doc.close();
+                  results.push(doc.childNodes.length, doc.doctype.publicId, doc.compatMode,
+                    doc.title, doc.body.firstChild.localName, doc.body.textContent === "\nx", !old.parentNode);
+                  doc.write("<p>implicit</p>");
+                  doc.close();
+                  results.push(doc.compatMode, doc.body.innerHTML, doc.doctype === null);
+                  const xml = document.implementation.createDocument(null, "root");
+                  try { xml.open(); results.push("opened"); } catch (error) { results.push(error.name); }
+                  document.title = results.join("|");
+                </script>
+                """#,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "true|0|2|-//W3C//DTD HTML 4.01 Transitional//EN|CSS1Compat|new|span|true|true"
+                + "|BackCompat|<p>implicit</p>|true|InvalidStateError"
+        )
+    }
+
+    @Test func framesDocumentRestylesAfterWritesAndStyleTextChanges() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: #"""
+                <title>pending</title><iframe srcdoc="<script></script>"></iframe><script>
+                  const frame = document.querySelector("iframe");
+                  frame.onload = () => {
+                    const doc = frame.contentDocument;
+                    doc.open();
+                    doc.write("<style>img { height: 10px; }</style><img alt='' src='data:image/gif;base64,"
+                      + "R0lGODlhAQABAID/AMDAwAAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw=='>");
+                    doc.close();
+                    const image = doc.images[0];
+                    let tries = 0;
+                    const measure = () => {
+                      if (!image.complete && ++tries < 50) { setTimeout(measure, 10); return; }
+                      const heights = [image.height];
+                      doc.styleSheets[0].ownerNode.firstChild.data = "img { height: 20px; }";
+                      heights.push(image.height);
+                      doc.styleSheets[0].ownerNode.firstChild.appendData(" img { height: 30px; }");
+                      heights.push(image.height);
+                      doc.styleSheets[0].ownerNode.appendChild(doc.createTextNode("img { height: 40px; }"));
+                      heights.push(image.height);
+                      const rules = doc.styleSheets[0].cssRules;
+                      doc.styleSheets[0].insertRule("img { height: 50px; }", rules.length);
+                      heights.push(image.height, rules.length, doc.styleSheets[0].href === null);
+                      document.title = heights.join();
+                    };
+                    setTimeout(measure, 10);
+                  };
+                </script>
+                """#,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 800, height: 600)))
+        while page.nextTaskDeadline != nil { _ = try await page.runDueTask(session: session) }
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "10,20,30,40,50,4,true")
+    }
 }

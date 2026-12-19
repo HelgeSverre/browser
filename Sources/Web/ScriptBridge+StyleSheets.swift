@@ -532,10 +532,10 @@ extension ScriptBridge {
             if let list = associated[object] { return list }
             let list = makeRuleList(
                 prototype: ruleInterfaces.styleSheetList,
-                count: { [weak self] in self?.authorSheets.snapshot(for: node).sheets.count ?? 0 },
+                count: { [weak self] in self?.authorSheets(for: node).snapshot(for: node).sheets.count ?? 0 },
                 item: { [weak self] index in
                     guard let self else { return .null }
-                    return styleSheet(for: authorSheets.snapshot(for: node).sheets[index].node)
+                    return styleSheet(for: authorSheets(for: node).snapshot(for: node).sheets[index].node)
                 }
             )
             associated[object] = list
@@ -596,7 +596,7 @@ extension ScriptBridge {
         let identifier = ObjectIdentifier(node)
         let root = node.root(composed: false)
         guard root.tag == "#document" || root.shadowOptions != nil,
-            let sheet = authorSheets.snapshot(for: root).sheet(for: node)
+            let sheet = authorSheets(for: root).snapshot(for: root).sheet(for: node)
         else { return .null }
         let source = sheet.source
         let href = sheet.href?.absoluteString
@@ -613,12 +613,14 @@ extension ScriptBridge {
             let rules = StyleSheet.cssRules(in: source, viewportWidth: viewportWidth)
             installRules(rules, on: object) {
                 [weak self, weak node, weak object] rules in
-                guard let self, let node, let object, styleSheetObjects[identifier]?.object === object,
-                    authorSheets.snapshot(for: node.root(composed: false)).sheet(for: node)?.source == source
+                guard let self, let node, let object, styleSheetObjects[identifier]?.object === object
+                else { return }
+                let sheets = authorSheets(for: node)
+                guard sheets.snapshot(for: node.root(composed: false)).sheet(for: node)?.source == source
                 else { return }
                 let text = rules.map(\.cssText).joined(separator: "\n")
-                authorSheets.replaceRules(in: node, source: source, with: text)
-                needsLayout = true
+                sheets.replaceRules(in: node, source: source, with: text)
+                invalidateLayout(rendering: node)
             }
         } else {
             let denied = JSHostException("SecurityError", "CSS rules are not origin-clean")
