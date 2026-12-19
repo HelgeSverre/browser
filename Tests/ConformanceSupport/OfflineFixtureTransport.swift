@@ -13,6 +13,11 @@ open class OfflineFixtureTransport: URLProtocol, @unchecked Sendable {
 
     open class func responseBody(path: String) throws -> Data? { nil }
 
+    open class func response(for request: URLRequest) throws -> (body: Data, contentType: String?)? {
+        guard let path = request.url?.path, let body = try responseBody(path: path) else { return nil }
+        return (body, nil)
+    }
+
     /// Only an actual request can fail. Optional metadata probes do not count.
     open class func unavailable(_ url: URL?) {}
 
@@ -24,13 +29,13 @@ open class OfflineFixtureTransport: URLProtocol, @unchecked Sendable {
         guard let url = request.url, url.scheme == Self.origin.scheme, url.host == Self.origin.host,
             url.port == nil, url.user == nil, url.password == nil,
             !url.path.hasSuffix(".headers"),
-            let data = try? Self.responseBody(path: url.path)
+            let resolved = try? Self.response(for: request)
         else {
             Self.unavailable(request.url)
             client?.urlProtocol(self, didFailWithError: URLError(.resourceUnavailable))
             return
         }
-        let type =
+        let defaultType =
             switch url.pathExtension {
             case "js": "text/javascript; charset=utf-8"
             case "css": "text/css; charset=utf-8"
@@ -40,6 +45,7 @@ open class OfflineFixtureTransport: URLProtocol, @unchecked Sendable {
             case "txt": "text/plain; charset=utf-8"
             default: "text/html; charset=utf-8"
             }
+        let type = resolved.contentType ?? defaultType
         var headers = ["content-type": type]
         if let metadata = try? Self.responseBody(path: url.path + ".headers") {
             for line in String(decoding: metadata, as: UTF8.self).split(whereSeparator: \.isNewline) {
@@ -50,7 +56,7 @@ open class OfflineFixtureTransport: URLProtocol, @unchecked Sendable {
         }
         let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocol(self, didLoad: resolved.body)
         client?.urlProtocolDidFinishLoading(self)
     }
 }

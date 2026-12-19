@@ -45,6 +45,8 @@ struct DedicatedWorkerRuntimeTests {
               "javaEnabled", "plugins", "mimeTypes"
             ].every(name => !(name in n));
             rejected && n instanceof WorkerNavigator && typeof Navigator === "undefined" &&
+              !("clientInformation" in self) &&
+              typeof Plugin === "undefined" && typeof MimeType === "undefined" &&
               typeof PluginArray === "undefined" && typeof MimeTypeArray === "undefined" &&
               windowOnlyAbsent &&
               n.appCodeName === "Mozilla" && n.appName === "Netscape" &&

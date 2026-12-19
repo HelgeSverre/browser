@@ -31,7 +31,8 @@ struct WPTIndexTests {
                 "group":{"sub":{"task.any.js":["blob",
                   ["group/sub/task.any.worker.html",{}],["group/sub/task.any.html",{}],
                   ["group/sub/task.any.sharedworker.html",{}],["group/sub/task.any.serviceworker.html",{}],
-                  [null,{"jsshell":true}]]}},
+                  [null,{"jsshell":true}]],
+                  "win.window.js":["blob",["group/sub/win.window.html",{}]]}},
                 "group-extra":{"other.html":["blob",[null,{}]]}
               },
               "support":{"group":{"ref.html":["blob",[]]}},
@@ -52,10 +53,12 @@ struct WPTIndexTests {
         #expect(
             foo.selected == [
                 "/group/check.html", "/group/sub/task.any.html", "/group/sub/task.any.worker.html",
+                "/group/sub/win.window.html",
             ]
         )
         #expect(index.selected == ["/group-extra/other.html"] + foo.selected)
-        #expect(WPTIndex.link(foo.selected.last ?? "").hasSuffix("/group/sub/task.any.js"))
+        #expect(WPTIndex.link("/group/sub/task.any.worker.html").hasSuffix("/group/sub/task.any.js"))
+        #expect(WPTIndex.link("/group/sub/win.window.html").hasSuffix("/group/sub/win.window.js"))
         let bar = try #require(index.bySpec["bar"])
         #expect(bar.paths.isEmpty && bar.selected.isEmpty)
         #expect(bar.directHarnessPaths == ["group-extra/idlharness.window.js", "group/sub/idlharness.html"])

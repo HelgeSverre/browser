@@ -20,6 +20,7 @@ package struct DOMMutation {
     package let removedNodes: [Node]
     package let previousSibling: Node?
     package let nextSibling: Node?
+    package let isAtomicMove: Bool
 
     package init(
         type: DOMMutationType,
@@ -29,7 +30,8 @@ package struct DOMMutation {
         addedNodes: [Node] = [],
         removedNodes: [Node] = [],
         previousSibling: Node? = nil,
-        nextSibling: Node? = nil
+        nextSibling: Node? = nil,
+        isAtomicMove: Bool = false
     ) {
         self.type = type
         self.target = target
@@ -39,6 +41,7 @@ package struct DOMMutation {
         self.removedNodes = removedNodes
         self.previousSibling = previousSibling
         self.nextSibling = nextSibling
+        self.isAtomicMove = isAtomicMove
     }
 
     func setting(oldValue: DOMString?) -> Self {
@@ -50,7 +53,8 @@ package struct DOMMutation {
             addedNodes: addedNodes,
             removedNodes: removedNodes,
             previousSibling: previousSibling,
-            nextSibling: nextSibling
+            nextSibling: nextSibling,
+            isAtomicMove: isAtomicMove
         )
     }
 }

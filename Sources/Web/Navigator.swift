@@ -94,7 +94,12 @@ enum Navigator: String {
             let (plugins, mimeTypes) = Self.installPluginInterfaces(in: context)
             attribute("plugins") { .object(plugins) }
             attribute("mimeTypes") { .object(mimeTypes) }
-            context.setGlobal("clientInformation", value: .object(navigator))
+            // [Replaceable] shadows only the global property; window.navigator keeps the interface object.
+            context.globalObject.defineThrowingAccessor(
+                "clientInformation",
+                getter: { .object(navigator) },
+                setter: { [weak context] value in context?.setGlobal("clientInformation", value: value) }
+            )
             guard let activation else { return }
             _ = context.installHostInterface("UserActivation") { interface in
                 let state = context.makeHostObject(prototype: interface.prototype)

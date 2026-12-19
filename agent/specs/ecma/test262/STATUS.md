@@ -350,18 +350,18 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Set/prototype/clear` | 19 | 38 | 0 | 0 |
 | `built-ins/Set/prototype/constructor` | 2 | 4 | 0 | 0 |
 | `built-ins/Set/prototype/delete` | 20 | 40 | 0 | 0 |
-| `built-ins/Set/prototype/difference` | 28 | 0 | 56 | 0 |
+| `built-ins/Set/prototype/difference` | 28 | 56 | 0 | 0 |
 | `built-ins/Set/prototype/entries` | 17 | 34 | 0 | 0 |
 | `built-ins/Set/prototype/forEach` | 33 | 64 | 0 | 0 |
 | `built-ins/Set/prototype/has` | 30 | 60 | 0 | 0 |
-| `built-ins/Set/prototype/intersection` | 28 | 0 | 56 | 0 |
-| `built-ins/Set/prototype/isDisjointFrom` | 25 | 0 | 50 | 0 |
-| `built-ins/Set/prototype/isSubsetOf` | 23 | 0 | 46 | 0 |
-| `built-ins/Set/prototype/isSupersetOf` | 25 | 0 | 50 | 0 |
+| `built-ins/Set/prototype/intersection` | 28 | 56 | 0 | 0 |
+| `built-ins/Set/prototype/isDisjointFrom` | 25 | 50 | 0 | 0 |
+| `built-ins/Set/prototype/isSubsetOf` | 23 | 46 | 0 | 0 |
+| `built-ins/Set/prototype/isSupersetOf` | 25 | 50 | 0 | 0 |
 | `built-ins/Set/prototype/keys` | 1 | 2 | 0 | 0 |
 | `built-ins/Set/prototype/size` | 6 | 12 | 0 | 0 |
-| `built-ins/Set/prototype/symmetricDifference` | 28 | 0 | 56 | 0 |
-| `built-ins/Set/prototype/union` | 29 | 0 | 58 | 0 |
+| `built-ins/Set/prototype/symmetricDifference` | 28 | 56 | 0 | 0 |
+| `built-ins/Set/prototype/union` | 29 | 58 | 0 | 0 |
 | `built-ins/Set/prototype/values` | 18 | 36 | 0 | 0 |
 | `built-ins/SetIteratorPrototype` | 1 | 2 | 0 | 0 |
 | `built-ins/SetIteratorPrototype/next` | 10 | 20 | 0 | 0 |
@@ -741,7 +741,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 134 | 0 | 0 |
-| **Total** | 32537 | 53747 | 9080 | 103 |
+| **Total** | 32537 | 54119 | 8708 | 103 |
 
 ## Skipped
 
@@ -749,7 +749,6 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | --- | ---: |
 | feature: generators | 6167 |
 | feature: regexp-unicode-property-escapes | 1362 |
-| feature: set-methods | 372 |
 | feature: cross-realm | 266 |
 | feature: Array.fromAsync | 186 |
 | feature: resizable-arraybuffer | 168 |
