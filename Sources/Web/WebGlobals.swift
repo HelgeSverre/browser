@@ -63,6 +63,13 @@ enum WebGlobals {
         ScriptAbortSignal.installTimeout(in: context, events: events, timers: timers)
         ScriptScheduler.install(in: context, events: events, timers: timers)
         ScriptFileReader.install(in: context, events: events, timers: timers, isWindow: isWindow)
+        ScriptNotifications.install(
+            in: context,
+            events: events,
+            fetches: fetches,
+            timers: timers,
+            isWindow: isWindow
+        )
         ImageBitmap.install(in: context)
         timers.install(in: context)
         return SharedSubsystems(
