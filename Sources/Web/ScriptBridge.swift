@@ -94,6 +94,7 @@ final class ScriptBridge {
     }
     var scrollWake: AsyncStream<Void>.Continuation?
     private var pendingScrolls: [Node] = []
+    var pendingDetailsToggles: Set<ObjectIdentifier> = []
     private var scrollDeadline: ContinuousClock.Instant?
     let rectangles: RectangleInterfaces
     let screen: ScriptScreen
@@ -266,6 +267,9 @@ final class ScriptBridge {
         document.didAdoptElement = { [weak self] in self?.installContentHandlers(on: $0) }
         document.textSelectionDidChange = { [weak self] control, explicit in
             self?.queueSelectionEvents(on: control, explicit: explicit)
+        }
+        document.queueDetailsToggle = { [weak self] details in
+            self?.queueDetailsToggleEvent(on: details)
         }
         context.hostObjectCache = self
         animations.bridge = self
@@ -692,9 +696,11 @@ final class ScriptBridge {
             document.documentWindow = nil
             document.didAdoptElement = nil
             document.textSelectionDidChange = nil
+            document.queueDetailsToggle = nil
         }
         selectionEvents.removeAll()
         pendingSelectionChanges.removeAll()
+        pendingDetailsToggles.removeAll()
         context.promiseRejectionTracker = nil
         pendingRejections.removeAll()
         activeRejections.removeAll()

@@ -53,7 +53,10 @@ private struct OffsetContext {
     mutating func enter(_ box: Box, origin: CGPoint, client: inout ClientBox) {
         let isBody = box.node.namespace == .html && box.node.tag == "body"
         if !isBody {
-            if box.positioning == .fixed {
+            if box.isTopLayer {
+                client.offsetParent = nil
+                client.offset = origin
+            } else if box.positioning == .fixed {
                 // Fixed boxes start a fresh coordinate space in layout.
                 client.offsetParent = fixed
                 client.offset = origin
@@ -158,7 +161,7 @@ extension Box {
                 ? pageBounds
                 : (boxTransform.projectedBounds(of: pageBounds) ?? pageBounds)
             var offsets = offsets
-            if box.positioning == .fixed { offsets.scroll = .zero }
+            if box.positioning == .fixed || box.isTopLayer { offsets.scroll = .zero }
             let layout = local.offsetBy(dx: offsets.scroll.x, dy: offsets.scroll.y)
             if box.node.isElement, box.display != "contents" {
                 let id = ObjectIdentifier(box.node)
@@ -220,7 +223,7 @@ extension Box {
             }
             let childPerspective = box.childPerspective(in: pageBounds)
             for child in box.children {
-                let fixed = child.positioning == .fixed
+                let fixed = child.positioning == .fixed || child.isTopLayer
                 visit(
                     child,
                     at: fixed ? .zero : content.origin,

@@ -5,6 +5,8 @@ let userAgentCSS = """
     dialog { display:block; position:absolute; inset-inline-start:0; inset-inline-end:0; width:fit-content; height:fit-content; margin:auto; border:solid; padding:1em; background-color:white; color:black }
     dialog:not([open]) { display:none }
     dialog:modal { position:fixed; inset:0; max-width:calc(100% - 6px - 2em); max-height:calc(100% - 6px - 2em); overflow:auto }
+    ::backdrop { display:block; position:fixed; inset:0 }
+    dialog::backdrop { background-color:rgba(0,0,0,0.1) }
     input[type=hidden i] { display:none !important }
     slot { display:contents }
     [dir=ltr i] { direction:ltr }

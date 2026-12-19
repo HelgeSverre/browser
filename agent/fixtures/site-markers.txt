@@ -32,3 +32,5 @@ chatflow.no
 norgeibilder.no
 linkedin.com
 kart.finn.no
+virooos.vercel.app
+virooos

@@ -701,6 +701,8 @@ final class Box {
     // can change the outer display type but preserves the inner layout mode.
     enum Positioning { case `static`, relative, absolute, fixed, other }
     let positioning: Positioning
+    var isTopLayer: Bool { !isGenerated && node.isModalDialog }
+    var backdrop: Box?
     private(set) lazy var isFlex = display.contains("flex")
     private(set) lazy var isGrid = display.contains("grid")
     var hasBorderRadius: Bool {
@@ -986,18 +988,32 @@ final class Box {
         ancestorContainerWidth = containers.first(where: { $0.width != nil })?.width
         ancestorContainerHeight = containers.first(where: { $0.height != nil })?.height
         display = style["display"] ?? "inline"
+        let resolvedPositioning: Positioning
         switch style["position"] {
-        case nil, "", "static": positioning = .static
-        case "relative": positioning = .relative
+        case nil, "", "static": resolvedPositioning = .static
+        case "relative": resolvedPositioning = .relative
         case "absolute":
-            positioning = .absolute
+            resolvedPositioning = .absolute
             engine.hasAbsoluteBoxes = true
         case "fixed":
-            positioning = .fixed
+            resolvedPositioning = .fixed
             engine.hasFixedBoxes = true
-        default: positioning = .other
+        default: resolvedPositioning = .other
         }
-        if positioning != .static || style["z-index"] != nil { engine.hasPositionedBoxes = true }
+        // CSS Position 4 §Top Layer: top-layer elements and their ::backdrop
+        // pseudo-elements are out of flow against the initial containing block.
+        if (!isGenerated && node.isModalDialog) || pseudoElement == "backdrop" {
+            if resolvedPositioning == .fixed || resolvedPositioning == .absolute {
+                positioning = resolvedPositioning
+            } else {
+                positioning = .fixed
+            }
+            engine.hasFixedBoxes = true
+            engine.hasPositionedBoxes = true
+        } else {
+            positioning = resolvedPositioning
+            if positioning != .static || style["z-index"] != nil { engine.hasPositionedBoxes = true }
+        }
         let parentSize = parent?.fontSize ?? 16
         let size =
             CSSLength(
@@ -1387,6 +1403,7 @@ final class Engine {
     private var prepareGeneration: UInt64 = 0
     private(set) var inlineOutlines = Set<ObjectIdentifier>()
     private(set) var generatedAttributes = Set<String>()
+    private(set) var topLayerBoxes: [ObjectIdentifier: Box] = [:]
 
     func clearMatches() {
         matched.removeAll(keepingCapacity: true)
@@ -1429,6 +1446,7 @@ final class Engine {
         if box.node === element || (element == nil && (box.hasViewportTypography || flattened)) {
             return build(box.node, parent: parent)
         }
+        if parent == nil { topLayerBoxes.removeAll(keepingCapacity: true) }
         box.viewport = viewport
         box.frame = .zero
         box.ellipsized = nil
@@ -1436,6 +1454,18 @@ final class Engine {
         box.textSources.removeAll(keepingCapacity: true)
         box.interactionFragments.removeAll(keepingCapacity: true)
         box.decoratedInlines.removeAll(keepingCapacity: true)
+        if box.isTopLayer && box.display != "none" {
+            topLayerBoxes[ObjectIdentifier(box.node)] = box
+            if let backdrop = box.backdrop {
+                if element == nil && backdrop.hasViewportTypography {
+                    box.backdrop = buildBackdrop(for: box.node, parent: box)
+                } else {
+                    backdrop.viewport = viewport
+                    backdrop.frame = .zero
+                    backdrop.preparedState = nil
+                }
+            }
+        }
         // Text-only reflow keeps the viewport and cascade. Visit the original
         // children so even a boxless target is found with its inherited style.
         if let original = box.childrenBeforeFlattening {
@@ -1453,6 +1483,7 @@ final class Engine {
         if parent == nil {
             inlineOutlines.removeAll(keepingCapacity: true)
             generatedAttributes.removeAll(keepingCapacity: true)
+            topLayerBoxes.removeAll(keepingCapacity: true)
             hasQueryContainers = false
             hasFixedBoxes = false
             hasAbsoluteBoxes = false
@@ -1463,6 +1494,10 @@ final class Engine {
         let style = resolvedFontSize(in: cascaded, parent: parent)
         let box = Box(node: node, style: style, parent: parent, engine: self)
         guard NativeStackLimit().hasSpace else { return box }
+        if box.isTopLayer && box.display != "none" {
+            topLayerBoxes[ObjectIdentifier(node)] = box
+            box.backdrop = buildBackdrop(for: node, parent: box)
+        }
         if box.display == "inline", box["outline-style"].lowercased() == "solid" {
             inlineOutlines.insert(ObjectIdentifier(node))
         }
@@ -1498,7 +1533,20 @@ final class Engine {
                 box.children.append(generated)
                 box.hasViewportTypography = box.hasViewportTypography || generated.hasViewportTypography
             }
-            for child in node.flatTreeChildren
+            let contentChildren: [Node]
+            if node.isHTMLDetails {
+                let summary = node.disclosureSummary
+                if node["open"] == nil {
+                    contentChildren = summary.map { [$0] } ?? []
+                } else if let summary {
+                    contentChildren = [summary] + node.flatTreeChildren.filter { $0 !== summary }
+                } else {
+                    contentChildren = node.flatTreeChildren
+                }
+            } else {
+                contentChildren = node.flatTreeChildren
+            }
+            for child in contentChildren
             where !["#comment", "head", "meta", "link", "style", "script", "template", "title", "base"]
                 .contains(child.tag) && child["hidden"] == nil
             {
@@ -1587,6 +1635,24 @@ final class Engine {
             generatedAttributes.insert(name)
             return node[name]
         }
+    }
+
+    private func buildBackdrop(for node: Node, parent: Box) -> Box? {
+        let cascaded = cascadedStyle(for: node, parent: parent, pseudoElement: "backdrop")
+        let style = resolvedFontSize(in: cascaded, parent: parent)
+        guard style["display"] != "none" else { return nil }
+        let generated = Node(tag: "#generated")
+        generated.parent = node
+        let box = Box(
+            node: generated,
+            style: style,
+            parent: parent,
+            engine: self,
+            isGenerated: true,
+            pseudoElement: "backdrop"
+        )
+        box.hasViewportTypography = hasViewportTypography(cascaded)
+        return box
     }
 
     private func buildGenerated(_ pseudoElement: String, for node: Node, parent: Box) -> Box? {
@@ -1749,12 +1815,14 @@ final class Engine {
             isAncestor = true
         }
 
-        // Foreign, table and select subtrees can have rendered state outside the normal box children.
+        // Foreign, table, select, details and dialog subtrees can change structure or top-layer state.
         if update.attributesChanged,
             box.node.namespace != .html || box.isTable || box.display.hasPrefix("table-") || box.select != nil
+                || box.node.tag == "details" || box.node.isHTMLDialog
         {
             return false
         }
+        if box.backdrop != nil, shouldRecascade { return false }
 
         var styleChanged = false
         if shouldRecascade {
@@ -2180,6 +2248,19 @@ final class Engine {
         }
     }
 
+    private func intrinsicKeywordWidth(of box: Box, width: Double, available: Double) -> Double? {
+        switch box["width"].lowercased() {
+        case "max-content":
+            return intrinsicContentWidth(of: box, width: width, percentagesAreAuto: false, maxContent: true)
+        case "min-content":
+            return minimumContentWidth(of: box, width: width)
+        case "fit-content":
+            return shrinkToFit(box, width: width, available: available, percentagesAreAuto: true)
+        default:
+            return nil
+        }
+    }
+
     func layout(
         _ box: Box,
         width: Double,
@@ -2201,7 +2282,7 @@ final class Engine {
         box.decoratedInlines.removeAll(keepingCapacity: true)
         let extra = box.extras
         let available = max(0, width - box.margin.horizontal)
-        let preferred = box["width"] == "max-content" ? intrinsic(box, width: width, maxContent: true) : nil
+        let preferred = intrinsicKeywordWidth(of: box, width: width, available: available)
         let ratio = box.preferredRatio
         // Stretch fills the margin box when no preferred size resolves. Keep
         // the full containing block for percentages and apply min/max below.
@@ -2316,17 +2397,27 @@ final class Engine {
                 box.positioning != .static || box.establishesFixedContainingBlock
                 ? frame.inset(by: box.border) : inherited
             for child in box.children {
-                let fixed = child.positioning == .fixed
+                let topLayer = child.isTopLayer
+                let fixed = child.positioning == .fixed || topLayer
                 if child.outOfFlow {
-                    // Painting and hit testing still walk the original parent chain.
+                    // Painting and hit testing still walk the original parent chain,
+                    // except top-layer elements which use the initial containing block.
                     let area =
                         fixed ? initial : containingBlock.offsetBy(dx: -content.minX, dy: -content.minY)
-                    position(child, in: area, parent: box, content: content)
+                    position(
+                        child,
+                        in: area,
+                        parent: topLayer ? root : box,
+                        content: topLayer ? initial : content
+                    )
+                }
+                if topLayer, let backdrop = child.backdrop {
+                    position(backdrop, in: initial, parent: root, content: initial)
                 }
                 guard !child.children.isEmpty else { continue }
                 let local =
                     fixed ? child.frame : child.positionedFrame(at: content.origin, parentSize: frame.size)
-                pending.append((child, local, containingBlock))
+                pending.append((child, local, topLayer ? initial : containingBlock))
             }
         }
     }
@@ -2349,8 +2440,10 @@ final class Engine {
         let top = child.value("top", h)
         let bottom = child.value("bottom", h)
         let autoWidth = child["width"].isEmpty || child["width"] == "auto"
+        let availableWidth = max(0, w - (left ?? 0) - (right ?? 0) - margin.horizontal)
         let width =
-            child.dimension("width", w)
+            intrinsicKeywordWidth(of: child, width: w, available: availableWidth)
+            ?? child.dimension("width", w)
             ?? (left != nil && right != nil && autoWidth
                 ? w - (left ?? 0) - (right ?? 0) - margin.horizontal
                 : shrinkToFit(child, width: w, available: w - (left ?? 0) - (right ?? 0) - margin.horizontal))

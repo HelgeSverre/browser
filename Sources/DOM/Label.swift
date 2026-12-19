@@ -48,6 +48,7 @@ extension Node {
             if node.namespace == .html {
                 switch node.tag {
                 case "label", "button": return node
+                case "summary" where node.isDisclosureSummary: return node
                 case "input" where node.inputType != "hidden": return node
                 default: break
                 }
