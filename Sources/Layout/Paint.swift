@@ -16,6 +16,7 @@ struct PaintSpace {
     }
 
     func translated(by box: Box) -> Self {
+        guard box.isInlineContainer || box.transformEffect == nil else { return self }
         var result = self
         let value = box["translate"]
         if !value.isEmpty, value != "none", !box.hasDepthTranslation(value) {
@@ -380,7 +381,8 @@ private final class PaintPass {
             recording: recording
         )
         let childInTransform =
-            inTransform || effects?.transform.isIdentity == false || effects?.preserves3D == true
+            inTransform || effects?.transform.isIdentity == false || effects?.transformEffect != nil
+            || effects?.preserves3D == true
         let childIn3DContext = effects.map(\.preserves3D) ?? in3DContext
         let paintViewport = childInTransform ? .infinite : canvas
         let childPerspective = box.childPerspective(in: rect)
@@ -400,10 +402,16 @@ private final class PaintPass {
             if !elidedAtomics.isEmpty, elidedAtomics.contains(ObjectIdentifier(box)) {
                 result.displayList.commands.removeSubrange(start...)
             } else if let effects {
-                if let recording, !effects.transform.isIdentity {
-                    for i in imageStart..<recording.uncachedImages.count {
-                        recording.uncachedImages[i] =
-                            effects.transform.projectedBounds(of: recording.uncachedImages[i]) ?? canvas
+                if let recording {
+                    if effects.transformEffect != nil {
+                        if imageStart < recording.uncachedImages.count {
+                            recording.supported = false
+                        }
+                    } else if !effects.transform.isIdentity {
+                        for i in imageStart..<recording.uncachedImages.count {
+                            recording.uncachedImages[i] =
+                                effects.transform.projectedBounds(of: recording.uncachedImages[i]) ?? canvas
+                        }
                     }
                 }
                 result.displayList.commands.isolate(
@@ -1045,19 +1053,32 @@ extension Engine {
         let base = box.groupEffects
         let preserves3D = box.preserves3D
         let hidesBackface = box.hidesBackface
-        let ownTransform =
-            box.hasTransformEffect ? box.resolvedTransform(in: space.map(rect)) : .identity
+        let pageBounds = space.map(rect)
+        let liveTransform = box.resolvedTransformEffect(
+            in: pageBounds,
+            parentPerspective: parentPerspective
+        )
         let transform: Transform3D
-        if let parentPerspective, !ownTransform.isIdentity || preserves3D {
-            transform = parentPerspective.concatenating(ownTransform)
+        if liveTransform != nil {
+            transform = .identity
         } else {
-            transform = ownTransform
+            let ownTransform = box.hasTransformEffect ? box.resolvedTransform(in: pageBounds) : .identity
+            if let parentPerspective, !ownTransform.isIdentity || preserves3D {
+                transform = parentPerspective.concatenating(ownTransform)
+            } else {
+                transform = ownTransform
+            }
         }
-        guard base != nil || box.hasImageMask || !transform.isIdentity || preserves3D || hidesBackface else {
+        guard
+            base != nil || box.hasImageMask || !transform.isIdentity || liveTransform != nil || preserves3D
+                || hidesBackface
+        else {
             return nil
         }
         var effects = base ?? GroupEffects(opacity: 1)
         effects.transform = transform
+        effects.transformEffect = liveTransform?.sample
+        effects.transformRelease = liveTransform?.release
         effects.preserves3D = preserves3D
         effects.hidesBackface = hidesBackface
         if box.hasImageMask {
@@ -1082,11 +1103,14 @@ extension Engine {
                     repeatValue: repeatValue
                 )
             else { return GroupEffects(opacity: 0) }
-            if let recording, source.rasterize != nil,
-                recording.shouldDeferImage(in: effects.transform.projectedBounds(of: clip) ?? clip)
-            {
-                // The mask clips the entire group, including overflowing children.
-                return GroupEffects(opacity: 0)
+            if let recording, source.rasterize != nil {
+                if liveTransform != nil {
+                    recording.supported = false
+                } else if recording.shouldDeferImage(in: effects.transform.projectedBounds(of: clip) ?? clip)
+                {
+                    // The mask clips the entire group, including overflowing children.
+                    return GroupEffects(opacity: 0)
+                }
             }
             effects.mask = ImageMask(
                 image: source.bitmap(for: geometry.pattern.size, scale: scale),
@@ -1137,7 +1161,9 @@ extension Array where Element == DrawCommand {
         else { return }
         let contents = Array(self[start...])
         removeSubrange(start...)
-        append(.group(bounds: bounds, effects: GroupEffects(opacity: 1), commands: contents))
+        var effects = GroupEffects(opacity: 1)
+        effects.hasDescendantTransformEffect = DrawCommand.hasTransformEffect(in: contents)
+        append(.group(bounds: bounds, effects: effects, commands: contents))
     }
 
     mutating func isolate(
@@ -1154,9 +1180,26 @@ extension Array where Element == DrawCommand {
         }
         let contents = Array(self[start...])
         removeSubrange(start...)
-        guard var bounds = DrawCommand.paintBounds(of: contents) else { return }
+        var effects = effects
+        let hasDescendantTransform = DrawCommand.hasTransformEffect(in: contents)
+        effects.hasDescendantTransformEffect = hasDescendantTransform
+        let hasLiveTransform = effects.transformEffect != nil || hasDescendantTransform
+        guard var bounds = DrawCommand.paintBounds(of: contents) else {
+            if hasLiveTransform {
+                append(.group(bounds: .null, effects: effects, commands: contents))
+            }
+            return
+        }
         if let mask = effects.mask { bounds = bounds.intersection(mask.bounds).intersection(mask.clip) }
-        guard !bounds.isNull, !bounds.isEmpty else { return }
+        guard !bounds.isNull, !bounds.isEmpty else {
+            if hasDescendantTransform, let mask = effects.mask, !mask.bounds.isEmpty, !mask.clip.isEmpty {
+                append(.group(bounds: .null, effects: effects, commands: contents))
+            }
+            return
+        }
+        if effects.transformEffect != nil {
+            effects.localBounds = bounds
+        }
         if !in3DContext {
             let transformed: CGRect
             if effects.preserves3D {
@@ -1167,7 +1210,10 @@ extension Array where Element == DrawCommand {
             }
             if !effects.transform.isIdentity { recording?.recordRotation(from: bounds, to: transformed) }
             bounds = transformed.intersection(clip)
-            guard !bounds.isNull, !bounds.isEmpty else { return }
+            if bounds.isNull || bounds.isEmpty {
+                guard hasLiveTransform else { return }
+                bounds = .null
+            }
         }
         append(.group(bounds: bounds, effects: effects, commands: contents))
     }

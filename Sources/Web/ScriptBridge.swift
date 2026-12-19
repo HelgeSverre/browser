@@ -2,6 +2,7 @@ import DOM
 import Foundation
 import HTML
 import JavaScript
+import Layout
 import Networking
 import WebAssemblyBindings
 
@@ -68,6 +69,11 @@ final class ScriptBridge {
     let clientGeometry: ClientGeometry?
     var scrollChanged = false
     var needsPaint = false
+    var animatedStylesChanged = false {
+        didSet {
+            if animatedStylesChanged { clientGeometry?.invalidate() }
+        }
+    }
     var scrollWake: AsyncStream<Void>.Continuation?
     private var pendingScrolls: [Node] = []
     private var scrollDeadline: ContinuousClock.Instant?
@@ -87,7 +93,21 @@ final class ScriptBridge {
     }
     private var currentScript: Node?
     let events: EventInterfaces
+    let animations: ScriptAnimations
+    weak var timeline: DocumentTimeline?
     var eventListeners: ScriptEventListeners { events.listeners }
+
+    var observesAnimationLifecycleEvents: Bool {
+        for type in Self.animationLifecycleEventTypes {
+            if eventListeners.observes(type) { return true }
+        }
+        return false
+    }
+
+    private static let animationLifecycleEventTypes = [
+        "animationstart", "animationiteration", "animationend", "animationcancel",
+        "transitionrun", "transitionstart", "transitionend", "transitioncancel",
+    ]
     var mediaEvents: [ObjectIdentifier: (media: String, matches: Bool)] = [:]
     private var mediaQueryLists: [ScriptMediaQueryList] = []
     private var mediaUpdateQueued = false
@@ -144,6 +164,7 @@ final class ScriptBridge {
         audio: DocumentAudio = DocumentAudio(),
         clientGeometry: ClientGeometry? = nil,
         screen: ScreenMetrics = ScreenMetrics(size: .zero),
+        timeline: DocumentTimeline? = nil,
         computedStyle: @escaping (Node, String?) -> [String: String],
         workerScriptLoader: WorkerScriptLoader? = nil
     ) {
@@ -152,7 +173,8 @@ final class ScriptBridge {
         self.policy = policy
         self.windowTarget = windowTarget
         timers = ScriptTimers(now: now)
-        let clock = PerformanceClock(now: now, origin: timeOrigin)
+        let origin = timeOrigin ?? now()
+        let clock = PerformanceClock(now: now, origin: origin)
         animationFrames = ScriptAnimationFrames(clock: clock)
         self.document = document
         self.authorSheets = authorSheets
@@ -176,6 +198,14 @@ final class ScriptBridge {
         if windowDocument == nil { self.windowDocument.window.activate(self.windowDocument) }
 
         events = EventInterfaces(context: context, clock: clock)
+        self.timeline = timeline
+        animations = ScriptAnimations(
+            context: context,
+            events: events,
+            clock: clock,
+            origin: origin,
+            timeline: timeline
+        )
         history = ScriptHistory(location: location, context: context, events: events, now: now)
         let shared = WebGlobals.installShared(
             in: context,
@@ -219,6 +249,7 @@ final class ScriptBridge {
             self?.queueSelectionEvents(on: control, explicit: explicit)
         }
         context.hostObjectCache = self
+        animations.bridge = self
         objects[ObjectIdentifier(windowTarget)] = window
         window["document"] = bind(document, to: host, origin: self.windowDocument.origin.httpOrigin)
         _ = customElements
@@ -386,8 +417,15 @@ final class ScriptBridge {
     }
 
     private var nextNonRenderingDeadline: ContinuousClock.Instant? {
+        nextNonRenderingDeadline(now: timers.now(), animationsDeadline: animations.nextDeadline)
+    }
+
+    private func nextNonRenderingDeadline(
+        now: ContinuousClock.Instant,
+        animationsDeadline: ContinuousClock.Instant?
+    ) -> ContinuousClock.Instant? {
         var deadline = timers.nextDeadline
-        if readyLoad != nil || screen.hasChanges { return timers.now() }
+        if readyLoad != nil || screen.hasChanges { return now }
         if let scrollDeadline { deadline = min(deadline ?? scrollDeadline, scrollDeadline) }
         if let ready = intersectionObservers.deadline { deadline = min(deadline ?? ready, ready) }
         if let ready = resizeObservers.deadline { deadline = min(deadline ?? ready, ready) }
@@ -395,13 +433,13 @@ final class ScriptBridge {
         if let event = audio.nextDeadline { deadline = min(deadline ?? event, event) }
         if let ready = history.nextDeadline { deadline = min(deadline ?? ready, ready) }
         if let ready = storageEvents.nextDeadline { deadline = min(deadline ?? ready, ready) }
+        if let ready = animationsDeadline { deadline = min(deadline ?? ready, ready) }
         if !selectionEvents.isEmpty || imageRequests.hasEvents || windowDocument.inbox.nextDeadline != nil
             || workers?.hasEvents == true
         {
-            let now = timers.now()
             deadline = min(deadline ?? now, now)
         }
-        if let reply = loader.nextDeadline(now: timers.now()) {
+        if let reply = loader.nextDeadline(now: now) {
             deadline = min(deadline ?? reply, reply)
         }
         return deadline
@@ -425,10 +463,12 @@ final class ScriptBridge {
         // Give older tasks a turn during continuous scrolling. When rendering
         // wins, dispatch the coalesced scrolls before the due animation callbacks
         // in the same opportunity, so another scroll can't postpone those callbacks.
-        let next = nextNonRenderingDeadline
+        let now = timers.now()
+        let animDeadline = animations.nextDeadline
+        let next = nextNonRenderingDeadline(now: now, animationsDeadline: animDeadline)
         let frameFirst =
             animationFrames.nextDeadline.map { frame in
-                frame <= timers.now()
+                frame <= now
                     && (next.map { frame < $0 || (frame == $0 && frame == resizeObservers.deadline) } ?? true)
             } ?? false
         if frameFirst || (scrollDeadline != nil && scrollDeadline == next) {
@@ -460,6 +500,10 @@ final class ScriptBridge {
             let event = storageEvents.take(before: ready)?.message
         {
             try deliverStorageEvent(event)
+            return
+        }
+        if let ready = animDeadline, ready <= now, next.map({ ready <= $0 }) ?? true {
+            try animations.deliverDue()
             return
         }
         if !selectionEvents.isEmpty {
@@ -538,6 +582,7 @@ final class ScriptBridge {
         _ = rejections.drain()
         timers.cancelAll()
         animationFrames.cancelAll()
+        animations.close()
         windowDocument.listening.store(false, ordering: .releasing)
         windowDocument.inbox.removeAll { _ in true }
         windowProxies.removeAllObjects()
@@ -855,6 +900,7 @@ extension ScriptBridge: JSHostObjectCache {
         intersectionObservers.visitActiveNodes(retainTree)
         resizeObservers.visitActiveNodes(retainTree)
         eventListeners.visitActiveNodes(retainTree)
+        animations.visitActiveNodes(retainTree)
         audio.visitActiveNodes(retainTree)
         loader.visitPendingNodes(retainTree)
         imageRequests.visitPendingNodes(retainTree)

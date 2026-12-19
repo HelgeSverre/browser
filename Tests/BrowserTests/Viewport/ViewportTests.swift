@@ -1,6 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 import DOM
+import Graphics
 import Layout
 import Testing
 
@@ -1167,6 +1168,58 @@ struct ViewportTests {
         #expect(middle.list != nil)
         let final = await compositor.advance(try #require(middle.animation), at: start + .seconds(2))
         #expect(final.list != nil && final.animation == nil)
+    }
+
+    @Test nonisolated func transformOnlyAnimationDrivesWindowCompositorAdvanceAndRespectsDelays() async throws
+    {
+        let start = ContinuousClock.now
+        let wake = start + .seconds(1)
+        let step2 = start + .seconds(2)
+        let end = start + .seconds(3)
+        let box = CGRect(x: 10, y: 10, width: 20, height: 10)
+        var effects = GroupEffects(opacity: 1)
+        effects.localBounds = box
+        effects.transformEffect = { time in
+            if time < wake {
+                return TransformFrame(transform: .identity, needsFrame: false, wake: wake)
+            }
+            if time < step2 {
+                return TransformFrame(transform: .translation(10, 0), needsFrame: true)
+            }
+            if time < end {
+                return TransformFrame(transform: .translation(25, 0), needsFrame: true)
+            }
+            return TransformFrame(transform: .translation(40, 0), needsFrame: false)
+        }
+        let list = DisplayList(
+            size: CGSize(width: 100, height: 40),
+            commands: [
+                .group(bounds: box, effects: effects, commands: [.fill(box, [1, 0, 0, 1], radius: 0)])
+            ]
+        )
+        let compositor = WindowCompositor()
+        let initial = try await compositor.render(list, scale: 1, target: nil, at: start)
+        let delayed = try #require(initial.animation)
+        #expect(delayed.wake == wake)
+
+        let active = await compositor.advance(delayed, at: wake)
+        #expect(active.list != nil)
+        let running = try #require(active.animation)
+        #expect(running.wake == nil)
+
+        // Unchanged step needs no new drawable while staying scheduled.
+        let held = await compositor.advance(running, at: start + .milliseconds(1500))
+        #expect(held.list == nil)
+        let stillRunning = try #require(held.animation)
+        #expect(stillRunning.wake == nil)
+
+        // Transform change with no opacity animation must produce a new drawable.
+        let moved = await compositor.advance(stillRunning, at: step2)
+        #expect(moved.list != nil)
+
+        // Finishing stops the animation cleanly.
+        let finished = await compositor.advance(try #require(moved.animation), at: end)
+        #expect(finished.list != nil && finished.animation == nil)
     }
 
     @Test func scrollingDuringLayoutMovesTargetsButKeepsFixedControlsInPlace() async throws {

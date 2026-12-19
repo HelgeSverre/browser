@@ -9,15 +9,92 @@ struct RuleInterfaces {
     private let declarations: JSObject
     private let media: JSObject
     private let mediaList: JSObject
+    private let keyframes: JSObject
+    private let keyframe: JSObject
+    let ruleList: JSObject
+    let styleSheetList: JSObject
     private let mediaSlot = JSHostSlot("media")
 
     init(_ context: JSContext) {
-        rule = context.installHostInterface("CSSRule")
+        rule = context.installHostInterface("CSSRule") { interface in
+            interface.defineConstants([
+                ("STYLE_RULE", .number(1)),
+                ("MEDIA_RULE", .number(4)),
+                ("FONT_FACE_RULE", .number(5)),
+                ("PAGE_RULE", .number(6)),
+                ("KEYFRAMES_RULE", .number(7)),
+                ("KEYFRAME_RULE", .number(8)),
+                ("SUPPORTS_RULE", .number(12)),
+            ])
+        }
         let group = context.installHostInterface("CSSGroupingRule", inheriting: rule)
         style = context.installHostInterface("CSSStyleRule", inheriting: group)
         declarations = context.installHostInterface("CSSNestedDeclarations", inheriting: rule)
         mediaList = Self.installMediaList(in: context)
         media = Self.installMediaRule(in: context, group: group, slot: mediaSlot)
+        keyframe = Self.installKeyframeRule(in: context, rule: rule)
+        keyframes = Self.installKeyframesRule(in: context, rule: rule)
+        ruleList = context.installHostInterface("CSSRuleList") { interface in
+            context.installArrayLikeIterator(on: interface.prototype)
+        }
+        styleSheetList = context.installHostInterface("StyleSheetList") { interface in
+            context.installArrayLikeIterator(on: interface.prototype)
+        }
+    }
+
+    private static func installKeyframeRule(in context: JSContext, rule: JSObject) -> JSObject {
+        context.installHostInterface("CSSKeyframeRule", inheriting: rule) { interface in
+            interface.accessor(
+                "keyText",
+                get: { .string(try KeyframeRuleBinding.from($0).rule.keyText) },
+                set: { [weak context] receiver, value in
+                    guard let context else { return }
+                    let binding = try KeyframeRuleBinding.from(receiver)
+                    let text = try context.string(value)
+                    guard let normalized = CSSKeyframeRule.parseKeyText(text) else {
+                        throw JSHostException("SyntaxError", "Invalid keyframe selector")
+                    }
+                    binding.rule.keyText = normalized
+                }
+            )
+        }
+    }
+
+    private static func installKeyframesRule(in context: JSContext, rule: JSObject) -> JSObject {
+        context.installHostInterface("CSSKeyframesRule", inheriting: rule) { interface in
+            interface.accessor(
+                "name",
+                get: { .string(try KeyframesRuleBinding.from($0).name) },
+                set: { [weak context] receiver, value in
+                    guard let context else { return }
+                    let binding = try KeyframesRuleBinding.from(receiver)
+                    binding.name = try context.string(value)
+                    binding.sync()
+                }
+            )
+            interface.getter("cssRules") { try KeyframesRuleBinding.from($0).cssRulesList }
+            interface.getter("length") { .number(Double(try KeyframesRuleBinding.from($0).frames.count)) }
+            interface.method("appendRule", length: 1) { [weak context] receiver, arguments in
+                guard let context else { return .undefined }
+                let binding = try KeyframesRuleBinding.from(receiver)
+                guard let first = arguments.first else { throw JSError.type("Missing keyframe rule") }
+                binding.appendRule(try context.string(first))
+                return .undefined
+            }
+            interface.method("deleteRule", length: 1) { [weak context] receiver, arguments in
+                guard let context else { return .undefined }
+                let binding = try KeyframesRuleBinding.from(receiver)
+                guard let first = arguments.first else { throw JSError.type("Missing keyframe selector") }
+                binding.deleteRule(try context.string(first))
+                return .undefined
+            }
+            interface.method("findRule", length: 1) { [weak context] receiver, arguments in
+                guard let context else { return .undefined }
+                let binding = try KeyframesRuleBinding.from(receiver)
+                guard let first = arguments.first else { throw JSError.type("Missing keyframe selector") }
+                return binding.findRule(try context.string(first)).map(JSValue.object) ?? .null
+            }
+        }
     }
 
     private static func installMediaList(in context: JSContext) -> JSObject {
@@ -110,9 +187,89 @@ struct RuleInterfaces {
         switch kind {
         case .style: style
         case .media: media
+        case .keyframes: keyframes
+        case .keyframe: keyframe
         case .nestedDeclarations: declarations
         default: rule
         }
+    }
+}
+
+private final class KeyframeRuleBinding {
+    weak var parent: KeyframesRuleBinding?
+    var rule: CSSKeyframeRule {
+        didSet { parent?.sync() }
+    }
+
+    init(_ rule: CSSKeyframeRule, parent: KeyframesRuleBinding) {
+        self.rule = rule
+        self.parent = parent
+    }
+
+    static func from(_ receiver: JSValue) throws -> KeyframeRuleBinding {
+        guard case .object(let object) = receiver, let binding = object.hostState as? KeyframeRuleBinding
+        else { throw JSError.type("Expected a CSSKeyframeRule") }
+        return binding
+    }
+}
+
+private final class KeyframesRuleBinding: JSReferenceHolder {
+    let ruleBinding: RuleBinding
+    weak var object: JSObject?
+    weak var bridge: ScriptBridge?
+    var name: String
+    var frames: [(binding: KeyframeRuleBinding, object: JSObject)] = []
+    var cssRulesList: JSValue = .undefined
+
+    init(ruleBinding: RuleBinding, object: JSObject, bridge: ScriptBridge, initial: CSSKeyframesRule) {
+        self.ruleBinding = ruleBinding
+        self.object = object
+        self.bridge = bridge
+        self.name = initial.name
+    }
+
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        frames.claimStorage()
+        graph.visit(cssRulesList)
+        for frame in frames { graph.visit(.object(frame.object)) }
+    }
+
+    func releaseReferences() {
+        for frame in frames { frame.binding.parent = nil }
+        frames.removeAll()
+        cssRulesList = .undefined
+    }
+
+    static func from(_ receiver: JSValue) throws -> KeyframesRuleBinding {
+        guard case .object(let object) = receiver, let binding = object.hostState as? KeyframesRuleBinding
+        else { throw JSError.type("Expected a CSSKeyframesRule") }
+        return binding
+    }
+
+    func sync() {
+        ruleBinding.rule.keyframesRule = CSSKeyframesRule(
+            name: name,
+            cssRules: frames.map(\.binding.rule)
+        )
+    }
+
+    func appendRule(_ text: String) {
+        guard let parsed = CSSKeyframeRule(parsing: text), let bridge else { return }
+        frames.append(bridge.makeKeyframeRule(parsed, in: self))
+        sync()
+    }
+
+    func deleteRule(_ select: String) {
+        guard let normalized = CSSKeyframeRule.parseKeyText(select),
+            let index = frames.lastIndex(where: { $0.binding.rule.keyText == normalized })
+        else { return }
+        frames.remove(at: index).binding.parent = nil
+        sync()
+    }
+
+    func findRule(_ select: String) -> JSObject? {
+        guard let normalized = CSSKeyframeRule.parseKeyText(select) else { return nil }
+        return frames.last(where: { $0.binding.rule.keyText == normalized })?.object
     }
 }
 
@@ -319,6 +476,7 @@ extension ScriptBridge {
             let (object, node) = try root(receiver)
             if let list = associated[object] { return list }
             let list = makeRuleList(
+                prototype: ruleInterfaces.styleSheetList,
                 count: { [weak self] in self?.authorSheets.snapshot(for: node).sheets.count ?? 0 },
                 item: { [weak self] index in
                     guard let self else { return .null }
@@ -501,6 +659,34 @@ extension ScriptBridge {
         if rule.kind == .media {
             ruleInterfaces.installMedia(on: object, in: context, binding: binding)
         }
+        if rule.kind == .keyframes {
+            let initial = rule.keyframesRule ?? CSSKeyframesRule(name: "", cssRules: [])
+            let kfBinding = KeyframesRuleBinding(
+                ruleBinding: binding,
+                object: object,
+                bridge: self,
+                initial: initial
+            )
+            kfBinding.frames = initial.cssRules.map { makeKeyframeRule($0, in: kfBinding) }
+            kfBinding.cssRulesList = makeRuleList(
+                count: { [weak kfBinding] in kfBinding?.frames.count ?? 0 },
+                item: { [weak kfBinding] index in
+                    guard let kfBinding, kfBinding.frames.indices.contains(index) else { return .null }
+                    return .object(kfBinding.frames[index].object)
+                }
+            )
+            object.hostState = kfBinding
+            object.defineLiveProperties(
+                indexed: true,
+                keys: { [weak kfBinding] in kfBinding?.frames.indices.map(String.init) ?? [] },
+                value: { [weak kfBinding] key in
+                    guard let kfBinding, let index = Int(key), String(index) == key,
+                        kfBinding.frames.indices.contains(index)
+                    else { return nil }
+                    return .object(kfBinding.frames[index].object)
+                }
+            )
+        }
         if rule.kind == .style {
             let nested = list.depth > 0
             object.defineAccessor(
@@ -528,10 +714,42 @@ extension ScriptBridge {
         return (binding, object)
     }
 
-    private func makeRuleList(count: @escaping () -> Int, item: @escaping (Int) -> JSValue) -> JSValue {
-        let list = JSObject()
+    fileprivate func makeKeyframeRule(
+        _ rule: CSSKeyframeRule,
+        in parent: KeyframesRuleBinding
+    ) -> (KeyframeRuleBinding, JSObject) {
+        let binding = KeyframeRuleBinding(rule, parent: parent)
+        let object = context.makeHostObject(prototype: ruleInterfaces.prototype(for: .keyframe))
+        object.hostState = binding
+        object.defineAccessor("type", getter: { .number(Double(CSSRule.Kind.keyframe.type)) })
+        object.defineAccessor("cssText", getter: { .string(binding.rule.cssText) })
+        object.defineAccessor(
+            "parentStyleSheet",
+            getter: { binding.parent?.ruleBinding.list?.sheet.map(JSValue.object) ?? .null }
+        )
+        object.defineAccessor("parentRule") {
+            binding.parent?.object.map(JSValue.object) ?? .null
+        }
+        installStyle(
+            on: object,
+            binding: StyleDeclarationBinding(
+                kind: .keyframe,
+                read: { binding.rule.style },
+                write: { binding.rule.style = $0 }
+            )
+        )
+        return (binding, object)
+    }
+
+    private func makeRuleList(
+        prototype: JSObject? = nil,
+        count: @escaping () -> Int,
+        item: @escaping (Int) -> JSValue
+    ) -> JSValue {
+        let list = context.makeHostObject(prototype: prototype ?? ruleInterfaces.ruleList)
         list.defineAccessor("length", getter: { .number(Double(count())) })
         list.defineLiveProperties(
+            indexed: true,
             keys: { (0..<count()).map(String.init) },
             value: { key in
                 guard let index = Int(key), String(index) == key, (0..<count()).contains(index) else {

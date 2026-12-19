@@ -78,18 +78,51 @@ struct ScrollContent: Sendable {
     }
 }
 
-/// Between document paints only opacity can change in this immutable list.
-/// A delayed effect can sleep until its deadline unless another effect is active.
+/// Between document paints only composited effects (opacity and transform) can
+/// change in this immutable list. A delayed effect can sleep until its deadline
+/// unless another effect is active.
 struct WindowAnimation: Sendable {
     fileprivate let source: DisplayList
     fileprivate let opacities: [Double]
+    fileprivate let transforms: [Transform3D?]
     let wake: ContinuousClock.Instant?
 
     fileprivate init?(_ source: DisplayList, sample: DisplayList.Sample) {
         guard sample.needsFrame || sample.wake != nil else { return nil }
         self.source = source
         opacities = sample.opacities
+        transforms = sample.transforms
         wake = sample.needsFrame ? nil : sample.wake
+    }
+
+    private static func transformsEqual(_ a: Transform3D?, _ b: Transform3D?) -> Bool {
+        switch (a, b) {
+        case (nil, nil):
+            return true
+        case (let lhs?, let rhs?):
+            if lhs == rhs { return true }
+            for col in 0..<4 {
+                for row in 0..<4 {
+                    let x = lhs.matrix[col][row]
+                    let y = rhs.matrix[col][row]
+                    if x == y || (x.isNaN && y.isNaN) { continue }
+                    return false
+                }
+            }
+            return true
+        default:
+            return false
+        }
+    }
+
+    fileprivate func matches(_ sample: DisplayList.Sample) -> Bool {
+        guard sample.opacities == opacities, sample.transforms.count == transforms.count else {
+            return false
+        }
+        for i in transforms.indices where !Self.transformsEqual(sample.transforms[i], transforms[i]) {
+            return false
+        }
+        return true
     }
 }
 
@@ -135,7 +168,7 @@ actor WindowCompositor {
         -> (list: DisplayList?, animation: WindowAnimation?)
     {
         let sample = previous.source.sampled(at: time ?? .now)
-        let list = sample.opacities == previous.opacities ? nil : sample.list
+        let list = previous.matches(sample) ? nil : sample.list
         return (list, WindowAnimation(previous.source, sample: sample))
     }
 

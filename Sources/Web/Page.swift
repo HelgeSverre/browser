@@ -222,10 +222,12 @@ public final class Page {
             return timeline.computedStyle(for: node, pseudo: pseudoElement, base: cached)
         }
         var inherited: [String: String] = [:]
+        var parentStyle: [String: String]?
         let sheet = styleSheet
         var hiddenRoot: Node?
         if let pseudoElement {
             let origin = computedStyle(for: node)
+            parentStyle = origin
             if !hiddenStyleRoots.isEmpty {
                 hiddenRoot = node.flatTreeElementAncestors.first {
                     hiddenStyleRoots.contains(ObjectIdentifier($0))
@@ -249,6 +251,7 @@ public final class Page {
             }
         } else {
             for ancestor in node.flatTreeElementAncestors.reversed() {
+                parentStyle = inherited
                 inherited = sheet.style(for: ancestor, inheriting: inherited)
                 if hiddenRoot == nil, inherited["display"] == "none" || ancestor["hidden"] != nil {
                     hiddenRoot = ancestor
@@ -267,8 +270,42 @@ public final class Page {
             }
             return inherited
         }
-        timeline.updateStyle(for: node, pseudo: pseudoElement, style: inherited, sheet: sheet)
+        timeline.updateStyle(
+            for: node,
+            pseudo: pseudoElement,
+            style: inherited,
+            sheet: sheet,
+            parentStyle: parentStyle,
+            viewport: clientGeometry?.viewport?.size ?? .zero
+        )
         return timeline.computedStyle(for: node, pseudo: pseudoElement, base: inherited)
+    }
+
+    /// Flush pending style updates into `DocumentTimeline` before `getAnimations()`.
+    private func syncAnimations(for scope: ScriptAnimations.AnimationScope) {
+        func syncElement(_ element: Node) {
+            guard element.isElement else { return }
+            _ = computedStyle(for: element)
+            _ = computedStyle(for: element, pseudoElement: "before")
+            _ = computedStyle(for: element, pseudoElement: "after")
+        }
+        switch scope {
+        case .element(let element, let subtree):
+            guard element.root(composed: true) === document else {
+                timeline.discardSubtree(element)
+                return
+            }
+            syncElement(element)
+            if subtree {
+                for descendant in element.descendants { syncElement(descendant) }
+            }
+        case .treeRoot(let root):
+            guard root.root(composed: true) === document else {
+                timeline.discardSubtree(root)
+                return
+            }
+            for descendant in root.descendants { syncElement(descendant) }
+        }
     }
     public private(set) var images: [String: DecodedImage] = [:]
     private var responsiveImages: [ObjectIdentifier: DecodedImage] = [:]
@@ -973,8 +1010,10 @@ public final class Page {
             installClientGeometry(viewport: viewport)
         }
         frameClock = now
-        timeline = DocumentTimeline(now: now)
-        self.timeOrigin = timeOrigin ?? now()
+        let resolvedOrigin = timeOrigin ?? now()
+        self.timeOrigin = resolvedOrigin
+        timeline = DocumentTimeline(now: now, origin: resolvedOrigin)
+        requestedHidden = visibility.hidden
         var resources = Resources(base: url, session: session, network: network)
         // A fresh console must see warnings even when preparing the same DOM again.
         parsedAuthorSheets.removeAll()
@@ -1268,7 +1307,9 @@ public final class Page {
         permitsScripting =
             parent.permitsScripting && FrameSandbox.parse(element["sandbox"])?.allowsScripts == true
         frameClock = parent.frameClock
-        timeOrigin = frameClock()
+        let resolvedOrigin = frameClock()
+        timeOrigin = resolvedOrigin
+        timeline = DocumentTimeline(now: frameClock, origin: resolvedOrigin)
         windowDocument.fetchClient.update(url: url, base: linkBaseURL, policy: policy)
     }
 
@@ -1289,11 +1330,15 @@ public final class Page {
             audio: audio,
             clientGeometry: clientGeometry,
             screen: screenMetrics,
+            timeline: timeline,
             computedStyle: { [weak self] node, pseudo in
                 self?.computedStyle(for: node, pseudoElement: pseudo) ?? [:]
             },
             workerScriptLoader: workerScriptLoader
         )
+        bridge.animations.syncAnimations = { [weak self] scope in
+            self?.syncAnimations(for: scope)
+        }
         requestedHidden = visibility.hidden
         bridge.documentHidden = requestedHidden
         bridge.pointerCapture = interaction.pointerCapture
@@ -1334,6 +1379,8 @@ public final class Page {
     package struct TaskUpdate: Sendable {
         package var needsLayout: Bool
         var needsPaint = false
+        var animatedStylesChanged = false
+        package var animationTickImpact: DocumentTimeline.StyleTickImpact = .none
         var refreshedLayout: ObjectIdentifier?
         package let styleAttributesChanged: Bool
         package let userActions: UserActionState
@@ -1356,17 +1403,26 @@ public final class Page {
                 return true
             }
             let repaint = needsPaint || history.map { $0.current?.url != sourceEntry?.url } == true
-            guard let current = layout else { return styleAttributesChanged || repaint }
+            guard let current = layout else {
+                return styleAttributesChanged || animatedStylesChanged || repaint
+            }
+            var dirty = repaint
             if styleAttributesChanged {
                 switch current.updateAttributeStyles() {
                 case .unchanged: break
-                case .paint: return true
+                case .paint: dirty = true
                 case .rebuild:
                     layout = nil
                     return true
                 }
             }
-            return current.updateUserActions(userActions) || repaint
+            if animatedStylesChanged {
+                switch current.refreshAnimatedStyles() {
+                case .unchanged: break
+                case .paint, .rebuild: dirty = true
+                }
+            }
+            return current.updateUserActions(userActions) || dirty
         }
     }
 
@@ -1388,6 +1444,8 @@ public final class Page {
                 scripts.documentHidden = hidden
                 try scripts.document.dispatchEvent(DOMEvent(type: "visibilitychange", bubbles: true))
             }
+        } else {
+            requestedHidden = hidden
         }
         for child in inlineFrames.values { child.page.updateVisibility(hidden: hidden) }
     }
@@ -1469,13 +1527,35 @@ public final class Page {
         case descendant(InlineFrameDocument)
     }
 
+    private var isDocumentHidden: Bool {
+        scripts?.documentHidden ?? requestedHidden
+    }
+
+    private var nextAnimationDeadline: ContinuousClock.Instant? {
+        var earliest: ContinuousClock.Instant?
+        if !isDocumentHidden {
+            if let time = timeline.nextPaintDeadline {
+                earliest = min(earliest ?? time, time)
+            }
+            if let time = timeline.nextStyleTick {
+                earliest = min(earliest ?? time, time)
+            }
+        }
+        if scripts?.observesAnimationLifecycleEvents == true,
+            let time = timeline.nextLifecycleEventDeadline
+        {
+            earliest = min(earliest ?? time, time)
+        }
+        return earliest
+    }
+
     /// Network replies and child timers compete with the document's timers.
     /// Evaluate the next event from each source without keeping a second queue.
     private var nextTask: (source: TaskSource, deadline: ContinuousClock.Instant)? {
         let documentDeadline =
             scripts?.nextTaskDeadline ?? imageUpdate ?? loader.nextDeadline(now: frameClock())
         var next = documentDeadline.map { (source: TaskSource.document, deadline: $0) }
-        if let time = timeline.nextPaintDeadline, next.map({ time < $0.deadline }) ?? true {
+        if let time = nextAnimationDeadline, next.map({ time < $0.deadline }) ?? true {
             next = (.animation, time)
         }
         if let time = documentFonts?.nextDeadline, next.map({ time < $0.deadline }) ?? true {
@@ -1634,21 +1714,7 @@ public final class Page {
             switch task.source {
             case .document: break
             case .animation:
-                timeline.requestRepaint()
-                return TaskUpdate(
-                    needsLayout: false,
-                    needsPaint: true,
-                    styleAttributesChanged: false,
-                    userActions: [],
-                    focus: nil,
-                    canceled: false,
-                    handledKeyboardActivation: false,
-                    selectPicker: nil,
-                    clipboardText: nil,
-                    title: nil,
-                    navigation: nil,
-                    link: nil
-                )
+                return try await runAnimationTask(session: session, isolation: isolation)
             case .preload:
                 guard let event = documentFonts?.preloads.take() else { return nil }
                 if !event.success { record(.resourceLoadFailure) }
@@ -1682,6 +1748,128 @@ public final class Page {
             input: input,
             arrival: arrival,
             isolation: isolation
+        )
+    }
+
+    private func runAnimationTask(
+        session: BrowserSession,
+        isolation: isolated (any Actor)?
+    ) async throws -> TaskUpdate? {
+        let now = frameClock()
+        var needsPaint = false
+        var animatedStylesChanged = false
+        var tickImpact: DocumentTimeline.StyleTickImpact = .none
+
+        if !isDocumentHidden {
+            if let paintDeadline = timeline.nextPaintDeadline, paintDeadline <= now {
+                timeline.requestRepaint()
+                needsPaint = true
+            }
+            if let styleTick = timeline.nextStyleTick, styleTick <= now {
+                tickImpact = timeline.consumeStyleTick()
+                switch tickImpact {
+                case .none: break
+                case .paint:
+                    animatedStylesChanged = true
+                    needsPaint = true
+                case .layout:
+                    animatedStylesChanged = true
+                    needsPaint = true
+                    clientGeometry?.invalidate()
+                }
+            }
+        }
+
+        let polledEvents = timeline.pollLifecycleEvents()
+        let lifecycleEvents = scripts?.observesAnimationLifecycleEvents == true ? polledEvents : []
+        let hasScriptFinishDue = scripts?.animations.nextDeadline.map { $0 <= now } ?? false
+
+        guard let bridge = scripts, !lifecycleEvents.isEmpty || hasScriptFinishDue else {
+            return TaskUpdate(
+                needsLayout: false,
+                needsPaint: needsPaint,
+                animatedStylesChanged: animatedStylesChanged,
+                animationTickImpact: tickImpact,
+                styleAttributesChanged: false,
+                userActions: [],
+                focus: nil,
+                canceled: false,
+                handledKeyboardActivation: false,
+                selectPicker: nil,
+                clipboardText: nil,
+                title: nil,
+                navigation: nil,
+                link: nil
+            )
+        }
+
+        let sourceEntry = history.current
+        let revision = history.revision
+        formControlsChanged = false
+        let cookies = await session.cookieView(for: url)
+        try Task.checkCancellation()
+        guard scripts === bridge else { return nil }
+        bridge.needsLayout = false
+        bridge.needsPaint = false
+        bridge.animatedStylesChanged = false
+        bridge.scrollChanged = false
+        bridge.styleAttributesChanged = false
+        bridge.titleChanged = false
+        let writes = performTask(using: bridge, cookies: cookies) {
+            for event in lifecycleEvents {
+                switch event {
+                case .animation(let detail):
+                    try bridge.events.dispatchAnimation(
+                        detail.kind.rawValue,
+                        on: detail.target,
+                        animationName: detail.animationName,
+                        elapsedTime: detail.elapsedTime,
+                        pseudoElement: detail.pseudoElement
+                    )
+                case .transition(let detail):
+                    try bridge.events.dispatchTransition(
+                        detail.kind.rawValue,
+                        on: detail.target,
+                        propertyName: detail.propertyName,
+                        elapsedTime: detail.elapsedTime,
+                        pseudoElement: detail.pseudoElement
+                    )
+                }
+            }
+            if hasScriptFinishDue {
+                try bridge.animations.deliverDue()
+            }
+        }
+        let focus = interaction.focus.takeChange()
+        if bridge.location.rejected { record(.navigationPolicyRejected) }
+        try await commit(writes, using: bridge, session: session)
+        guard scripts === bridge else { return nil }
+        if bridge.needsLayout || !plannedSubmissions.isEmpty {
+            startFrameNavigations(using: session)
+        }
+        var changes = interaction.takePendingChanges()
+        if focus != nil { changes.formUnion([.focus, .focusVisible, .focusWithin]) }
+        let styleAttributesChanged = bridge.styleAttributesChanged
+        bridge.styleAttributesChanged = false
+        let scrolled = bridge.scrollChanged
+        let measuredScroll = scrolled && clientGeometry?.hasPresentedLayout != true
+        return TaskUpdate(
+            needsLayout: bridge.needsLayout || formControlsChanged || measuredScroll,
+            needsPaint: needsPaint || scrolled || bridge.needsPaint || location.pendingScroll != nil,
+            animatedStylesChanged: animatedStylesChanged || bridge.animatedStylesChanged,
+            animationTickImpact: tickImpact,
+            styleAttributesChanged: styleAttributesChanged,
+            userActions: changes,
+            focus: focus,
+            canceled: false,
+            handledKeyboardActivation: false,
+            selectPicker: nil,
+            clipboardText: nil,
+            title: bridge.titleChanged ? title : nil,
+            navigation: location.takeRequest(),
+            link: nil,
+            sourceEntry: sourceEntry,
+            history: revision == history.revision ? nil : history
         )
     }
 
@@ -1725,6 +1913,7 @@ public final class Page {
             guard scripts === bridge else { return nil }
             bridge.needsLayout = false
             bridge.needsPaint = false
+            bridge.animatedStylesChanged = false
             bridge.scrollChanged = false
             bridge.styleAttributesChanged = false
             bridge.titleChanged = false
@@ -1778,12 +1967,16 @@ public final class Page {
         // A write measured after a mutation may have updated only a provisional
         // layout. Reflow the retained tree from the shared offsets in that case.
         let measuredScroll = scrolled && clientGeometry?.hasPresentedLayout != true
+        if scripts?.observesAnimationLifecycleEvents != true {
+            _ = timeline.pollLifecycleEvents()
+        }
         return TaskUpdate(
             needsLayout: arrival != nil || scripts?.needsLayout == true || formControlsChanged
                 || imagesNeedLayout
                 || measuredScroll,
             needsPaint: scrolled || scripts?.needsPaint == true || refreshedLayout != nil
                 || location.pendingScroll != nil,
+            animatedStylesChanged: scripts?.animatedStylesChanged == true,
             refreshedLayout: refreshedLayout,
             styleAttributesChanged: styleAttributesChanged,
             userActions: outcome.changes,

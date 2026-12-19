@@ -15,17 +15,19 @@ extension ScriptBridge {
         "selectionchange", "scroll",
         "copy", "cut", "paste", "slotchange",
         "compositionstart", "compositionupdate", "compositionend",
+        "animationstart", "animationiteration", "animationend", "animationcancel",
+        "transitionrun", "transitionstart", "transitionend", "transitioncancel",
     ]
 
     private static let contentHandlerNames = Set(globalEventHandlerTypes.map { "on" + $0 })
 
     static func hasContentHandler(_ element: Node) -> Bool {
-        element.namespace == .html
+        (element.namespace == .html || element.namespace == .svg)
             && element.attributeList.names.contains(where: contentHandlerNames.contains)
     }
 
     private func handlerTarget(_ type: String, on element: Node) -> DOMEventTarget? {
-        if element.tag == "body" || element.tag == "frameset" {
+        if element.namespace == .html, element.tag == "body" || element.tag == "frameset" {
             switch type {
             case "blur", "error", "focus", "load", "resize", "scroll":
                 return element.nodeDocument === document ? windowTarget : nil
@@ -36,14 +38,16 @@ extension ScriptBridge {
     }
 
     func installContentHandlers(on element: Node) {
-        guard element.namespace == .html, element.nodeDocument === document else { return }
+        guard element.namespace == .html || element.namespace == .svg, element.nodeDocument === document
+        else { return }
         for name in element.attributeList.names where Self.contentHandlerNames.contains(name) {
             updateContentHandler(name, on: element)
         }
     }
 
     func updateContentHandler(_ name: String, on element: Node) {
-        guard element.namespace == .html, Self.contentHandlerNames.contains(name) else { return }
+        guard element.namespace == .html || element.namespace == .svg, Self.contentHandlerNames.contains(name)
+        else { return }
         let type = String(name.dropFirst(2))
         guard let target = handlerTarget(type, on: element) else { return }
         guard let source = element[name] else {
@@ -67,10 +71,12 @@ extension ScriptBridge {
         if let element = target as? Node {
             guard element.nodeDocument === document else { return nil }
             environments.append(wrap(document))
-            switch element.tag {
-            case "button", "fieldset", "img", "input", "object", "output", "select", "textarea":
-                if let form = element.formOwner { environments.append(wrap(form)) }
-            default: break
+            if element.namespace == .html {
+                switch element.tag {
+                case "button", "fieldset", "img", "input", "object", "output", "select", "textarea":
+                    if let form = element.formOwner { environments.append(wrap(form)) }
+                default: break
+                }
             }
             environments.append(wrap(element))
         }
@@ -109,10 +115,14 @@ extension ScriptBridge {
         }
     }
 
-    func installGlobalEventHandlers(on interface: JSHostInterface, document: Bool = false) {
+    func installGlobalEventHandlers(
+        on interface: JSHostInterface,
+        document: Bool = false,
+        namespace: NodeNamespace = .html
+    ) {
         func target(_ bridge: ScriptBridge, _ receiver: JSValue, _ type: String) throws -> DOMEventTarget? {
             let node = try bridge.wrappedNode(from: receiver)
-            guard document ? node.tag == "#document" : node.isElement && node.namespace == .html else {
+            guard document ? node.tag == "#document" : node.isElement && node.namespace == namespace else {
                 throw JSError.type("Invalid event handler receiver")
             }
             return bridge.handlerTarget(type, on: node)

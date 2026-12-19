@@ -179,6 +179,43 @@ package struct KeyboardEventDetails: Sendable {
     }
 }
 
+/// CSS Animations 1 §4.2 fields carried by AnimationEvent.
+package struct AnimationEventDetails: Sendable {
+    package var animationName: String
+    package var elapsedTime: Double
+    package var pseudoElement: String
+
+    package init(animationName: String = "", elapsedTime: Double = 0.0, pseudoElement: String = "") {
+        self.animationName = animationName
+        self.elapsedTime = elapsedTime
+        self.pseudoElement = pseudoElement
+    }
+}
+
+/// CSS Transitions 1 §5 fields carried by TransitionEvent.
+package struct TransitionEventDetails: Sendable {
+    package var propertyName: String
+    package var elapsedTime: Double
+    package var pseudoElement: String
+
+    package init(propertyName: String = "", elapsedTime: Double = 0.0, pseudoElement: String = "") {
+        self.propertyName = propertyName
+        self.elapsedTime = elapsedTime
+        self.pseudoElement = pseudoElement
+    }
+}
+
+/// Web Animations 1 §6.12 fields carried by AnimationPlaybackEvent.
+package struct AnimationPlaybackEventDetails: Sendable {
+    package var currentTime: Double?
+    package var timelineTime: Double?
+
+    package init(currentTime: Double? = nil, timelineTime: Double? = nil) {
+        self.currentTime = currentTime
+        self.timelineTime = timelineTime
+    }
+}
+
 /// A mutable event object. It is deliberately independent of JavaScript and
 /// rendering so host bindings can adapt it without retaining a script realm.
 public final class DOMEvent {
@@ -198,6 +235,9 @@ public final class DOMEvent {
     package var compositionData: String?
     package var clipboardData: DataTransfer?
     package var keyboard: KeyboardEventDetails?
+    package var animation: AnimationEventDetails?
+    package var transition: TransitionEventDetails?
+    package var animationPlayback: AnimationPlaybackEventDetails?
     package var relatedTarget: DOMEventTarget?
     package weak var submitter: Node?
 

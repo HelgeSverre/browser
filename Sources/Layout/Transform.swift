@@ -7,6 +7,7 @@ extension Box {
     /// True when this box's CSS transform properties require a group transform
     /// (anything other than a pure 2D translation already consumed by PaintSpace).
     var hasTransformEffect: Bool {
+        if !isInlineContainer, transformEffect != nil { return true }
         if preserves3D || hidesBackface { return true }
         let translate = self["translate"]
         if !translate.isEmpty, translate != "none",
@@ -102,16 +103,50 @@ extension Box {
         }
 
         guard matrix != matrix_identity_double4x4 else { return .identity }
+        let origin = transformOrigin(in: bounds)
+        return Transform3D.translation(origin.x, origin.y, origin.z)
+            .concatenating(Transform3D(matrix))
+            .concatenating(.translation(-origin.x, -origin.y, -origin.z))
+    }
+
+    /// Resolve the box's transform-origin in page coordinates.
+    func transformOrigin(in bounds: CGRect) -> SIMD3<Double> {
         let originTokens = splitWhitespace(self["transform-origin"])
         let originXY = position(Array(originTokens.prefix(2)), in: bounds.size)
         let originZ =
             originTokens.count >= 3 && !originTokens[2].contains("%")
             ? (lengths.resolve(originTokens[2], basis: 0) ?? 0) : 0
-        let ox = bounds.minX + originXY.x
-        let oy = bounds.minY + originXY.y
-        return Transform3D.translation(ox, oy, originZ)
-            .concatenating(Transform3D(matrix))
-            .concatenating(.translation(-ox, -oy, -originZ))
+        return SIMD3(bounds.minX + originXY.x, bounds.minY + originXY.y, originZ)
+    }
+
+    /// Wrap this box's live box-local transform effect about its transform-origin
+    /// in page coordinates, composing any enclosing parent perspective.
+    func resolvedTransformEffect(
+        in bounds: CGRect,
+        parentPerspective: Transform3D?
+    ) -> (sample: TransformEffect, release: ContinuousClock.Instant?)? {
+        guard !isInlineContainer, let effect = transformEffect else { return nil }
+        let size = bounds.size
+        let origin = transformOrigin(in: bounds)
+        let toOrigin = Transform3D.translation(origin.x, origin.y, origin.z)
+        let fromOrigin = Transform3D.translation(-origin.x, -origin.y, -origin.z)
+        let preserves3D = self.preserves3D
+        let sample = effect.sample
+        let wrapped: TransformEffect = { time in
+            let frame = sample(time, size)
+            let own =
+                frame.transform.isIdentity
+                ? Transform3D.identity
+                : toOrigin.concatenating(frame.transform).concatenating(fromOrigin)
+            let page: Transform3D
+            if let parentPerspective, !own.isIdentity || preserves3D {
+                page = parentPerspective.concatenating(own)
+            } else {
+                page = own
+            }
+            return TransformFrame(transform: page, needsFrame: frame.needsFrame, wake: frame.wake)
+        }
+        return (wrapped, effect.release)
     }
 
     func hasDepthTranslation(_ value: String) -> Bool {

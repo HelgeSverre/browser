@@ -13,7 +13,7 @@ package func canonicalCSSProperty(_ property: String) -> String {
 /// CSSNestedDeclarations object, keeping the original cascade order intact.
 package struct CSSRule: Sendable {
     package enum Kind: Sendable {
-        case style, media, fontFace, page, keyframes, supports, nestedDeclarations, other
+        case style, media, fontFace, page, keyframes, keyframe, supports, nestedDeclarations, other
 
         /// Modern at-rules and nested declarations have no legacy CSSRule.type.
         package var type: Int {
@@ -23,6 +23,7 @@ package struct CSSRule: Sendable {
             case .fontFace: 5
             case .page: 6
             case .keyframes: 7
+            case .keyframe: 8
             case .supports: 12
             case .nestedDeclarations, .other: 0
             }
@@ -34,6 +35,7 @@ package struct CSSRule: Sendable {
     package var style: CSSStyleDeclaration?
     package var children: [CSSRule] = []
     package var mediaQueries: [String] = []
+    package var keyframesRule: CSSKeyframesRule? = nil
 
     package var mediaText: String { mediaQueries.joined(separator: ", ") }
 
@@ -70,6 +72,11 @@ package struct CSSRule: Sendable {
     }
 
     package var cssText: String {
+        if kind == .keyframes, let keyframesRule { return keyframesRule.cssText }
+        if kind == .keyframe {
+            let text = style?.cssText ?? ""
+            return selectorText + (text.isEmpty ? " { }" : " { " + text + " }")
+        }
         guard style != nil || kind == .media else { return selectorText }
         let prelude = kind == .media ? "@media " + mediaText : selectorText
         let text = style?.cssText ?? ""
@@ -86,14 +93,14 @@ package struct CSSRule: Sendable {
 }
 
 /// A declaration as it appeared in a style rule, before cascade resolution.
-package struct CSSSpecifiedDeclaration: Sendable {
+package struct CSSSpecifiedDeclaration: Sendable, Equatable {
     package let name: String
     package let value: String
     package let important: Bool
 }
 
 /// Specified declaration values shared by style rules and inline styles.
-package struct CSSStyleDeclaration: Sendable {
+package struct CSSStyleDeclaration: Sendable, Equatable {
     private let declarations: [CSSSpecifiedDeclaration]
     private let indices: [String: Int]
 
@@ -155,5 +162,112 @@ package struct CSSStyleDeclaration: Sendable {
 
     private func selectedDeclaration(for property: String) -> CSSSpecifiedDeclaration? {
         indices[canonicalCSSProperty(property)].map { declarations[$0] }
+    }
+}
+
+/// CSS Animations 1 §5.1 CSSKeyframeRule representation.
+package struct CSSKeyframeRule: Sendable, Equatable {
+    package var keyText: String
+    package var style: CSSStyleDeclaration
+
+    package init(keyText: String, style: CSSStyleDeclaration) {
+        self.keyText = keyText
+        self.style = style
+    }
+
+    package init?(parsing text: String) {
+        let source = CSSComponentScanner.strippingComments(CSSInput.preprocess(text))
+            .trimmingCharacters(in: .cssWhitespace)
+        guard let open = CSSComponentScanner.ruleBoundary(in: source, from: source.startIndex),
+            source[open] == "{",
+            let close = matchingBrace(in: source, from: open),
+            source[source.index(after: close)...].trimmingCharacters(in: .cssWhitespace).isEmpty
+        else { return nil }
+        let prelude = String(source[..<open])
+        guard let normalizedKeyText = Self.parseKeyText(prelude) else { return nil }
+        let body = String(source[source.index(after: open)..<close])
+        let declarations = CSSParser.specifiedDeclarations(body).filter { !$0.important }
+        self.keyText = normalizedKeyText
+        self.style = CSSStyleDeclaration(declarations)
+    }
+
+    package var cssText: String {
+        let body = style.cssText
+        return keyText + (body.isEmpty ? " { }" : " { " + body + " }")
+    }
+
+    /// Normalizes a comma-separated keyframe selector (`from` -> `0%`, `to` -> `100%`).
+    package static func parseKeyText(_ input: String) -> String? {
+        let trimmed = CSSComponentScanner.strippingComments(input).trimmingCharacters(in: .cssWhitespace)
+        guard !trimmed.isEmpty else { return nil }
+        let tokens = CSSComponentScanner.splitTopLevel(trimmed, separator: ",", keepEmptyLast: true)
+        var normalized: [String] = []
+        normalized.reserveCapacity(tokens.count)
+        for token in tokens {
+            guard let offset = KeyframesRule.offset(token) else { return nil }
+            normalized.append(CSSPropertyValue.serialize(offset * 100) + "%")
+        }
+        return normalized.isEmpty ? nil : normalized.joined(separator: ", ")
+    }
+}
+
+/// CSS Animations 1 §5.2 CSSKeyframesRule representation.
+package struct CSSKeyframesRule: Sendable, Equatable {
+    package var name: String
+    package var cssRules: [CSSKeyframeRule]
+
+    package init(name: String, cssRules: [CSSKeyframeRule] = []) {
+        self.name = name
+        self.cssRules = cssRules
+    }
+
+    package init(name: String, body: String) {
+        self.name = name
+        var rules: [CSSKeyframeRule] = []
+        for case .rule(let selector, let ruleBody) in CSSComponentScanner.styleBlock(body) {
+            guard let keyText = CSSKeyframeRule.parseKeyText(selector) else { continue }
+            let declarations = CSSParser.specifiedDeclarations(String(ruleBody)).filter { !$0.important }
+            rules.append(CSSKeyframeRule(keyText: keyText, style: CSSStyleDeclaration(declarations)))
+        }
+        self.cssRules = rules
+    }
+
+    private var serializedName: String {
+        if !name.isEmpty,
+            name.first != "\"",
+            name.first != "'",
+            !name.contains("\\"),
+            keyframesName(name) == name
+        {
+            return name
+        }
+        return serializedCSSString(name)
+    }
+
+    package var cssText: String {
+        if cssRules.isEmpty {
+            return "@keyframes \(serializedName) { }"
+        }
+        let body = cssRules.map(\.cssText).joined(separator: "\n  ")
+        return "@keyframes \(serializedName) {\n  \(body)\n}"
+    }
+
+    package mutating func appendRule(_ text: String) {
+        guard let rule = CSSKeyframeRule(parsing: text) else { return }
+        cssRules.append(rule)
+    }
+
+    /// Removes the last keyframe rule matching the normalized selector (CSS Animations 1 §5.2).
+    package mutating func deleteRule(_ select: String) {
+        guard let normalized = CSSKeyframeRule.parseKeyText(select),
+            let index = cssRules.lastIndex(where: { $0.keyText == normalized })
+        else { return }
+        cssRules.remove(at: index)
+    }
+
+    /// Returns the last keyframe rule matching the normalized selector (CSS Animations 1 §5.2).
+    package func findRule(_ select: String) -> CSSKeyframeRule? {
+        guard let normalized = CSSKeyframeRule.parseKeyText(select) else { return nil }
+        return cssRules.last(where: { $0.keyText == normalized })
     }
 }

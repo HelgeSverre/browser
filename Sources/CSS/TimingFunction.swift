@@ -22,24 +22,29 @@ func snapTimingBoundary(_ value: Double) -> Double {
 }
 
 /// CSS Easing Functions. The caller supplies progress within a single interval.
-enum TimingFunction: Equatable, Sendable {
+package enum TimingFunction: Equatable, Sendable {
     case linear
     case piecewise([Point])
     case cubicBezier(Double, Double, Double, Double)
     case steps(Double, StepPosition)
 
-    struct Point: Equatable, Sendable {
-        var input: Double
-        let output: Double
+    package struct Point: Equatable, Sendable {
+        package var input: Double
+        package let output: Double
+
+        package init(input: Double, output: Double) {
+            self.input = input
+            self.output = output
+        }
     }
 
-    enum StepPosition: Sendable {
+    package enum StepPosition: Sendable {
         case start, end, both, none
     }
 
-    static let ease = cubicBezier(0.25, 0.1, 0.25, 1)
+    package static let ease = cubicBezier(0.25, 0.1, 0.25, 1)
 
-    static func parse(_ value: String) -> TimingFunction? {
+    package static func parse(_ value: String) -> TimingFunction? {
         let text = value.trimmingCSSWhitespace()
         let open = text.firstIndex(of: "(") ?? text.endIndex
         guard let name = cssUnescapeIdentifier(String(text[..<open]))?.lowercased() else { return nil }
@@ -126,7 +131,7 @@ enum TimingFunction: Equatable, Sendable {
         return .piecewise(points)
     }
 
-    func value(at progress: Double, before: Bool = false) -> Double {
+    package func value(at progress: Double, before: Bool = false) -> Double {
         switch self {
         case .linear: return progress
         case .piecewise(let points):

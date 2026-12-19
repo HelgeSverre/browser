@@ -72,7 +72,7 @@ public final class LayoutEngine {
         DisplayList?
 
     private var engine: Engine
-    private var root: Box
+    private(set) var root: Box
     private var textIndex: RenderedText?
     private var scrollPorts: [ObjectIdentifier: ScrollPort] = [:]
     private let interactionCandidates: [Node]
@@ -84,7 +84,12 @@ public final class LayoutEngine {
     package var didPresent: ((LayoutEngine, LayoutViewport) -> Void)?
 
     package func clientBoxes(scroll: Double) -> [ObjectIdentifier: ClientBox] {
-        root.clientBoxes(scroll: scroll, scale: engine.scale, viewport: engine.viewport)
+        root.clientBoxes(
+            scroll: scroll,
+            scale: engine.scale,
+            viewport: engine.viewport,
+            at: engine.timeline?.currentInstant ?? .now
+        )
     }
 
     package func resizeBoxes(for targets: Set<ObjectIdentifier>) -> [ObjectIdentifier: ResizeBox] {
@@ -540,6 +545,32 @@ public final class LayoutEngine {
         if engine.expireEffects(in: root) { textIndex = nil }
     }
 
+    package func refreshAnimatedStyles() -> AttributeStyleUpdate {
+        guard let timeline = engine.timeline else { return .unchanged }
+        let (update, structureChanged) = timeline.refreshAnimatedStyles(
+            in: root,
+            fonts: engine.fonts,
+            sheet: engine.sheet
+        )
+        switch update {
+        case .unchanged:
+            return .unchanged
+        case .paint:
+            engine.scrollGeometry = nil
+            if engine.hasPositionedBoxes { engine.positionedOrder = PositionedOrder(root: root) }
+            return .paint
+        case .rebuild:
+            textIndex = nil
+            if structureChanged {
+                root = engine.build(root.node)
+                engine.layoutDocument(root)
+            } else {
+                engine.relayoutForAnimation(root)
+            }
+            return .rebuild
+        }
+    }
+
     private func renderedText() -> RenderedText {
         expireEffects()
         if let textIndex { return textIndex }
@@ -636,14 +667,37 @@ final class Box {
     let positioning: Positioning
     private(set) lazy var isFlex = display.contains("flex")
     private(set) lazy var isGrid = display.contains("grid")
-    private(set) lazy var hasBorderRadius =
+    var hasBorderRadius: Bool {
         style["border-top-left-radius"] != nil || style["border-top-right-radius"] != nil
-        || style["border-bottom-right-radius"] != nil || style["border-bottom-left-radius"] != nil
+            || style["border-bottom-right-radius"] != nil || style["border-bottom-left-radius"] != nil
+    }
 
     let pseudoElement: String?
     var opacityEffect: (sample: OpacityEffect, release: ContinuousClock.Instant?)?
+    var transformEffect:
+        (
+            sample: @Sendable (ContinuousClock.Instant, CGSize) -> TransformFrame,
+            release: ContinuousClock.Instant?
+        )?
     var cascadedStyle: [String: String]
     var style: [String: String]
+    /// Original `style` values displaced by active main-thread animations, so
+    /// `cascadedStyle` stays unanimated and finished animations restore cleanly.
+    var animatedBaseStyle: [String: String?] = [:]
+    /// Original `style` values displaced by an ancestor's active inherited
+    /// main-thread animation, kept separate from this box's own `animatedBaseStyle`.
+    var inheritedAnimatedBaseStyle: [String: String?] = [:]
+    var unanimatedStyle: [String: String] {
+        guard !animatedBaseStyle.isEmpty || !inheritedAnimatedBaseStyle.isEmpty else { return style }
+        var base = style
+        for (key, value) in inheritedAnimatedBaseStyle {
+            base[key] = value
+        }
+        for (key, value) in animatedBaseStyle {
+            base[key] = value
+        }
+        return base
+    }
     let usedUserSelect: UsedUserSelect
     var children: [Box] = []
     // Keep the inheritance path through display:contents for paint-only
@@ -658,10 +712,10 @@ final class Box {
     var fontMetrics: FontMetrics { fontCascade.metrics(scale: scale) }
     let rootFontSize: Double
     var zeroAdvance: Double { fontCascade.zeroAdvance }
-    let fontSize: Double
-    private let specifiedLineHeight: Double?
+    private(set) var fontSize: Double
+    private var specifiedLineHeight: Double?
     var lineHeight: Double { specifiedLineHeight ?? fontMetrics.normalHeight }
-    let spacing: TextSpacing
+    private(set) var spacing: TextSpacing
     var color: Color
     var image: DecodedImage?
     // A flex automatic minimum can depend on image content even when
@@ -948,6 +1002,214 @@ final class Box {
     func refreshFonts(using fonts: FontBook) {
         fontCascade = Self.cascade(style: style, size: fontSize, fonts: fonts)
     }
+
+    private static let typographyProperties: Set<String> = [
+        "font-family", "font-size", "font-weight", "font-width", "font-style",
+        "line-height", "letter-spacing", "word-spacing",
+    ]
+
+    static func isInheritedAnimatedProperty(_ key: String) -> Bool {
+        key == "color" || key == "visibility" || key == "cursor" || key == "pointer-events"
+            || typographyProperties.contains(key) || key.hasPrefix("text-")
+    }
+
+    func inheritsAnimatedProperty(_ key: String, from parent: Box, sheet: StyleSheet?) -> Bool {
+        if node.tag == "#text" { return true }
+        guard cascadedStyle[key] == parent.cascadedStyle[key] else { return false }
+        guard let sheet, cascadedStyle[key] != nil else { return true }
+        let source = isGenerated ? (node.parent ?? node) : node
+        let rules = sheet.match(source, pseudoElement: pseudoElement)
+        let own = sheet.style(for: rules, inheriting: [:])
+        if key == "font-weight" {
+            let alt = sheet.style(for: rules, inheriting: ["font-weight": "700"])
+            return own[key] != alt[key]
+        }
+        if key == "font-width" {
+            let alt = sheet.style(for: rules, inheriting: ["font-width": "75%"])
+            return own[key] != alt[key]
+        }
+        return own[key] == nil
+    }
+
+    /// Apply main-thread animated style overrides without mutating `cascadedStyle`.
+    func applyAnimatedStyle(
+        _ overrides: [String: String],
+        parent: Box?,
+        fonts: FontBook?,
+        sheet: StyleSheet? = nil
+    ) -> (changed: Bool, needsLayout: Bool, needsRebuild: Bool) {
+        guard !overrides.isEmpty || !animatedBaseStyle.isEmpty else {
+            return (false, false, false)
+        }
+        var changedKeys = Set<String>()
+        var propagateKeys = Set<String>()
+
+        // Restore keys no longer animated by this box.
+        for (key, original) in animatedBaseStyle where overrides[key] == nil {
+            animatedBaseStyle.removeValue(forKey: key)
+            if let parent, Self.isInheritedAnimatedProperty(key),
+                parent.animatedBaseStyle[key] != nil || parent.inheritedAnimatedBaseStyle[key] != nil,
+                inheritsAnimatedProperty(key, from: parent, sheet: sheet)
+            {
+                inheritedAnimatedBaseStyle.updateValue(original, forKey: key)
+                if style[key] != parent.style[key] {
+                    style[key] = parent.style[key]
+                    changedKeys.insert(key)
+                }
+                propagateKeys.insert(key)
+            } else {
+                if style[key] != original {
+                    style[key] = original
+                    changedKeys.insert(key)
+                }
+                if Self.isInheritedAnimatedProperty(key) {
+                    propagateKeys.insert(key)
+                }
+            }
+        }
+
+        // Apply active overrides, capturing original values once.
+        for (key, value) in overrides {
+            let isNew = animatedBaseStyle[key] == nil
+            if isNew {
+                if let inheritedOriginal = inheritedAnimatedBaseStyle.removeValue(forKey: key) {
+                    animatedBaseStyle.updateValue(inheritedOriginal, forKey: key)
+                } else {
+                    animatedBaseStyle.updateValue(style[key], forKey: key)
+                }
+            }
+            if style[key] != value {
+                style[key] = value
+                changedKeys.insert(key)
+            }
+            if isNew || changedKeys.contains(key), Self.isInheritedAnimatedProperty(key) {
+                propagateKeys.insert(key)
+            }
+        }
+
+        if changedKeys.contains("display") || changedKeys.contains("position") {
+            display = style["display"] ?? "inline"
+            return (true, true, true)
+        }
+
+        let typographyChanged = !changedKeys.isDisjoint(with: Self.typographyProperties)
+        if typographyChanged {
+            refreshTypography(parent: parent, fonts: fonts)
+        }
+        if changedKeys.contains("color") {
+            color = parseColor(style["color"] ?? "") ?? parent?.color ?? Color(0, 0, 0, 1)
+        }
+
+        let descendant = propagateInheritedAnimatedStyle(
+            keys: propagateKeys,
+            fonts: fonts,
+            sheet: sheet
+        )
+
+        let changed = !changedKeys.isEmpty || descendant.changed
+        guard changed else { return (false, false, false) }
+
+        let needsLayout =
+            isInlineContainer || typographyChanged || descendant.needsLayout
+            || changedKeys.contains { !DocumentTimeline.mainThreadPaintOnlyProperties.contains($0) }
+        return (true, needsLayout, false)
+    }
+
+    private func propagateInheritedAnimatedStyle(
+        keys: Set<String>,
+        fonts: FontBook?,
+        sheet: StyleSheet?
+    ) -> (changed: Bool, needsLayout: Bool) {
+        guard !keys.isEmpty else { return (false, false) }
+        var anyChanged = false
+        var anyNeedsLayout = false
+        for child in styleChildren {
+            var childPropagate = Set<String>()
+            var childChanged = Set<String>()
+            for key in keys {
+                guard child.animatedBaseStyle[key] == nil else { continue }
+                let parentIsAnimating =
+                    animatedBaseStyle[key] != nil || inheritedAnimatedBaseStyle[key] != nil
+                if parentIsAnimating {
+                    guard child.inheritsAnimatedProperty(key, from: self, sheet: sheet) else { continue }
+                    let isNew = child.inheritedAnimatedBaseStyle[key] == nil
+                    if isNew {
+                        child.inheritedAnimatedBaseStyle.updateValue(child.style[key], forKey: key)
+                    }
+                    if child.style[key] != style[key] {
+                        child.style[key] = style[key]
+                        childChanged.insert(key)
+                    }
+                    if isNew || childChanged.contains(key) {
+                        childPropagate.insert(key)
+                    }
+                } else {
+                    if let original = child.inheritedAnimatedBaseStyle.removeValue(forKey: key) {
+                        if child.style[key] != original {
+                            child.style[key] = original
+                            childChanged.insert(key)
+                        }
+                        childPropagate.insert(key)
+                    } else if child.node.tag == "#text", child.style[key] != style[key] {
+                        child.style[key] = style[key]
+                        childChanged.insert(key)
+                    }
+                }
+            }
+            if !childChanged.isEmpty {
+                anyChanged = true
+                let childTypography = !childChanged.isDisjoint(with: Self.typographyProperties)
+                if childTypography {
+                    child.refreshTypography(parent: self, fonts: fonts)
+                    anyNeedsLayout = true
+                }
+                if childChanged.contains("color") {
+                    child.color = parseColor(child.style["color"] ?? "") ?? color
+                }
+                if child.isInlineContainer || child.node.tag == "#text"
+                    || childChanged.contains(where: {
+                        !DocumentTimeline.mainThreadPaintOnlyProperties.contains($0)
+                    })
+                {
+                    anyNeedsLayout = true
+                }
+            }
+            if !childPropagate.isEmpty {
+                let nested = child.propagateInheritedAnimatedStyle(
+                    keys: childPropagate,
+                    fonts: fonts,
+                    sheet: sheet
+                )
+                if nested.changed { anyChanged = true }
+                if nested.needsLayout { anyNeedsLayout = true }
+            }
+        }
+        return (anyChanged, anyNeedsLayout)
+    }
+
+    private func refreshTypography(parent: Box?, fonts: FontBook?) {
+        let parentSize = parent?.fontSize ?? 16
+        let resolved =
+            CSSLength(fontSize: parentSize, viewport: viewport, rootFontSize: rootFontSize)
+            .resolve(style["font-size"] ?? "", basis: parentSize) ?? parentSize
+        fontSize = max(resolved, 0)
+        if let fonts {
+            fontCascade = Self.cascade(style: style, size: fontSize, fonts: fonts)
+        }
+        let lengths = CSSLength(fontSize: fontSize, viewport: viewport, rootFontSize: rootFontSize)
+        switch lengths.evaluate(style["line-height"] ?? "", basis: fontSize) {
+        case .number(let factor) where factor >= 0 && (factor * fontSize).isFinite:
+            let layoutFontSize = fontSize.layoutUnit(.toNearestOrAwayFromZero)
+            specifiedLineHeight = (factor * layoutFontSize).layoutUnit(scale: scale)
+        case .length(let pixels) where pixels >= 0:
+            specifiedLineHeight = pixels.layoutUnit(.toNearestOrAwayFromZero, scale: scale)
+        default:
+            specifiedLineHeight = nil
+        }
+        let letter = style["letter-spacing"].flatMap { lengths.resolve($0, basis: fontSize) } ?? 0
+        let word = style["word-spacing"].flatMap { lengths.resolve($0, basis: fontSize) } ?? 0
+        spacing = TextSpacing(letter: letter, word: word)
+    }
 }
 
 extension Array where Element == DrawCommand {
@@ -985,16 +1247,16 @@ final class Engine {
     fileprivate(set) var hasFixedBoxes = false
     fileprivate var hasAbsoluteBoxes = false
     fileprivate var hasPositionedBoxes = false
-    private(set) var positionedOrder: PositionedOrder?
+    fileprivate(set) var positionedOrder: PositionedOrder?
     var scrollGeometry: ScrollGeometry?
 
     func expireEffects(in root: Box) -> Bool {
         guard let timeline else { return false }
-        switch timeline.expireEffects(in: root) {
+        switch timeline.expireEffects(in: root, fonts: fonts, sheet: sheet) {
         case .unchanged: return false
         case .rebuild:
-            // Inline groups are baked into line commands during layout.
-            layoutDocument(root)
+            // Inline groups and layout-affecting animated styles require relayout.
+            relayoutForAnimation(root)
             return true
         case .paint: break
         }
@@ -1177,7 +1439,7 @@ final class Engine {
         parent: Box?,
         pseudoElement: String? = nil
     ) -> [String: String] {
-        let inherited = parent?.style ?? [:]
+        let inherited = parent?.unanimatedStyle ?? [:]
         if node.tag == "#text" {
             var style: [String: String] = [:]
             for property in Self.textInheritedProperties {
@@ -1234,7 +1496,11 @@ final class Engine {
         let attributesChanged: Bool
         var effectsChanged = false
         var invalidatedSVG = Set<ObjectIdentifier>()
-        var previous: [(box: Box, style: [String: String], cascaded: [String: String], color: Color)] = []
+        var previous:
+            [(
+                box: Box, style: [String: String], cascaded: [String: String],
+                animatedBase: [String: String?], inheritedAnimatedBase: [String: String?], color: Color
+            )] = []
 
         init(attributesChanged: Bool = false) {
             self.attributesChanged = attributesChanged
@@ -1244,6 +1510,8 @@ final class Engine {
             for entry in previous.reversed() {
                 entry.box.style = entry.style
                 entry.box.cascadedStyle = entry.cascaded
+                entry.box.animatedBaseStyle = entry.animatedBase
+                entry.box.inheritedAnimatedBaseStyle = entry.inheritedAnimatedBase
                 entry.box.color = entry.color
             }
         }
@@ -1285,10 +1553,29 @@ final class Engine {
             }
 
             if update.attributesChanged {
-                update.previous.append((box, box.style, box.cascadedStyle, box.color))
+                update.previous.append(
+                    (
+                        box, box.style, box.cascadedStyle, box.animatedBaseStyle,
+                        box.inheritedAnimatedBaseStyle, box.color
+                    )
+                )
             }
-            for property in changed { box.style[property] = updated[property] }
             box.cascadedStyle = updated
+            for property in changed {
+                if box.animatedBaseStyle[property] != nil {
+                    box.animatedBaseStyle.updateValue(updated[property], forKey: property)
+                } else if let parent, Box.isInheritedAnimatedProperty(property),
+                    parent.animatedBaseStyle[property] != nil
+                        || parent.inheritedAnimatedBaseStyle[property] != nil,
+                    box.inheritsAnimatedProperty(property, from: parent, sheet: sheet)
+                {
+                    box.inheritedAnimatedBaseStyle.updateValue(updated[property], forKey: property)
+                    box.style[property] = parent.style[property]
+                } else {
+                    box.inheritedAnimatedBaseStyle.removeValue(forKey: property)
+                    box.style[property] = updated[property]
+                }
+            }
             box.color = parseColor(box.style["color"] ?? "") ?? parent?.color ?? Color(0, 0, 0, 1)
         }
 
@@ -1306,7 +1593,7 @@ final class Engine {
         // Opacity and filter can change stacking contexts without reflow.
         if parent == nil {
             if let timeline {
-                switch timeline.update(box, sheet: sheet) {
+                switch timeline.update(box, sheet: sheet, viewport: viewport, fonts: fonts) {
                 case .rebuild: return false
                 case .paint: update.effectsChanged = true
                 case .unchanged: break
@@ -1519,7 +1806,12 @@ final class Engine {
 
     func layoutDocument(_ root: Box) {
         scrollGeometry = nil
-        timeline?.update(root, sheet: sheet)
+        timeline?.update(root, sheet: sheet, viewport: viewport, fonts: fonts)
+        relayoutForAnimation(root)
+    }
+
+    func relayoutForAnimation(_ root: Box) {
+        scrollGeometry = nil
         hasScrollContainers = false
         layout(root, width: viewport.width, height: viewport.height)
         if hasAbsoluteBoxes || hasFixedBoxes { positionOutOfFlowBoxes(in: root) }
@@ -1528,6 +1820,7 @@ final class Engine {
         // Flex and grid can measure an item several times. Clamp positions only
         // against the final geometry, never against a speculative measurement.
         root.resolveOverflow(offsets: scrollOffsets)
+        timeline?.updateReferenceBoxes(root)
         if !fonts.demand.sources.isEmpty {
             requestFonts?(fonts.demand.sources)
             fonts.demand.sources.removeAll(keepingCapacity: true)

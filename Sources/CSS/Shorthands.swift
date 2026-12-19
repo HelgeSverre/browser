@@ -74,7 +74,10 @@ extension CSSParser {
                 return expanded
             }
             return wrapping(name, values: values, make: declaration)
-        case "margin", "padding": return quad(name)
+        case "margin", "padding":
+            let longhands = ["top", "right", "bottom", "left"].map { "\(name)-\($0)" }
+            if let expanded = expandPendingOrWide(longhands: longhands) { return expanded }
+            return quad(name)
         case "scroll-margin", "scroll-padding":
             let longhands = ["top", "right", "bottom", "left"].map { name + "-" + $0 }
             if let expanded = expandPendingOrWide(longhands: longhands) { return expanded }
@@ -91,6 +94,9 @@ extension CSSParser {
         case "scroll-margin-block-start": return [declaration("scroll-margin-top", value)]
         case "scroll-padding-block-start": return [declaration("scroll-padding-top", value)]
         case "inset":
+            if let expanded = expandPendingOrWide(longhands: ["top", "right", "bottom", "left"]) {
+                return expanded
+            }
             return quad(name).map { declaration(String($0.name.dropFirst(6)), $0.value) }
         case "inline-size": return [declaration("width", value)]
         case "block-size": return [declaration("height", value)]
@@ -103,19 +109,35 @@ extension CSSParser {
         case "margin-block-start": return [declaration("margin-top", value)]
         case "margin-block-end": return [declaration("margin-bottom", value)]
         case "margin-inline":
+            if let expanded = expandPendingOrWide(longhands: ["margin-left", "margin-right"]) {
+                return expanded
+            }
             return twoAxis(prefix: "margin", values: values, inline: true, make: declaration)
         case "margin-block":
+            if let expanded = expandPendingOrWide(longhands: ["margin-top", "margin-bottom"]) {
+                return expanded
+            }
             return twoAxis(prefix: "margin", values: values, inline: false, make: declaration)
         case "padding-inline":
+            if let expanded = expandPendingOrWide(longhands: ["padding-left", "padding-right"]) {
+                return expanded
+            }
             return twoAxis(prefix: "padding", values: values, inline: true, make: declaration)
         case "padding-block":
+            if let expanded = expandPendingOrWide(longhands: ["padding-top", "padding-bottom"]) {
+                return expanded
+            }
             return twoAxis(prefix: "padding", values: values, inline: false, make: declaration)
         case "padding-inline-start": return [declaration("padding-left", value)]
         case "padding-inline-end": return [declaration("padding-right", value)]
         case "padding-block-start": return [declaration("padding-top", value)]
         case "padding-block-end": return [declaration("padding-bottom", value)]
-        case "inset-inline": return twoAxis(prefix: "", values: values, inline: true, make: declaration)
-        case "inset-block": return twoAxis(prefix: "", values: values, inline: false, make: declaration)
+        case "inset-inline":
+            if let expanded = expandPendingOrWide(longhands: ["left", "right"]) { return expanded }
+            return twoAxis(prefix: "", values: values, inline: true, make: declaration)
+        case "inset-block":
+            if let expanded = expandPendingOrWide(longhands: ["top", "bottom"]) { return expanded }
+            return twoAxis(prefix: "", values: values, inline: false, make: declaration)
         case "inset-inline-start": return [declaration("left", value)]
         case "inset-inline-end": return [declaration("right", value)]
         case "inset-block-start": return [declaration("top", value)]
@@ -126,6 +148,7 @@ extension CSSParser {
             guard let lines = gridPlacementLines(name, value) else { return [] }
             return zip(longhands, lines).map { declaration($0, $1) }
         case "gap", "grid-gap":
+            if let expanded = expandPendingOrWide(longhands: ["row-gap", "column-gap"]) { return expanded }
             let row = values.first ?? value
             let column = values.dropFirst().first ?? row
             return [declaration("row-gap", row), declaration("column-gap", column)]
@@ -158,6 +181,13 @@ extension CSSParser {
                 declaration(properties[index], x[index] == y[index] ? x[index] : x[index] + " " + y[index])
             }
         case "border":
+            let borderLonghands = [
+                "border-width", "border-style", "border-color",
+                "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
+                "border-top-style", "border-right-style", "border-bottom-style", "border-left-style",
+                "border-top-color", "border-right-color", "border-bottom-color", "border-left-color",
+            ]
+            if let expanded = expandPendingOrWide(longhands: borderLonghands) { return expanded }
             let allSides = border(prefix: "border", values: values, make: declaration)
             let sideValues = allSides.flatMap { item -> [Declaration] in
                 guard let component = item.name.split(separator: "-", maxSplits: 1).last else { return [] }
@@ -167,6 +197,8 @@ extension CSSParser {
             }
             return allSides + sideValues
         case "border-top", "border-right", "border-bottom", "border-left":
+            let longhands = ["width", "style", "color"].map { "\(name)-\($0)" }
+            if let expanded = expandPendingOrWide(longhands: longhands) { return expanded }
             return border(prefix: name, values: values, make: declaration)
         case "border-inline":
             return logicalBorder(sides: ["left", "right"], values: values, make: declaration)
@@ -189,8 +221,11 @@ extension CSSParser {
         case let property where property.hasPrefix("border-block-end-"):
             return [declaration("border-bottom-\(property.dropFirst("border-block-end-".count))", value)]
         case "border-width", "border-style", "border-color":
+            let component = String(name.dropFirst("border-".count))
+            let longhands = ["top", "right", "bottom", "left"].map { "border-\($0)-\(component)" }
+            if let expanded = expandPendingOrWide(longhands: longhands) { return expanded }
             return borderQuad(
-                component: String(name.dropFirst("border-".count)),
+                component: component,
                 values: values,
                 make: declaration
             )
