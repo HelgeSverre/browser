@@ -388,6 +388,9 @@ public final class Page {
             guard let self else { return }
             windowDocument.notifyActivation(input, at: frameClock())
         }
+        interaction.requestCloseDialog = { [weak self] dialog in
+            try self?.requestCloseDialog(dialog)
+        }
         document.installControlValidators()
         document.selectorStateDidChange = { [weak self] requiresLayout in
             self?.clientGeometry?.invalidate()
@@ -406,6 +409,34 @@ public final class Page {
             if style["display"] == "none" { return false }
         }
         return style["display"] != "contents" && !["hidden", "collapse"].contains(style["visibility"])
+    }
+
+    func requestCloseDialog(_ dialog: Node, returnValue: DOMString? = nil) throws {
+        if let scripts {
+            try scripts.requestCloseDialog(dialog, returnValue: returnValue)
+            return
+        }
+        guard dialog.isHTMLDialog, dialog["open"] != nil else { return }
+        let cancelEvent = DOMEvent(type: "cancel", bubbles: false, cancelable: true)
+        guard try dialog.dispatchEvent(cancelEvent), dialog["open"] != nil else { return }
+        closeDialog(dialog, returnValue: returnValue)
+    }
+
+    func closeDialog(_ dialog: Node, returnValue: DOMString? = nil) {
+        if let scripts {
+            scripts.closeDialog(dialog, returnValue: returnValue)
+            return
+        }
+        guard dialog.isHTMLDialog, dialog["open"] != nil else { return }
+        let previous = dialog.takeDialogPreviouslyFocused()
+        dialog.removeAttribute("open")
+        dialog.clearModalState()
+        if let returnValue { dialog.dialogReturnValue = returnValue }
+        if dialog.root(composed: true) === document {
+            interaction.focus.restoreFocusAfterClosingDialog(dialog, previouslyFocused: previous)
+        }
+        formControlsChanged = true
+        _ = try? dialog.dispatchEvent(DOMEvent(type: "close", bubbles: false, cancelable: false))
     }
 
     static func initialBlank(window: WindowIdentity, creator: ScriptBridge, request: WindowOpenRequest)

@@ -1985,9 +1985,10 @@ final class Engine {
         }
         let top = child.value("top", h)
         let bottom = child.value("bottom", h)
+        let autoWidth = child["width"].isEmpty || child["width"] == "auto"
         let width =
             child.dimension("width", w)
-            ?? (left != nil && right != nil
+            ?? (left != nil && right != nil && autoWidth
                 ? w - (left ?? 0) - (right ?? 0) - margin.horizontal
                 : shrinkToFit(child, width: w, available: w - (left ?? 0) - (right ?? 0) - margin.horizontal))
         let autoHeight = child["height"].isEmpty || child["height"] == "auto"
@@ -1995,6 +1996,43 @@ final class Engine {
             top != nil && bottom != nil && autoHeight ? h - (top ?? 0) - (bottom ?? 0) - margin.vertical : nil
         let constrained = child.clampWidth(width, in: w, defaultMax: width)
         layout(child, width: w, height: h, forcedWidth: constrained, forcedHeight: height)
+        var resolvedMargin = margin
+        if let left, let right {
+            let remaining = w - left - right - child.frame.width
+            let autoLeft = child["margin-left"] == "auto"
+            let autoRight = child["margin-right"] == "auto"
+            if autoLeft && autoRight {
+                if remaining >= 0 {
+                    resolvedMargin.left = (remaining / 2).layoutUnit()
+                    resolvedMargin.right = remaining - resolvedMargin.left
+                } else if parent["direction"] == "rtl" {
+                    resolvedMargin.right = 0
+                    resolvedMargin.left = remaining
+                } else {
+                    resolvedMargin.left = 0
+                    resolvedMargin.right = remaining
+                }
+            } else if autoLeft {
+                resolvedMargin.left = remaining - resolvedMargin.right
+            } else if autoRight {
+                resolvedMargin.right = remaining - resolvedMargin.left
+            }
+        }
+        if let top, let bottom {
+            let remaining = h - top - bottom - child.frame.height
+            let autoTop = child["margin-top"] == "auto"
+            let autoBottom = child["margin-bottom"] == "auto"
+            if autoTop && autoBottom {
+                let half = max(0, remaining / 2).layoutUnit()
+                resolvedMargin.top = half
+                resolvedMargin.bottom = max(0, remaining - half)
+            } else if autoTop {
+                resolvedMargin.top = remaining - resolvedMargin.bottom
+            } else if autoBottom {
+                resolvedMargin.bottom = remaining - resolvedMargin.top
+            }
+        }
+        child.margin = resolvedMargin
         var staticOrigin = CGPoint.zero
         if parent.isFlex, (left == nil && right == nil) || (top == nil && bottom == nil) {
             staticOrigin = staticFlexOffset(of: child, in: parent, size: content.size)
@@ -2004,13 +2042,13 @@ final class Engine {
             }
         }
         let x =
-            left.map { area.minX + $0 + margin.left }
-            ?? right.map { area.maxX - $0 - child.frame.width - margin.right }
-            ?? (staticOrigin.x + margin.left)
+            left.map { area.minX + $0 + resolvedMargin.left }
+            ?? right.map { area.maxX - $0 - child.frame.width - resolvedMargin.right }
+            ?? (staticOrigin.x + resolvedMargin.left)
         let y =
-            top.map { area.minY + $0 + margin.top }
-            ?? bottom.map { area.maxY - $0 - child.frame.height - margin.bottom }
-            ?? (staticOrigin.y + margin.top)
+            top.map { area.minY + $0 + resolvedMargin.top }
+            ?? bottom.map { area.maxY - $0 - child.frame.height - resolvedMargin.bottom }
+            ?? (staticOrigin.y + resolvedMargin.top)
         child.frame.origin = CGPoint(x: x, y: y)
     }
 }

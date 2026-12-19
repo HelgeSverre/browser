@@ -119,6 +119,53 @@ final class DocumentFocus {
         focused === node && accepts(node)
     }
 
+    /// HTML §4.11.4.4 dialog focusing steps.
+    func focusDialog(_ dialog: Node) {
+        guard isConnected(dialog) else { return }
+        if let target = dialogFocusTarget(in: dialog) {
+            focusFromScript(target, visible: nil, preventScroll: false)
+        } else if dialog.isModalDialog || focused.map({ !accepts($0) }) == true {
+            focus(nil, visible: false, preventScroll: true)
+        }
+    }
+
+    /// Restores focus after closing a dialog when focus is still inside the dialog
+    /// or was cleared by opening it.
+    func restoreFocusAfterClosingDialog(_ dialog: Node, previouslyFocused: Node?) {
+        let shouldRestore =
+            focused == nil
+            || focused?.flatTreeElementAncestors.contains(where: { $0 === dialog }) == true
+        if shouldRestore, let previouslyFocused, accepts(previouslyFocused) {
+            focus(previouslyFocused, visible: false, preventScroll: true)
+        } else {
+            reconcile()
+        }
+    }
+
+    private func dialogFocusTarget(in dialog: Node) -> Node? {
+        if dialog["autofocus"] != nil, accepts(dialog) {
+            return dialog
+        }
+        var firstFocusable: Node?
+        var pending = Array(dialog.flatTreeChildren.reversed())
+        while let node = pending.popLast() {
+            guard node.isElement else { continue }
+            if node["inert"] != nil || node["hidden"] != nil { continue }
+            if node.isHTMLDialog, node["open"] == nil { continue }
+            if node["autofocus"] != nil, accepts(node) {
+                return node
+            }
+            if firstFocusable == nil, accepts(node),
+                (node.parsedTabIndex ?? (node.naturallyFocusable ? 0 : -1)) >= 0
+            {
+                firstFocusable = node
+            }
+            pending.append(contentsOf: node.flatTreeChildren.reversed())
+        }
+        if let firstFocusable { return firstFocusable }
+        return accepts(dialog) ? dialog : nil
+    }
+
     private func accepts(_ node: Node) -> Bool {
         node.canReceiveInteraction && !node.excludedFromInteraction && isConnected(node)
             && isRendered?(node) != false

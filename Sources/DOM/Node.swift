@@ -81,6 +81,8 @@ public final class Node: DOMEventTarget {
         }
     }
     var selectionState: TextControlSelection?
+    var dialogState: DialogState?
+    var modalDialogs: [WeakNode] = []
     public var children: [Node] {
         didSet { nodeDocument?.selectorRevision &+= 1 }
     }
@@ -100,6 +102,9 @@ public final class Node: DOMEventTarget {
     package weak var ownerDocument: Node? {
         didSet {
             guard oldValue !== ownerDocument else { return }
+            if oldValue?.modalDialogs.isEmpty == false {
+                oldValue?.reconcileModalDialogs()
+            }
             if isElement && !attributeList.names.isEmpty {
                 ownerDocument?.didAdoptElement?(self)
             }
@@ -123,7 +128,7 @@ public final class Node: DOMEventTarget {
 
     package var mutationRegistrations: [DOMMutationRegistration] = []
     /// Document-wide because a change can affect ancestors and siblings as well as descendants.
-    package private(set) var selectorRevision: UInt64 = 0
+    package internal(set) var selectorRevision: UInt64 = 0
     package var selectorStateDidChange: ((_ requiresLayout: Bool) -> Void)?
     package var didAdoptElement: ((Node) -> Void)?
     package var textSelectionDidChange: ((_ control: Node, _ explicit: Bool) -> Void)?
@@ -614,6 +619,9 @@ public final class Node: DOMEventTarget {
         notifyRangesWillRemove(child, at: index)
         children.remove(at: index)
         child.parent = nil
+        if let document = nodeDocument, !document.modalDialogs.isEmpty {
+            document.reconcileModalDialogs()
+        }
         // A replacement first removes its children. Clamp before the new text arrives.
         if tag == "textarea", valueState == nil { clampTextSelection() }
     }
@@ -763,6 +771,10 @@ public final class Node: DOMEventTarget {
             if key == "name" && tag == "slot" { root(composed: false).assignSlots() }
             if key == "async", oldValue == nil { forceAsync = false }
             if key == "nonce" { nonceOverride = nil }
+            if key == "open", value == nil, isHTMLDialog {
+                clearModalState()
+                dialogState?.previouslyFocused = nil
+            }
             let presenceChanged = oldValue == nil || value == nil
             selectionAttributeChanged(key, presenceChanged: presenceChanged)
             inputAttributeChanged(key, presenceChanged: presenceChanged)

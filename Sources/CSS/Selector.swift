@@ -550,6 +550,7 @@ private enum Condition: Sendable {
                 if node.tag == "option", node.namespace == .html { return node.optionSelected }
                 return node.checkableType != nil && node.inputChecked
             case "indeterminate": return node.matchesIndeterminate
+            case "modal": return node.isModalDialog
             case "valid", "invalid": return node.constraintValidity == (name == "valid")
             case "disabled", "enabled":
                 guard node.namespace == .html else { return false }

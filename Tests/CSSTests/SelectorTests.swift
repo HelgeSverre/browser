@@ -453,4 +453,52 @@ import Testing
         #expect(!ElementSelector("a::before").matches(node))
         #expect(ElementSelector(validating: "a::before.extra") == nil)
     }
+
+    @Test func modalPseudoClassMatchesOnlyOpenModalDialogs() throws {
+        let document = Node.htmlDocument(title: nil)
+        let body = try #require(document.descendants.first { $0.tag == "body" })
+        let closed = Node(tag: "dialog")
+        let nonModal = Node(tag: "dialog", attributes: ["open": ""])
+        let modal = Node(tag: "dialog", attributes: ["open": ""])
+        let plain = Node(tag: "div", attributes: ["open": ""])
+        body.append(closed)
+        body.append(nonModal)
+        body.append(modal)
+        body.append(plain)
+
+        let selector = try #require(ElementSelector(validating: "dialog:modal"))
+        #expect(ElementSelector.serialized("dialog:modal") == "dialog:modal")
+        #expect(Selector("dialog:modal").specificity == 101)
+
+        #expect(!selector.matches(closed))
+        #expect(!selector.matches(nonModal))
+        #expect(!selector.matches(modal))
+        #expect(!selector.matches(plain))
+
+        modal.setModalDialog(true)
+        #expect(selector.matches(modal))
+        #expect(!selector.matches(nonModal))
+        #expect(!selector.matches(closed))
+        #expect(!ElementSelector(":modal").matches(plain))
+
+        let sheet = StyleSheet(
+            "dialog { color: blue } dialog:modal { color: green }",
+            viewportWidth: 800
+        )
+        #expect(sheet.style(for: nonModal)["color"] == "blue")
+        #expect(sheet.style(for: modal)["color"] == "green")
+
+        // Removing the open attribute clears modal state.
+        modal.removeAttribute("open")
+        #expect(!selector.matches(modal))
+        #expect(document.topModalDialog == nil)
+
+        // Re-opening as modal then disconnecting clears modal state.
+        modal.setAttribute("open", value: "")
+        modal.setModalDialog(true)
+        #expect(selector.matches(modal))
+        body.remove(modal)
+        #expect(!selector.matches(modal))
+        #expect(document.topModalDialog == nil)
+    }
 }

@@ -58,7 +58,27 @@ extension Page {
         } else {
             entries = FormSubmission.entries(of: form, submitter: submitter)
         }
-        guard !url.isFileURL, form.root(composed: true) === document,
+        guard form.root(composed: true) === document else { return }
+        let button = submitter?.isFormSubmitter == true ? submitter : nil
+        if FormSubmission.Method(button?["formmethod"] ?? form["method"]) == .dialog {
+            if let dialog = form.elementAncestors.first(where: \.isHTMLDialog), dialog["open"] != nil {
+                let result: DOMString?
+                if let button {
+                    if let attr = button.attributeList[dom: QualifiedName("value")] {
+                        result = attr
+                    } else if button.tag == "button" {
+                        result = ""
+                    } else {
+                        result = nil
+                    }
+                } else {
+                    result = nil
+                }
+                closeDialog(dialog, returnValue: result)
+            }
+            return
+        }
+        guard !url.isFileURL,
             let policy = scripts?.policy ?? framePolicy,
             let submission = FormSubmission(
                 form: form,

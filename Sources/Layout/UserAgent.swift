@@ -2,7 +2,9 @@
 let userAgentCSS = """
     html,body,article,aside,section,main,nav,header,footer,div,figure,figcaption,hgroup,address,pre,blockquote,form,fieldset,p,hr,h1,h2,h3,h4,h5,h6,ol,ul,li,dl,dt,dd,details,summary,center { display:block }
     body { margin:8px }
+    dialog { display:block; position:absolute; inset-inline-start:0; inset-inline-end:0; width:fit-content; height:fit-content; margin:auto; border:solid; padding:1em; background-color:white; color:black }
     dialog:not([open]) { display:none }
+    dialog:modal { position:fixed; inset:0; max-width:calc(100% - 6px - 2em); max-height:calc(100% - 6px - 2em); overflow:auto }
     input[type=hidden i] { display:none !important }
     slot { display:contents }
     [dir=ltr i] { direction:ltr }
