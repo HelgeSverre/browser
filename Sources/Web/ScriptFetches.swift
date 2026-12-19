@@ -21,6 +21,7 @@ final class ScriptFetches {
         let clientHints: ClientHintContext?
         let inspector: NetworkLog.Source?
         let notifyChunks: Bool
+        let bodyByteCount: Int
     }
 
     enum Update {
@@ -135,7 +136,31 @@ final class ScriptFetches {
         }
     }
 
+    private final class BeaconQuota: Sendable {
+        private let inFlight = Mutex(0)
+
+        func reserve(_ byteCount: Int) -> Bool {
+            // W3C Beacon §3.1 & Fetch §4.1 keepalive quota: at most 64 KiB (65,536 bytes).
+            inFlight.withLock { current in
+                guard byteCount <= ScriptBeacon.maxPayloadBytes,
+                    current <= ScriptBeacon.maxPayloadBytes - byteCount
+                else { return false }
+                current += byteCount
+                return true
+            }
+        }
+
+        func release(_ byteCount: Int) {
+            guard byteCount > 0 else { return }
+            inFlight.withLock { current in
+                current = max(0, current - byteCount)
+            }
+        }
+    }
+
     private var deadlines = Deadlines()
+    private var beaconQuota = BeaconQuota()
+    private var pendingBeacons: [Request] = []
     private var inbox = DocumentInbox<Reply>()
     private var pending: [Request] = []
     private var active: [Int: Task<Void, Never>] = [:]
@@ -288,10 +313,51 @@ final class ScriptFetches {
                 policy: policy.connectionPolicy(sameOriginOnly: sameOriginOnly),
                 clientHints: policy.network?.clientHints,
                 inspector: inspector,
-                notifyChunks: notifyChunks
+                notifyChunks: notifyChunks,
+                bodyByteCount: 0
             )
         )
         return nextID
+    }
+
+    @discardableResult
+    func enqueueBeacon(
+        url: URL,
+        client: URL,
+        referrer: RequestReferrer?,
+        body: Data?,
+        headers: AuthorRequestHeaders,
+        policy: ScriptPolicy,
+        context: JSContext
+    ) -> Bool {
+        let byteCount = body?.count ?? 0
+        guard beaconQuota.reserve(byteCount) else { return false }
+        let inspector = policy.network?.source(
+            .fetch,
+            from: client,
+            position: PageConsole.position(in: context),
+            policy: "Content Security Policy"
+        )
+        nextID &+= 1
+        pendingBeacons.append(
+            Request(
+                id: nextID,
+                url: url,
+                client: client,
+                topLevel: policy.ancestorURLs.last ?? client,
+                referrer: referrer,
+                method: .post(body),
+                headers: headers,
+                cacheMode: .default,
+                credentials: .include,
+                policy: policy.connectionPolicy(sameOriginOnly: false),
+                clientHints: policy.network?.clientHints,
+                inspector: inspector,
+                notifyChunks: false,
+                bodyByteCount: byteCount
+            )
+        )
+        return true
     }
 
     func setDeadline(_ deadline: ContinuousClock.Instant?, for id: Int, now: ContinuousClock.Instant) {
@@ -324,6 +390,35 @@ final class ScriptFetches {
 
     /// Start at a task boundary, after any document.cookie writes have committed.
     func startPending(session: BrowserSession, now: @escaping @Sendable () -> ContinuousClock.Instant) {
+        if !pendingBeacons.isEmpty {
+            let beacons = pendingBeacons
+            pendingBeacons.removeAll(keepingCapacity: true)
+            for request in beacons {
+                let byteCount = request.bodyByteCount
+                Task { [beaconQuota] in
+                    defer { beaconQuota.release(byteCount) }
+                    do {
+                        let stream = try await session.fetchScriptStream(
+                            request.url,
+                            from: request.client,
+                            topLevel: request.topLevel,
+                            credentials: request.credentials,
+                            referrer: request.referrer,
+                            requestPolicy: request.policy,
+                            method: request.method,
+                            headers: request.headers,
+                            cacheMode: request.cacheMode,
+                            inspector: request.inspector,
+                            clientHints: request.clientHints
+                        )
+                        // Fire-and-forget: discard the response body immediately.
+                        stream.cancel()
+                    } catch {
+                        // Beacon transmission failures are intentionally ignored per spec.
+                    }
+                }
+            }
+        }
         for id in pendingSockets { sockets[id]?.socket?.start(session: session) }
         pendingSockets.removeAll()
         while !pending.isEmpty && active.count < session.requestConcurrency {
@@ -527,6 +622,8 @@ final class ScriptFetches {
         readers.removeAll()
         active.removeAll()
         pending.removeAll()
+        for beacon in pendingBeacons { beaconQuota.release(beacon.bodyByteCount) }
+        pendingBeacons.removeAll()
         consumers.removeAll()
         inbox = DocumentInbox()
         deadlines = Deadlines()

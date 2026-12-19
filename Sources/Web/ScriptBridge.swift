@@ -21,6 +21,8 @@ final class ScriptBridge {
     let timers: ScriptTimers
     let audio: DocumentAudio
     let animationFrames: ScriptAnimationFrames
+    let idleCallbacks: ScriptIdleCallback
+    private(set) var isClosed = false
     let performance: PerformanceTimeline
     private var preferDueTimer = false
     let windowDocument: WindowDocument
@@ -194,6 +196,7 @@ final class ScriptBridge {
         let origin = timeOrigin ?? now()
         let clock = PerformanceClock(now: now, origin: origin)
         animationFrames = ScriptAnimationFrames(clock: clock)
+        idleCallbacks = ScriptIdleCallback(now: now)
         self.document = document
         self.authorSheets = authorSheets
         self.focus = focus
@@ -271,6 +274,7 @@ final class ScriptBridge {
         _ = customElements
         _ = ranges
         selection.install(in: self)
+        ScriptBeacon.install(on: shared.navigator, in: self)
         if policy.isSecureContext {
             let clipboardObject = ScriptClipboard.install(in: self)
             let navigatorObject = shared.navigator.object
@@ -319,6 +323,7 @@ final class ScriptBridge {
         installMediaQueries()
         installComputedStyle()
         animationFrames.install(in: context)
+        idleCallbacks.install(in: context)
         ScriptWebRTC.install(in: context, events: events, timers: timers)
         installMessaging()
         fetches.install(in: context, isWindow: true) { [weak self] in
@@ -430,9 +435,10 @@ final class ScriptBridge {
     }
 
     var nextTaskDeadline: ContinuousClock.Instant? {
-        let task = nextNonRenderingDeadline
-        guard let frame = animationFrames.nextDeadline else { return task }
-        return min(task ?? frame, frame)
+        var task = nextNonRenderingDeadline
+        if let frame = animationFrames.nextDeadline { task = min(task ?? frame, frame) }
+        if let idle = idleCallbacks.nextDeadline { task = min(task ?? idle, idle) }
+        return task
     }
 
     private var nextNonRenderingDeadline: ContinuousClock.Instant? {
@@ -556,10 +562,25 @@ final class ScriptBridge {
         {
             try audio.deliver(in: self, session: session)
         } else if try !fetches.deliver(before: timers.nextDeadline, now: timers.now(), in: context) {
-            preferDueTimer = false
-            _ = try context.reportingExceptions(to: events.reportThrownValue) {
-                try timers.runNext(in: context)
-                return .undefined
+            if idleCallbacks.hasExpiredTimeout(at: timers.now()) {
+                idleCallbacks.run(
+                    in: context,
+                    events: events,
+                    nextTimerDeadline: timers.nextDeadline,
+                    onlyExpired: true
+                )
+            } else if timers.isDue {
+                preferDueTimer = false
+                _ = try context.reportingExceptions(to: events.reportThrownValue) {
+                    try timers.runNext(in: context)
+                    return .undefined
+                }
+            } else if idleCallbacks.hasPending {
+                idleCallbacks.run(
+                    in: context,
+                    events: events,
+                    nextTimerDeadline: timers.nextDeadline
+                )
             }
         }
     }
@@ -661,6 +682,7 @@ final class ScriptBridge {
     }
 
     func close() {
+        isClosed = true
         pendingScrolls.removeAll()
         scrollDeadline = nil
         eventListeners.removeAll()
@@ -678,6 +700,7 @@ final class ScriptBridge {
         activeRejections.removeAll()
         timers.cancelAll()
         animationFrames.cancelAll()
+        idleCallbacks.cancelAll()
         animations.close()
         windowDocument.listening.store(false, ordering: .releasing)
         windowDocument.inbox.removeAll { _ in true }
