@@ -3,6 +3,7 @@ let userAgentCSS = """
     html,body,article,aside,section,main,nav,header,footer,div,figure,figcaption,hgroup,address,pre,blockquote,form,fieldset,p,hr,h1,h2,h3,h4,h5,h6,ol,ul,li,dl,dt,dd,details,summary,center { display:block }
     body { margin:8px }
     dialog:not([open]) { display:none }
+    input[type=hidden i] { display:none !important }
     slot { display:contents }
     [dir=ltr i] { direction:ltr }
     [dir=rtl i] { direction:rtl }
@@ -31,7 +32,7 @@ let userAgentCSS = """
     colgroup { display:table-column-group }
     caption { display:table-caption }
     iframe { border:2px inset }
-    button,meter,progress,select { user-select:none }
+    button,input[type=submit i],input[type=reset i],input[type=button i],meter,progress,select { user-select:none }
     button,input,select,textarea { display:inline-block; box-sizing:border-box; font:13.3333px Arial; color:black; background-color:#efefef; border:2px solid #767676; padding:1px 6px; text-align:center }
     input:not(:is([type=hidden i],[type=date i],[type=month i],[type=week i],[type=time i],[type=datetime-local i],[type=number i],[type=range i],[type=color i],[type=checkbox i],[type=radio i],[type=file i],[type=submit i],[type=image i],[type=reset i],[type=button i])),textarea { box-sizing:content-box; background-color:white; padding:1px 2px; text-align:start; cursor:text }
     textarea { font-family:monospace; border-width:1px; padding:2px; white-space:pre-wrap }

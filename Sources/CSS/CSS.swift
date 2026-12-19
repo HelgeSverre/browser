@@ -571,8 +571,17 @@ public struct StyleSheet: Sendable {
                     registration?.inherits ?? (name.hasPrefix("--") || inheritedProperties.contains(name))
                 result[name] = (inherits ? parent[name] : nil) ?? registration?.initialValue
             default:
-                result[name] = winner.declaration.value
-                if keyword.contains("var(") { deferred.append(winner.declaration) }
+                if keyword.contains("var(") {
+                    result[name] = winner.declaration.value
+                    deferred.append(winner.declaration)
+                } else if let registration = registeredProperties[name] {
+                    result[name] =
+                        registration.normalizedValue(winner.declaration.value)
+                        ?? (registration.inherits ? parent[name] : nil)
+                        ?? registration.initialValue
+                } else {
+                    result[name] = winner.declaration.value
+                }
             }
         }
         if !deferred.isEmpty {
@@ -618,7 +627,11 @@ public struct StyleSheet: Sendable {
         in result: inout [String: String],
         inheriting parent: [String: String]
     ) {
-        var resolver = CustomPropertyResolver(values: result, registrations: registeredProperties)
+        var resolver = CustomPropertyResolver(
+            values: result,
+            inherited: parent,
+            registrations: registeredProperties
+        )
         // A shorthand with var() participates in the cascade as individual
         // longhands, but its token stream can only be parsed after substitution.
         var expansions: [String: [Declaration]] = [:]
@@ -640,7 +653,13 @@ public struct StyleSheet: Sendable {
                 continue
             }
             guard let shorthand = declaration.pendingShorthand else {
-                result[name] = resolver.resolve(name) ?? inherited
+                let fallback: String? =
+                    if name.hasPrefix("--"), let registration = registeredProperties[name] {
+                        (registration.inherits ? parent[name] : nil) ?? registration.initialValue
+                    } else {
+                        inherited
+                    }
+                result[name] = resolver.resolve(name) ?? fallback
                 continue
             }
             if expansions[shorthand] == nil {
@@ -889,11 +908,6 @@ struct Rule: Sendable {
     let media: MediaQuery?
     let origin: Origin
     func mediaMatches(_ width: Double) -> Bool { media?.matches(width) ?? true }
-}
-
-struct PropertyRegistration: Sendable, Equatable {
-    let inherits: Bool
-    let initialValue: String?
 }
 
 struct RegisteredPropertyRule: Sendable {

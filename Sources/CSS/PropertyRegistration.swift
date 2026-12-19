@@ -1,0 +1,348 @@
+import CoreGraphics
+import Foundation
+
+/// A `@property` custom property registration (CSS Properties and Values API Level 1).
+struct PropertyRegistration: Sendable, Equatable {
+    let syntax: PropertySyntax
+    let inherits: Bool
+    let initialValue: String?
+
+    init?(syntax rawSyntax: String, inherits: Bool, initialValue rawInitial: String?) {
+        guard let syntax = PropertySyntax(quoted: rawSyntax) else { return nil }
+        self.syntax = syntax
+        self.inherits = inherits
+        switch syntax {
+        case .universal:
+            initialValue = rawInitial
+        case .typed:
+            guard let rawInitial,
+                let normalized = syntax.normalizedValue(rawInitial, computationallyIndependent: true)
+            else { return nil }
+            initialValue = normalized
+        }
+    }
+
+    func normalizedValue(_ raw: String, computationallyIndependent: Bool = false) -> String? {
+        syntax.normalizedValue(raw, computationallyIndependent: computationallyIndependent)
+    }
+}
+
+enum PropertySyntax: Sendable, Equatable {
+    case universal
+    case typed([Component])
+
+    struct Component: Sendable, Equatable {
+        enum Multiplier: Sendable, Equatable {
+            case single
+            case spaceList
+            case commaList
+        }
+
+        enum Kind: Sendable, Equatable {
+            case length
+            case number
+            case percentage
+            case lengthPercentage
+            case color
+            case integer
+            case angle
+            case time
+            case resolution
+            case string
+            case url
+            case image
+            case customIdent
+            case transformFunction
+            case transformList
+            case literal(String)
+        }
+
+        let kind: Kind
+        let multiplier: Multiplier
+    }
+
+    init?(quoted raw: String) {
+        guard raw.count >= 2, let quote = raw.first, quote == "\"" || quote == "'", raw.last == quote else {
+            return nil
+        }
+        let inner = raw.dropFirst().dropLast().trimmingCharacters(in: .cssWhitespace)
+        guard !inner.isEmpty else { return nil }
+        if inner == "*" {
+            self = .universal
+            return
+        }
+        var components: [Component] = []
+        for part in inner.split(separator: "|", omittingEmptySubsequences: false) {
+            guard let component = Self.parseComponent(String(part)) else { return nil }
+            components.append(component)
+        }
+        guard !components.isEmpty else { return nil }
+        self = .typed(components)
+    }
+
+    func normalizedValue(_ raw: String, computationallyIndependent: Bool) -> String? {
+        switch self {
+        case .universal:
+            return raw
+        case .typed(let components):
+            let trimmed = raw.trimmingCharacters(in: .cssWhitespace)
+            guard !trimmed.isEmpty,
+                !CSSPropertyValue.cssWideKeywords.contains(trimmed.lowercased()),
+                !trimmed.lowercased().contains("var(")
+            else { return nil }
+            for component in components {
+                if let normalized = component.normalizedValue(
+                    trimmed,
+                    computationallyIndependent: computationallyIndependent
+                ) {
+                    return normalized
+                }
+            }
+            return nil
+        }
+    }
+
+    private static func parseComponent(_ raw: String) -> Component? {
+        var text = raw.trimmingCharacters(in: .cssWhitespace)
+        guard !text.isEmpty else { return nil }
+        let multiplier: Component.Multiplier
+        if text.hasSuffix("+") {
+            multiplier = .spaceList
+            text.removeLast()
+        } else if text.hasSuffix("#") {
+            multiplier = .commaList
+            text.removeLast()
+        } else {
+            multiplier = .single
+        }
+        guard !text.isEmpty, text.rangeOfCharacter(from: .cssWhitespace) == nil else { return nil }
+        let kind: Component.Kind
+        if text.hasPrefix("<"), text.hasSuffix(">") {
+            switch text {
+            case "<length>": kind = .length
+            case "<number>": kind = .number
+            case "<percentage>": kind = .percentage
+            case "<length-percentage>": kind = .lengthPercentage
+            case "<color>": kind = .color
+            case "<integer>": kind = .integer
+            case "<angle>": kind = .angle
+            case "<time>": kind = .time
+            case "<resolution>": kind = .resolution
+            case "<string>": kind = .string
+            case "<url>": kind = .url
+            case "<image>": kind = .image
+            case "<custom-ident>": kind = .customIdent
+            case "<transform-function>": kind = .transformFunction
+            case "<transform-list>":
+                guard multiplier == .single else { return nil }
+                kind = .transformList
+            default:
+                return nil
+            }
+        } else if Self.isCustomIdent(text) {
+            kind = .literal(text)
+        } else {
+            return nil
+        }
+        return Component(kind: kind, multiplier: multiplier)
+    }
+
+    fileprivate static func isCustomIdent(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        guard !text.isEmpty,
+            lower != "default",
+            !CSSPropertyValue.cssWideKeywords.contains(lower),
+            let first = text.unicodeScalars.first
+        else { return false }
+        if first == "-" {
+            guard text.count > 1 else { return false }
+            let second = text.unicodeScalars[text.unicodeScalars.index(after: text.unicodeScalars.startIndex)]
+            guard second == "-" || second == "_" || second.properties.isAlphabetic || second.value >= 0x80
+            else { return false }
+        } else if first != "_" && !first.properties.isAlphabetic && first.value < 0x80 {
+            return false
+        }
+        return text.unicodeScalars.allSatisfy {
+            $0 == "-" || $0 == "_" || $0.properties.isAlphabetic || ($0 >= "0" && $0 <= "9")
+                || $0.value >= 0x80
+        }
+    }
+}
+
+extension PropertySyntax.Component {
+    func normalizedValue(_ text: String, computationallyIndependent: Bool) -> String? {
+        switch multiplier {
+        case .single:
+            return normalizeSingle(text, computationallyIndependent: computationallyIndependent)
+        case .spaceList:
+            let parts = CSSComponentScanner.splitWhitespace(text)
+            guard !parts.isEmpty else { return nil }
+            var normalized: [String] = []
+            normalized.reserveCapacity(parts.count)
+            for part in parts {
+                guard
+                    let value = normalizeSingle(part, computationallyIndependent: computationallyIndependent)
+                else { return nil }
+                normalized.append(value)
+            }
+            return normalized.joined(separator: " ")
+        case .commaList:
+            let parts = CSSComponentScanner.splitTopLevel(text, separator: ",")
+            guard !parts.isEmpty else { return nil }
+            var normalized: [String] = []
+            normalized.reserveCapacity(parts.count)
+            for part in parts {
+                let item = part.trimmingCharacters(in: .cssWhitespace)
+                guard !item.isEmpty,
+                    let value = normalizeSingle(item, computationallyIndependent: computationallyIndependent)
+                else { return nil }
+                normalized.append(value)
+            }
+            return normalized.joined(separator: ", ")
+        }
+    }
+
+    private func normalizeSingle(_ text: String, computationallyIndependent: Bool) -> String? {
+        switch kind {
+        case .length:
+            return normalizeLength(text, computationallyIndependent: computationallyIndependent)
+        case .percentage:
+            return normalizePercentage(text)
+        case .lengthPercentage:
+            return normalizeLength(text, computationallyIndependent: computationallyIndependent)
+                ?? normalizePercentage(text)
+                ?? normalizeLengthPercentageCalculation(
+                    text,
+                    computationallyIndependent: computationallyIndependent
+                )
+        case .number:
+            return normalizeNumber(text)
+        case .integer:
+            guard text.wholeMatch(of: /[+-]?[0-9]+/) != nil,
+                let number = cssNumber(text)
+            else { return nil }
+            return CSSPropertyValue.serialize(number)
+        case .angle:
+            guard let parsed = CSSPropertyValue.primitive(text), parsed.number.isFinite else { return nil }
+            if parsed.unit.isEmpty && parsed.number == 0 { return "0deg" }
+            guard ["deg", "rad", "grad", "turn"].contains(parsed.unit) else { return nil }
+            return CSSPropertyValue.serialize(parsed.number) + parsed.unit
+        case .time:
+            guard let parsed = CSSPropertyValue.primitive(text), parsed.number.isFinite,
+                ["s", "ms"].contains(parsed.unit)
+            else { return nil }
+            return CSSPropertyValue.serialize(parsed.number) + parsed.unit
+        case .resolution:
+            guard let parsed = CSSPropertyValue.primitive(text), parsed.number.isFinite, parsed.number >= 0,
+                ["dpi", "dpcm", "dppx", "x"].contains(parsed.unit)
+            else { return nil }
+            return CSSPropertyValue.serialize(parsed.number) + parsed.unit
+        case .color:
+            if text.lowercased() == "currentcolor" { return "currentcolor" }
+            return parseColor(text) != nil ? text : nil
+        case .string:
+            guard text.count >= 2, let quote = text.first, quote == "\"" || quote == "'", text.last == quote
+            else { return nil }
+            return text
+        case .url:
+            return isURLFunction(text) ? text : nil
+        case .image:
+            return isURLFunction(text) || isGradientFunction(text) ? text : nil
+        case .customIdent:
+            return PropertySyntax.isCustomIdent(text) ? text : nil
+        case .literal(let keyword):
+            return text == keyword ? text : nil
+        case .transformFunction:
+            var count = 0
+            let valid = CSSPropertyValue.visitTransforms(text) { _, _ in
+                count += 1
+                return count == 1
+            }
+            return valid && count == 1 ? text : nil
+        case .transformList:
+            return CSSPropertyValue.visitTransforms(text) { _, _ in true } ? text : nil
+        }
+    }
+
+    private func normalizeLength(_ text: String, computationallyIndependent: Bool) -> String? {
+        if let parsed = CSSPropertyValue.primitive(text), parsed.number.isFinite {
+            if parsed.unit.isEmpty {
+                return parsed.number == 0 ? "0px" : nil
+            }
+            if computationallyIndependent {
+                guard Self.absoluteLengthUnits.contains(parsed.unit) else { return nil }
+                if case .length(let px) = CSSLength.absoluteValue(text) {
+                    return CSSPropertyValue.serialize(px) + "px"
+                }
+                return nil
+            }
+            guard CSSPropertyValue.lengthUnits.contains(parsed.unit) else { return nil }
+            return CSSPropertyValue.serialize(parsed.number) + parsed.unit
+        }
+        guard CSSPropertyValue.mathFunction(text) != nil else { return nil }
+        if computationallyIndependent {
+            guard case .length(let px) = CSSLength.absoluteValue(text) else { return nil }
+            return CSSPropertyValue.serialize(px) + "px"
+        }
+        let context = CSSLength(fontSize: 16, viewport: CGSize(width: 100, height: 100))
+        guard case .length = context.evaluate(text, basis: .nan) else { return nil }
+        return text
+    }
+
+    private func normalizePercentage(_ text: String) -> String? {
+        if let parsed = CSSPropertyValue.primitive(text), parsed.number.isFinite, parsed.unit == "%" {
+            return CSSPropertyValue.serialize(parsed.number) + "%"
+        }
+        return CSSLength.calculatedPercentage(text) != nil ? text : nil
+    }
+
+    private func normalizeLengthPercentageCalculation(_ text: String, computationallyIndependent: Bool)
+        -> String?
+    {
+        guard CSSPropertyValue.mathFunction(text) != nil else { return nil }
+        if computationallyIndependent {
+            let context = CSSLength(
+                fontSize: .nan,
+                viewport: CGSize(width: Double.nan, height: Double.nan),
+                rootFontSize: .nan
+            )
+            guard case .length = context.evaluate(text, basis: 100) else { return nil }
+            return text
+        }
+        return CSSLength.acceptsCalculation(text) ? text : nil
+    }
+
+    private func normalizeNumber(_ text: String) -> String? {
+        if let number = cssNumber(text) {
+            return CSSPropertyValue.serialize(number)
+        }
+        if CSSPropertyValue.mathFunction(text) != nil,
+            case .number(let number) = CSSLength.absoluteValue(text)
+        {
+            return CSSPropertyValue.serialize(number)
+        }
+        return nil
+    }
+
+    private func isURLFunction(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        guard lower.hasPrefix("url("), text.last == ")",
+            let open = text.firstIndex(of: "("),
+            matchingParen(in: text, from: open) == text.index(before: text.endIndex)
+        else { return false }
+        return true
+    }
+
+    private func isGradientFunction(_ text: String) -> Bool {
+        guard let open = text.firstIndex(of: "("), text.last == ")",
+            matchingParen(in: text, from: open) == text.index(before: text.endIndex)
+        else { return false }
+        let name = text[..<open].lowercased()
+        return [
+            "linear-gradient", "radial-gradient", "conic-gradient",
+            "repeating-linear-gradient", "repeating-radial-gradient", "repeating-conic-gradient",
+        ].contains(name)
+    }
+
+    private static let absoluteLengthUnits: Set<String> = ["px", "in", "cm", "mm", "q", "pt", "pc"]
+}

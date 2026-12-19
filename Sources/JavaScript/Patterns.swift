@@ -63,6 +63,7 @@ enum JSReference {
             guard let holder else { throw JSError.reference("'\(name)' is not defined") }
             return try interpreter.readBinding(name, in: holder)
         case .property(let base, let key):
+            if let value = try interpreter.fastGetElement(base, key) { return value }
             let name = try interpreter.propertyKey(key, of: base)
             self = .property(base, name.value)
             return try interpreter.getValue(base, name)
@@ -81,6 +82,7 @@ enum JSReference {
         switch self {
         case .binding(let name, let holder): try interpreter.writeBinding(name, value, in: holder)
         case .property(let base, let key):
+            if try interpreter.fastPutElement(base, key, value) != nil { return }
             try interpreter.put(base, interpreter.propertyKey(key, of: base), value)
         case .privateProperty(let base, let name): try interpreter.privateSet(base, name, value)
         case .superProperty(let reference):
@@ -289,12 +291,17 @@ extension JSInterpreter {
         if let reference {
             try reference.write(value, using: self)
         } else {
-            guard case .target(.identifier(let name)) = pattern else { return }
+            guard case .target(.identifier(let identifier)) = pattern else { return }
             switch mode {
-            case .assign, .variable: try writeBinding(name, value, in: try lookup(name, in: scope))
+            case .assign, .variable:
+                try writeBinding(identifier, value, in: try lookup(identifier, in: scope))
             case .lexical(let mutable):
-                scope.bindings[name] = JSScope.Binding(value: value, mutable: mutable, lexical: true)
-            case .parameter: scope.bindings[name] = JSScope.Binding(value: value)
+                scope.bindings[identifier.name] = JSScope.Binding(
+                    value: value,
+                    mutable: mutable,
+                    lexical: true
+                )
+            case .parameter: scope.bindings[identifier.name] = JSScope.Binding(value: value)
             }
         }
     }
@@ -419,8 +426,8 @@ final class JSDestructuring: JSReferenceHolder {
     ) throws -> Resolution {
         guard case .assign = mode, case .target(let target) = pattern else { return .ready(nil) }
         switch target {
-        case .identifier(let name):
-            return .ready(.binding(name, try interpreter.lookup(name, in: scope)))
+        case .identifier(let identifier):
+            return .ready(.binding(identifier.name, try interpreter.lookup(identifier, in: scope)))
         case .member(let object, let key):
             guard let operand else { return .evaluate(object) }
             guard let base = memberBase else {

@@ -246,4 +246,107 @@ import Testing
         #expect(texts.map(\.0) == ["A", "B"])
         #expect(try #require(texts.last?.1.x) >= frame.maxX)
     }
+
+    @Test(arguments: [(300, 300, 300, 90), (80, 80, 120, 0)])
+    func rootPercentageHeightResolvesAgainstInitialContainingBlock(
+        viewportHeight: Int,
+        expectedRootHeight: Int,
+        expectedFlexHeight: Int,
+        expectedInnerTop: Int
+    ) throws {
+        let document = HTMLParser.parse(
+            """
+            <!DOCTYPE html>
+            <html>
+              <body>
+                <main>
+                  <section><div id="inner"></div></section>
+                  <aside><div id="fill"></div></aside>
+                </main>
+              </body>
+            </html>
+            """
+        )
+        let engine = LayoutEngine(
+            document,
+            css: """
+                html, body { height:100%; margin:0 }
+                main { display:flex; min-height:100% }
+                section { display:flex; flex-direction:column; justify-content:center; width:100px }
+                #inner { height:120px }
+                aside { position:relative; flex:1 }
+                #fill { position:absolute; inset:0; height:100% }
+                """,
+            viewport: CGSize(width: 400, height: viewportHeight),
+            images: [:],
+            fonts: [:]
+        )
+        let result = engine.paint(scroll: 0)
+        let html = try #require(document.descendants.first { $0.tag == "html" })
+        let body = try #require(document.descendants.first { $0.tag == "body" })
+        let main = try #require(document.descendants.first { $0.tag == "main" })
+        let inner = try #require(document.descendants.first { $0["id"] == "inner" })
+        let fill = try #require(document.descendants.first { $0["id"] == "fill" })
+
+        #expect(result.frames[ObjectIdentifier(html)]?.height == CGFloat(expectedRootHeight))
+        #expect(result.frames[ObjectIdentifier(body)]?.height == CGFloat(expectedRootHeight))
+        #expect(result.frames[ObjectIdentifier(main)]?.height == CGFloat(expectedFlexHeight))
+        #expect(result.frames[ObjectIdentifier(inner)]?.minY == CGFloat(expectedInnerTop))
+        #expect(result.frames[ObjectIdentifier(fill)]?.height == CGFloat(expectedFlexHeight))
+        #expect(engine.contentHeight == Double(expectedFlexHeight))
+        #expect(result.contentHeight == Double(expectedFlexHeight))
+    }
+
+    @Test func rootMinHeightResolvesAgainstViewportWhileAutoRootKeepsBodyPercentageIndefinite() throws {
+        let autoDoc = HTMLParser.parse(
+            "<!DOCTYPE html><html><body><div id='a'></div><div id='b'></div></body></html>"
+        )
+        let autoResult = LayoutEngine.render(
+            autoDoc,
+            css: """
+                body { margin:0; height:100% }
+                #a { height:30px }
+                #b { min-height:calc(100% + 40px); height:10px }
+                """,
+            viewport: CGSize(width: 200, height: 300)
+        )
+        let autoBody = try #require(autoDoc.descendants.first { $0.tag == "body" })
+        let b = try #require(autoDoc.descendants.first { $0["id"] == "b" })
+        #expect(autoResult.frames[ObjectIdentifier(autoBody)]?.height == 40)
+        #expect(autoResult.frames[ObjectIdentifier(b)]?.height == 10)
+
+        let minDoc = HTMLParser.parse("<!DOCTYPE html><html><body><p></p></body></html>")
+        let minResult = LayoutEngine.render(
+            minDoc,
+            css: "html { min-height:100% } body { margin:0 } p { margin:0; height:20px }",
+            viewport: CGSize(width: 200, height: 240)
+        )
+        let minHtml = try #require(minDoc.descendants.first { $0.tag == "html" })
+        #expect(minResult.frames[ObjectIdentifier(minHtml)]?.height == 240)
+    }
+
+    @Test(arguments: ["hidden", "HIDDEN"])
+    func hiddenInputsGenerateNoLayoutBox(_ typeValue: String) throws {
+        let document = HTMLParser.parse(
+            """
+            <form>
+              <input type="\(typeValue)" name="csrf" value="abc">
+              <div id="first"></div>
+            </form>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin:0 }
+                form > * { margin-bottom:24px }
+                #first { height:40px }
+                """,
+            viewport: CGSize(width: 200, height: 200)
+        )
+        let hidden = try #require(document.descendants.first { $0.tag == "input" })
+        let first = try #require(document.descendants.first { $0["id"] == "first" })
+        #expect(result.frames[ObjectIdentifier(hidden)] == nil)
+        #expect(result.frames[ObjectIdentifier(first)] == CGRect(x: 0, y: 0, width: 200, height: 40))
+    }
 }

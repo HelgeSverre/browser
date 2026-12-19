@@ -16,6 +16,10 @@ final class JSParser {
         var isGenerator = false
         var allowsYield = false
         var usesArguments = false
+        var usesDirectEval = false
+        var usesThis = false
+        var usesFunctionObject = false
+        var usesDynamicImport = false
         /// The body has its own `"use strict"` directive.
         var hasStrictDirective = false
         /// `super.name` is valid in methods and in arrow functions inside them.
@@ -138,6 +142,13 @@ final class JSParser {
 
     var tokens: JSLexer {
         didSet { cachedCurrent = nil }
+    }
+    func makeIdentifier(_ name: String) -> JSIdentifier {
+        JSIdentifier(name)
+    }
+
+    func identifierExpression(_ name: String) -> JSExpression {
+        .identifier(JSIdentifier(name))
     }
     var sourcePositions: JSParseLocations?
     var index = 0 {
@@ -455,7 +466,9 @@ final class JSParser {
             throw JSSyntaxFailure("'\(name)' has already been declared")
         }
         block.lexicalNames.insert(key)
-        block.declarations.lexicals.append(JSLexicalName(name: name, isConstant: isConstant))
+        block.declarations.lexicals.append(
+            JSLexicalName(name: name, isConstant: isConstant, layout: block.declarations.layout)
+        )
     }
 
     func declareFunction(_ node: JSFunctionNode) throws {

@@ -48,6 +48,100 @@ final class JSDateTimeFormatState {
         return formatter
     }
 
+    func formatParts(from date: Date) -> [(type: String, value: String)] {
+        let base = formatter()
+        guard let pattern = base.dateFormat, !pattern.isEmpty else {
+            return [("literal", base.string(from: date))]
+        }
+        let fieldFormatter = DateFormatter()
+        fieldFormatter.locale = locale
+        fieldFormatter.timeZone = timeZone
+
+        var parts: [(type: String, value: String)] = []
+        func appendLiteral(_ text: String) {
+            guard !text.isEmpty else { return }
+            if let last = parts.last, last.type == "literal" {
+                parts[parts.count - 1].value += text
+            } else {
+                parts.append(("literal", text))
+            }
+        }
+
+        var index = pattern.startIndex
+        while index < pattern.endIndex {
+            let ch = pattern[index]
+            if ch == "'" {
+                let next = pattern.index(after: index)
+                if next < pattern.endIndex, pattern[next] == "'" {
+                    appendLiteral("'")
+                    index = pattern.index(after: next)
+                } else {
+                    var literal = ""
+                    index = next
+                    while index < pattern.endIndex {
+                        if pattern[index] == "'" {
+                            let afterQuote = pattern.index(after: index)
+                            if afterQuote < pattern.endIndex, pattern[afterQuote] == "'" {
+                                literal.append("'")
+                                index = pattern.index(after: afterQuote)
+                            } else {
+                                index = afterQuote
+                                break
+                            }
+                        } else {
+                            literal.append(pattern[index])
+                            index = pattern.index(after: index)
+                        }
+                    }
+                    appendLiteral(literal)
+                }
+            } else if ch.isASCII, ch.isLetter {
+                var end = pattern.index(after: index)
+                while end < pattern.endIndex, pattern[end] == ch {
+                    end = pattern.index(after: end)
+                }
+                let token = String(pattern[index..<end])
+                index = end
+                if let type = Self.partType(for: ch) {
+                    fieldFormatter.dateFormat = token
+                    let value = fieldFormatter.string(from: date)
+                    if !value.isEmpty {
+                        parts.append((type, value))
+                    }
+                } else {
+                    appendLiteral(token)
+                }
+            } else {
+                var end = pattern.index(after: index)
+                while end < pattern.endIndex, pattern[end] != "'",
+                    !(pattern[end].isASCII && pattern[end].isLetter)
+                {
+                    end = pattern.index(after: end)
+                }
+                appendLiteral(String(pattern[index..<end]))
+                index = end
+            }
+        }
+        return parts
+    }
+
+    private static func partType(for field: Character) -> String? {
+        switch field {
+        case "G": "era"
+        case "y", "Y", "u", "U", "r": "year"
+        case "M", "L": "month"
+        case "d", "D", "F", "g": "day"
+        case "E", "e", "c": "weekday"
+        case "a", "b", "B": "dayPeriod"
+        case "h", "H", "k", "K", "j", "J": "hour"
+        case "m": "minute"
+        case "s": "second"
+        case "S": "fractionalSecond"
+        case "z", "Z", "O", "v", "V", "X", "x": "timeZoneName"
+        default: nil
+        }
+    }
+
     func releaseReferences() {
         boundFormat = nil
     }
@@ -267,7 +361,9 @@ extension JSInterpreter {
             "hour": ["numeric", "2-digit"],
             "minute": ["numeric", "2-digit"],
             "second": ["numeric", "2-digit"],
-            "timeZoneName": ["long", "short"],
+            "timeZoneName": [
+                "long", "short", "shortOffset", "longOffset", "shortGeneric", "longGeneric",
+            ],
         ]
         var components: [String: String] = [:]
         for name in names {
@@ -289,7 +385,8 @@ extension JSInterpreter {
         }
         let template = dateTimeFormatTemplate(
             components,
-            hour12: hour12 ?? hourCycle.map { $0 == "h11" || $0 == "h12" }
+            hour12: hour12,
+            hourCycle: hourCycle
         )
         return JSDateTimeFormatState(
             locale: locale,
@@ -313,7 +410,11 @@ extension JSInterpreter {
         }
     }
 
-    private func dateTimeFormatTemplate(_ components: [String: String], hour12: Bool?) -> String {
+    private func dateTimeFormatTemplate(
+        _ components: [String: String],
+        hour12: Bool?,
+        hourCycle: String?
+    ) -> String {
         func token(_ name: String, _ values: [String: String]) -> String {
             guard let value = values[name] else { return "" }
             switch name {
@@ -329,16 +430,47 @@ extension JSInterpreter {
                 default: "M"
                 }
             case "day": return value == "2-digit" ? "dd" : "d"
-            case "hour": return hour12 == true ? "h" : "H"
+            case "hour":
+                let symbol: String
+                switch hourCycle {
+                case "h11": symbol = "K"
+                case "h12": symbol = "h"
+                case "h23": symbol = "H"
+                case "h24": symbol = "k"
+                default:
+                    symbol = hour12 == true ? "h" : hour12 == false ? "H" : "j"
+                }
+                return value == "2-digit" ? symbol + symbol : symbol
             case "minute": return value == "2-digit" ? "mm" : "m"
             case "second": return value == "2-digit" ? "ss" : "s"
-            case "timeZoneName": return value == "long" ? "zzzz" : "z"
+            case "timeZoneName":
+                return switch value {
+                case "long": "zzzz"
+                case "shortOffset": "O"
+                case "longOffset": "OOOO"
+                case "shortGeneric": "v"
+                case "longGeneric": "vvvv"
+                default: "z"
+                }
             default: return ""
             }
         }
         return ["weekday", "era", "year", "month", "day", "hour", "minute", "second", "timeZoneName"]
             .map { token($0, components) }
             .joined()
+    }
+
+    private func dateTimeValue(_ value: JSValue) throws -> Date {
+        let time: Double
+        if case .undefined = value {
+            time = Date().timeIntervalSince1970 * 1_000
+        } else if case .object(let object) = value, let dateValue = object.dateValue {
+            time = dateValue
+        } else {
+            time = try toNumber(value)
+        }
+        guard time.isFinite else { throw JSError.range("cannot format an invalid time value") }
+        return Date(timeIntervalSince1970: time / 1_000)
     }
 
     private func dateTimeFormat(_ this: JSValue, _ operation: String) throws -> JSDateTimeFormatState {
@@ -401,14 +533,8 @@ extension JSInterpreter {
             let state = try interpreter.dateTimeFormat(this, "format")
             if let boundFormat = state.boundFormat { return .object(boundFormat) }
             let function = interpreter.makeBuiltin("", 1) { interpreter, _, arguments, _ in
-                let time: Double
-                if case .object(let object) = arguments.at(0), let dateValue = object.dateValue {
-                    time = dateValue
-                } else {
-                    time = try interpreter.toNumber(arguments.at(0))
-                }
-                guard time.isFinite else { throw JSError.range("cannot format an invalid time value") }
-                return .string(state.formatter().string(from: Date(timeIntervalSince1970: time / 1_000)))
+                let date = try interpreter.dateTimeValue(arguments.at(0))
+                return .string(state.formatter().string(from: date))
             }
             state.boundFormat = function
             return .object(function)
@@ -417,6 +543,17 @@ extension JSInterpreter {
             "format",
             JSProperty(slot: .accessor(getter: format, setter: nil), writable: false, enumerable: false)
         )
+        method(prototype, "formatToParts", 1) { interpreter, this, arguments, _ in
+            let state = try interpreter.dateTimeFormat(this, "formatToParts")
+            let date = try interpreter.dateTimeValue(arguments.at(0))
+            let parts = state.formatParts(from: date).map { part -> JSValue in
+                let entry = interpreter.makeObject()
+                entry.defineOwn("type", JSProperty(slot: .data(.string(part.type))))
+                entry.defineOwn("value", JSProperty(slot: .data(.string(part.value))))
+                return .object(entry)
+            }
+            return .object(interpreter.makeArray(parts))
+        }
         intl.defineOwn("DateTimeFormat", .hidden(.object(constructor)))
         globalObject.defineOwn("Intl", .hidden(.object(intl)))
     }

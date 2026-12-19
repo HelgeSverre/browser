@@ -7,6 +7,15 @@ enum JSNumber {
         if value.isNaN { return "NaN" }
         if value == 0 { return "0" }
         if value.isInfinite { return value < 0 ? "-Infinity" : "Infinity" }
+        // All integers below 2^53 are exact and print without exponent or fraction.
+        if value >= 0, value <= 9_007_199_254_740_991 {
+            let integer = Int64(value)
+            if Double(integer) == value { return String(integer) }
+        }
+        if value < 0, value >= -9_007_199_254_740_991 {
+            let integer = Int64(-value)
+            if Double(integer) == -value { return "-" + String(integer) }
+        }
         if value < 0 { return "-" + string(from: -value) }
 
         // Swift prints the shortest digits that round-trip, which is what the specification asks for.

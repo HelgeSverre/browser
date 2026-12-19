@@ -24,16 +24,49 @@ private func parseNormalizedColor(_ input: String) -> SIMD4<Float>? {
     case "oklab": return parseOKLab(body)
     case "oklch": return parseOKLCH(body)
     case "color": return parseColorFunction(body)
-    case "color-mix" where NativeStackLimit().hasSpace: return parseSRGBMix(body)
+    case "color-mix" where NativeStackLimit().hasSpace: return parseColorMix(body)
     default: return nil
     }
 }
 
+private enum MixSpace {
+    case srgb
+    case srgbLinear
+    case oklab
+
+    init?(_ tokens: [String]) {
+        guard tokens.count == 2, tokens[0] == "in" else { return nil }
+        switch tokens[1] {
+        case "srgb": self = .srgb
+        case "srgb-linear": self = .srgbLinear
+        case "oklab": self = .oklab
+        default: return nil
+        }
+    }
+
+    func fromSRGB(_ srgb: SIMD3<Double>) -> SIMD3<Double> {
+        switch self {
+        case .srgb: return srgb
+        case .srgbLinear: return linearSRGB(fromEncoded: srgb)
+        case .oklab: return CSS.oklab(from: srgb)
+        }
+    }
+
+    func toSRGB(_ value: SIMD3<Double>) -> SIMD3<Double> {
+        switch self {
+        case .srgb: return value
+        case .srgbLinear: return clippedEncodedSRGB(value)
+        case .oklab: return gamutMappedSRGB(for: value)
+        }
+    }
+}
+
 /// CSS Color 5 §3. Omitted weights share the unused percentage. Interpolate in
-/// premultiplied sRGB, then apply any remaining transparency to alpha alone.
-private func parseSRGBMix(_ body: String) -> SIMD4<Float>? {
+/// premultiplied rectangular space, then apply any remaining transparency to
+/// alpha alone.
+private func parseColorMix(_ body: String) -> SIMD4<Float>? {
     let arguments = CSSComponentScanner.splitTopLevel(body, separator: ",", keepEmptyLast: true)
-    guard arguments.count >= 2, splitWhitespace(arguments[0]) == ["in", "srgb"] else { return nil }
+    guard arguments.count >= 2, let space = MixSpace(splitWhitespace(arguments[0])) else { return nil }
     var specified = SIMD4<Double>.zero
     var unspecified = SIMD4<Double>.zero
     var midpoint = SIMD4<Double>.zero
@@ -46,8 +79,11 @@ private func parseSRGBMix(_ body: String) -> SIMD4<Float>? {
             color.w *= Float((item.percentage ?? 100) / 100)
             return color
         }
-        let color = SIMD4<Double>(item.color)
-        let premultiplied = color * SIMD4(color.w, color.w, color.w, 1)
+        let alpha = Double(item.color.w)
+        let components = space.fromSRGB(
+            SIMD3(Double(item.color.x), Double(item.color.y), Double(item.color.z))
+        )
+        let premultiplied = SIMD4(components * alpha, alpha)
         if let weight = item.percentage {
             specified += premultiplied * weight
             total += weight
@@ -65,9 +101,14 @@ private func parseSRGBMix(_ body: String) -> SIMD4<Float>? {
     let allZero = total == 0 && omitted == 0
     let mixed = allZero ? midpoint : specified + unspecified * share
     guard mixed.w > 0 else { return .zero }
-    var result = mixed / mixed.w
-    result.w = allZero ? 0 : mixed.w / max(100, total)
-    return SIMD4<Float>(result)
+    let interpolated = space.toSRGB(SIMD3(mixed.x, mixed.y, mixed.z) / mixed.w)
+    let alpha = allZero ? 0 : mixed.w / max(100, total)
+    return SIMD4<Float>(
+        Float(interpolated.x),
+        Float(interpolated.y),
+        Float(interpolated.z),
+        Float(alpha)
+    )
 }
 
 private func mixItem(_ argument: String) -> (color: SIMD4<Float>, percentage: Double?)? {

@@ -73,6 +73,7 @@ final class ScriptBridge {
     private var scrollDeadline: ContinuousClock.Instant?
     let rectangles: RectangleInterfaces
     let screen: ScriptScreen
+    let visualViewportTarget = DOMEventTarget()
     var documentHidden = false
     var titleChanged = false
     let windowTarget: DOMEventTarget
@@ -110,6 +111,7 @@ final class ScriptBridge {
     lazy var selection = DocumentSelection(bridge: self)
     lazy var canvases = CanvasBindings(self)
     let ruleInterfaces: RuleInterfaces
+    lazy var styleDeclarationPrototype = installStyleDeclarationPrototype()
     lazy var sheetPrototype = installStyleSheets()
     let textEncoding: TextEncodingInstaller
     let webAssembly: WebAssemblyHost
@@ -240,6 +242,7 @@ final class ScriptBridge {
         history.install(in: self)
         installDocumentWrites(on: host)
         installDocumentFocus(on: host)
+        _ = styleDeclarationPrototype
         _ = sheetPrototype
         window.hostState = windowTarget
         for type in Self.globalEventHandlerTypes {
@@ -428,6 +431,9 @@ final class ScriptBridge {
             scrollDeadline = nil
             for target in targets {
                 try target.dispatchEvent(DOMEvent(type: "scroll", bubbles: target === document))
+                if target === document {
+                    try visualViewportTarget.dispatchEvent(DOMEvent(type: "scroll"))
+                }
             }
             animationFrames.run(in: context, events: events)
             return
@@ -591,6 +597,7 @@ final class ScriptBridge {
         if let previous, previous != clientGeometry?.viewport?.size {
             do {
                 try windowTarget.dispatchEvent(DOMEvent(type: "resize"))
+                try visualViewportTarget.dispatchEvent(DOMEvent(type: "resize"))
             } catch {
                 reportException(error)
             }

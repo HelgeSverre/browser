@@ -105,10 +105,14 @@ package struct CSSLength {
         case "ch": return .length(value * (zeroAdvance ?? fontSize * 0.5))
         case "rch", "ic", "ric": return .length(value * fontSize * 0.5)
         case "lh", "rlh": return .length(value * fontSize * 1.2)
-        case "vw": return .length(value * viewport.width / 100)
-        case "vh": return .length(value * viewport.height / 100)
-        case "vmin": return .length(value * min(viewport.width, viewport.height) / 100)
-        case "vmax": return .length(value * max(viewport.width, viewport.height) / 100)
+        case "vw", "svw", "lvw", "dvw", "vi", "svi", "lvi", "dvi":
+            return .length(value * viewport.width / 100)
+        case "vh", "svh", "lvh", "dvh", "vb", "svb", "lvb", "dvb":
+            return .length(value * viewport.height / 100)
+        case "vmin", "svmin", "lvmin", "dvmin":
+            return .length(value * min(viewport.width, viewport.height) / 100)
+        case "vmax", "svmax", "lvmax", "dvmax":
+            return .length(value * max(viewport.width, viewport.height) / 100)
         case "cm": return .length(value * 96 / 2.54)
         case "mm": return .length(value * 96 / 25.4)
         case "q": return .length(value * 96 / 101.6)

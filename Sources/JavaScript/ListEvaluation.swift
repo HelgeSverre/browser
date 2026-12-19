@@ -154,10 +154,20 @@ extension JSInterpreter {
         case (.call, .arguments):
             frame.arguments.append(contentsOf: try iterate(value))
         case (.array(let array, _), .element):
-            array.defineOwn(String(array.arrayLength), JSProperty(slot: .data(value)))
+            if array.elements.count == array.arrayLength {
+                array.elements.append(value)
+                array.arrayLength += 1
+            } else {
+                array.defineOwn(String(array.arrayLength), JSProperty(slot: .data(value)))
+            }
         case (.array(let array, _), .elements):
             for item in try iterate(value) {
-                array.defineOwn(String(array.arrayLength), JSProperty(slot: .data(item)))
+                if array.elements.count == array.arrayLength {
+                    array.elements.append(item)
+                    array.arrayLength += 1
+                } else {
+                    array.defineOwn(String(array.arrayLength), JSProperty(slot: .data(item)))
+                }
             }
         case (.object(let object, _), .property(let property, let key)):
             try define(property, on: object, key: key, value: value)

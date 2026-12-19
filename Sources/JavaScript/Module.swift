@@ -355,6 +355,7 @@ package final class JSModuleGraph {
             }
         }
         let scope = context.interpreter.makeScope(parent: context.interpreter.globalScope)
+        context.interpreter.registerScope(scope)
         scope.isVarScope = true
         scope.thisValue = .undefined
         scope.importMeta = record.importMeta

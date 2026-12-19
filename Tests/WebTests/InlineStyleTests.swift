@@ -178,4 +178,82 @@ import Web
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "ok")
     }
+
+    @Test func camelCaseSettersCoverAllCSSPropertiesAndClearOnNull() async throws {
+        let page = Page(
+            html: """
+                <div id="grid"><span></span><span></span></div>
+                <script>
+                  const grid = document.getElementById('grid');
+                  const cell = grid.firstElementChild;
+                  grid.style.display = 'grid';
+                  grid.style.gridTemplateColumns = 'repeat(2, 40px)';
+                  grid.style.maxWidth = '80px';
+                  cell.style.background = 'rgb(10, 20, 30)';
+                  cell.style.aspectRatio = '1';
+                  const beforeClear = [
+                    grid.style instanceof CSSStyleDeclaration,
+                    grid.style.gridTemplateColumns,
+                    grid.style.maxWidth,
+                    cell.style.background,
+                    cell.offsetWidth,
+                    cell.offsetHeight,
+                    getComputedStyle(cell).backgroundColor,
+                  ].join('|');
+                  cell.style.background = null;
+                  document.title = beforeClear + '|' + (cell.style.background === '');
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 200, height: 200))
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "true|repeat(2, 40px)|80px|rgb(10, 20, 30)|40|40|rgb(10, 20, 30)|true"
+        )
+    }
+
+    @Test func styleDeclarationsExposeAllSupportedPropertiesForDetectionAndAssignment() async throws {
+        let page = Page(
+            html: """
+                <style>.rule { gap: 4px; }</style>
+                <div id=box></div>
+                <script>
+                  const el = document.getElementById('box');
+                  const s = el.style;
+                  const ruleStyle = document.styleSheets[0].cssRules[0].style;
+                  const unset = s.flex === '' && s.flexDirection === '' && s.WebkitFlex === '' &&
+                    s.webkitFlex === '' && s['-webkit-flex'] === '' && s.top === '' &&
+                    s.gridTemplateColumns === '' && s.objectFit === '' && s.cssFloat === '' &&
+                    'flex' in s && 'top' in s && 'gridTemplateColumns' in s && 'cssFloat' in s &&
+                    !('notAProperty' in s) && s.notAProperty === undefined &&
+                    s instanceof CSSStyleDeclaration && ruleStyle instanceof CSSStyleDeclaration &&
+                    ruleStyle.gap === '4px' && ruleStyle.flex === '';
+                  s.flex = '1 0 auto';
+                  s.flexDirection = 'column';
+                  s.top = '12px';
+                  s['object-fit'] = 'cover';
+                  s.cssFloat = 'left';
+                  ruleStyle.justifyContent = 'center';
+                  const assigned = s.flex === '1 0 auto' && s.getPropertyValue('flex') === '1 0 auto' &&
+                    s.flexDirection === 'column' && s.top === '12px' && s.objectFit === 'cover' &&
+                    s.float === 'left' && ruleStyle.getPropertyValue('justify-content') === 'center' &&
+                    el.getAttribute('style').includes('flex: 1 0 auto;') &&
+                    el.getAttribute('style').includes('top: 12px;');
+                  s.flex = '2';
+                  s.top = null;
+                  const updated = s.flex === '2' && s.top === '' && !el.getAttribute('style').includes('top:');
+                  document.title = [unset, assigned, updated].join(',');
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true,true,true")
+    }
 }

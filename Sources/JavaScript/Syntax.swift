@@ -9,15 +9,33 @@ enum JSVariableKind {
     var isConstant: Bool { self == .const || isResource }
 }
 
+/// A stable identity for the lexical layout created at one source position.
+final class JSLayoutToken {}
+
 struct JSLexicalName {
     let name: String
     let isConstant: Bool
+    let layout: JSLayoutToken
+
+    init(name: String, isConstant: Bool, layout: JSLayoutToken = JSLayoutToken()) {
+        self.name = name
+        self.isConstant = isConstant
+        self.layout = layout
+    }
 }
 
 /// The declarations a scope instantiates before its statements run.
 struct JSDeclarations {
     var lexicals: [JSLexicalName] = []
     var functions: [JSFunctionNode] = []
+    /// Shared by copies of this declaration set so all executions of one block share a layout identity.
+    let layout = JSLayoutToken()
+
+    init() {}
+    init(lexicals: [JSLexicalName] = [], functions: [JSFunctionNode] = []) {
+        self.lexicals = lexicals
+        self.functions = functions
+    }
 
     var isEmpty: Bool { lexicals.isEmpty && functions.isEmpty }
 }
@@ -60,6 +78,9 @@ final class JSFunctionNode {
     var forbidsArguments = false
     /// The names bound by the parameter list, in source order.
     var parameters: [String] = []
+    /// Packed identifiers matching `parameters` and `varNames`.
+    var parameterIdentifiers: [JSIdentifier] = []
+    var varIdentifiers: [JSIdentifier] = []
     /// The parameter list when it has a default value, a pattern or a rest parameter.
     var formals: [JSParameter]?
     /// The value of the `length` property: the parameters before the first default or rest.
@@ -77,10 +98,49 @@ final class JSFunctionNode {
     var isMethod = false
     /// The body, or an arrow function inside it, refers to `arguments` or calls `eval`.
     var usesArguments = false
+    /// The body, or an arrow function inside it, reads `this`.
+    var usesThis = false
+    /// The body, or an arrow function inside it, observes the function object
+    /// (`new.target`, `super`, direct `eval` or `arguments`).
+    var usesFunctionObject = false
+    /// The body contains a dynamic `import()` expression.
+    var usesDynamicImport = false
     /// Annex B.3.3: a sloppy block-level declaration that also assigns the `var` of its function.
     var hoistsToVarScope = false
     var varNames: [String] = []
     var declarations = JSDeclarations()
+    /// One scope whose bindings layout matches this function and whose call has
+    /// completed without escaping. Reusing it avoids rebuilding the table.
+    var reusableScope: JSScope?
+    /// Cached call-shape flags computed when parsing finishes.
+    var isDirectCallable = false
+    var isReceiverIndependent = false
+    /// A direct `eval` reference in the body can add bindings to this function's variable scope.
+    var usesDirectEval = false
+    private var parameterScopeLayoutStorage: JSLayoutToken?
+    private var bodyScopeLayoutStorage: JSLayoutToken?
+    private var ownNameScopeLayoutStorage: JSLayoutToken?
+
+    func parameterScopeLayout() -> JSLayoutToken {
+        if let token = parameterScopeLayoutStorage { return token }
+        let token = JSLayoutToken()
+        parameterScopeLayoutStorage = token
+        return token
+    }
+
+    func bodyScopeLayout() -> JSLayoutToken {
+        if let token = bodyScopeLayoutStorage { return token }
+        let token = JSLayoutToken()
+        bodyScopeLayoutStorage = token
+        return token
+    }
+
+    func ownNameScopeLayout() -> JSLayoutToken {
+        if let token = ownNameScopeLayoutStorage { return token }
+        let token = JSLayoutToken()
+        ownNameScopeLayoutStorage = token
+        return token
+    }
 
     var isOrdinaryConstructor: Bool { !isArrow && !isMethod && !isGenerator && !isAsync }
 }
@@ -104,6 +164,7 @@ struct JSClassMember {
 }
 
 final class JSClassNode {
+    let layout = JSLayoutToken()
     var name: String?
     var inferredName: String?
     var heritage: JSExpression?
@@ -143,10 +204,19 @@ final class JSProgramNode {
 final class JSBlockNode {
     var statements: [JSStatement]
     var declarations: JSDeclarations
+    private var catchLayoutStorage: JSLayoutToken?
 
     init(statements: [JSStatement], declarations: JSDeclarations = JSDeclarations()) {
         self.statements = statements
         self.declarations = declarations
+    }
+
+    /// Layout identity of the catch-parameter environment wrapped around this handler block.
+    func catchLayout() -> JSLayoutToken {
+        if let token = catchLayoutStorage { return token }
+        let token = JSLayoutToken()
+        catchLayoutStorage = token
+        return token
     }
 }
 
@@ -176,11 +246,87 @@ struct JSSwitchCase {
     let body: [JSStatement]
 }
 
+enum JSSwitchMatch {
+    /// Case tests are not all numeric literals and must be evaluated in order.
+    case fallback
+    /// The starting clause, or nil when no clause matches and no default exists.
+    case start(Int?)
+}
+
+/// Constant numeric switch labels can be matched without evaluating every
+/// earlier test on each dispatch. Obfuscated state machines dispatch through
+/// large switches on every instruction.
+final class JSSwitchCache {
+    private var built = false
+    private var numeric: [UInt64: Int]?
+    private var defaultIndex: Int?
+
+    private func build(_ cases: [JSSwitchCase]) {
+        built = true
+        var map: [UInt64: Int] = [:]
+        var fallback: Int?
+        for (index, clause) in cases.enumerated() {
+            guard let test = clause.test else {
+                fallback = index
+                continue
+            }
+            guard case .literal(.number(let number)) = test, !number.isNaN else {
+                numeric = nil
+                return
+            }
+            let normalized = number == 0 ? 0.0 : number
+            let key = normalized.bitPattern
+            if map[key] == nil { map[key] = index }
+        }
+        numeric = map
+        defaultIndex = fallback
+    }
+
+    func match(cases: [JSSwitchCase], subject: JSValue) -> JSSwitchMatch {
+        if !built { build(cases) }
+        guard let numeric else { return .fallback }
+        guard case .number(let number) = subject, !number.isNaN else {
+            return .start(defaultIndex)
+        }
+        let normalized = number == 0 ? 0.0 : number
+        return .start(numeric[normalized.bitPattern] ?? defaultIndex)
+    }
+}
+
 struct JSVariableDeclarator {
     /// The bound name. Empty when `pattern` is set.
     let name: String
+    /// Cached packed key for the bound name when it is short ASCII.
+    let packed: PackedASCII?
     let pattern: JSPattern?
     let initializer: JSExpression?
+}
+
+/// An identifier occurrence in parsed code with its packed lookup key cached.
+final class JSIdentifier {
+    let name: String
+    let packed: PackedASCII?
+    /// Precomputed raw UTF-16 key used when `packed` is nil (non-ASCII or >16 bytes),
+    /// preserving ECMAScript code-unit identity without Unicode normalization.
+    let longKey: JSString?
+    /// Last declarative var-scope binding resolved for this name. The scope
+    /// pointer and slot key are validated before reuse.
+    var cachedScopeRaw: UnsafeMutableRawPointer?
+    var cachedSlot = -1
+    /// Static binding resolution keyed by the starting scope's layout identity.
+    /// A slot of -1 means the identifier resolves on an object environment.
+    var staticLayout: UnsafeMutableRawPointer?
+    var staticTargetLayout: UnsafeMutableRawPointer?
+    var staticDelta: Int32 = 0
+    var staticSlot: Int32 = -1
+    var staticEpoch: UInt64 = 0
+
+    init(_ name: String) {
+        self.name = name
+        let packed = name.packedASCII
+        self.packed = packed
+        self.longKey = packed == nil ? JSString(name) : nil
+    }
 }
 
 /// A binding pattern or a destructuring assignment target.
@@ -199,7 +345,7 @@ indirect enum JSPattern {
     /// The identifiers a binding pattern declares, in source order.
     var boundNames: [String] {
         switch self {
-        case .target(.identifier(let name)): return [name]
+        case .target(.identifier(let identifier)): return [identifier.name]
         case .target: return []
         case .object(let properties, let rest):
             return properties.flatMap(\.element.pattern.boundNames) + (rest?.boundNames ?? [])
@@ -224,9 +370,112 @@ struct JSParameter {
     let isRest: Bool
 }
 
+enum JSUnaryOperator: String, Sendable {
+    case delete, void, typeof
+    case plus = "+"
+    case minus = "-"
+    case bitwiseNot = "~"
+    case logicalNot = "!"
+
+    init?(_ text: String) {
+        switch text {
+        case "delete": self = .delete
+        case "void": self = .void
+        case "typeof": self = .typeof
+        case "+": self = .plus
+        case "-": self = .minus
+        case "~": self = .bitwiseNot
+        case "!": self = .logicalNot
+        default: return nil
+        }
+    }
+}
+
+enum JSBinaryOperator: String, Sendable {
+    case add = "+"
+    case subtract = "-"
+    case multiply = "*"
+    case divide = "/"
+    case remainder = "%"
+    case power = "**"
+    case bitwiseAnd = "&"
+    case bitwiseOr = "|"
+    case bitwiseXor = "^"
+    case leftShift = "<<"
+    case rightShift = ">>"
+    case unsignedRightShift = ">>>"
+    case lessThan = "<"
+    case greaterThan = ">"
+    case lessThanOrEqual = "<="
+    case greaterThanOrEqual = ">="
+    case looselyEqual = "=="
+    case looselyNotEqual = "!="
+    case strictlyEqual = "==="
+    case strictlyNotEqual = "!=="
+    case instanceOf = "instanceof"
+    case inOperator = "in"
+    case logicalAnd = "&&"
+    case logicalOr = "||"
+    case nullishCoalescing = "??"
+
+    init?(_ text: String) {
+        self.init(rawValue: text)
+    }
+}
+
+enum JSAssignmentOperator: String, Sendable {
+    case assign = "="
+    case addAssign = "+="
+    case subtractAssign = "-="
+    case multiplyAssign = "*="
+    case divideAssign = "/="
+    case remainderAssign = "%="
+    case powerAssign = "**="
+    case bitwiseAndAssign = "&="
+    case bitwiseOrAssign = "|="
+    case bitwiseXorAssign = "^="
+    case leftShiftAssign = "<<="
+    case rightShiftAssign = ">>="
+    case unsignedRightShiftAssign = ">>>="
+    case logicalAndAssign = "&&="
+    case logicalOrAssign = "||="
+    case nullishCoalescingAssign = "??="
+
+    init?(_ text: String) {
+        self.init(rawValue: text)
+    }
+
+    /// The arithmetic or bitwise operation a compound assignment applies.
+    var binary: JSBinaryOperator? {
+        switch self {
+        case .assign: return nil
+        case .addAssign: return .add
+        case .subtractAssign: return .subtract
+        case .multiplyAssign: return .multiply
+        case .divideAssign: return .divide
+        case .remainderAssign: return .remainder
+        case .powerAssign: return .power
+        case .bitwiseAndAssign: return .bitwiseAnd
+        case .bitwiseOrAssign: return .bitwiseOr
+        case .bitwiseXorAssign: return .bitwiseXor
+        case .leftShiftAssign: return .leftShift
+        case .rightShiftAssign: return .rightShift
+        case .unsignedRightShiftAssign: return .unsignedRightShift
+        case .logicalAndAssign, .logicalOrAssign, .nullishCoalescingAssign: return nil
+        }
+    }
+
+    var isLogical: Bool {
+        switch self {
+        case .logicalAndAssign, .logicalOrAssign, .nullishCoalescingAssign: return true
+        default: return false
+        }
+    }
+}
+
 indirect enum JSExpression {
     case literal(JSValue)
-    case identifier(String)
+    case identifier(JSIdentifier)
     case this
     /// `nil` elements are holes.
     case array([JSExpression?])
@@ -235,16 +484,16 @@ indirect enum JSExpression {
     case taggedTemplate(JSExpression, JSTemplateSite, [JSExpression])
     case conditional(JSExpression, JSExpression, JSExpression)
     case function(JSFunctionNode)
-    case unary(String, JSExpression)
+    case unary(JSUnaryOperator, JSExpression)
     case `await`(JSExpression)
     case `yield`(JSExpression?)
     case yieldStar(JSExpression)
     case importMeta
     /// `import(specifier[, options])`.
     case dynamicImport(JSExpression, JSExpression?)
-    case binary(JSExpression, String, JSExpression)
+    case binary(JSExpression, JSBinaryOperator, JSExpression)
     case sequence([JSExpression])
-    case assignment(JSExpression, String, JSExpression)
+    case assignment(JSExpression, JSAssignmentOperator, JSExpression)
     case member(JSExpression, JSExpression)
     case call(JSExpression, [JSExpression], JSSourcePosition?)
     case new(JSExpression, [JSExpression])
@@ -296,20 +545,22 @@ indirect enum JSStatement {
         test: JSExpression?,
         update: JSExpression?,
         body: JSStatement,
-        perIteration: [JSLexicalName]
+        perIteration: [JSLexicalName],
+        capturesPerIteration: Bool
     )
     case forIn(
         kind: JSVariableKind?,
         target: JSPattern,
         object: JSExpression,
         body: JSStatement,
-        iteration: JSIterationKind
+        iteration: JSIterationKind,
+        layout: JSLayoutToken
     )
     case `break`(JSString?)
     case `continue`(JSString?)
     case `throw`(JSExpression)
     case `try`(JSBlockNode, parameter: JSPattern?, handler: JSBlockNode?, finalizer: JSBlockNode?)
-    case `switch`(JSExpression, [JSSwitchCase], JSDeclarations)
+    case `switch`(JSExpression, [JSSwitchCase], JSDeclarations, JSSwitchCache)
     case labeled(JSString, JSStatement)
     case with(JSExpression, JSStatement)
     case debugger
@@ -320,6 +571,136 @@ indirect enum JSStatement {
         case .located(_, let body): body.isResourceDeclaration
         case .variable(let kind, _): kind.isResource
         default: false
+        }
+    }
+
+    /// Whether evaluating the statement can create a function or evaluate
+    /// code that observes the current lexical environment. A loop head with
+    /// lexical declarations only needs a fresh binding per iteration when
+    /// one of its parts can capture it.
+    var createsClosure: Bool {
+        switch self {
+        case .located(_, let body): return body.createsClosure
+        case .expression(let expression): return expression.createsClosure
+        case .block(let block):
+            return block.declarations.createsClosure || block.statements.contains(where: \.createsClosure)
+        case .variable(_, let declarators):
+            return declarators.contains {
+                $0.initializer?.createsClosure == true || $0.pattern?.createsClosure == true
+            }
+        case .function, .classDeclaration: return true
+        case .moduleDefault(let expression), .throw(let expression): return expression.createsClosure
+        case .return(let expression): return expression?.createsClosure == true
+        case .if(let test, let yes, let no):
+            return test.createsClosure || yes.createsClosure || no?.createsClosure == true
+        case .while(let test, let body), .doWhile(let body, let test):
+            return test.createsClosure || body.createsClosure
+        case .for(let initializer, let test, let update, let body, _, _):
+            return initializer?.createsClosure == true || test?.createsClosure == true
+                || update?.createsClosure == true || body.createsClosure
+        case .forIn(_, let target, let object, let body, _, _):
+            return target.createsClosure || object.createsClosure || body.createsClosure
+        case .try(let block, let parameter, let handler, let finalizer):
+            return block.createsClosure || parameter?.createsClosure == true
+                || handler?.createsClosure == true
+                || finalizer?.createsClosure == true
+        case .switch(let expression, let cases, let declarations, _):
+            return expression.createsClosure || declarations.createsClosure
+                || cases.contains {
+                    $0.test?.createsClosure == true || $0.body.contains(where: \.createsClosure)
+                }
+        case .labeled(_, let body): return body.createsClosure
+        case .with(let object, let body): return object.createsClosure || body.createsClosure
+        case .break, .continue, .debugger, .empty: return false
+        }
+    }
+}
+
+extension JSBlockNode {
+    var createsClosure: Bool {
+        declarations.createsClosure || statements.contains(where: \.createsClosure)
+    }
+}
+
+extension JSDeclarations {
+    var createsClosure: Bool { !functions.isEmpty }
+}
+
+extension JSPattern {
+    var createsClosure: Bool {
+        switch self {
+        case .target(let expression): return expression.createsClosure
+        case .object(let properties, let rest):
+            return properties.contains {
+                $0.key.createsClosure || $0.element.createsClosure
+            } || rest?.createsClosure == true
+        case .array(let elements, let rest):
+            return elements.contains { $0?.createsClosure == true } || rest?.createsClosure == true
+        }
+    }
+}
+
+extension JSPatternElement {
+    var createsClosure: Bool { pattern.createsClosure || initializer?.createsClosure == true }
+}
+
+extension JSPropertyNode.Key {
+    var createsClosure: Bool {
+        if case .computed(let expression) = self { return expression.createsClosure }
+        return false
+    }
+}
+
+extension JSPropertyNode {
+    var createsClosure: Bool { key.createsClosure || value.createsClosure }
+}
+
+extension JSExpression {
+    var isSpread: Bool {
+        if case .spread = self { return true }
+        return false
+    }
+
+    var isLiteralString: Bool {
+        if case .literal(.string) = self { return true }
+        return false
+    }
+
+    var createsClosure: Bool {
+        switch self {
+        case .literal, .this, .importMeta, .newTarget, .regExp: return false
+        case .identifier(let identifier): return identifier.name == "eval"
+        case .array(let elements): return elements.contains { $0?.createsClosure == true }
+        case .object(let properties): return properties.contains(where: \.createsClosure)
+        case .template(_, let expressions): return expressions.contains(where: \.createsClosure)
+        case .taggedTemplate(let tag, _, let expressions):
+            return tag.createsClosure || expressions.contains(where: \.createsClosure)
+        case .conditional(let condition, let yes, let no):
+            return condition.createsClosure || yes.createsClosure || no.createsClosure
+        case .function, .class: return true
+        case .unary(_, let operand), .await(let operand), .yieldStar(let operand),
+            .spread(let operand), .optionalChain(let operand), .superMember(let operand),
+            .privateMember(let operand, _), .optionalPrivateMember(let operand, _):
+            return operand.createsClosure
+        case .yield(let operand): return operand?.createsClosure == true
+        case .dynamicImport(let specifier, let options):
+            return specifier.createsClosure || options?.createsClosure == true
+        case .binary(let left, _, let right):
+            return left.createsClosure || right.createsClosure
+        case .sequence(let expressions): return expressions.contains(where: \.createsClosure)
+        case .assignment(let target, _, let value):
+            return target.createsClosure || value.createsClosure
+        case .member(let object, let key), .optionalMember(let object, let key):
+            return object.createsClosure || key.createsClosure
+        case .call(let callee, let arguments, _), .optionalCall(let callee, let arguments, _):
+            return callee.createsClosure || arguments.contains(where: \.createsClosure)
+        case .new(let callee, let arguments):
+            return callee.createsClosure || arguments.contains(where: \.createsClosure)
+        case .update(let target, _, _): return target.createsClosure
+        case .superCall(let arguments): return arguments.contains(where: \.createsClosure)
+        case .privateIn(_, let object): return object.createsClosure
+        case .destructure(let pattern, let source):
+            return pattern.createsClosure || source.createsClosure
         }
     }
 }
