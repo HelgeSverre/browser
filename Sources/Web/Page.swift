@@ -2792,6 +2792,16 @@ public final class Page {
         windowDocument.flushCommands()
     }
 
+    /// Start image and resource loads triggered by a same-origin mutation from another realm.
+    func updatePendingResources(using session: BrowserSession) {
+        guard let bridge = scripts else { return }
+        if loader.resources == nil {
+            loader.resources = Resources(base: url, session: session, network: bridge.policy.network)
+        }
+        if let resources = loader.resources { updateImages(resources: resources, policy: bridge.policy) }
+        loader.startPending(policy: bridge.policy, now: bridge.timers.now)
+    }
+
     private func reconcileFontLinks(policy: ScriptPolicy) {
         documentFonts?.preloads.reconcile(
             authorSheets.current.fontLinks,

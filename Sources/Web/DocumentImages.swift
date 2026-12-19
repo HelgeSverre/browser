@@ -480,6 +480,13 @@ extension ScriptBridge {
         try wrappedElement(receiver, as: .webHTMLImageElement)
     }
 
+    private func imageSelection(for node: Node) -> DocumentImages.Selection? {
+        if node.nodeDocument !== document, let requests = frames?.owner(of: node)?.scripts?.imageRequests {
+            return requests.selection(for: node)
+        }
+        return imageRequests.selection(for: node)
+    }
+
     func installImagePrototype(_ prototype: JSHostInterface) {
         context.installHostFactory("Image", prototype: prototype.prototype) { [weak self] arguments in
             guard let self else { return .undefined }
@@ -495,19 +502,19 @@ extension ScriptBridge {
             guard let self else { return .undefined }
             let node = try imageElement(receiver)
             if node.imageSource == nil && ResponsiveImage(node) == nil { return .boolean(true) }
-            guard let selection = imageRequests.selection(for: node) else { return .boolean(false) }
+            guard let selection = imageSelection(for: node) else { return .boolean(false) }
             return .boolean(selection.state != .loading)
         }
         prototype.getter("currentSrc") { [weak self] receiver in
             guard let self else { return .undefined }
             let node = try imageElement(receiver)
-            return .string(imageRequests.selection(for: node)?.url?.absoluteString ?? "")
+            return .string(imageSelection(for: node)?.url?.absoluteString ?? "")
         }
         for (name, dimension) in [("width", \CGSize.width), ("height", \CGSize.height)] {
             prototype.getter(name == "width" ? "naturalWidth" : "naturalHeight") { [weak self] receiver in
                 guard let self else { return .undefined }
                 let node = try imageElement(receiver)
-                let size = imageRequests.selection(for: node)?.naturalSize ?? .zero
+                let size = imageSelection(for: node)?.naturalSize ?? .zero
                 return .number(size[keyPath: dimension].rounded(.towardZero))
             }
             prototype.accessor(
@@ -516,9 +523,13 @@ extension ScriptBridge {
                     guard let self else { return .undefined }
                     let node = try imageElement(receiver)
                     let id = ObjectIdentifier(node)
-                    if node.root(composed: true) === document,
-                        let box = clientGeometry?.resizeBoxes(for: [id])[id]
-                    {
+                    let root = node.root(composed: true)
+                    // A same-origin frame's image is laid out by the frame's page.
+                    let geometry =
+                        root === document
+                        ? clientGeometry
+                        : frames?.owner(of: node).flatMap { root === $0.document ? $0.clientGeometry : nil }
+                    if let box = geometry?.resizeBoxes(for: [id])[id] {
                         return .number(box.contentRect.size[keyPath: dimension].rounded())
                     }
                     if let match = node[name]?.prefixMatch(of: /[\x09\x0A\x0C\x0D\x20]*\+?([0-9]+)/),
@@ -526,7 +537,7 @@ extension ScriptBridge {
                     {
                         return .number(Double(value))
                     }
-                    let size = imageRequests.selection(for: node)?.naturalSize ?? .zero
+                    let size = imageSelection(for: node)?.naturalSize ?? .zero
                     return .number(size[keyPath: dimension].rounded(.towardZero))
                 },
                 set: { [weak self] receiver, value in

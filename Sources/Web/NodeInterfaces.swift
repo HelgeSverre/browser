@@ -204,7 +204,13 @@ struct NodeInterfaces {
                 case .webHTMLAnchorElement: bridge.installAnchorPrototype(interface)
                 case .webHTMLIFrameElement:
                     bridge.installFramePrototype(interface)
+                    bridge.installSVGDocumentAccess(on: interface, kind: kind)
                     permissions.install(on: interface, in: bridge, frame: true)
+                case .webHTMLObjectElement: bridge.installObjectPrototype(interface)
+                case .webHTMLTableElement: bridge.installTablePrototype(interface)
+                case .webHTMLTableSectionElement: bridge.installTableSectionPrototype(interface)
+                case .webHTMLTableRowElement: bridge.installTableRowPrototype(interface)
+                case .webHTMLTableCellElement: bridge.installTableCellPrototype(interface)
                 case .webHTMLImageElement: bridge.installImagePrototype(interface)
                 case .webHTMLButtonElement: bridge.installButtonPrototype(interface)
                 case .webHTMLDetailsElement: bridge.installDetailsPrototype(interface)
@@ -359,6 +365,29 @@ extension ScriptBridge {
             on: prototype,
             kind: .webHTMLTemplateElement
         )
+    }
+
+    fileprivate func installObjectPrototype(_ prototype: JSHostInterface) {
+        let kind = WebInterface.webHTMLObjectElement
+        reflectURL("data", on: prototype, kind: kind)
+        for property in ["type", "useMap", "width", "height"] {
+            reflectString(property, on: prototype, kind: kind)
+        }
+        installSVGDocumentAccess(on: prototype, kind: kind)
+    }
+
+    /// `getSVGDocument()` returns the content document when its document
+    /// element is an SVG `svg` element (SVG 1.1 §5.11.5).
+    fileprivate func installSVGDocumentAccess(on prototype: JSHostInterface, kind: WebInterface) {
+        prototype.method("getSVGDocument", length: 0) { [weak self] receiver, _ in
+            guard let self else { return .null }
+            _ = try wrappedElement(receiver, as: kind)
+            let content = try context.property("contentDocument", of: receiver)
+            guard let document = try? wrappedNode(from: content), document.tag == "#document",
+                let root = document.firstElementChild, root.namespace == .svg, root.tag == "svg"
+            else { return .null }
+            return content
+        }
     }
 
     fileprivate func installMetaPrototype(_ prototype: JSHostInterface) {
