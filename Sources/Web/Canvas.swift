@@ -27,15 +27,71 @@ struct CanvasDimensions {
     }
 }
 
+private final class CanvasPatternState {
+    let image: CGImage
+    let repetition: CanvasPatternRepetition
+    let originClean: Bool
+    var transform: CGAffineTransform = .identity
+
+    init(image: CGImage, repetition: CanvasPatternRepetition, originClean: Bool) {
+        self.image = image
+        self.repetition = repetition
+        self.originClean = originClean
+    }
+
+    var fill: CanvasPatternFill {
+        CanvasPatternFill(image: image, repetition: repetition, transform: transform)
+    }
+
+    static func from(_ receiver: JSValue) throws -> CanvasPatternState {
+        guard case .object(let object) = receiver, let state = object.hostState as? CanvasPatternState
+        else { throw JSError.type("Expected a CanvasPattern") }
+        return state
+    }
+}
+
+private enum CanvasStyle {
+    case color(SIMD4<Float>)
+    case pattern(JSObject, CanvasPatternState)
+
+    var paint: CanvasPaint {
+        switch self {
+        case .color(let color): .color(color)
+        case .pattern(_, let pattern): .pattern(pattern.fill)
+        }
+    }
+
+    var originClean: Bool {
+        switch self {
+        case .color: true
+        case .pattern(_, let pattern): pattern.originClean
+        }
+    }
+
+    var jsValue: JSValue {
+        switch self {
+        case .color(let color): .string(CanvasDrawingState.serializeColor(color))
+        case .pattern(let object, _): .object(object)
+        }
+    }
+
+    var patternObject: JSObject? {
+        if case .pattern(let object, _) = self { return object }
+        return nil
+    }
+}
+
 private struct CanvasDrawingState {
     var transform: CGAffineTransform = .identity
     var clips: [CanvasClipPath] = []
-    var fillStyle = SIMD4<Float>(0, 0, 0, 1)
-    var strokeStyle = SIMD4<Float>(0, 0, 0, 1)
+    var fillStyle: CanvasStyle = .color(SIMD4<Float>(0, 0, 0, 1))
+    var strokeStyle: CanvasStyle = .color(SIMD4<Float>(0, 0, 0, 1))
     var lineWidth = 1.0
     var lineCap = "butt"
     var lineJoin = "miter"
     var miterLimit = 10.0
+    var lineDash: [Double] = []
+    var lineDashOffset = 0.0
     var globalAlpha = 1.0
     var globalCompositeOperation = "source-over"
     var imageSmoothingEnabled = true
@@ -160,12 +216,50 @@ private final class CanvasContext: DOMMutationObserver {
 final class CanvasBindings {
     private unowned let bridge: ScriptBridge
     private let contextPrototype: JSObject
+    private let patternPrototype: JSObject
     private let imagePrototype: JSObject
     private var contexts: [ObjectIdentifier: JSObject] = [:]
 
     init(_ bridge: ScriptBridge) {
         self.bridge = bridge
         imagePrototype = ImageData.install(in: bridge.context)
+        patternPrototype = bridge.context.installHostInterface("CanvasPattern") { pattern in
+            pattern.method("setTransform", length: 0) { [weak bridge] receiver, arguments in
+                guard let bridge else { return .undefined }
+                let state = try CanvasPatternState.from(receiver)
+                guard let first = arguments.first, case .object(let obj) = first else {
+                    if let first = arguments.first, case .undefined = first {
+                        state.transform = .identity
+                        return .undefined
+                    }
+                    if arguments.isEmpty {
+                        state.transform = .identity
+                        return .undefined
+                    }
+                    throw JSError.type("Expected a DOMMatrix2DInit")
+                }
+                func read(_ primary: String, _ fallback: String?, defaultValue: Double) throws -> Double {
+                    let v1 = try bridge.context.property(primary, of: .object(obj))
+                    if case .undefined = v1, let fallback {
+                        let v2 = try bridge.context.property(fallback, of: .object(obj))
+                        if case .undefined = v2 { return defaultValue }
+                        return try bridge.context.number(v2)
+                    }
+                    if case .undefined = v1 { return defaultValue }
+                    return try bridge.context.number(v1)
+                }
+                let a = try read("a", "m11", defaultValue: 1)
+                let b = try read("b", "m12", defaultValue: 0)
+                let c = try read("c", "m21", defaultValue: 0)
+                let d = try read("d", "m22", defaultValue: 1)
+                let e = try read("e", "m41", defaultValue: 0)
+                let f = try read("f", "m42", defaultValue: 0)
+                if [a, b, c, d, e, f].allSatisfy(\.isFinite) {
+                    state.transform = CGAffineTransform(a: a, b: b, c: c, d: d, tx: e, ty: f)
+                }
+                return .undefined
+            }
+        }
         contextPrototype = bridge.context.installHostInterface("CanvasRenderingContext2D") { context in
             context.getter("canvas") { [weak bridge] receiver in
                 try bridge?.wrap(CanvasContext.from(receiver).node) ?? .null
@@ -174,6 +268,10 @@ final class CanvasBindings {
             Self.installStateMethods(on: context, bridge: bridge)
             Self.installTransformMethods(on: context, bridge: bridge)
             Self.installRectAndPathMethods(on: context, bridge: bridge)
+            context.method("createPattern", length: 2) { [weak bridge] receiver, arguments in
+                _ = try CanvasContext.from(receiver)
+                return try bridge?.canvases.createPattern(arguments) ?? .null
+            }
             context.method("createImageData", length: 1) { [weak bridge] receiver, arguments in
                 _ = try CanvasContext.from(receiver)
                 return try bridge?.canvases.createImageData(arguments) ?? .undefined
@@ -198,26 +296,69 @@ final class CanvasBindings {
     private static func installStateProperties(on context: JSHostInterface, bridge: ScriptBridge) {
         context.accessor(
             "fillStyle",
-            get: { .string(CanvasDrawingState.serializeColor(try CanvasContext.from($0).state.fillStyle)) },
+            get: { try CanvasContext.from($0).state.fillStyle.jsValue },
             set: { [weak bridge] receiver, value in
                 guard let bridge else { return }
                 let target = try CanvasContext.from(receiver)
-                if let parsed = parseColor(try bridge.context.string(value)) {
-                    target.state.fillStyle = parsed
+                if case .object(let object) = value, let pattern = object.hostState as? CanvasPatternState {
+                    target.state.fillStyle = .pattern(object, pattern)
+                } else if let parsed = parseColor(try bridge.context.string(value)) {
+                    target.state.fillStyle = .color(parsed)
                 }
             }
         )
         context.accessor(
             "strokeStyle",
-            get: { .string(CanvasDrawingState.serializeColor(try CanvasContext.from($0).state.strokeStyle)) },
+            get: { try CanvasContext.from($0).state.strokeStyle.jsValue },
             set: { [weak bridge] receiver, value in
                 guard let bridge else { return }
                 let target = try CanvasContext.from(receiver)
-                if let parsed = parseColor(try bridge.context.string(value)) {
-                    target.state.strokeStyle = parsed
+                if case .object(let object) = value, let pattern = object.hostState as? CanvasPatternState {
+                    target.state.strokeStyle = .pattern(object, pattern)
+                } else if let parsed = parseColor(try bridge.context.string(value)) {
+                    target.state.strokeStyle = .color(parsed)
                 }
             }
         )
+        context.accessor(
+            "lineDashOffset",
+            get: { .number(try CanvasContext.from($0).state.lineDashOffset) },
+            set: { [weak bridge] receiver, value in
+                guard let bridge else { return }
+                let target = try CanvasContext.from(receiver)
+                let offset = try bridge.context.number(value)
+                if offset.isFinite { target.state.lineDashOffset = offset }
+            }
+        )
+        context.method("setLineDash", length: 1) { [weak bridge] receiver, arguments in
+            guard let bridge else { return .undefined }
+            let target = try CanvasContext.from(receiver)
+            guard let first = arguments.first else {
+                throw JSError.type("setLineDash requires a sequence of numbers")
+            }
+            var segments: [Double] = []
+            var valid = true
+            let iterable = try bridge.context.forEachIterable(first) { item in
+                let value = try bridge.context.number(item)
+                if !value.isFinite || value < 0 {
+                    valid = false
+                } else {
+                    segments.append(value)
+                }
+            }
+            guard iterable else {
+                throw JSError.type("setLineDash requires an iterable sequence of numbers")
+            }
+            guard valid else { return .undefined }
+            if segments.count % 2 == 1 { segments.append(contentsOf: segments) }
+            target.state.lineDash = segments
+            return .undefined
+        }
+        context.method("getLineDash", length: 0) { [weak bridge] receiver, _ in
+            guard let bridge else { return .undefined }
+            let target = try CanvasContext.from(receiver)
+            return try bridge.context.makeArray(target.state.lineDash.map(JSValue.number))
+        }
         context.accessor(
             "lineWidth",
             get: { .number(try CanvasContext.from($0).state.lineWidth) },
@@ -468,10 +609,12 @@ final class CanvasBindings {
             }
             let rect = CGRect(x: values[0], y: values[1], width: values[2], height: values[3])
             let path = Self.rectPath(rect, transform: target.state.transform)
+            if !target.state.fillStyle.originClean { target.originClean = false }
             if bitmap.fillPath(
                 path,
                 evenOdd: false,
-                color: target.state.fillStyle,
+                paint: target.state.fillStyle.paint,
+                transform: target.state.transform,
                 alpha: target.state.globalAlpha,
                 blendMode: target.state.cgBlendMode,
                 clips: target.state.clips
@@ -491,14 +634,17 @@ final class CanvasBindings {
             }
             let rect = CGRect(x: values[0], y: values[1], width: values[2], height: values[3])
             let path = Self.rectPath(rect, transform: target.state.transform)
+            if !target.state.strokeStyle.originClean { target.originClean = false }
             if bitmap.strokePath(
                 path,
                 transform: target.state.transform,
-                color: target.state.strokeStyle,
+                paint: target.state.strokeStyle.paint,
                 lineWidth: target.state.lineWidth,
                 lineCap: target.state.cgLineCap,
                 lineJoin: target.state.cgLineJoin,
                 miterLimit: target.state.miterLimit,
+                lineDash: target.state.lineDash,
+                lineDashOffset: target.state.lineDashOffset,
                 alpha: target.state.globalAlpha,
                 blendMode: target.state.cgBlendMode,
                 clips: target.state.clips
@@ -642,10 +788,12 @@ final class CanvasBindings {
             let target = try CanvasContext.from(receiver)
             let evenOdd = try Self.parseFillRule(arguments.first, in: bridge.context)
             guard !target.path.isEmpty, let bitmap = target.ensureBitmap() else { return .undefined }
+            if !target.state.fillStyle.originClean { target.originClean = false }
             if bitmap.fillPath(
                 target.path,
                 evenOdd: evenOdd,
-                color: target.state.fillStyle,
+                paint: target.state.fillStyle.paint,
+                transform: target.state.transform,
                 alpha: target.state.globalAlpha,
                 blendMode: target.state.cgBlendMode,
                 clips: target.state.clips
@@ -658,14 +806,17 @@ final class CanvasBindings {
             guard let bridge else { return .undefined }
             let target = try CanvasContext.from(receiver)
             guard !target.path.isEmpty, let bitmap = target.ensureBitmap() else { return .undefined }
+            if !target.state.strokeStyle.originClean { target.originClean = false }
             if bitmap.strokePath(
                 target.path,
                 transform: target.state.transform,
-                color: target.state.strokeStyle,
+                paint: target.state.strokeStyle.paint,
                 lineWidth: target.state.lineWidth,
                 lineCap: target.state.cgLineCap,
                 lineJoin: target.state.cgLineJoin,
                 miterLimit: target.state.miterLimit,
+                lineDash: target.state.lineDash,
+                lineDashOffset: target.state.lineDashOffset,
                 alpha: target.state.globalAlpha,
                 blendMode: target.state.cgBlendMode,
                 clips: target.state.clips
@@ -757,7 +908,21 @@ final class CanvasBindings {
     }
 
     func visitCachedContext(for node: Node, alongside owner: JSObject, in graph: inout JSReferenceGraph) {
-        if let context = contexts[ObjectIdentifier(node)] { graph.visitCached(context, alongside: owner) }
+        if let context = contexts[ObjectIdentifier(node)] {
+            graph.visitCached(context, alongside: owner)
+            if let state = context.hostState as? CanvasContext {
+                func visit(_ drawing: CanvasDrawingState) {
+                    if let fill = drawing.fillStyle.patternObject {
+                        graph.visitCached(fill, alongside: context)
+                    }
+                    if let stroke = drawing.strokeStyle.patternObject {
+                        graph.visitCached(stroke, alongside: context)
+                    }
+                }
+                visit(state.state)
+                for saved in state.stack { visit(saved) }
+            }
+        }
     }
 
     func forget(_ node: Node) {
@@ -779,6 +944,94 @@ final class CanvasBindings {
         let number = try bridge.context.number(value).rounded(.towardZero)
         guard let result = Int32(exactly: number) else { throw JSError.type("Invalid pixel coordinate") }
         return Int(result)
+    }
+
+    private func createPattern(_ arguments: [JSValue]) throws -> JSValue {
+        guard arguments.count >= 2 else {
+            throw JSError.type("createPattern requires an image and repetition")
+        }
+        let node = try bridge.wrappedElement(from: arguments[0])
+        guard node.namespace == .html, node.tag == "img" || node.tag == "canvas" else {
+            throw JSError.type("Expected an image or canvas")
+        }
+        let repetitionText: String
+        if case .null = arguments[1] {
+            repetitionText = ""
+        } else {
+            repetitionText = try bridge.context.string(arguments[1])
+        }
+        let repetition: CanvasPatternRepetition
+        switch repetitionText {
+        case "", "repeat": repetition = .repeatBoth
+        case "repeat-x": repetition = .repeatX
+        case "repeat-y": repetition = .repeatY
+        case "no-repeat": repetition = .noRepeat
+        default:
+            throw JSHostException("SyntaxError", "Invalid CanvasPattern repetition")
+        }
+        let image: CGImage
+        let clean: Bool
+        if node.tag == "canvas" {
+            let natural = CanvasDimensions(node)
+            guard natural.width > 0, natural.height > 0 else {
+                throw JSHostException("InvalidStateError", "Empty source canvas")
+            }
+            if let source = contexts[ObjectIdentifier(node)]?.hostState as? CanvasContext {
+                clean = source.originClean
+                guard
+                    let bitmap = source.bitmap ?? CanvasBitmap(width: natural.width, height: natural.height),
+                    let cgImage = bitmap.image
+                        ?? bitmap.encoded(mimeType: "image/png", quality: nil).flatMap({ _ in bitmap.image })
+                else {
+                    // Fresh blank canvas
+                    guard let blank = CanvasBitmap(width: natural.width, height: natural.height),
+                        blank.replace(
+                            [0, 0, 0, 0],
+                            width: 1,
+                            height: 1,
+                            at: .zero,
+                            dirty: CGRect(x: 0, y: 0, width: 1, height: 1)
+                        ),
+                        let cgImage = blank.image
+                    else { return .null }
+                    image = cgImage
+                    let object = bridge.context.makeHostObject(prototype: patternPrototype)
+                    object.hostState = CanvasPatternState(
+                        image: image,
+                        repetition: repetition,
+                        originClean: clean
+                    )
+                    return .object(object)
+                }
+                image = cgImage
+            } else {
+                clean = true
+                guard let blank = CanvasBitmap(width: natural.width, height: natural.height),
+                    blank.replace(
+                        [0, 0, 0, 0],
+                        width: 1,
+                        height: 1,
+                        at: .zero,
+                        dirty: CGRect(x: 0, y: 0, width: 1, height: 1)
+                    ),
+                    let cgImage = blank.image
+                else { return .null }
+                image = cgImage
+            }
+        } else {
+            guard let selection = bridge.imageRequests.selection(for: node) else { return .null }
+            if selection.state == .broken {
+                throw JSHostException("InvalidStateError", "Broken source image")
+            }
+            guard selection.state == .available, let source = selection.image else {
+                return .null
+            }
+            image = source.bitmap
+            clean = source.originClean
+        }
+        let object = bridge.context.makeHostObject(prototype: patternPrototype)
+        object.hostState = CanvasPatternState(image: image, repetition: repetition, originClean: clean)
+        return .object(object)
     }
 
     private func createImageData(_ arguments: [JSValue]) throws -> JSValue {

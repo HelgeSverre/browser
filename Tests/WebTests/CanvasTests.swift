@@ -334,6 +334,80 @@ import Web
         let decoded = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
         #expect(decoded.width == 20 && decoded.height == 20)
     }
+
+    @Test func patternsAndLineDashesRenderAndRespectStateStack() async throws {
+        let page = Page(
+            html: """
+                <canvas id=tile width=2 height=2></canvas>
+                <canvas id=out width=12 height=12></canvas>
+                <script>
+                  const tile = document.getElementById("tile");
+                  const tctx = tile.getContext("2d");
+                  tctx.fillStyle = "#ff0000";
+                  tctx.fillRect(0, 0, 1, 1);
+                  tctx.fillStyle = "#0000ff";
+                  tctx.fillRect(1, 0, 1, 1);
+                  tctx.fillRect(0, 1, 1, 1);
+                  tctx.fillStyle = "#00ff00";
+                  tctx.fillRect(1, 1, 1, 1);
+
+                  const out = document.getElementById("out");
+                  const ctx = out.getContext("2d");
+                  const pat = ctx.createPattern(tile, "repeat");
+                  const patDefault = ctx.createPattern(tile, null);
+                  let invalid = "none";
+                  try { ctx.createPattern(tile, "bogus"); } catch (e) { invalid = e.name; }
+
+                  ctx.save();
+                  ctx.fillStyle = pat;
+                  const sameRef = ctx.fillStyle === pat;
+                  ctx.fillRect(0, 0, 6, 4);
+                  pat.setTransform({ a: 1, b: 0, c: 0, d: 1, e: 1, f: 0 });
+                  ctx.fillRect(6, 0, 4, 4);
+                  ctx.restore();
+                  const restoredColor = ctx.fillStyle;
+
+                  ctx.setLineDash([2, 2]);
+                  ctx.lineDashOffset = 0;
+                  ctx.strokeStyle = "#112233";
+                  ctx.lineWidth = 1;
+                  ctx.beginPath();
+                  ctx.moveTo(0, 8.5);
+                  ctx.lineTo(10, 8.5);
+                  ctx.stroke();
+
+                  ctx.setLineDash([3]);
+                  const doubled = ctx.getLineDash().join(",");
+                  ctx.setLineDash([-1, 2]);
+                  const afterInvalidDash = ctx.getLineDash().join(",");
+
+                  const px = (x, y) => Array.from(ctx.getImageData(x, y, 1, 1).data).join(",");
+                  document.title = [
+                    pat instanceof CanvasPattern,
+                    patDefault instanceof CanvasPattern,
+                    invalid,
+                    sameRef,
+                    restoredColor,
+                    px(0, 0),
+                    px(1, 0),
+                    px(2, 0),
+                    px(7, 0),
+                    px(1, 8),
+                    px(3, 8),
+                    doubled,
+                    afterInvalidDash
+                  ].join("|");
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "true|true|SyntaxError|true|#000000|255,0,0,255|0,0,255,255|255,0,0,255|255,0,0,255|17,34,51,255|0,0,0,0|3,3|3,3"
+        )
+    }
 }
 
 private final class CanvasImageProtocol: URLProtocol, @unchecked Sendable {

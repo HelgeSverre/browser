@@ -12,6 +12,30 @@ package struct CanvasClipPath {
     }
 }
 
+package enum CanvasPatternRepetition {
+    case repeatBoth
+    case repeatX
+    case repeatY
+    case noRepeat
+}
+
+package struct CanvasPatternFill {
+    package let image: CGImage
+    package let repetition: CanvasPatternRepetition
+    package let transform: CGAffineTransform
+
+    package init(image: CGImage, repetition: CanvasPatternRepetition, transform: CGAffineTransform) {
+        self.image = image
+        self.repetition = repetition
+        self.transform = transform
+    }
+}
+
+package enum CanvasPaint {
+    case color(SIMD4<Float>)
+    case pattern(CanvasPatternFill)
+}
+
 /// A canvas stores premultiplied sRGB bytes in row order. Each display list gets
 /// an immutable image, even when a later script overwrites part of the canvas.
 package final class CanvasBitmap {
@@ -141,61 +165,172 @@ package final class CanvasBitmap {
         }
     }
 
+    private func drawPattern(
+        _ pattern: CanvasPatternFill,
+        transform: CGAffineTransform,
+        in context: CGContext
+    ) {
+        let tileW = CGFloat(pattern.image.width)
+        let tileH = CGFloat(pattern.image.height)
+        guard tileW > 0, tileH > 0 else { return }
+        let combined = pattern.transform.concatenating(transform)
+        let determinant = combined.a * combined.d - combined.b * combined.c
+        guard determinant != 0 && determinant.isFinite else { return }
+        context.saveGState()
+        context.concatenate(combined)
+        let bounds = context.boundingBoxOfClipPath
+        guard !bounds.isEmpty, bounds.minX.isFinite, bounds.minY.isFinite,
+            bounds.maxX.isFinite, bounds.maxY.isFinite
+        else {
+            context.restoreGState()
+            return
+        }
+        let minCol: Int
+        let maxCol: Int
+        switch pattern.repetition {
+        case .repeatBoth, .repeatX:
+            minCol = Int(floor(bounds.minX / tileW))
+            maxCol = Int(ceil(bounds.maxX / tileW)) - 1
+        case .repeatY, .noRepeat:
+            minCol = 0
+            maxCol = 0
+        }
+        let minRow: Int
+        let maxRow: Int
+        switch pattern.repetition {
+        case .repeatBoth, .repeatY:
+            minRow = Int(floor(bounds.minY / tileH))
+            maxRow = Int(ceil(bounds.maxY / tileH)) - 1
+        case .repeatX, .noRepeat:
+            minRow = 0
+            maxRow = 0
+        }
+        if minCol <= maxCol, minRow <= maxRow {
+            for row in minRow...maxRow {
+                let y = CGFloat(row) * tileH
+                for col in minCol...maxCol {
+                    let x = CGFloat(col) * tileW
+                    let tileRect = CGRect(x: x, y: y, width: tileW, height: tileH)
+                    context.saveGState()
+                    context.translateBy(x: 0, y: tileRect.minY + tileRect.maxY)
+                    context.scaleBy(x: 1, y: -1)
+                    context.draw(pattern.image, in: tileRect)
+                    context.restoreGState()
+                }
+            }
+        }
+        context.restoreGState()
+    }
+
     package func fillPath(
         _ path: CGPath,
         evenOdd: Bool,
-        color: SIMD4<Float>,
+        paint: CanvasPaint,
+        transform: CGAffineTransform = .identity,
         alpha: Double,
         blendMode: CGBlendMode,
         clips: [CanvasClipPath]
     ) -> Bool {
         withCanvasContext(clips: clips, alpha: alpha, blendMode: blendMode) { context in
-            context.setFillColor(
-                red: CGFloat(color.x),
-                green: CGFloat(color.y),
-                blue: CGFloat(color.z),
-                alpha: CGFloat(color.w)
-            )
-            context.addPath(path)
-            context.fillPath(using: evenOdd ? .evenOdd : .winding)
+            switch paint {
+            case .color(let color):
+                context.setFillColor(
+                    red: CGFloat(color.x),
+                    green: CGFloat(color.y),
+                    blue: CGFloat(color.z),
+                    alpha: CGFloat(color.w)
+                )
+                context.addPath(path)
+                context.fillPath(using: evenOdd ? .evenOdd : .winding)
+            case .pattern(let pattern):
+                context.addPath(path)
+                context.clip(using: evenOdd ? .evenOdd : .winding)
+                drawPattern(pattern, transform: transform, in: context)
+            }
         }
     }
 
     package func strokePath(
         _ path: CGPath,
         transform: CGAffineTransform,
-        color: SIMD4<Float>,
+        paint: CanvasPaint,
         lineWidth: Double,
         lineCap: CGLineCap,
         lineJoin: CGLineJoin,
         miterLimit: Double,
+        lineDash: [Double] = [],
+        lineDashOffset: Double = 0,
         alpha: Double,
         blendMode: CGBlendMode,
         clips: [CanvasClipPath]
     ) -> Bool {
         withCanvasContext(clips: clips, alpha: alpha, blendMode: blendMode) { context in
-            context.setStrokeColor(
-                red: CGFloat(color.x),
-                green: CGFloat(color.y),
-                blue: CGFloat(color.z),
-                alpha: CGFloat(color.w)
-            )
             context.setLineWidth(CGFloat(lineWidth))
             context.setLineCap(lineCap)
             context.setLineJoin(lineJoin)
             context.setMiterLimit(CGFloat(miterLimit))
-            let determinant = transform.a * transform.d - transform.b * transform.c
-            if determinant != 0 && determinant.isFinite {
-                var inverse = transform.inverted()
-                if let localPath = path.copy(using: &inverse) {
-                    context.concatenate(transform)
-                    context.addPath(localPath)
-                    context.strokePath()
-                    return
-                }
+            if !lineDash.isEmpty {
+                context.setLineDash(
+                    phase: CGFloat(lineDashOffset),
+                    lengths: lineDash.map { CGFloat($0) }
+                )
             }
-            context.addPath(path)
-            context.strokePath()
+            let determinant = transform.a * transform.d - transform.b * transform.c
+            let addPath: () -> Void = {
+                if determinant != 0 && determinant.isFinite {
+                    var inverse = transform.inverted()
+                    if let localPath = path.copy(using: &inverse) {
+                        context.concatenate(transform)
+                        context.addPath(localPath)
+                        return
+                    }
+                }
+                context.addPath(path)
+            }
+            switch paint {
+            case .color(let color):
+                context.setStrokeColor(
+                    red: CGFloat(color.x),
+                    green: CGFloat(color.y),
+                    blue: CGFloat(color.z),
+                    alpha: CGFloat(color.w)
+                )
+                addPath()
+                context.strokePath()
+            case .pattern(let pattern):
+                context.saveGState()
+                if determinant != 0 && determinant.isFinite {
+                    var inverse = transform.inverted()
+                    if let localPath = path.copy(using: &inverse) {
+                        let dashed: CGPath =
+                            lineDash.isEmpty
+                            ? localPath
+                            : localPath.copy(
+                                dashingWithPhase: CGFloat(lineDashOffset),
+                                lengths: lineDash.map { CGFloat($0) }
+                            )
+                        let stroked = dashed.copy(
+                            strokingWithWidth: CGFloat(lineWidth),
+                            lineCap: lineCap,
+                            lineJoin: lineJoin,
+                            miterLimit: CGFloat(miterLimit)
+                        )
+                        var forward = transform
+                        if let transformed = stroked.copy(using: &forward) {
+                            context.addPath(transformed)
+                            context.clip()
+                            drawPattern(pattern, transform: transform, in: context)
+                            context.restoreGState()
+                            return
+                        }
+                    }
+                }
+                context.addPath(path)
+                context.replacePathWithStrokedPath()
+                context.clip()
+                drawPattern(pattern, transform: transform, in: context)
+                context.restoreGState()
+            }
         }
     }
 
