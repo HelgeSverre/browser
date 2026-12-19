@@ -356,6 +356,15 @@ package final class CanvasBitmap {
     }
 
     package func encoded(mimeType: String, quality: Double?) -> (mimeType: String, data: Data)? {
+        guard let cgImage = makeImage(includingBlank: true) else { return nil }
+        return Self.encode(cgImage, mimeType: mimeType, quality: quality)
+    }
+
+    package static func encode(
+        _ image: CGImage,
+        mimeType: String,
+        quality: Double?
+    ) -> (mimeType: String, data: Data)? {
         let normalized = mimeType.lowercased()
         let actualMime: String
         let uti: String
@@ -370,14 +379,13 @@ package final class CanvasBitmap {
             actualMime = "image/png"
             uti = "public.png"
         }
-        guard let cgImage = makeImage(includingBlank: true) else { return nil }
         let data = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(data, uti as CFString, 1, nil) else {
             // Fall back to PNG if the requested encoder (e.g. WebP) is unavailable.
             guard actualMime != "image/png",
                 let fallback = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil)
             else { return nil }
-            CGImageDestinationAddImage(fallback, cgImage, nil)
+            CGImageDestinationAddImage(fallback, image, nil)
             guard CGImageDestinationFinalize(fallback) else { return nil }
             return ("image/png", data as Data)
         }
@@ -385,7 +393,7 @@ package final class CanvasBitmap {
         if let quality, (0...1).contains(quality), actualMime == "image/jpeg" || actualMime == "image/webp" {
             properties = [kCGImageDestinationLossyCompressionQuality: quality]
         }
-        CGImageDestinationAddImage(destination, cgImage, properties as CFDictionary?)
+        CGImageDestinationAddImage(destination, image, properties as CFDictionary?)
         guard CGImageDestinationFinalize(destination) else { return nil }
         return (actualMime, data as Data)
     }
