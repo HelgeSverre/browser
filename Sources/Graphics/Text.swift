@@ -62,7 +62,7 @@ package func textBounds(_ line: CTLine, at origin: CGPoint) -> CGRect {
         width: max(0, width),
         height: max(0, ascent + descent + leading)
     )
-    let ink = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+    let ink = glyphInkBounds(in: line) ?? CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
     guard !ink.isNull, !ink.isEmpty else { return advance }
     return advance.union(
         CGRect(
@@ -72,4 +72,36 @@ package func textBounds(_ line: CTLine, at origin: CGPoint) -> CGRect {
             height: ink.height
         )
     )
+}
+
+/// Fast glyph bounding box using font metrics instead of extracting vector paths.
+/// Returns `nil` when any run has a non-identity matrix or color glyphs so the
+/// caller falls back to Core Text's path bounds.
+private func glyphInkBounds(in line: CTLine) -> CGRect? {
+    let runs = CTLineGetGlyphRuns(line) as NSArray
+    var union = CGRect.null
+    for index in 0..<runs.count {
+        let run = runs[index] as! CTRun
+        let count = CTRunGetGlyphCount(run)
+        guard count > 0 else { continue }
+        guard CTRunGetTextMatrix(run).isIdentity,
+            let fontValue = (CTRunGetAttributes(run) as NSDictionary).object(forKey: kCTFontAttributeName)
+        else { return nil }
+        let font = fontValue as! CTFont
+        guard CTFontGetMatrix(font).isIdentity,
+            !CTFontGetSymbolicTraits(font).contains(.traitColorGlyphs)
+        else { return nil }
+        var glyphs = [CGGlyph](repeating: 0, count: count)
+        var positions = [CGPoint](repeating: .zero, count: count)
+        var rects = [CGRect](repeating: .zero, count: count)
+        CTRunGetGlyphs(run, CFRangeMake(0, count), &glyphs)
+        CTRunGetPositions(run, CFRangeMake(0, count), &positions)
+        _ = CTFontGetBoundingRectsForGlyphs(font, .horizontal, glyphs, &rects, count)
+        for i in 0..<count {
+            let rect = rects[i]
+            guard !rect.isNull, !rect.isEmpty else { continue }
+            union = union.union(rect.offsetBy(dx: positions[i].x, dy: positions[i].y))
+        }
+    }
+    return union
 }

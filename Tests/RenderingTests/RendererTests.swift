@@ -1883,6 +1883,131 @@ final class RendererTests: XCTestCase {
         }
     }
 
+    func testBatchedMixedGeometryAndOverlappingGlyphsMatchSoftwareAcrossBackdrops() throws {
+        try requireMetal()
+        let regular = CTFontCreateWithName("Helvetica" as CFString, 15, nil)
+        let italic = CTFontCreateWithName("Times-Italic" as CFString, 18, nil)
+        let size = CGSize(width: 160, height: 140)
+        var commands: [DrawCommand] = [
+            .fill(CGRect(origin: .zero, size: size), color(0.95, 0.96, 0.98), radius: 0)
+        ]
+        // Emit >60 mixed fills, strokes, and text runs to exceed the 4 KiB inline batch threshold.
+        for row in 0..<18 {
+            let y = Double(row * 7 + 4)
+            let tint = Float(row % 5) * 0.15 + 0.1
+            commands.append(
+                .fill(
+                    CGRect(x: Double(4 + (row % 4) * 34), y: y, width: 28, height: 5),
+                    color(tint, 0.35, 0.75 - tint),
+                    radius: 0
+                )
+            )
+            commands.append(
+                .stroke(
+                    CGRect(x: Double(6 + (row % 4) * 34), y: y + 1, width: 24, height: 4),
+                    color(0.15, 0.2, 0.3),
+                    width: 1,
+                    radius: 0
+                )
+            )
+        }
+        // Consecutive non-overlapping runs, fractional scroll positions, shared masks with varied ink,
+        // italic overhang, negative letter-spacing (overlapping glyphs), and translucent text.
+        commands.append(
+            .text(
+                "Alpha Beta",
+                regular,
+                color(0.1, 0.1, 0.1),
+                origin: CGPoint(x: 6.25, y: 24.3),
+                spacing: .init()
+            )
+        )
+        commands.append(
+            .text(
+                "Alpha Beta",
+                regular,
+                color(0.8, 0.1, 0.2),
+                origin: CGPoint(x: 6.25, y: 44.6),
+                spacing: .init()
+            )
+        )
+        commands.append(
+            .text(
+                "fifl AV",
+                italic,
+                color(0.05, 0.3, 0.6),
+                origin: CGPoint(x: 8.5, y: 74.2),
+                spacing: .init()
+            )
+        )
+        commands.append(
+            .text(
+                "Tight",
+                regular,
+                color(0.2, 0.5, 0.1),
+                origin: CGPoint(x: 10.75, y: 104.4),
+                spacing: TextSpacing(letter: -2.5)
+            )
+        )
+        commands.append(
+            .text(
+                "Translucent",
+                regular,
+                color(0.7, 0.2, 0.1, 0.5),
+                origin: CGPoint(x: 12.1, y: 126.3),
+                spacing: .init()
+            )
+        )
+
+        let list = DisplayList(size: size, commands: commands)
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let preferred = MetalRenderer.Backdrop.preferred(on: device)
+        let modes: [MetalRenderer.Backdrop] = preferred == .copy ? [.copy] : [preferred, .copy]
+
+        for scale in [1.0, 2.0] {
+            let software = rgbaBytes(try SoftwareRenderer.render(list, scale: scale))
+            for mode in modes {
+                let renderer = try MetalRenderer(device: device, format: .rgba8Unorm, backdrop: mode)
+                let first = rgbaBytes(try renderer.render(list, scale: scale))
+                let second = rgbaBytes(try renderer.render(list, scale: scale))
+                XCTAssertTrue(first == software, "First frame mismatch at scale \(scale) in mode \(mode)")
+                XCTAssertTrue(second == software, "Second frame mismatch at scale \(scale) in mode \(mode)")
+            }
+        }
+
+        // Verify batched rounded fills & uniform strokes match the single-item Metal path bit-for-bit.
+        var roundedCommands: [DrawCommand] = [
+            .fill(CGRect(origin: .zero, size: size), color(1, 1, 1), radius: 0)
+        ]
+        for row in 0..<24 {
+            let y = Double(row) * 5.25 + 2.1
+            roundedCommands.append(
+                .fill(
+                    CGRect(x: 4.5 + Double(row % 3) * 48, y: y, width: 38, height: 4.5),
+                    color(0.2, 0.4, 0.8),
+                    radius: 1.5
+                )
+            )
+            roundedCommands.append(
+                .stroke(
+                    CGRect(x: 6.5 + Double(row % 3) * 48, y: y + 0.5, width: 34, height: 3.5),
+                    color(0.8, 0.2, 0.1),
+                    width: 1,
+                    radius: 1
+                )
+            )
+        }
+        let roundedList = DisplayList(size: size, commands: roundedCommands)
+        if preferred != .copy {
+            let batched = try MetalRenderer(device: device, format: .rgba8Unorm, backdrop: preferred)
+            let unbatched = try MetalRenderer(device: device, format: .rgba8Unorm, backdrop: .copy)
+            XCTAssertTrue(
+                rgbaBytes(try batched.render(roundedList, scale: 2))
+                    == rgbaBytes(try unbatched.render(roundedList, scale: 2))
+            )
+        }
+    }
+
     private func requireMetal() throws {
         try XCTSkipIf(MTLCreateSystemDefaultDevice() == nil, "This macOS host has no Metal device.")
     }

@@ -4,6 +4,7 @@ import Foundation
 import Graphics
 import Metal
 import QuartzCore
+import os
 import simd
 
 /// Errors raised while rasterizing a display list or moving pixels through Metal.
@@ -150,6 +151,21 @@ final class SoftwarePass {
     ) throws {
         var clips: [BitmapClip] = []
         var opaque = false
+        var contextDirty = true
+        var cachedClipCSS: CGRect?
+        var cachedClipPixels: CGRect?
+        func currentClipCSS() -> CGRect {
+            if let cachedClipCSS { return cachedClipCSS }
+            let box = context.boundingBoxOfClipPath
+            cachedClipCSS = box
+            return box
+        }
+        func currentClipPixels() -> CGRect {
+            if let cachedClipPixels { return cachedClipPixels }
+            let box = pixelRect(currentClipCSS(), scale: scale).integral
+            cachedClipPixels = box
+            return box
+        }
         defer {
             for _ in clips { context.restoreGState() }
         }
@@ -157,7 +173,7 @@ final class SoftwarePass {
         for command in commands {
             let isolated = command.isolatedText(
                 underIntegralClip: bitmapOrigin != nil && clips.allSatisfy { $0 == .integral }
-                    ? context.boundingBoxOfClipPath : nil
+                    ? currentClipCSS() : nil
             )
             switch isolated ?? command {
             case .fill(let rect, let color, let radii):
@@ -166,10 +182,11 @@ final class SoftwarePass {
                 context.addPath(radii.path(in: rect))
                 context.fillPath()
                 context.restoreGState()
+                contextDirty = true
                 // Source-over preserves opacity for the rest of this pass. Isolated
                 // layers start their own pass and must establish it independently.
                 if !opaque, bitmapOrigin != nil, clips.isEmpty, color.w == 1, radii == .zero,
-                    rect.contains(context.boundingBoxOfClipPath)
+                    rect.contains(currentClipCSS())
                 {
                     opaque = true
                 }
@@ -187,14 +204,16 @@ final class SoftwarePass {
                 context.setFillColor(color.cgColor)
                 context.fillPath(using: .evenOdd)
                 context.restoreGState()
+                contextDirty = true
 
             case .shadow(let shadow):
-                let clip = pixelRect(context.boundingBoxOfClipPath, scale: scale)
+                let clip = pixelRect(currentClipCSS(), scale: scale)
                 guard let tile = try ShadowRaster(shadow, scale: scale, clip: clip) else { continue }
                 // Direct bitmap access would bypass a transparency layer.
                 if let bitmapOrigin, clips.allSatisfy({ $0 == .integral }),
                     tile.composite(into: context, origin: bitmapOrigin)
                 {
+                    contextDirty = true
                     continue
                 }
                 let rect = pixelRect(tile.bounds, scale: 1 / scale)
@@ -202,9 +221,10 @@ final class SoftwarePass {
                 withFlippedRect(rect, in: context) {
                     context.draw(image, in: CGRect(origin: .zero, size: rect.size))
                 }
+                contextDirty = true
 
             case .text(let string, let font, let color, let origin, let spacing):
-                let text = GlyphLine(
+                let text = glyphMask.makeGlyphLine(
                     string,
                     font: font,
                     color: color,
@@ -218,6 +238,8 @@ final class SoftwarePass {
                         into: context,
                         origin: bitmapOrigin,
                         clips: clips,
+                        clipPixels: currentClipPixels(),
+                        needsFlush: &contextDirty,
                         checkOpacity: !opaque && !plainLayer && isolated == nil,
                         isolated: isolated != nil
                     )
@@ -225,6 +247,7 @@ final class SoftwarePass {
                     continue
                 }
                 text.draw(in: context)
+                contextDirty = true
 
             case .tile(let image, let rect, let pattern):
                 guard pattern.isValid else { continue }
@@ -254,9 +277,11 @@ final class SoftwarePass {
                         }
                     }
                 }
+                contextDirty = true
 
             case .gradient(let gradient, let rect):
                 try paintGradient(gradient, rect: rect, in: context)
+                contextDirty = true
 
             case .image(let image, let rect, let sampling):
                 let size = CGSize(width: rect.width * scale, height: rect.height * scale)
@@ -274,13 +299,16 @@ final class SoftwarePass {
                         }
                     context.draw(sampled, in: CGRect(origin: .zero, size: rect.size))
                 }
+                contextDirty = true
 
             case .clipOut(let rect, let radii):
                 context.saveGState()
-                context.addRect(context.boundingBoxOfClipPath.integral)
+                context.addRect(currentClipCSS().integral)
                 context.addPath(radii.path(in: rect))
                 context.clip(using: .evenOdd)
                 clips.append(.exclusion)
+                cachedClipCSS = nil
+                cachedClipPixels = nil
 
             case .clip(let rect, let radii):
                 context.saveGState()
@@ -288,13 +316,20 @@ final class SoftwarePass {
                 context.clip()
                 let deviceRect = pixelRect(rect, scale: scale)
                 clips.append(BitmapClip(deviceRect, radii: radii.scaled(by: scale)))
+                cachedClipCSS = nil
+                cachedClipPixels = nil
 
             case .restore:
-                if clips.popLast() != nil { context.restoreGState() }
+                if clips.popLast() != nil {
+                    context.restoreGState()
+                    cachedClipCSS = nil
+                    cachedClipPixels = nil
+                }
 
             case .group(let bounds, let effects, let commands):
-                let visible = bounds.intersection(context.boundingBoxOfClipPath)
+                let visible = bounds.intersection(currentClipCSS())
                 guard effects.opacity > 0, !visible.isEmpty, !visible.isNull else { continue }
+                contextDirty = true
                 // The outer clip applies fractional coverage once, at composite time.
                 let allocation = pixelRect(visible, scale: scale).integral
                 guard allocation.width > 0, allocation.height > 0,
@@ -501,6 +536,48 @@ public struct WindowTarget: @unchecked Sendable {
     @MainActor public init(_ drawable: any CAMetalDrawable) { texture = drawable.texture }
 }
 
+private struct ShaderLibraryKey: Hashable, Sendable {
+    let registryID: UInt64
+    let framebufferFetch: Bool
+}
+
+private final class ShaderLibraryCache: @unchecked Sendable {
+    static let shared = ShaderLibraryCache()
+    private let lock = OSAllocatedUnfairLock()
+    private var libraries: [ShaderLibraryKey: any MTLLibrary] = [:]
+
+    func library(
+        for device: any MTLDevice,
+        framebufferFetch: Bool,
+        source: String
+    ) throws -> any MTLLibrary {
+        let key = ShaderLibraryKey(registryID: device.registryID, framebufferFetch: framebufferFetch)
+        lock.lock()
+        if let cached = libraries[key] {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+
+        let compiled: any MTLLibrary
+        do {
+            let options = MTLCompileOptions()
+            options.preprocessorMacros = [
+                "FRAMEBUFFER_FETCH": NSNumber(value: framebufferFetch ? 1 : 0)
+            ]
+            compiled = try device.makeLibrary(source: source, options: options)
+        } catch {
+            throw RenderingError.shaderCompilationFailed(error.localizedDescription)
+        }
+
+        lock.lock()
+        defer { lock.unlock() }
+        if let existing = libraries[key] { return existing }
+        libraries[key] = compiled
+        return compiled
+    }
+}
+
 /// A Metal compositor which accepts the same display list as `SoftwareRenderer`.
 /// Geometry is drawn by Metal. Text, shadows and images are uploaded as compact
 /// item textures, so a normal display list never uploads a CPU-rendered frame.
@@ -534,16 +611,11 @@ public final class MetalRenderer {
             throw RenderingError.commandQueueCreationFailed
         }
         let framebufferFetch = backdrop == .framebuffer
-        let library: any MTLLibrary
-        do {
-            let options = MTLCompileOptions()
-            options.preprocessorMacros = [
-                "FRAMEBUFFER_FETCH": NSNumber(value: framebufferFetch ? 1 : 0)
-            ]
-            library = try device.makeLibrary(source: Self.shaderSource, options: options)
-        } catch {
-            throw RenderingError.shaderCompilationFailed(error.localizedDescription)
-        }
+        let library = try ShaderLibraryCache.shared.library(
+            for: device,
+            framebufferFetch: framebufferFetch,
+            source: Self.shaderSource
+        )
         guard let vertex = library.makeFunction(name: "itemVertex"),
             let fragment = library.makeFunction(name: "itemFragment")
         else {
@@ -554,13 +626,24 @@ public final class MetalRenderer {
         descriptor.fragmentFunction = fragment
         descriptor.colorAttachments[0].pixelFormat = format
         let pipeline: any MTLRenderPipelineState
+        let batchPipeline: (any MTLRenderPipelineState)?
         let presentation: (any MTLRenderPipelineState)?
-        let filterPipelines: FilterPipelines
         do {
             pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
             if framebufferFetch {
                 presentation = nil
+                guard let batchVertex = library.makeFunction(name: "batchVertex"),
+                    let batchFragment = library.makeFunction(name: "batchFragment")
+                else {
+                    throw RenderingError.shaderCompilationFailed(
+                        "The batched shader entry points are missing."
+                    )
+                }
+                descriptor.vertexFunction = batchVertex
+                descriptor.fragmentFunction = batchFragment
+                batchPipeline = try device.makeRenderPipelineState(descriptor: descriptor)
             } else {
+                batchPipeline = nil
                 guard let presentVertex = library.makeFunction(name: "presentVertex"),
                     let presentFragment = library.makeFunction(name: "presentFragment")
                 else {
@@ -572,19 +655,6 @@ public final class MetalRenderer {
                 descriptor.fragmentFunction = presentFragment
                 presentation = try device.makeRenderPipelineState(descriptor: descriptor)
             }
-            guard let colorMatrixFn = library.makeFunction(name: "filterColorMatrix"),
-                let blur1DFn = library.makeFunction(name: "filterBlur1D"),
-                let dropShadowFn = library.makeFunction(name: "filterDropShadowComposite")
-            else {
-                throw RenderingError.shaderCompilationFailed(
-                    "The filter compute shader entry points are missing."
-                )
-            }
-            filterPipelines = FilterPipelines(
-                colorMatrix: try device.makeComputePipelineState(function: colorMatrixFn),
-                blur1D: try device.makeComputePipelineState(function: blur1DFn),
-                dropShadowComposite: try device.makeComputePipelineState(function: dropShadowFn)
-            )
         } catch let error as RenderingError {
             throw error
         } catch {
@@ -594,9 +664,10 @@ public final class MetalRenderer {
         compositor = try GPUCompositor(
             device: device,
             commandQueue: commandQueue,
+            library: library,
             pipeline: pipeline,
+            batchPipeline: batchPipeline,
             presentation: presentation,
-            filterPipelines: filterPipelines,
             backdrop: backdrop,
             pixelFormat: format
         )
@@ -639,11 +710,13 @@ public final class MetalRenderer {
             float4 color;
             float4 canvas;
             CornerRadii radii;
+            float2 uvOrigin;
             float lineWidth;
             float aspectRatio;
             int kind;
             uint parameterCount;
             uint clipCount;
+            uint _pad;
         };
 
         struct VertexOutput {
@@ -874,27 +947,43 @@ public final class MetalRenderer {
             const device ClipRegion* clips [[buffer(2)]],
             texture2d<float> source [[texture(0)]]
         ) {
+            int kind = uniforms.kind;
+            bool isR8Mask = kind == \(RenderKind.glyphMask.rawValue)
+                || kind == \(RenderKind.layerGlyphMask.rawValue)
+                || kind == \(RenderKind.isolatedGlyphMask.rawValue)
+                || kind == \(RenderKind.alphaMaskText.rawValue);
+            if (isR8Mask) {
+                float2 point = input.position.xy + uniforms.canvas.zw;
+                float coverage = clipCoverage(point, uniforms, clips);
+                if (coverage <= 0.0) discard_fragment();
+                float maskAlpha = source.read(uint2(uniforms.uvOrigin + (point - uniforms.rect.xy))).r;
+                if (maskAlpha <= 0.0) discard_fragment();
+              #if !FRAMEBUFFER_FETCH
+                float4 destination = backdrop.read(uint2(input.position.xy));
+              #endif
+                uint a = uint(round(maskAlpha * 255.0));
+                uint4 ink = uint4(round(saturate(uniforms.color) * 255.0));
+                bool isolated = kind == \(RenderKind.isolatedGlyphMask.rawValue);
+                if (isolated || kind == \(RenderKind.layerGlyphMask.rawValue) ||
+                    (kind == \(RenderKind.glyphMask.rawValue) && destination.a == 1.0)) {
+                    uint4 bg = uint4(round(destination * 255.0));
+                    uint4 backdropPart = isolated ? (bg * (255u - a) + 127u) / 255u : (bg * (256u - a)) >> 8u;
+                    return float4(((ink * (a + 1u)) >> 8u) + backdropPart) / 255.0;
+                }
+                float4 fg = float4((ink * (a + 1u)) >> 8u) / 255.0;
+                float4 src = fg * coverage;
+                return round((src + destination * (1.0 - src.a)) * 255.0) / 255.0;
+            }
             float4 src = itemColor(input, uniforms, parameters, clips, source);
           #if !FRAMEBUFFER_FETCH
             float4 destination = backdrop.read(uint2(input.position.xy));
           #endif
-            bool isolated = uniforms.kind == \(RenderKind.isolatedGlyphMask.rawValue);
-            if (isolated || uniforms.kind == \(RenderKind.layerGlyphMask.rawValue) ||
-                (uniforms.kind == \(RenderKind.glyphMask.rawValue) && destination.a == 1.0)) {
-                // The alpha of the text texture is coverage. Scale the straight ink
-                // and backdrop separately before adding the two byte values.
-                uint a = uint(round(src.a * 255.0));
-                uint4 ink = uint4(round(saturate(uniforms.color) * 255.0));
-                uint4 bg = uint4(round(destination * 255.0));
-                uint4 backdropPart = isolated ? (bg * (255u - a) + 127u) / 255u : (bg * (256u - a)) >> 8u;
-                return float4(((ink * (a + 1u)) >> 8u) + backdropPart) / 255.0;
-            }
-            if (uniforms.kind == \(RenderKind.maskTexture.rawValue)) {
+            if (kind == \(RenderKind.maskTexture.rawValue)) {
                 uint4 fg = uint4(round(src * 255.0));
                 uint4 bg = uint4(round(destination * 255.0));
                 return float4(fg + ((bg * (256u - fg.a)) >> 8u)) / 255.0;
             }
-            if (uniforms.kind == \(RenderKind.groupTexture.rawValue) && uniforms.parameterCount == 0) {
+            if (kind == \(RenderKind.groupTexture.rawValue) && uniforms.parameterCount == 0) {
                 uint4 fg = uint4(round(src * 255.0));
                 uint4 bg = uint4(round(destination * 255.0));
                 return float4(fg + ((bg * (255u - fg.a) + 127u) / 255u)) / 255.0;
@@ -904,7 +993,114 @@ public final class MetalRenderer {
             return round((src + destination * (1.0 - src.a)) * 255.0) / 255.0;
         }
 
-        #if !FRAMEBUFFER_FETCH
+        #if FRAMEBUFFER_FETCH
+        struct BatchUniforms {
+            float4 canvas;
+            uint clipCount;
+            uint _pad0;
+            uint _pad1;
+            uint _pad2;
+        };
+
+        struct BatchInstance {
+            float4 rect;
+            float4 visible;
+            float4 color;
+            CornerRadii radii;
+            float2 uvOrigin;
+            float lineWidth;
+            int kind;
+        };
+
+        struct BatchVertexOutput {
+            float4 position [[position]];
+            float2 texel;
+            uint instanceID [[flat]];
+        };
+
+        float batchClipCoverage(float2 point, float4 visible, uint clipCount, const device ClipRegion* clips) {
+            float2 span = min(point + 0.5, visible.zw) - max(point - 0.5, visible.xy);
+            float result = floor(saturate(span.x) * saturate(span.y) * 255.0) / 255.0;
+            for (uint i = 0; i < clipCount; ++i) {
+                const device ClipRegion& clip = clips[i];
+                float area = shapeCoverage(point, clip.rect, clip.radii);
+                result = min(result, clip.exclude ? 1.0 - area : area);
+            }
+            return result;
+        }
+
+        vertex BatchVertexOutput batchVertex(
+            uint vertexID [[vertex_id]],
+            uint instanceID [[instance_id]],
+            constant BatchUniforms& batch [[buffer(0)]],
+            const device BatchInstance* instances [[buffer(1)]]
+        ) {
+            constexpr float2 corners[] = {
+                float2(0.0, 0.0), float2(1.0, 0.0), float2(0.0, 1.0),
+                float2(0.0, 1.0), float2(1.0, 0.0), float2(1.0, 1.0)
+            };
+            const device BatchInstance& inst = instances[instanceID];
+            float2 point = mix(floor(inst.visible.xy), ceil(inst.visible.zw), corners[vertexID]);
+            BatchVertexOutput result;
+            float2 localPoint = point - batch.canvas.zw;
+            result.position = float4(
+                localPoint.x / batch.canvas.x * 2.0 - 1.0,
+                1.0 - localPoint.y / batch.canvas.y * 2.0,
+                0.0,
+                1.0
+            );
+            result.texel = inst.uvOrigin + (point - inst.rect.xy);
+            result.instanceID = instanceID;
+            return result;
+        }
+
+        fragment float4 batchFragment(
+            BatchVertexOutput input [[stage_in]],
+            float4 destination [[color(0)]],
+            constant BatchUniforms& batch [[buffer(0)]],
+            const device BatchInstance* instances [[buffer(1)]],
+            const device ClipRegion* clips [[buffer(2)]],
+            texture2d<float> atlas [[texture(0)]]
+        ) {
+            const device BatchInstance& inst = instances[input.instanceID];
+            float2 point = input.position.xy + batch.canvas.zw;
+            float coverage = batchClipCoverage(point, inst.visible, batch.clipCount, clips);
+            if (coverage <= 0.0) discard_fragment();
+
+            int kind = inst.kind;
+            constexpr int kindFill = \(RenderKind.fill.rawValue);
+            constexpr int kindStroke = \(RenderKind.stroke.rawValue);
+            if (kind == kindFill || kind == kindStroke) {
+                if (any(inst.radii.x > 0.0)) {
+                    coverage = min(coverage, shapeCoverage(point, inst.rect, inst.radii));
+                }
+                if (kind == kindStroke) {
+                    float width = inst.lineWidth;
+                    float4 inner = inst.rect + float4(width, width, -2.0 * width, -2.0 * width);
+                    if (all(inner.zw > 0.0)) {
+                        coverage *= 1.0 - roundedCoverage(point, inner, inst.radii.x.x - width);
+                    }
+                }
+                float4 src = float4(inst.color.rgb * inst.color.a, inst.color.a) * coverage;
+                return round((src + destination * (1.0 - src.a)) * 255.0) / 255.0;
+            }
+
+            float maskAlpha = atlas.read(uint2(input.texel)).r;
+            if (maskAlpha <= 0.0) discard_fragment();
+            uint a = uint(round(maskAlpha * 255.0));
+            uint4 ink = uint4(round(saturate(inst.color) * 255.0));
+            bool isolated = kind == \(RenderKind.isolatedGlyphMask.rawValue);
+            if (isolated || kind == \(RenderKind.layerGlyphMask.rawValue) ||
+                (kind == \(RenderKind.glyphMask.rawValue) && destination.a == 1.0)) {
+                uint4 bg = uint4(round(destination * 255.0));
+                uint4 backdropPart = isolated ? (bg * (255u - a) + 127u) / 255u : (bg * (256u - a)) >> 8u;
+                return float4(((ink * (a + 1u)) >> 8u) + backdropPart) / 255.0;
+            }
+            float4 fg = float4((ink * (a + 1u)) >> 8u) / 255.0;
+            float4 src = fg * coverage;
+            return round((src + destination * (1.0 - src.a)) * 255.0) / 255.0;
+        }
+        #else
         vertex float4 presentVertex(uint index [[vertex_id]]) {
             constexpr float2 positions[] = {float2(-1.0, -1.0), float2(3.0, -1.0), float2(-1.0, 3.0)};
             return float4(positions[index], 0.0, 1.0);
@@ -1029,6 +1225,7 @@ enum RenderKind: Int32 {
     case glyphMask = 9
     case layerGlyphMask = 10
     case isolatedGlyphMask = 11
+    case alphaMaskText = 12
 }
 
 func pixelRect(_ rect: CGRect, scale: Double) -> CGRect {
