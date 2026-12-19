@@ -35,7 +35,7 @@ extension Box {
         let opacity = self["opacity"]
         if !opacity.isEmpty, opacity != "1", (normalizedComponent(opacity) ?? 1) < 1 { return false }
         let filter = self["filter"]
-        if !filter.isEmpty, filter != "none", !(colorFilters(filter) ?? []).isEmpty { return false }
+        if !filter.isEmpty, filter != "none", !(CSSColorFilter.parse(filter) ?? []).isEmpty { return false }
         if self["isolation"].lowercased() == "isolate" { return false }
         return true
     }

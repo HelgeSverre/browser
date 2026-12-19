@@ -290,7 +290,7 @@ public struct GroupEffects: Sendable {
     public fileprivate(set) var opacity: Double
     package var opacityEffect: OpacityEffect?
     package var opacityRelease: ContinuousClock.Instant?
-    package let filters: [FilterOperation]
+    package var filters: [FilterOperation]
     package var mask: ImageMask?
     /// Maps the group's page coordinates into its parent's.
     package var transform = Transform3D.identity
@@ -332,63 +332,200 @@ public struct GroupEffects: Sendable {
         }
     }
 
+    /// Finite ceiling for spatial filter padding and offsets so extreme lengths
+    /// (e.g. `blur(1e20px)` or `drop-shadow(1e308px 0px black)`) never overflow
+    /// rect arithmetic into `Infinity` or `NaN`.
+    private static let maxFilterExtent: Double = 1e7
+
+    private static func isFiniteRect(_ rect: CGRect) -> Bool {
+        !rect.isNull && !rect.isEmpty
+            && rect.minX.isFinite && rect.minY.isFinite
+            && rect.width.isFinite && rect.height.isFinite
+            && rect.maxX.isFinite && rect.maxY.isFinite
+    }
+
+    private static func clampedMargin(_ radius: Double, scale: Double) -> Double {
+        guard radius > 0, !radius.isNaN, scale.isFinite, scale > 0 else { return 0 }
+        let scaled = min(radius, maxFilterExtent) * scale
+        return ceil(3 * min(scaled, maxFilterExtent))
+    }
+
+    private static func clampedOffset(_ delta: Double, scale: Double) -> Double? {
+        guard delta.isFinite, scale.isFinite, scale > 0 else { return nil }
+        let clamped = min(max(delta, -maxFilterExtent), maxFilterExtent) * scale
+        return min(max(clamped, -maxFilterExtent), maxFilterExtent)
+    }
+
+    private static func forwardBounds(
+        for bounds: CGRect,
+        through filter: FilterOperation,
+        scale: Double
+    ) -> CGRect {
+        guard isFiniteRect(bounds) else { return bounds }
+        switch filter {
+        case .colorMatrix:
+            return bounds
+        case .blur(let radius) where radius > 0:
+            let margin = clampedMargin(radius, scale: scale)
+            guard margin > 0 else { return bounds }
+            let expanded = bounds.insetBy(dx: -margin, dy: -margin)
+            return isFiniteRect(expanded) ? expanded : bounds
+        case .blur:
+            return bounds
+        case .dropShadow(let offset, let blur, let color):
+            guard color.w > 0,
+                let dx = clampedOffset(offset.width, scale: scale),
+                let dy = clampedOffset(offset.height, scale: scale)
+            else { return bounds }
+            let margin = clampedMargin(blur, scale: scale)
+            let shadow =
+                bounds
+                .offsetBy(dx: dx, dy: dy)
+                .insetBy(dx: -margin, dy: -margin)
+            guard isFiniteRect(shadow) else { return bounds }
+            let combined = bounds.union(shadow)
+            return isFiniteRect(combined) ? combined : bounds
+        }
+    }
+
+    private static func backwardBounds(
+        for output: CGRect,
+        through filter: FilterOperation,
+        scale: Double
+    ) -> CGRect {
+        guard isFiniteRect(output) else { return output }
+        switch filter {
+        case .colorMatrix:
+            return output
+        case .blur(let radius) where radius > 0:
+            let margin = clampedMargin(radius, scale: scale)
+            guard margin > 0 else { return output }
+            let expanded = output.insetBy(dx: -margin, dy: -margin)
+            return isFiniteRect(expanded) ? expanded : output
+        case .blur:
+            return output
+        case .dropShadow(let offset, let blur, let color):
+            guard color.w > 0,
+                let dx = clampedOffset(offset.width, scale: scale),
+                let dy = clampedOffset(offset.height, scale: scale)
+            else { return output }
+            let margin = clampedMargin(blur, scale: scale)
+            let extraX: Double = dx.rounded() == dx ? 0 : 1
+            let extraY: Double = dy.rounded() == dy ? 0 : 1
+            let shadowNeeded =
+                output
+                .offsetBy(dx: -dx, dy: -dy)
+                .insetBy(dx: -(margin + extraX), dy: -(margin + extraY))
+            guard isFiniteRect(shadowNeeded) else { return output }
+            let combined = output.union(shadowNeeded)
+            return isFiniteRect(combined) ? combined : output
+        }
+    }
+
+    private static func clampInterval(
+        min rMin: Double,
+        max rMax: Double,
+        anchorMin aMin: Double,
+        anchorMax aMax: Double,
+        limit: Double
+    ) -> (min: Double, max: Double) {
+        let low = floor(rMin)
+        let high = ceil(rMax)
+        guard high - low > limit else { return (low, high) }
+        let anchorLow = floor(aMin)
+        let anchorHigh = ceil(aMax)
+        let anchorSpan = anchorHigh - anchorLow
+        guard anchorSpan < limit else { return (anchorLow, anchorLow + floor(limit)) }
+        let budget = floor(limit - anchorSpan)
+        let leftNeed = max(0, anchorLow - low)
+        let rightNeed = max(0, high - anchorHigh)
+        let half = floor(budget / 2)
+        var left = min(leftNeed, half)
+        let right = min(rightNeed, budget - left)
+        if right < budget - left {
+            left = min(leftNeed, budget - right)
+        }
+        return (anchorLow - left, anchorHigh + right)
+    }
+
+    private static func clamped(_ rect: CGRect, around anchor: CGRect, maximumDimension: Double) -> CGRect {
+        let x = clampInterval(
+            min: rect.minX,
+            max: rect.maxX,
+            anchorMin: anchor.minX,
+            anchorMax: anchor.maxX,
+            limit: maximumDimension
+        )
+        let y = clampInterval(
+            min: rect.minY,
+            max: rect.maxY,
+            anchorMin: anchor.minY,
+            anchorMax: anchor.maxY,
+            limit: maximumDimension
+        )
+        return CGRect(x: x.min, y: y.min, width: x.max - x.min, height: y.max - y.min)
+    }
+
     /// Expands local CSS ink bounds forward through spatial filters so blur
     /// halos and offset drop-shadows are never clipped by the group's surface.
     package func filterOutputBounds(for bounds: CGRect) -> CGRect {
-        guard hasSpatialFilters, !bounds.isNull, !bounds.isEmpty else { return bounds }
+        guard hasSpatialFilters, Self.isFiniteRect(bounds) else { return bounds }
         var current = bounds
         for filter in filters {
-            switch filter {
-            case .colorMatrix:
-                break
-            case .blur(let radius) where radius > 0:
-                let margin = ceil(3 * radius)
-                current = current.insetBy(dx: -margin, dy: -margin)
-            case .blur:
-                break
-            case .dropShadow(let offset, let blur, let color):
-                guard color.w > 0 else { continue }
-                let margin = blur > 0 ? ceil(3 * blur) : 0
-                let shadow =
-                    current
-                    .offsetBy(dx: offset.width, dy: offset.height)
-                    .insetBy(dx: -margin, dy: -margin)
-                current = current.union(shadow)
-            }
+            current = Self.forwardBounds(for: current, through: filter, scale: 1)
         }
         return current
     }
 
     /// Expands a device-pixel output rectangle backward through spatial filters
     /// so every source pixel contributing to `output` is rasterized into the
-    /// filter input surface.
-    package func requiredInputBounds(for output: CGRect, scale: Double) -> CGRect {
-        guard hasSpatialFilters, !output.isNull, !output.isEmpty else { return output }
-        var required = output
-        for filter in filters.reversed() {
-            switch filter {
-            case .colorMatrix:
-                break
-            case .blur(let radius) where radius > 0:
-                let margin = ceil(3 * radius * scale)
-                required = required.insetBy(dx: -margin, dy: -margin)
-            case .blur:
-                break
-            case .dropShadow(let offset, let blur, let color):
-                guard color.w > 0 else { continue }
-                let margin = blur > 0 ? ceil(3 * blur * scale) : 0
-                let dx = offset.width * scale
-                let dy = offset.height * scale
-                let extraX: Double = dx.rounded() == dx ? 0 : 1
-                let extraY: Double = dy.rounded() == dy ? 0 : 1
-                let shadowNeeded =
-                    required
-                    .offsetBy(dx: -dx, dy: -dy)
-                    .insetBy(dx: -(margin + extraX), dy: -(margin + extraY))
-                required = required.union(shadowNeeded)
+    /// filter input surface. When `contentBounds` (in device pixels) is given,
+    /// intermediate stages are intersected with the reachable content area so
+    /// large blurs or offscreen shadows do not allocate empty padding. When
+    /// `maximumDimension` is given, the result is clamped around `output` so
+    /// neither side exceeds that limit.
+    package func requiredInputBounds(
+        for output: CGRect,
+        contentBounds: CGRect? = nil,
+        scale: Double,
+        maximumDimension: Double? = nil
+    ) -> CGRect {
+        guard hasSpatialFilters, scale.isFinite, scale > 0, Self.isFiniteRect(output) else {
+            return output
+        }
+        var required: CGRect
+        if let contentBounds, Self.isFiniteRect(contentBounds) {
+            var forward: [CGRect] = []
+            forward.reserveCapacity(filters.count + 1)
+            forward.append(contentBounds)
+            for filter in filters {
+                forward.append(Self.forwardBounds(for: forward.last!, through: filter, scale: scale))
+            }
+
+            var backward = output
+            required = output
+            for index in filters.indices.reversed() {
+                let stageOutput = forward[index + 1].intersection(backward)
+                if Self.isFiniteRect(stageOutput) {
+                    required = required.union(stageOutput)
+                }
+                backward = Self.backwardBounds(for: backward, through: filters[index], scale: scale)
+            }
+            let stageInput = forward[0].intersection(backward)
+            if Self.isFiniteRect(stageInput) {
+                required = required.union(stageInput)
+            }
+        } else {
+            required = output
+            for filter in filters.reversed() {
+                required = Self.backwardBounds(for: required, through: filter, scale: scale)
             }
         }
-        return required
+
+        if let maximumDimension, maximumDimension.isFinite, maximumDimension >= 1 {
+            required = Self.clamped(required, around: output, maximumDimension: maximumDimension)
+        }
+        return Self.isFiniteRect(required) ? required : output
     }
 
     package func offset(_ point: CGPoint) -> Self {

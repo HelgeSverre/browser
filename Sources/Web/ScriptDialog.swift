@@ -49,13 +49,19 @@ extension ScriptBridge {
             guard let self else { return .undefined }
             let dialog = try wrappedElement(receiver, as: .webHTMLDialogElement)
             guard dialog["open"] == nil else { return .undefined }
-            if dialog.root(composed: true) === document {
+            let root = dialog.root(composed: true)
+            if root === document {
                 dialog.setDialogPreviouslyFocused(focus.focused)
+            } else if let page = activeFramePage(for: root) {
+                dialog.setDialogPreviouslyFocused(page.interaction.focus.focused)
             }
             changeAttribute(QualifiedName("open"), on: dialog, to: "")
             needsLayout = true
-            if dialog.root(composed: true) === document {
+            if root === document {
                 focus.focusDialog(dialog)
+            } else if let page = activeFramePage(for: root) {
+                page.scripts?.needsLayout = true
+                page.interaction.focus.focusDialog(dialog)
             }
             return .undefined
         }
@@ -69,17 +75,26 @@ extension ScriptBridge {
                     "Dialog is already open as a non-modal dialog"
                 )
             }
-            guard dialog.root(composed: true).tag == "#document" else {
+            let root = dialog.root(composed: true)
+            guard root.tag == "#document" else {
                 throw JSHostException("InvalidStateError", "Dialog is not connected")
             }
-            if dialog.root(composed: true) === document {
+            guard isActiveDocument(root) else {
+                throw JSHostException("InvalidStateError", "Dialog document is not active")
+            }
+            if root === document {
                 dialog.setDialogPreviouslyFocused(focus.focused)
+            } else if let page = activeFramePage(for: root) {
+                dialog.setDialogPreviouslyFocused(page.interaction.focus.focused)
             }
             changeAttribute(QualifiedName("open"), on: dialog, to: "")
             dialog.setModalDialog(true)
             needsLayout = true
-            if dialog.root(composed: true) === document {
+            if root === document {
                 focus.focusDialog(dialog)
+            } else if let page = activeFramePage(for: root) {
+                page.scripts?.needsLayout = true
+                page.interaction.focus.focusDialog(dialog)
             }
             return .undefined
         }
@@ -97,6 +112,18 @@ extension ScriptBridge {
             try requestCloseDialog(dialog, returnValue: returnValue)
             return .undefined
         }
+    }
+
+    private func isActiveDocument(_ root: Node) -> Bool {
+        if root === document { return !windowDocument.window.isClosed }
+        return activeFramePage(for: root) != nil
+    }
+
+    private func activeFramePage(for root: Node) -> Page? {
+        guard root !== document, let page = frames?.owner(of: root),
+            frames?.resolve(page.windowDocument) === page
+        else { return nil }
+        return page
     }
 
     private func optionalDialogReturnValue(from arguments: [JSValue]) throws -> DOMString? {
@@ -120,8 +147,12 @@ extension ScriptBridge {
         if let returnValue {
             dialog.dialogReturnValue = returnValue
         }
-        if dialog.root(composed: true) === document {
+        let root = dialog.root(composed: true)
+        if root === document {
             focus.restoreFocusAfterClosingDialog(dialog, previouslyFocused: previous)
+        } else if let page = activeFramePage(for: root) {
+            page.scripts?.needsLayout = true
+            page.interaction.focus.restoreFocusAfterClosingDialog(dialog, previouslyFocused: previous)
         }
         needsLayout = true
         timers.queueTask(for: document) { [weak self, dialog] _ in

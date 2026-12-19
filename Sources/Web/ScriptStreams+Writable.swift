@@ -159,6 +159,23 @@ extension ScriptStream {
             try completeWrite(.failure(writeError))
             return
         }
+        if kind == .transform, let finishPromise {
+            try observe(finishPromise.value) { stream, outcome in
+                let reason: any Error
+                switch outcome {
+                case .failure(let error):
+                    reason = error
+                case .success:
+                    if let writeError = stream.writeError {
+                        reason = writeError
+                    } else {
+                        reason = try stream.context.hostError("TypeError", "Transform stream is closed")
+                    }
+                }
+                try stream.completeWrite(.failure(reason))
+            }
+            return
+        }
         try run(kind == .transform ? "transform" : "write", [value, .object(owner)]) { stream, result in
             if stream.kind == .transform {
                 if case .failure(let error) = result { try stream.fail(error) }

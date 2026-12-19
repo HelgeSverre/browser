@@ -61,12 +61,37 @@ public enum SoftwareRenderer {
     static func rasterize(_ list: DisplayList, scale: Double) throws -> Raster {
         let (width, height) = try rasterDimensions(size: list.size, scale: scale, requiresTexture: false)
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
-        return try SoftwarePass(scale: scale).rasterize(list.commands, in: bounds)
+        return try SoftwarePass(scale: scale).rasterize(
+            list.commands,
+            in: bounds,
+            enforceTextureLimit: false
+        )
     }
 
-    static func bitmap(in bounds: CGRect, scale: Double, paint: (CGContext) throws -> Void) throws -> Raster {
-        let width = Int(bounds.width)
-        let height = Int(bounds.height)
+    static func bitmap(
+        in bounds: CGRect,
+        scale: Double,
+        enforceTextureLimit: Bool = true,
+        paint: (CGContext) throws -> Void
+    ) throws -> Raster {
+        guard bounds.minX.isFinite, bounds.minY.isFinite, bounds.width.isFinite, bounds.height.isFinite,
+            bounds.width >= 1, bounds.height >= 1
+        else {
+            throw RenderingError.invalidCanvasSize(bounds.size)
+        }
+        if enforceTextureLimit {
+            guard bounds.width <= RenderLimits.maximumDimension,
+                bounds.height <= RenderLimits.maximumDimension
+            else {
+                throw RenderingError.groupLimitExceeded(bounds.size)
+            }
+        }
+        guard let width = Int(exactly: bounds.width.rounded(.down)),
+            let height = Int(exactly: bounds.height.rounded(.down)),
+            DecodedImage.canRepresentRGBA(width: width, height: height)
+        else {
+            throw RenderingError.invalidCanvasSize(bounds.size)
+        }
         var pixels = Data(count: try checkedByteCount(width: width, height: height))
 
         try pixels.withUnsafeMutableBytes { bytes in
@@ -102,8 +127,17 @@ final class SoftwarePass {
 
     init(scale: Double) { self.scale = scale }
 
-    func rasterize(_ commands: [DrawCommand], in bounds: CGRect, plainLayer: Bool = false) throws -> Raster {
-        try SoftwareRenderer.bitmap(in: bounds, scale: scale) { context in
+    func rasterize(
+        _ commands: [DrawCommand],
+        in bounds: CGRect,
+        plainLayer: Bool = false,
+        enforceTextureLimit: Bool = true
+    ) throws -> Raster {
+        try SoftwareRenderer.bitmap(
+            in: bounds,
+            scale: scale,
+            enforceTextureLimit: enforceTextureLimit
+        ) { context in
             try paint(commands, in: context, bitmapOrigin: bounds.origin, plainLayer: plainLayer)
         }
     }
@@ -263,6 +297,9 @@ final class SoftwarePass {
                 guard effects.opacity > 0, !visible.isEmpty, !visible.isNull else { continue }
                 // The outer clip applies fractional coverage once, at composite time.
                 let allocation = pixelRect(visible, scale: scale).integral
+                guard allocation.width > 0, allocation.height > 0,
+                    allocation.width.isFinite, allocation.height.isFinite
+                else { continue }
                 context.saveGState()
                 defer { context.restoreGState() }
                 let rect = pixelRect(allocation, scale: 1 / scale)
@@ -273,10 +310,26 @@ final class SoftwarePass {
                     // Singular transforms (e.g. scale(0) or rotateY(90deg) without perspective)
                     // collapse the layer to zero area.
                     guard abs(affine.a * affine.d - affine.b * affine.c) > 1e-12 else { continue }
+                    let inverted = affine.inverted()
+                    guard inverted.a.isFinite, inverted.b.isFinite, inverted.c.isFinite,
+                        inverted.d.isFinite, inverted.tx.isFinite, inverted.ty.isFinite
+                    else { continue }
+                    guard var contentBounds = DrawCommand.paintBounds(of: commands) else { continue }
+                    contentBounds = effects.filterOutputBounds(for: contentBounds)
+                    if let mask = effects.mask {
+                        contentBounds = contentBounds.intersection(mask.bounds).intersection(mask.clip)
+                    }
+                    guard !contentBounds.isEmpty, !contentBounds.isNull else { continue }
                     // Resolve coverage in the element's own coordinate space,
                     // then transform the masked result about its origin.
-                    let local = rect.applying(affine.inverted())
+                    let local = contentBounds.intersection(rect.applying(inverted))
+                    guard !local.isEmpty, !local.isNull else { continue }
                     let source = pixelRect(local, scale: scale).integral
+                    guard source.width > 0, source.height > 0,
+                        source.width.isFinite, source.height.isFinite,
+                        source.width <= RenderLimits.maximumDimension,
+                        source.height <= RenderLimits.maximumDimension
+                    else { continue }
                     let layer = try rasterizeFiltered(commands, in: source, effects: effects)
                     let image = try layer.makeImage()
                     let coverage = try effects.mask.map {
@@ -339,7 +392,21 @@ final class SoftwarePass {
         effects: GroupEffects
     ) throws -> Raster {
         if effects.hasSpatialFilters {
-            let input = effects.requiredInputBounds(for: target, scale: scale).integral
+            let contentBounds = DrawCommand.paintBounds(of: commands).map {
+                pixelRect($0, scale: scale).integral
+            }
+            let input: CGRect
+            if let contentBounds, !contentBounds.isEmpty, !contentBounds.isNull {
+                input =
+                    effects.requiredInputBounds(
+                        for: target,
+                        contentBounds: contentBounds,
+                        scale: scale,
+                        maximumDimension: RenderLimits.maximumDimension
+                    ).integral
+            } else {
+                input = target
+            }
             var layer = try rasterize(commands, in: input)
             layer.applyFilters(effects.filters, scale: scale)
             return input == target ? layer : layer.cropped(from: input, to: target)
@@ -358,12 +425,29 @@ final class SoftwarePass {
         let area = projected.intersection(visible)
         guard !area.isEmpty, !area.isNull else { return }
         let target = pixelRect(area, scale: scale).integral
-        guard target.width > 0, target.height > 0 else { return }
+        guard target.width > 0, target.height > 0, target.width.isFinite, target.height.isFinite else {
+            return
+        }
 
         if let affine = plane.transform.affine {
             // Fast path: affine plane uses Core Graphics directly.
-            let local = pixelRect(area.applying(affine.inverted()), scale: scale).integral
-            guard local.width > 0, local.height > 0 else { return }
+            guard abs(affine.a * affine.d - affine.b * affine.c) > 1e-12 else { return }
+            let inverted = affine.inverted()
+            guard inverted.a.isFinite, inverted.b.isFinite, inverted.c.isFinite,
+                inverted.d.isFinite, inverted.tx.isFinite, inverted.ty.isFinite
+            else { return }
+            var contentBounds = plane.bounds
+            if let mask = plane.effects.mask {
+                contentBounds = contentBounds.intersection(mask.bounds).intersection(mask.clip)
+            }
+            let clipped = contentBounds.intersection(area.applying(inverted))
+            guard !clipped.isEmpty, !clipped.isNull else { return }
+            let local = pixelRect(clipped, scale: scale).integral
+            guard local.width > 0, local.height > 0,
+                local.width.isFinite, local.height.isFinite,
+                local.width <= RenderLimits.maximumDimension,
+                local.height <= RenderLimits.maximumDimension
+            else { return }
             let layer = try rasterizeFiltered(plane.commands, in: local, effects: plane.effects)
             let image = try layer.makeImage()
             let coverage = try plane.effects.mask.map {
@@ -390,7 +474,11 @@ final class SoftwarePass {
         )
         guard !localBounds.isEmpty, !localBounds.isNull else { return }
         let source = pixelRect(localBounds, scale: scale).integral
-        guard source.width > 0, source.height > 0 else { return }
+        guard source.width > 0, source.height > 0,
+            source.width.isFinite, source.height.isFinite,
+            source.width <= RenderLimits.maximumDimension,
+            source.height <= RenderLimits.maximumDimension
+        else { return }
         let layer = try rasterizeFiltered(plane.commands, in: source, effects: plane.effects)
         let warped = try layer.warped(from: source, through: plane.transform, into: target, scale: scale)
         let image = try warped.makeImage()
@@ -892,18 +980,22 @@ public final class MetalRenderer {
             if (int(gid.x) >= size.x || int(gid.y) >= size.y) return;
             float4 src = original.read(gid);
             float2 pos = float2(gid) - uniforms.offset;
-            int2 p0 = int2(floor(pos));
-            float2 f = pos - float2(p0);
             float alpha = 0.0;
-            for (int dy = 0; dy <= 1; ++dy) {
-                float wy = dy == 0 ? (1.0 - f.y) : f.y;
-                int y = p0.y + dy;
-                if (y < 0 || y >= size.y) continue;
-                for (int dx = 0; dx <= 1; ++dx) {
-                    float wx = dx == 0 ? (1.0 - f.x) : f.x;
-                    int x = p0.x + dx;
-                    if (x < 0 || x >= size.x) continue;
-                    alpha += blurred.read(uint2(x, y)).a * (wx * wy);
+            if (isfinite(pos.x) && isfinite(pos.y)
+                && pos.x >= -1.0 && pos.x < float(size.x)
+                && pos.y >= -1.0 && pos.y < float(size.y)) {
+                int2 p0 = int2(floor(pos));
+                float2 f = pos - float2(p0);
+                for (int dy = 0; dy <= 1; ++dy) {
+                    float wy = dy == 0 ? (1.0 - f.y) : f.y;
+                    int y = p0.y + dy;
+                    if (y < 0 || y >= size.y) continue;
+                    for (int dx = 0; dx <= 1; ++dx) {
+                        float wx = dx == 0 ? (1.0 - f.x) : f.x;
+                        int x = p0.x + dx;
+                        if (x < 0 || x >= size.x) continue;
+                        alpha += blurred.read(uint2(x, y)).a * (wx * wy);
+                    }
                 }
             }
             float4 shadow = uniforms.premultipliedColor * alpha;

@@ -497,6 +497,7 @@ public final class Page {
         windowDocument.window.detach(windowDocument)
         scripts?.close()
         scripts = nil
+        timeline.close()
         clientGeometry = nil
         closeInlineFrames()
     }
@@ -1812,6 +1813,9 @@ public final class Page {
         }
 
         let polledEvents = timeline.pollLifecycleEvents()
+        if scripts == nil {
+            _ = timeline.pollTerminatedHandles()
+        }
         let lifecycleEvents = scripts?.observesAnimationLifecycleEvents == true ? polledEvents : []
         let hasScriptFinishDue = scripts?.animations.nextDeadline.map { $0 <= now } ?? false
 

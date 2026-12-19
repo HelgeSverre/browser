@@ -522,7 +522,21 @@ final class GPUCompositor {
                 }
                 pass.endEncoding()
                 if effects.hasSpatialFilters {
-                    let inputBounds = effects.requiredInputBounds(for: groupBounds, scale: scale).integral
+                    let contentBounds = DrawCommand.paintBounds(of: commands).map {
+                        pixelRect($0, scale: scale).integral
+                    }
+                    let inputBounds: CGRect
+                    if let contentBounds, !contentBounds.isEmpty, !contentBounds.isNull {
+                        inputBounds =
+                            effects.requiredInputBounds(
+                                for: groupBounds,
+                                contentBounds: contentBounds,
+                                scale: scale,
+                                maximumDimension: RenderLimits.maximumDimension
+                            ).integral
+                    } else {
+                        inputBounds = groupBounds
+                    }
                     let sourceTexture = try makeGroupTexture(bounds: inputBounds)
                     let groupSnapshot: (any MTLTexture)?
                     if let snapshot,
@@ -714,7 +728,13 @@ final class GPUCompositor {
         commandBuffer: any MTLCommandBuffer
     ) throws {
         if sigma > directGaussianMaxSigma {
-            let mps = MPSImageGaussianBlur(device: device, sigma: Float(sigma))
+            let maxSigma = min(
+                Double(max(source.width, source.height)) * 2,
+                RenderLimits.maximumDimension * 2
+            )
+            let clamped = Float(min(sigma, maxSigma))
+            guard clamped.isFinite, clamped > 0 else { return }
+            let mps = MPSImageGaussianBlur(device: device, sigma: clamped)
             mps.edgeMode = .zero
             mps.encode(commandBuffer: commandBuffer, sourceTexture: source, destinationTexture: destination)
             return
@@ -809,7 +829,7 @@ final class GPUCompositor {
                 current = destination
 
             case .blur(let radius) where radius > 0:
-                let sigma = radius * scale
+                let sigma = clampedBlurSigma(radius: radius, scale: scale, width: width, height: height)
                 guard sigma > 0 else { continue }
                 let destination = try nextTarget()
                 let scratch = try scratchTexture(excluding: current, and: destination)
@@ -828,9 +848,14 @@ final class GPUCompositor {
             case .dropShadow(let offset, let blur, let color):
                 let clampedColor = simd_clamp(color, .zero, SIMD4(repeating: 1))
                 guard clampedColor.w > 0 else { continue }
+                let dx = offset.width * scale
+                let dy = offset.height * scale
+                guard dx.isFinite, dy.isFinite,
+                    abs(dx) <= Double(width) + 1, abs(dy) <= Double(height) + 1
+                else { continue }
                 let destination = try nextTarget()
                 let blurredSource: any MTLTexture
-                let sigma = blur * scale
+                let sigma = clampedBlurSigma(radius: blur, scale: scale, width: width, height: height)
                 if sigma > 0 {
                     let blurred = try scratchTexture(excluding: current, and: destination)
                     try encodeGaussianBlur(
@@ -854,7 +879,7 @@ final class GPUCompositor {
                         clampedColor.z * clampedColor.w,
                         clampedColor.w
                     ),
-                    offset: SIMD2(Float(offset.width * scale), Float(offset.height * scale))
+                    offset: SIMD2(Float(dx), Float(dy))
                 )
                 encoder.setComputePipelineState(filterPipelines.dropShadowComposite)
                 encoder.setTexture(current, index: 0)

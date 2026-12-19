@@ -204,6 +204,20 @@ final class RenderedText {
         var ordered: [(NSRange, Run)] = []
         var atomicGroups: [AtomicGroup] = []
         var boxRegions: [BoxRegion] = []
+        let modalAncestors: Set<ObjectIdentifier>
+        if let topModal = (root.node.tag == "#document" ? root.node : root.node.nodeDocument)?
+            .topModalDialog
+        {
+            var ancestors = Set<ObjectIdentifier>()
+            var current = topModal.flatTreeParent
+            while let node = current {
+                ancestors.insert(ObjectIdentifier(node))
+                current = node.flatTreeParent
+            }
+            modalAncestors = ancestors
+        } else {
+            modalAncestors = []
+        }
         func visit(
             _ box: Box,
             clip: CGRect,
@@ -215,8 +229,11 @@ final class RenderedText {
             let id = ObjectIdentifier(box.node)
             guard !box.isGenerated, let frame = frames[id],
                 !box.isHidden,
-                box.groupEffects?.isAlwaysTransparent != true
+                box.groupEffects?.isAlwaysTransparent != true,
+                box.node["inert"] == nil
             else { return }
+            let blocked = box.node.isBlockedByModalDialog
+            if blocked && !modalAncestors.contains(id) { return }
             let fixed = fixed || box.positioning == .fixed
             var clip = box.positioning == .fixed ? CGRect(origin: .zero, size: viewport) : clip
             // A fixed run remains stationary while a clipping ancestor may scroll.
@@ -224,7 +241,7 @@ final class RenderedText {
             if let shape = box.insetClip(in: frame) { paths.intersect(shape.rect, fixed: fixed) }
             if let path = fixed ? paths.stationary : paths.scrolling { clip = clip.intersection(path) }
             let scrollingClip = fixed ? paths.scrolling : nil
-            if box.node.tag != "#text", box["pointer-events"] != "none" {
+            if !blocked, box.node.tag != "#text", box["pointer-events"] != "none" {
                 let bounds = frame.intersection(clip)
                 if !bounds.isEmpty {
                     boxRegions.append(
@@ -239,7 +256,8 @@ final class RenderedText {
             }
             if box.clipsContents { clip = clip.intersection(box.overflow.clip(frame.inset(by: box.border))) }
             let content = box.scrolledContent(in: frame)
-            for (index, source) in box.textSources.enumerated() where source.isVisible {
+            for (index, source) in box.textSources.enumerated()
+            where source.isVisible && (!blocked || source.owner?.isBlockedByModalDialog == false) {
                 if let run = Run(
                     source,
                     container: id,
@@ -252,7 +270,7 @@ final class RenderedText {
                     sources[source.node, default: []].append(run)
                 }
             }
-            if let fragments = sources.removeValue(forKey: id) {
+            if !blocked, let fragments = sources.removeValue(forKey: id) {
                 for run in fragments {
                     if string.length > 0 {
                         switch run.source.separator {
@@ -266,7 +284,7 @@ final class RenderedText {
                     ordered.append((range, run))
                 }
             }
-            let group = box.usedUserSelect == .all ? (atom ?? OpenGroup()) : nil
+            let group = !blocked && box.usedUserSelect == .all ? (atom ?? OpenGroup()) : nil
             for child in box.children { visit(child, clip: clip, fixed: fixed, paths: paths, atom: group) }
             guard initialRun < ordered.count else { return }
             let range = ordered[initialRun].0.location..<string.length

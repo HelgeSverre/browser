@@ -208,6 +208,38 @@ import simd
         #expect(scaled.0 == CGRect(x: 0, y: 0, width: 40, height: 20))
         #expect(scaled.1 == CornerRadii(10))
     }
+
+    @Test func spatialFiltersFlattenPreserve3D() throws {
+        func groupEffects(for filter: String) -> GroupEffects? {
+            let result = LayoutEngine.render(
+                HTMLParser.parse("<div></div>"),
+                css: """
+                    body { margin: 0; }
+                    div { width: 40px; height: 40px; background: red;
+                          transform-style: preserve-3d; filter: \(filter); }
+                    """,
+                viewport: CGSize(width: 100, height: 100)
+            )
+            return result.displayList.commands.compactMap { command in
+                if case .group(_, let effects, _) = command { return effects }
+                return nil
+            }.first
+        }
+
+        // Control: filter: none keeps transform-style: preserve-3d active.
+        let preserved = try #require(groupEffects(for: "none"))
+        #expect(preserved.preserves3D == true)
+
+        // CSS Transforms 2 §5: spatial and mixed filters flatten transform-style: preserve-3d.
+        for filter in [
+            "blur(4px)",
+            "drop-shadow(2px 2px 4px black)",
+            "brightness(120%) blur(2px)",
+        ] {
+            let flattened = try #require(groupEffects(for: filter))
+            #expect(flattened.preserves3D == false)
+        }
+    }
 }
 
 extension SIMD4 where Scalar == Float {

@@ -902,4 +902,344 @@ import Testing
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "ok")
     }
+
+    @Test func finishedPromiseReentrancySupportsReplayAndCancelWithoutStaleFinish() async throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <div id="replay"></div>
+                <div id="abort"></div>
+                <script>
+                  const log = [];
+                  const replay = document.getElementById("replay");
+                  const r = replay.animate([{ opacity: 0 }, { opacity: 1 }], 100);
+                  let rPlays = 0;
+                  r.onfinish = e => log.push("r:finish:" + e.currentTime);
+                  r.finished.then(() => {
+                    log.push("r:settled");
+                    if (rPlays === 0) {
+                      rPlays = 1;
+                      r.play();
+                    }
+                  });
+
+                  const abort = document.getElementById("abort");
+                  const c = abort.animate([{ opacity: 0 }, { opacity: 1 }], 100);
+                  c.onfinish = () => log.push("c:finish");
+                  c.oncancel = () => log.push("c:cancel");
+                  c.finished.then(() => {
+                    log.push("c:settled");
+                    c.cancel();
+                  });
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+
+        func drainDue() async throws {
+            while let deadline = page.nextTaskDeadline, deadline <= clock.withLock({ $0 }) {
+                _ = try await page.runDueTask(session: session)
+            }
+        }
+
+        clock.withLock { $0 = start + .milliseconds(100) }
+        try await drainDue()
+
+        clock.withLock { $0 = start + .milliseconds(200) }
+        try await drainDue()
+
+        _ = try await page.evaluateConsole(
+            "document.title = log.join('|')",
+            in: page.console,
+            session: session
+        )
+        let entries = page.title.split(separator: "|").map(String.init)
+        #expect(page.diagnostics.isEmpty)
+        #expect(entries.filter { $0 == "r:finish:100" }.count == 2)
+        #expect(entries.contains("r:settled"))
+        #expect(entries.contains("c:settled"))
+        #expect(entries.contains("c:cancel"))
+        #expect(!entries.contains("c:finish"))
+        #expect(page.nextTaskDeadline == nil)
+    }
+
+    @Test func terminatedTimelineHandlesSettleTransitionFinishAndRejectCanceledCSSAnimation() async throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <style>
+                  @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+                  #tr { opacity: 1; transition: opacity 200ms linear; }
+                  #anim { animation: fade 400ms linear; }
+                </style>
+                <div id="tr"></div>
+                <div id="anim"></div>
+                <script>
+                  const trEl = document.getElementById("tr");
+                  const animEl = document.getElementById("anim");
+                  const log = [];
+                  getComputedStyle(trEl).opacity;
+                  trEl.style.opacity = "0";
+                  getComputedStyle(trEl).opacity;
+                  const tr = trEl.getAnimations()[0];
+                  tr.finished.then(resolved => log.push("tr:finished:" + (resolved === tr)));
+                  tr.onfinish = e => log.push("tr:onfinish:" + e.currentTime);
+
+                  const anim = animEl.getAnimations()[0];
+                  anim.finished.catch(err => log.push("anim:reject:" + err.name));
+                  anim.oncancel = () => log.push("anim:oncancel");
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+
+        func drainDue() async throws {
+            while let deadline = page.nextTaskDeadline, deadline <= clock.withLock({ $0 }) {
+                _ = try await page.runDueTask(session: session)
+            }
+        }
+
+        // Cancel CSS animation via animation-name: none while running.
+        clock.withLock { $0 = start + .milliseconds(50) }
+        _ = try await page.evaluateConsole(
+            """
+            animEl.style.animationName = "none";
+            getComputedStyle(animEl).opacity;
+            """,
+            in: page.console,
+            session: session
+        )
+        try await drainDue()
+
+        // Let the CSSTransition finish naturally and run getAnimations()/resolve() BEFORE deliverDue().
+        clock.withLock { $0 = start + .milliseconds(200) }
+        _ = try await page.evaluateConsole(
+            """
+            log.push("trCount:" + trEl.getAnimations().length);
+            """,
+            in: page.console,
+            session: session
+        )
+        try await drainDue()
+
+        _ = try await page.evaluateConsole(
+            "document.title = log.join('|')",
+            in: page.console,
+            session: session
+        )
+        let entries = page.title.split(separator: "|").map(String.init)
+        #expect(page.diagnostics.isEmpty)
+        #expect(entries.contains("anim:reject:AbortError"))
+        #expect(entries.contains("anim:oncancel"))
+        #expect(entries.contains("trCount:0"))
+        #expect(entries.contains("tr:finished:true"))
+        #expect(entries.contains("tr:onfinish:200"))
+    }
+
+    @Test func elementAnimateSurvivesDisconnectAndReconnect() async throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <div id="box"></div>
+                <script>
+                  const box = document.getElementById("box");
+                  const log = [];
+                  const anim = box.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, fill: "forwards" });
+                  anim.finished.then(resolved => log.push("finished:" + (resolved === anim)));
+                  anim.onfinish = e => log.push("onfinish:" + e.currentTime);
+                  box.remove();
+                  log.push("detachedDoc:" + document.getAnimations().length);
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+        _ = page.makeLayout(viewport: CGSize(width: 100, height: 100))
+
+        _ = try await page.evaluateConsole(
+            """
+            log.push("detachedEl:" + box.getAnimations().length);
+            document.body.append(box);
+            anim.pause();
+            anim.currentTime = 50;
+            anim.play();
+            log.push("reconnected:" + anim.playState + ":" + document.getAnimations().length);
+            """,
+            in: page.console,
+            session: session
+        )
+
+        clock.withLock { $0 = start + .milliseconds(150) }
+        while let deadline = page.nextTaskDeadline, deadline <= clock.withLock({ $0 }) {
+            _ = try await page.runDueTask(session: session)
+        }
+
+        _ = try await page.evaluateConsole(
+            "document.title = log.join('|')",
+            in: page.console,
+            session: session
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title == "detachedDoc:0|detachedEl:1|reconnected:running:1|finished:true|onfinish:200"
+        )
+    }
+
+    @Test func cssAnimationReplayEmitsLifecycleEventsAndPlayStateDoesNotResurrectCanceled() async throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <style>
+                  @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+                  #replay { animation: fade 200ms linear; }
+                  #stay { animation: fade 400ms linear; }
+                </style>
+                <div id="replay"></div>
+                <div id="stay"></div>
+                <script>
+                  const replay = document.getElementById("replay");
+                  const stay = document.getElementById("stay");
+                  const log = [];
+                  for (const type of ["animationstart", "animationend", "animationcancel"]) {
+                    replay.addEventListener(type, e => log.push(e.type));
+                  }
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+        _ = page.makeLayout(viewport: CGSize(width: 100, height: 100))
+
+        func drainDue() async throws {
+            while let deadline = page.nextTaskDeadline, deadline <= clock.withLock({ $0 }) {
+                _ = try await page.runDueTask(session: session)
+            }
+        }
+
+        try await drainDue()
+
+        clock.withLock { $0 = start + .milliseconds(50) }
+        _ = try await page.evaluateConsole(
+            """
+            const r = replay.getAnimations()[0];
+            r.cancel();
+            """,
+            in: page.console,
+            session: session
+        )
+        try await drainDue()
+
+        _ = try await page.evaluateConsole(
+            """
+            r.play();
+            const s = stay.getAnimations()[0];
+            s.cancel();
+            stay.style.animationPlayState = "paused";
+            getComputedStyle(stay).opacity;
+            log.push("afterPaused:" + s.playState + ":" + stay.getAnimations().length);
+            stay.style.animationPlayState = "running";
+            getComputedStyle(stay).opacity;
+            log.push("afterRunning:" + s.playState + ":" + stay.getAnimations().length);
+            """,
+            in: page.console,
+            session: session
+        )
+        try await drainDue()
+
+        clock.withLock { $0 = start + .milliseconds(250) }
+        try await drainDue()
+
+        _ = try await page.evaluateConsole(
+            "document.title = log.join('|')",
+            in: page.console,
+            session: session
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "animationstart|animationcancel|afterPaused:idle:0|afterRunning:idle:0|animationstart|animationend"
+        )
+    }
+
+    @Test func standaloneAnimationSeekAndRateChangeAdvanceAndPageCloseClearsDeadlines() async throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <style>
+                  @keyframes tint {
+                    from { background-color: rgb(255, 0, 0); }
+                    to { background-color: rgb(0, 0, 255); }
+                  }
+                  #box { width: 40px; height: 20px; animation: tint 1s linear infinite; }
+                </style>
+                <div id="box"></div>
+                <script>
+                  const log = [];
+                  const a = new Animation();
+                  a.play();
+                  a.currentTime = -100;
+                  a.finished.then(() => log.push("a:finished"));
+
+                  const b = new Animation();
+                  b.playbackRate = 0;
+                  b.play();
+                  b.currentTime = -100;
+                  b.playbackRate = 1;
+                  b.finished.then(() => log.push("b:finished"));
+                  log.push("t0:" + a.playState + ":" + a.currentTime + ":" + b.playState + ":" + b.currentTime);
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+        let layout = page.makeLayout(viewport: CGSize(width: 100, height: 100))
+        _ = layout.paint(scroll: 0)
+
+        clock.withLock { $0 = start + .milliseconds(50) }
+        _ = try await page.evaluateConsole(
+            """
+            log.push("t50:" + a.playState + ":" + a.currentTime + ":" + b.playState + ":" + b.currentTime);
+            """,
+            in: page.console,
+            session: session
+        )
+
+        clock.withLock { $0 = start + .milliseconds(100) }
+        while let deadline = page.nextTaskDeadline, deadline <= clock.withLock({ $0 }) {
+            _ = try await page.runDueTask(session: session)
+        }
+        _ = try await page.evaluateConsole(
+            """
+            log.push("t100:" + a.playState + ":" + a.currentTime + ":" + b.playState + ":" + b.currentTime);
+            document.title = log.join("|");
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "t0:running:-100:running:-100|t50:running:-50:running:-50|a:finished|b:finished|t100:finished:0:finished:0"
+        )
+        #expect(page.nextTaskDeadline != nil)
+        page.close()
+        #expect(page.nextTaskDeadline == nil)
+    }
 }

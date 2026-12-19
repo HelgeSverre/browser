@@ -204,7 +204,7 @@ struct InteractionGeometry {
         selectableText: Bool? = nil,
         containsEmbeddedContent: Bool = false
     ) {
-        guard !node.tag.hasPrefix("#") else { return }
+        guard !node.tag.hasPrefix("#"), !node.isBlockedByModalDialog else { return }
         let region = clip.intersecting(bounds, radii: radii)
         guard !region.bounds.isEmpty else { return }
         hits.append(
@@ -319,12 +319,13 @@ struct InteractionGeometry {
     }
 
     private func action(for node: Node) -> (linkHref: String?, focusID: ObjectIdentifier?)? {
+        if node.isBlockedByModalDialog { return nil }
         var linkHref: String?
         var focusID: ObjectIdentifier?
         var current: Node? = node
         while let candidate = current {
             if candidate["inert"] != nil || candidate["hidden"] != nil { return nil }
-            if linkHref == nil, candidate.tag == "a" {
+            if linkHref == nil, candidate.tag == "a", !candidate.isBlockedByModalDialog {
                 linkHref = candidate["href"]
             }
             if focusID == nil, candidate.canReceiveInteraction, !candidate.excludedFromInteraction {

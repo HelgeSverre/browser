@@ -106,6 +106,11 @@ package final class DocumentTimeline {
         case webAnimation
     }
 
+    package enum HandleTermination: Sendable, Equatable {
+        case finished(currentTimeMs: Double)
+        case canceled
+    }
+
     package struct AnimationSnapshot {
         package let handle: AnimationHandle
         package let kind: ManagedAnimationKind
@@ -791,18 +796,24 @@ package final class DocumentTimeline {
         }
 
         func play(at time: Instant) {
-            var current = isCanceled ? 0 : (clampedCurrentTimeSeconds(at: time) ?? 0)
+            let wasCanceled = isCanceled
+            var current = wasCanceled ? 0 : (clampedCurrentTimeSeconds(at: time) ?? 0)
+            var restarted = wasCanceled
             if playbackRate > 0 {
                 if current < 0 || (effectEnd.isFinite && current >= effectEnd) {
                     current = 0
-                    hasDispatchedStart = false
-                    hasDispatchedEnd = false
-                    lastIteration = 0
+                    restarted = true
                 }
             } else if playbackRate < 0 {
                 if current <= 0 || (effectEnd.isFinite && current > effectEnd) {
                     current = effectEnd.isFinite ? effectEnd : 0
+                    restarted = true
                 }
+            }
+            if restarted {
+                hasDispatchedStart = false
+                hasDispatchedEnd = false
+                lastIteration = 0
             }
             isPaused = false
             isCanceled = false
@@ -981,13 +992,19 @@ package final class DocumentTimeline {
         }
 
         func play(at time: Instant) {
-            var current = isCanceled ? 0 : (clampedCurrentTimeSeconds(at: time) ?? 0)
+            let wasCanceled = isCanceled
+            var current = wasCanceled ? 0 : (clampedCurrentTimeSeconds(at: time) ?? 0)
+            var restarted = wasCanceled
             if playbackRate > 0 && (current < 0 || current >= effectEnd) {
                 current = 0
-                hasDispatchedStart = false
-                hasDispatchedEnd = false
+                restarted = true
             } else if playbackRate < 0 && (current <= 0 || current > effectEnd) {
                 current = effectEnd
+                restarted = true
+            }
+            if restarted {
+                hasDispatchedStart = false
+                hasDispatchedEnd = false
             }
             isPaused = false
             isCanceled = false
@@ -1366,6 +1383,7 @@ package final class DocumentTimeline {
     private var nextHandleID: UInt64 = 1
     private var nextCreationOrder: UInt64 = 1
     private var pendingEvents: [LifecycleEvent] = []
+    private var terminatedHandles: [(AnimationHandle, HandleTermination)] = []
     private var nextRelease: Instant?
     private var pendingStyleTickImpact: StyleTickImpact = .none
     var needsBoxSync: Bool = false
@@ -1397,10 +1415,47 @@ package final class DocumentTimeline {
         }
     }
 
+    private func recordTermination(_ handle: AnimationHandle, _ termination: HandleTermination) {
+        terminatedHandles.append((handle, termination))
+    }
+
+    package func hasTerminatedHandle(where predicate: (AnimationHandle) -> Bool) -> Bool {
+        terminatedHandles.contains { predicate($0.0) }
+    }
+
+    package func pollTerminatedHandles() -> [(AnimationHandle, HandleTermination)] {
+        let drained = terminatedHandles
+        terminatedHandles.removeAll(keepingCapacity: true)
+        return drained
+    }
+
+    package func close() {
+        states.removeAll()
+        animatedTargets.removeAll()
+        handleIndex.removeAll()
+        pendingEvents.removeAll()
+        terminatedHandles.removeAll()
+        nextRelease = nil
+        pendingStyleTickImpact = .none
+        needsBoxSync = false
+        nextPaintDeadline = nil
+        nextStyleTick = nil
+        nextLifecycleEventDeadline = nil
+    }
+
     private func unregisterHandles(of state: State) {
-        for tr in state.transitions.values { handleIndex.removeValue(forKey: tr.handle) }
-        for anim in state.cssAnimations { handleIndex.removeValue(forKey: anim.handle) }
-        for anim in state.webAnimations { handleIndex.removeValue(forKey: anim.handle) }
+        for tr in state.transitions.values {
+            if !tr.isCanceled { recordTermination(tr.handle, .canceled) }
+            handleIndex.removeValue(forKey: tr.handle)
+        }
+        for anim in state.cssAnimations {
+            if !anim.isCanceled { recordTermination(anim.handle, .canceled) }
+            handleIndex.removeValue(forKey: anim.handle)
+        }
+        for anim in state.webAnimations {
+            if !anim.isCanceled { recordTermination(anim.handle, .canceled) }
+            handleIndex.removeValue(forKey: anim.handle)
+        }
     }
 
     package init(
@@ -1446,7 +1501,9 @@ package final class DocumentTimeline {
         var earliestEnd: Instant?
 
         for key in animatedTargets {
-            guard let state = states[key], state.node != nil, state.hasAnyEffects else { continue }
+            guard let state = states[key], Self.isConnected(state.node), state.hasAnyEffects else {
+                continue
+            }
             let sample = state.sampleMainThreadOverrides(at: time)
             if sample.needsFrame {
                 hasActive = true
@@ -1490,7 +1547,9 @@ package final class DocumentTimeline {
         var earliestEnd: Instant?
 
         for key in animatedTargets {
-            guard let state = states[key], state.node != nil, state.hasAnyEffects else { continue }
+            guard let state = states[key], Self.isConnected(state.node), state.hasAnyEffects else {
+                continue
+            }
             let sample = state.sampleMainThreadOverrides(at: time)
             if sample.needsFrame {
                 hasActive = true
@@ -1743,17 +1802,40 @@ package final class DocumentTimeline {
     }
 
     /// Cancels CSS animations and CSS transitions on an element that became `display: none`
-    /// or disconnected. Preserves Web Animations (`Element.animate`) while the element
-    /// remains connected to its document; discards everything when disconnected.
+    /// or disconnected. Preserves Web Animations (`Element.animate`) while the element is
+    /// still alive so detached elements can be reconnected without breaking live JS handles.
     private func hideOrDiscardState(_ state: State, key: Target, at time: Instant) -> Bool {
         advanceEvents(for: state, at: time)
         for tr in state.transitions.values {
+            let wasAlreadyCanceled = tr.isCanceled
+            let wasFinished =
+                !wasAlreadyCanceled
+                && (tr.playState(at: time) == .finished
+                    || tr.rule.phase(elapsed: tr.elapsed(at: time)) == .after)
             cancelTransition(tr, on: state.node, pseudo: state.pseudo, at: time)
+            if !wasAlreadyCanceled {
+                if wasFinished {
+                    let finishMs = tr.playbackRate < 0 ? 0.0 : tr.effectEnd * 1000.0
+                    recordTermination(tr.handle, .finished(currentTimeMs: finishMs))
+                } else {
+                    recordTermination(tr.handle, .canceled)
+                }
+            }
             handleIndex.removeValue(forKey: tr.handle)
         }
         state.transitions.removeAll()
         for anim in state.cssAnimations {
+            let wasAlreadyCanceled = anim.isCanceled
+            let wasFinished = !wasAlreadyCanceled && anim.playState(at: time) == .finished
             cancelAnimation(anim, on: state.node, pseudo: state.pseudo, at: time)
+            if !wasAlreadyCanceled {
+                if wasFinished {
+                    let finishMs = anim.playbackRate < 0 ? 0.0 : anim.effectEnd * 1000.0
+                    recordTermination(anim.handle, .finished(currentTimeMs: finishMs))
+                } else {
+                    recordTermination(anim.handle, .canceled)
+                }
+            }
             handleIndex.removeValue(forKey: anim.handle)
         }
         state.cssAnimations.removeAll()
@@ -1761,11 +1843,12 @@ package final class DocumentTimeline {
         state.importantProperties.removeAll()
         state.hasResolvedBaseStyle = false
 
-        if Self.isConnected(state.node), !state.webAnimations.isEmpty {
+        if state.node != nil, !state.webAnimations.isEmpty {
             updateAnimatedIndex(for: key, state: state)
             return true
         }
         for anim in state.webAnimations {
+            if !anim.isCanceled { recordTermination(anim.handle, .canceled) }
             handleIndex.removeValue(forKey: anim.handle)
         }
         state.webAnimations.removeAll()
@@ -2387,6 +2470,7 @@ package final class DocumentTimeline {
                 guard let rule = transitionRules[prop] else {
                     if let active {
                         cancelTransition(active, on: node, pseudo: key.pseudo, at: time)
+                        recordTermination(active.handle, .canceled)
                     }
                     continue
                 }
@@ -2434,6 +2518,7 @@ package final class DocumentTimeline {
                     }
                     let elapsed = active.elapsed(at: time)
                     cancelTransition(active, on: node, pseudo: key.pseudo, at: time)
+                    recordTermination(active.handle, .canceled)
                     if let retargeted = active.rule.retarget(
                         to: target,
                         elapsed: elapsed,
@@ -2498,6 +2583,17 @@ package final class DocumentTimeline {
         // Sync transition handles in `handleIndex`.
         if let previous {
             for (prop, prevTr) in previous.transitions where transitions[prop] !== prevTr {
+                if !prevTr.isCanceled {
+                    let elapsed = prevTr.elapsed(at: time)
+                    if prevTr.rule.phase(elapsed: elapsed) == .after
+                        || prevTr.playState(at: time) == .finished
+                    {
+                        let finishMs = prevTr.playbackRate < 0 ? 0.0 : prevTr.effectEnd * 1000.0
+                        recordTermination(prevTr.handle, .finished(currentTimeMs: finishMs))
+                    } else {
+                        recordTermination(prevTr.handle, .canceled)
+                    }
+                }
                 handleIndex.removeValue(forKey: prevTr.handle)
             }
         }
@@ -2515,18 +2611,22 @@ package final class DocumentTimeline {
                 existing.rule = rule
                 if rule.paused != existing.lastCSSPaused {
                     existing.lastCSSPaused = rule.paused
-                    existing.hasExplicitPlayState = false
-                    if rule.paused {
-                        existing.pause(at: time)
-                        existing.hasExplicitPlayState = false
-                    } else if existing.isPaused {
-                        let current = existing.holdTime ?? 0
-                        existing.holdTime = nil
-                        existing.isPaused = false
-                        existing.startTime =
-                            existing.playbackRate == 0
-                            ? nil
-                            : Self.safeAdd(-current / existing.playbackRate, to: time) ?? time
+                    if !existing.isCanceled && !existing.hasExplicitPlayState {
+                        if rule.paused {
+                            existing.pause(at: time)
+                            existing.hasExplicitPlayState = false
+                        } else if existing.isPaused {
+                            let current = existing.holdTime ?? 0
+                            existing.isPaused = false
+                            if existing.playbackRate == 0 {
+                                existing.holdTime = current
+                                existing.startTime = nil
+                            } else {
+                                existing.holdTime = nil
+                                existing.startTime =
+                                    Self.safeAdd(-current / existing.playbackRate, to: time) ?? time
+                            }
+                        }
                     }
                 }
                 matchedReversed.append(existing)
@@ -2543,7 +2643,17 @@ package final class DocumentTimeline {
         }
         // Any unmatched previous CSS animation was removed from `animation-name`.
         for removed in remaining {
+            let wasAlreadyCanceled = removed.isCanceled
+            let wasFinished = !wasAlreadyCanceled && removed.playState(at: time) == .finished
             cancelAnimation(removed, on: node, pseudo: key.pseudo, at: time)
+            if !wasAlreadyCanceled {
+                if wasFinished {
+                    let finishMs = removed.playbackRate < 0 ? 0.0 : removed.effectEnd * 1000.0
+                    recordTermination(removed.handle, .finished(currentTimeMs: finishMs))
+                } else {
+                    recordTermination(removed.handle, .canceled)
+                }
+            }
             handleIndex.removeValue(forKey: removed.handle)
         }
         for anim in matchedReversed {
@@ -2588,6 +2698,7 @@ package final class DocumentTimeline {
 
         func collect(from state: State) {
             guard let target = state.node else { return }
+            if node == nil, !Self.isConnected(target) { return }
             if let targetNodes, !targetNodes.contains(ObjectIdentifier(target)) { return }
             let pseudo = Self.formatPseudo(state.pseudo)
 
@@ -2762,12 +2873,18 @@ package final class DocumentTimeline {
             anim.startTime = nil
             anim.isPaused = false
             anim.hasExplicitPlayState = true
+            anim.hasDispatchedStart = false
+            anim.hasDispatchedEnd = false
+            anim.lastIteration = 0
         case .transition(let tr, let state):
             advanceEvents(for: state, at: time)
             cancelTransition(tr, on: state.node, pseudo: state.pseudo, at: time)
             tr.holdTime = nil
             tr.startTime = nil
             tr.isPaused = false
+            tr.hasDispatchedRun = false
+            tr.hasDispatchedStart = false
+            tr.hasDispatchedEnd = false
         }
         needsBoxSync = true
         recomputeStyleTick(at: time)
@@ -2835,7 +2952,7 @@ package final class DocumentTimeline {
         guard let index = state.webAnimations.firstIndex(where: { $0.handle == handle }) else { return }
         let anim = state.webAnimations[index]
         let time = now()
-        guard anim.isCanceled || anim.isFinishedNonFilling(at: time) else { return }
+        guard state.node == nil || anim.isCanceled || anim.isFinishedNonFilling(at: time) else { return }
         state.webAnimations.remove(at: index)
         handleIndex.removeValue(forKey: handle)
         updateAnimatedIndex(for: target, state: state)

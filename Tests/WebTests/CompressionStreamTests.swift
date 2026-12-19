@@ -607,6 +607,45 @@ struct CompressionStreamTests {
         #expect(await worker.run("self.result") == .value("Web-Streams"))
     }
 
+    @Test(arguments: ["gzip", "deflate", "deflate-raw"])
+    func writeAfterReadableCancelRejectsWithCancelReason(_ format: String) throws {
+        try check(
+            """
+            async function verifyCancelThenWrite(makeStream, waitStart, chunk) {
+              const stream = makeStream();
+              const w = stream.writable.getWriter();
+              const r = stream.readable.getReader();
+              if (waitStart) {
+                await Promise.resolve();
+                await Promise.resolve();
+              }
+              const readP = r.read();
+              const cancelP = r.cancel("stop");
+              const writeP = w.write(chunk);
+              const readRes = await readP;
+              let cancelErr = null;
+              try { await cancelP; } catch (e) { cancelErr = e; }
+              let writeErr = null;
+              try { await writeP; } catch (e) { writeErr = e; }
+              let closedErr = null;
+              try { await w.closed; } catch (e) { closedErr = e; }
+              return readRes.done === true && cancelErr === null && writeErr === "stop" && closedErr === "stop";
+            }
+
+            (async () => {
+              const bytes = new Uint8Array([1, 2, 3]);
+              const results = await Promise.all([
+                verifyCancelThenWrite(() => new CompressionStream("\(format)"), false, bytes),
+                verifyCancelThenWrite(() => new CompressionStream("\(format)"), true, bytes),
+                verifyCancelThenWrite(() => new DecompressionStream("\(format)"), true, bytes),
+                verifyCancelThenWrite(() => new TransformStream(), true, bytes),
+              ]);
+              passed = results.every(x => x === true);
+            })();
+            """
+        )
+    }
+
     @Test func cancellationAndRealmInvalidationReleaseCompressionStreams() throws {
         weak var realm: JSContext?
         do {

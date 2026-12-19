@@ -247,5 +247,55 @@ describe("Array.fromAsync", () => {
         }
         expect(defineClosed).toBe(1);
         expect(caughtDefine instanceof TypeError).toBe(true);
+
+        const ctorCloseLog = [];
+        function ThrowingCtor() {
+            ctorCloseLog.push("ctor");
+            throw new Error("ctor-failed");
+        }
+        const asyncForCtor = {
+            [Symbol.asyncIterator]() {
+                return {
+                    async next() {
+                        ctorCloseLog.push("unexpected-next");
+                        return { value: 1, done: false };
+                    },
+                    async return() {
+                        await Promise.resolve();
+                        ctorCloseLog.push("async-return");
+                        throw new RangeError("ignored-return-error");
+                    },
+                };
+            },
+        };
+        let caughtAsyncCtor = null;
+        try {
+            await Array.fromAsync.call(ThrowingCtor, asyncForCtor);
+        } catch (error) {
+            caughtAsyncCtor = error;
+        }
+        expect(ctorCloseLog).toEqual(["ctor", "async-return"]);
+        expect(caughtAsyncCtor.message).toBe("ctor-failed");
+
+        let syncCtorClosed = 0;
+        const syncForCtor = {
+            [Symbol.iterator]() {
+                return {
+                    next() { return { value: 1, done: false }; },
+                    return() {
+                        syncCtorClosed += 1;
+                        return { done: true };
+                    },
+                };
+            },
+        };
+        let caughtSyncCtor = null;
+        try {
+            await Array.fromAsync.call(ThrowingCtor, syncForCtor);
+        } catch (error) {
+            caughtSyncCtor = error;
+        }
+        expect(syncCtorClosed).toBe(1);
+        expect(caughtSyncCtor.message).toBe("ctor-failed");
     });
 });

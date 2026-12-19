@@ -16,7 +16,7 @@ private final class JSArrayFromAsync: JSReferenceHolder {
     init(
         promise: JSObject,
         mode: Mode,
-        result: JSObject,
+        result: JSObject?,
         mapper: JSValue?,
         thisArg: JSValue
     ) {
@@ -82,7 +82,7 @@ private final class JSArrayFromAsync: JSReferenceHolder {
         try closeAndReject(reason, using: interpreter)
     }
 
-    private func closeAndReject(_ reason: JSValue, using interpreter: JSInterpreter) throws {
+    func closeAndReject(_ reason: JSValue, using interpreter: JSInterpreter) throws {
         guard case .iterable(let record) = mode else {
             try reject(with: reason, using: interpreter)
             return
@@ -456,7 +456,21 @@ extension JSInterpreter {
                 }
                 let state: JSArrayFromAsync
                 if let iteratorRecord {
-                    let result = try interpreter.arrayFromConstructor(this, length: nil)
+                    let result: JSObject
+                    do {
+                        result = try interpreter.arrayFromConstructor(this, length: nil)
+                    } catch {
+                        guard let reason = interpreter.catchValue(for: error) else { throw error }
+                        let closing = JSArrayFromAsync(
+                            promise: capability.promise,
+                            mode: .iterable(iteratorRecord),
+                            result: nil,
+                            mapper: nil,
+                            thisArg: .undefined
+                        )
+                        try closing.closeAndReject(reason, using: interpreter)
+                        return .object(capability.promise)
+                    }
                     state = JSArrayFromAsync(
                         promise: capability.promise,
                         mode: .iterable(iteratorRecord),

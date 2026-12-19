@@ -54,6 +54,23 @@ final class ScriptRTCStatsReport: JSReferenceHolder {
     }
 }
 
+/// Keeps a wrapper alive while a queued native task has an active listener
+/// that can observe its event; unobserved wrappers remain reclaimable via
+/// `ScriptTimers`'s weak owner check.
+private final class TaskRetainer {
+    weak var object: JSObject?
+    private var retained: JSObject?
+
+    init(_ object: JSObject, observed: Bool) {
+        self.object = object
+        retained = observed ? object : nil
+    }
+
+    func setObserved(_ observed: Bool) {
+        retained = observed ? object : nil
+    }
+}
+
 /// WebRTC 1.0 `RTCDataChannel` host state.
 final class ScriptRTCDataChannel: ScriptEventTarget {
     enum ReadyState: String {
@@ -67,6 +84,7 @@ final class ScriptRTCDataChannel: ScriptEventTarget {
     let listeners: ScriptEventListeners
     weak var timers: ScriptTimers?
     weak var wrapperObject: JSObject?
+    private weak var closeRetainer: TaskRetainer?
 
     let label: String
     let ordered: Bool
@@ -100,6 +118,10 @@ final class ScriptRTCDataChannel: ScriptEventTarget {
         self.id = id
         self.listeners = events.listeners.forSingleTarget()
         self.timers = timers
+        self.listeners.didChange = { [weak self] in
+            guard let self else { return }
+            self.closeRetainer?.setObserved(self.listeners.observes("close"))
+        }
     }
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
@@ -107,6 +129,7 @@ final class ScriptRTCDataChannel: ScriptEventTarget {
     }
 
     func releaseReferences() {
+        closeRetainer?.setObserved(false)
         listeners.removeAll()
         if let wrapperObject { timers?.cancelTasks(for: wrapperObject) }
     }
@@ -118,8 +141,12 @@ final class ScriptRTCDataChannel: ScriptEventTarget {
             readyState = .closed
             return
         }
-        timers.queueTask(for: object) { [weak self, weak events] _ in
-            guard let self, let events, self.readyState == .closing else { return }
+        closeRetainer?.setObserved(false)
+        let retainer = TaskRetainer(object, observed: listeners.observes("close"))
+        closeRetainer = retainer
+        timers.queueTask(for: object) { [weak self, weak events, weak object] _ in
+            withExtendedLifetime(retainer) {}
+            guard let self, let events, let object, self.readyState == .closing else { return }
             self.readyState = .closed
             try events.dispatch(DOMEvent(type: "close"), on: object)
         }
@@ -127,6 +154,7 @@ final class ScriptRTCDataChannel: ScriptEventTarget {
 
     /// WebRTC 1.0 §4.4.1 `close()` step 9 transitions owned channels synchronously without firing `close`.
     func closeFromPeerConnection() {
+        closeRetainer?.setObserved(false)
         if let wrapperObject { timers?.cancelTasks(for: wrapperObject) }
         readyState = .closed
     }
@@ -208,11 +236,15 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
     private var channels: [WeakChannel] = []
     private var hasDataChannel = false
     private var negotiationNeeded = false
+    private var negotiationGeneration: UInt64 = 0
+    private var signalingGeneration: UInt64 = 0
     private var iceRestartPending = false
     private var gatheringGeneration: UInt64 = 0
     private var lastGatheredUfrag: String?
     private var lastCreatedOffer: String?
     private var lastCreatedAnswer: String?
+    private weak var negotiationRetainer: TaskRetainer?
+    private weak var gatheringRetainer: TaskRetainer?
 
     private let sessionID: String
     private var sessionVersion: UInt64 = 1
@@ -248,6 +280,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         } else {
             self.fingerprint = ScriptRTCSDP.randomFingerprint()
         }
+        self.listeners.didChange = { [weak self] in self?.updateTaskRetention() }
     }
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
@@ -261,6 +294,8 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
     }
 
     func releaseReferences() {
+        negotiationRetainer?.setObserved(false)
+        gatheringRetainer?.setObserved(false)
         listeners.removeAll()
         if let wrapperObject { timers?.cancelTasks(for: wrapperObject) }
         currentLocalDescription = nil
@@ -441,6 +476,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         let resolvedType: String
         let resolvedSDP: String
         if let explicitType {
+            try validateLocalDescriptionType(explicitType)
             resolvedType = explicitType
             if explicitType == "rollback" {
                 resolvedSDP = ""
@@ -457,10 +493,8 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
                         offerToReceiveAudio: false,
                         offerToReceiveVideo: false
                     )
-            } else if explicitType == "answer" || explicitType == "pranswer" {
-                resolvedSDP = try lastCreatedAnswer ?? createAnswer()
             } else {
-                resolvedSDP = ""
+                resolvedSDP = try lastCreatedAnswer ?? createAnswer()
             }
         } else {
             // WebRTC 1.0 §4.4.1.6 implicit description creation.
@@ -486,12 +520,6 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         let previousState = signalingState
         switch resolvedType {
         case "offer":
-            guard signalingState == .stable || signalingState == .haveLocalOffer else {
-                throw JSHostException(
-                    "InvalidStateError",
-                    "Cannot set local offer in signaling state '\(signalingState.rawValue)'"
-                )
-            }
             pendingLocalDescription = makeStoredDescription(
                 type: "offer",
                 sdp: resolvedSDP,
@@ -500,12 +528,6 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             )
             signalingState = .haveLocalOffer
         case "pranswer":
-            guard signalingState == .haveRemoteOffer || signalingState == .haveLocalPranswer else {
-                throw JSHostException(
-                    "InvalidStateError",
-                    "Cannot set local pranswer in signaling state '\(signalingState.rawValue)'"
-                )
-            }
             pendingLocalDescription = makeStoredDescription(
                 type: "pranswer",
                 sdp: resolvedSDP,
@@ -514,12 +536,6 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             )
             signalingState = .haveLocalPranswer
         case "answer":
-            guard signalingState == .haveRemoteOffer || signalingState == .haveLocalPranswer else {
-                throw JSHostException(
-                    "InvalidStateError",
-                    "Cannot set local answer in signaling state '\(signalingState.rawValue)'"
-                )
-            }
             currentLocalDescription = makeStoredDescription(
                 type: "answer",
                 sdp: resolvedSDP,
@@ -532,38 +548,36 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
                 pendingRemoteDescription = nil
             }
             signalingState = .stable
-            negotiationNeeded = false
+            clearNegotiationNeeded()
         case "rollback":
-            guard signalingState == .haveLocalOffer || signalingState == .haveLocalPranswer else {
-                throw JSHostException(
-                    "InvalidStateError",
-                    "Cannot rollback local description in signaling state '\(signalingState.rawValue)'"
-                )
-            }
             pendingLocalDescription = nil
             signalingState = .stable
+            clearNegotiationNeeded()
         default:
             throw JSError.type("Invalid RTCSdpType")
         }
 
+        signalingGeneration &+= 1
+        let currentGen = signalingGeneration
         if signalingState != previousState {
             try events.dispatch(DOMEvent(type: "signalingstatechange"), on: peerObject)
         }
 
-        if resolvedType != "rollback", !isClosed {
-            let sdpUfrag = ScriptRTCSDP.extractICEUfrag(from: resolvedSDP)
-            let needsGathering =
-                iceGatheringState == .new || (sdpUfrag != nil && sdpUfrag != lastGatheredUfrag)
-            if needsGathering {
-                lastGatheredUfrag = sdpUfrag ?? iceUfrag
-                scheduleICEGathering(
-                    on: peerObject,
-                    iceEventPrototype: iceEventPrototype,
-                    iceCandidateSlot: iceCandidateSlot,
-                    iceURLSlot: iceURLSlot,
-                    events: events
-                )
-            }
+        guard resolvedType != "rollback", !isClosed, signalingGeneration == currentGen else {
+            return
+        }
+        let sdpUfrag = ScriptRTCSDP.extractICEUfrag(from: resolvedSDP)
+        let needsGathering =
+            iceGatheringState == .new || (sdpUfrag != nil && sdpUfrag != lastGatheredUfrag)
+        if needsGathering {
+            lastGatheredUfrag = sdpUfrag ?? iceUfrag
+            scheduleICEGathering(
+                on: peerObject,
+                iceEventPrototype: iceEventPrototype,
+                iceCandidateSlot: iceCandidateSlot,
+                iceURLSlot: iceURLSlot,
+                events: events
+            )
         }
     }
 
@@ -635,7 +649,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
                 pendingLocalDescription = nil
             }
             signalingState = .stable
-            negotiationNeeded = false
+            clearNegotiationNeeded()
             canTrickleIceCandidates = ScriptRTCSDP.hasTrickleOption(sdp)
         case "rollback":
             guard signalingState == .haveRemoteOffer || signalingState == .haveRemotePranswer else {
@@ -646,6 +660,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             }
             pendingRemoteDescription = nil
             signalingState = .stable
+            clearNegotiationNeeded()
             if let current = currentRemoteDescription {
                 canTrickleIceCandidates = ScriptRTCSDP.hasTrickleOption(current.data.sdp)
             } else {
@@ -655,6 +670,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             throw JSError.type("Invalid RTCSdpType")
         }
 
+        signalingGeneration &+= 1
         if signalingState != previousState {
             try events.dispatch(DOMEvent(type: "signalingstatechange"), on: peerObject)
         }
@@ -691,16 +707,66 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
 
     func close() {
         guard !isClosed else { return }
+        signalingGeneration &+= 1
         gatheringGeneration &+= 1
+        gatheringRetainer?.setObserved(false)
         signalingState = .closed
         iceConnectionState = .closed
         connectionState = .closed
-        negotiationNeeded = false
+        clearNegotiationNeeded()
         iceRestartPending = false
         if let wrapperObject { timers?.cancelTasks(for: wrapperObject) }
         let owned = channels
         channels.removeAll()
         for box in owned { box.channel?.closeFromPeerConnection() }
+    }
+
+    private func validateLocalDescriptionType(_ type: String) throws {
+        switch type {
+        case "offer":
+            guard signalingState == .stable || signalingState == .haveLocalOffer else {
+                throw JSHostException(
+                    "InvalidStateError",
+                    "Cannot set local offer in signaling state '\(signalingState.rawValue)'"
+                )
+            }
+        case "pranswer":
+            guard signalingState == .haveRemoteOffer || signalingState == .haveLocalPranswer else {
+                throw JSHostException(
+                    "InvalidStateError",
+                    "Cannot set local pranswer in signaling state '\(signalingState.rawValue)'"
+                )
+            }
+        case "answer":
+            guard signalingState == .haveRemoteOffer || signalingState == .haveLocalPranswer else {
+                throw JSHostException(
+                    "InvalidStateError",
+                    "Cannot set local answer in signaling state '\(signalingState.rawValue)'"
+                )
+            }
+        case "rollback":
+            guard signalingState == .haveLocalOffer || signalingState == .haveLocalPranswer else {
+                throw JSHostException(
+                    "InvalidStateError",
+                    "Cannot rollback local description in signaling state '\(signalingState.rawValue)'"
+                )
+            }
+        default:
+            throw JSError.type("Invalid RTCSdpType")
+        }
+    }
+
+    private func updateTaskRetention() {
+        negotiationRetainer?.setObserved(listeners.observes("negotiationneeded"))
+        gatheringRetainer?.setObserved(
+            listeners.observes("icegatheringstatechange") || listeners.observes("icecandidate")
+        )
+    }
+
+    private func clearNegotiationNeeded() {
+        negotiationNeeded = false
+        negotiationGeneration &+= 1
+        negotiationRetainer?.setObserved(false)
     }
 
     private func makeStoredDescription(
@@ -718,10 +784,20 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
     private func scheduleNegotiationNeeded(on peerObject: JSObject, events: EventInterfaces) {
         guard !isClosed, signalingState == .stable, !negotiationNeeded, let timers else { return }
         negotiationNeeded = true
-        timers.queueTask(for: peerObject) { [weak self, weak events] _ in
-            guard let self, let events, !self.isClosed, self.signalingState == .stable,
-                self.negotiationNeeded
+        negotiationGeneration &+= 1
+        let generation = negotiationGeneration
+        negotiationRetainer?.setObserved(false)
+        let retainer = TaskRetainer(peerObject, observed: listeners.observes("negotiationneeded"))
+        negotiationRetainer = retainer
+        timers.queueTask(for: peerObject) { [weak self, weak events, weak peerObject] _ in
+            withExtendedLifetime(retainer) {}
+            guard let self, let events, let peerObject, !self.isClosed,
+                self.negotiationGeneration == generation, self.negotiationNeeded
             else { return }
+            guard self.signalingState == .stable else {
+                self.clearNegotiationNeeded()
+                return
+            }
             try events.dispatch(DOMEvent(type: "negotiationneeded"), on: peerObject)
         }
     }
@@ -736,8 +812,18 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         guard let timers else { return }
         gatheringGeneration &+= 1
         let generation = gatheringGeneration
-        timers.queueTask(for: peerObject) { [weak self, weak events, weak iceEventPrototype] _ in
-            guard let self, let events, !self.isClosed, self.gatheringGeneration == generation else {
+        gatheringRetainer?.setObserved(false)
+        let retainer = TaskRetainer(
+            peerObject,
+            observed: listeners.observes("icegatheringstatechange") || listeners.observes("icecandidate")
+        )
+        gatheringRetainer = retainer
+        timers.queueTask(for: peerObject) {
+            [weak self, weak events, weak peerObject, weak iceEventPrototype] _ in
+            withExtendedLifetime(retainer) {}
+            guard let self, let events, let peerObject, !self.isClosed,
+                self.gatheringGeneration == generation
+            else {
                 return
             }
             if self.iceGatheringState != .gathering {
@@ -747,8 +833,12 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             guard !self.isClosed, self.gatheringGeneration == generation, let timers = self.timers else {
                 return
             }
-            timers.queueTask(for: peerObject) { [weak self, weak events, weak iceEventPrototype] _ in
-                guard let self, let events, !self.isClosed, self.gatheringGeneration == generation else {
+            timers.queueTask(for: peerObject) {
+                [weak self, weak events, weak peerObject, weak iceEventPrototype] _ in
+                withExtendedLifetime(retainer) {}
+                guard let self, let events, let peerObject, !self.isClosed,
+                    self.gatheringGeneration == generation
+                else {
                     return
                 }
                 self.iceGatheringState = .complete

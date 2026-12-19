@@ -401,6 +401,7 @@ final class ScriptAnimation: ScriptEventTarget {
 
     func updateFinishedState(didSeek: Bool, dispatchEvents: Bool = true) throws {
         if let delegate {
+            try owner?.drainTerminatedHandles()
             if delegate.playState == "finished" {
                 try settleFinished(dispatchEvent: dispatchEvents)
             }
@@ -417,8 +418,20 @@ final class ScriptAnimation: ScriptEventTarget {
         try settleFinished(dispatchEvent: dispatchEvents)
     }
 
-    private func settleFinished(dispatchEvent: Bool) throws {
+    func settleFinished(dispatchEvent: Bool, currentTimeOverride: Double? = nil) throws {
         guard let owner, let object else { return }
+        if dispatchEvent, !finishedEventFired {
+            let finishCurrentTime = currentTimeOverride ?? currentTimeMs
+            let finishTimelineTime = timelineNowMs()
+            finishedEventFired = true
+            owner.enqueuePlaybackEvent(
+                type: "finish",
+                object: object,
+                animation: self,
+                currentTime: finishCurrentTime,
+                timelineTime: finishTimelineTime
+            )
+        }
         if !finishedSettled {
             finishedSettled = true
             if let promise = finishedPromise {
@@ -427,19 +440,33 @@ final class ScriptAnimation: ScriptEventTarget {
             // Web Animations 1 §6.4.9 resolves the finished promise before the queued finish event.
             owner.events.afterCallback()
         }
-        if dispatchEvent, !finishedEventFired {
-            finishedEventFired = true
-            owner.enqueuePlaybackEvent(
-                type: "finish",
-                object: object,
-                animation: self,
-                currentTime: currentTimeMs,
-                timelineTime: timelineNowMs()
-            )
-        }
         if !isRelevant {
             owner.pruneIrrelevant()
         }
+    }
+
+    func handleExternalCancel() throws {
+        guard let owner else { return }
+        let pendingPromise = finishedSettled ? nil : finishedPromise
+        resetFinishedPromise()
+        if let object {
+            owner.cancelQueuedEvents(for: object, type: "finish")
+            owner.enqueuePlaybackEvent(
+                type: "cancel",
+                object: object,
+                animation: self,
+                currentTime: nil,
+                timelineTime: timelineNowMs()
+            )
+        }
+        if let promise = pendingPromise {
+            try owner.context.reject(
+                promise,
+                because: JSHostException("AbortError", "The animation was aborted")
+            )
+            owner.events.afterCallback()
+        }
+        owner.pruneIrrelevant()
     }
 
     private func resetFinishedPromise() {
@@ -463,7 +490,7 @@ final class ScriptAnimation: ScriptEventTarget {
         if let finishedPromise { return finishedPromise.value }
         let promise = try context.makePromise(handled: true)
         finishedPromise = promise
-        if playState == "finished", let object {
+        if finishedSettled || playState == "finished", let object {
             finishedSettled = true
             try context.resolve(promise, with: .object(object))
         }
@@ -487,8 +514,9 @@ final class ScriptAnimation: ScriptEventTarget {
             return
         }
         let now = timelineNowMs()
-        if startTimeMs != nil, holdTimeMs == nil, playbackRateValue != 0 {
+        if startTimeMs != nil, playbackRateValue != 0 {
             startTimeMs = now - ms / playbackRateValue
+            holdTimeMs = nil
         } else {
             holdTimeMs = ms
         }
@@ -546,9 +574,10 @@ final class ScriptAnimation: ScriptEventTarget {
         }
         let previous = currentTimeMs
         playbackRateValue = rate
-        if let previous, startTimeMs != nil, holdTimeMs == nil {
+        if let previous, startTimeMs != nil {
             if rate != 0 {
                 startTimeMs = timelineNowMs() - previous / rate
+                holdTimeMs = nil
             } else {
                 holdTimeMs = previous
             }
@@ -699,6 +728,7 @@ final class ScriptAnimations {
     private weak var timeline: DocumentTimeline?
     weak var bridge: ScriptBridge?
     private var nextOrder: UInt64 = 0
+    private var nextPlaybackEventID: UInt64 = 0
 
     let animationPrototype: JSObject
     let cssAnimationPrototype: JSObject
@@ -715,6 +745,7 @@ final class ScriptAnimations {
     }
 
     private struct PendingPlaybackEvent {
+        let id: UInt64
         let type: String
         let object: JSObject
         weak var animation: ScriptAnimation?
@@ -992,8 +1023,10 @@ final class ScriptAnimations {
         currentTime: Double?,
         timelineTime: Double?
     ) {
+        nextPlaybackEventID &+= 1
         pendingPlaybackEvents.append(
             PendingPlaybackEvent(
+                id: nextPlaybackEventID,
                 type: type,
                 object: object,
                 animation: animation,
@@ -1002,6 +1035,34 @@ final class ScriptAnimations {
                 due: clock.now()
             )
         )
+    }
+
+    func drainTerminatedHandles() throws {
+        guard let timeline else { return }
+        let terminated = timeline.pollTerminatedHandles()
+        guard !terminated.isEmpty else { return }
+        var pending:
+            [(animation: ScriptAnimation, object: JSObject, outcome: DocumentTimeline.HandleTermination)] =
+                []
+        pending.reserveCapacity(terminated.count)
+        for (handle, outcome) in terminated {
+            if let entry = timelineWrappers[handle] {
+                pending.append((entry.animation, entry.object, outcome))
+            } else if let weakEntry = liveWrappers[handle],
+                let animation = weakEntry.animation,
+                let object = weakEntry.object
+            {
+                pending.append((animation, object, outcome))
+            }
+        }
+        for item in pending {
+            switch item.outcome {
+            case .finished(let currentTimeMs):
+                try item.animation.settleFinished(dispatchEvent: true, currentTimeOverride: currentTimeMs)
+            case .canceled:
+                try item.animation.handleExternalCancel()
+            }
+        }
     }
 
     func cancelQueuedEvents(for object: JSObject, type: String) {
@@ -1220,6 +1281,7 @@ final class ScriptAnimations {
 
     func animations(for scope: AnimationScope) throws -> [JSValue] {
         syncAnimations?(scope)
+        try drainTerminatedHandles()
 
         // Refresh finished state of standalone script animations.
         for entry in tracked {
@@ -1233,15 +1295,18 @@ final class ScriptAnimations {
         if let timeline {
             // DocumentTimeline returns snapshots in composite order:
             // CSS transitions -> CSS animations -> Web animations.
-            let snapshots = timeline.activeAnimations(for: nil, subtree: true).filter { snapshot in
-                switch scope {
-                case .element(let element, let subtree):
+            let snapshots: [DocumentTimeline.AnimationSnapshot]
+            switch scope {
+            case .element(let element, let subtree):
+                snapshots = timeline.activeAnimations(for: element, subtree: subtree).filter { snapshot in
                     if snapshot.target === element {
                         return subtree || snapshot.pseudoElement.isEmpty
                     }
                     return subtree && element.contains(snapshot.target)
-                case .treeRoot(let root):
-                    return snapshot.target.root(composed: false) === root
+                }
+            case .treeRoot(let root):
+                snapshots = timeline.activeAnimations(for: nil, subtree: true).filter { snapshot in
+                    snapshot.target.root(composed: false) === root
                 }
             }
             for snapshot in snapshots {
@@ -1271,6 +1336,13 @@ final class ScriptAnimations {
 
     var nextDeadline: ContinuousClock.Instant? {
         var earliest: ContinuousClock.Instant?
+        if let timeline,
+            timeline.hasTerminatedHandle(where: { handle in
+                timelineWrappers[handle] != nil || liveWrappers[handle]?.animation != nil
+            })
+        {
+            earliest = clock.now()
+        }
         for event in pendingPlaybackEvents {
             earliest = min(earliest ?? event.due, event.due)
         }
@@ -1301,7 +1373,8 @@ final class ScriptAnimations {
             }
         }
 
-        let naturalStart = pendingPlaybackEvents.count
+        let naturalThreshold = nextPlaybackEventID
+        try drainTerminatedHandles()
         let standalone = tracked
         for entry in standalone {
             try entry.animation.updateFinishedState(didSeek: false, dispatchEvents: true)
@@ -1311,9 +1384,9 @@ final class ScriptAnimations {
             try entry.animation.updateFinishedState(didSeek: false, dispatchEvents: true)
         }
 
-        if pendingPlaybackEvents.count > naturalStart {
-            let natural = Array(pendingPlaybackEvents[naturalStart...])
-            pendingPlaybackEvents.removeSubrange(naturalStart...)
+        let natural = pendingPlaybackEvents.filter { $0.id > naturalThreshold }
+        if !natural.isEmpty {
+            pendingPlaybackEvents.removeAll { $0.id > naturalThreshold }
             for event in natural {
                 try events.dispatchAnimationPlayback(
                     event.type,

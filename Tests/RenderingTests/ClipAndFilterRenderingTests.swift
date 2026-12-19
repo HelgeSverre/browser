@@ -337,4 +337,116 @@ struct ClipAndFilterRenderingTests {
         #expect(pixel(transformed, x: 25, y: 25) == [255, 0, 0, 255])
         #expect(pixel(transformed, x: 47, y: 25) == [0, 0, 255, 255])
     }
+
+    @Test(
+        "extreme blur radii and drop-shadow offsets render safely without throwing or trapping",
+        arguments: [false, true]
+    )
+    func extremeSpatialFiltersRenderSafely(metal: Bool) throws {
+        if metal && MTLCreateSystemDefaultDevice() == nil { return }
+        for (filter, scale) in [
+            ("blur(1e20px)", 1.0),
+            ("blur(3000px)", 2.0),
+            ("drop-shadow(1e20px 0px black)", 1.0),
+            ("drop-shadow(9000px 0px black)", 2.0),
+        ] {
+            let image = try render(
+                "<div></div>",
+                css: """
+                    body { margin: 0; background: white; }
+                    div { position: absolute; left: 10px; top: 10px; width: 20px; height: 20px;
+                          background: rgb(255, 0, 0); filter: \(filter); }
+                    """,
+                size: CGSize(width: 60, height: 60),
+                scale: scale,
+                metal: metal
+            )
+            #expect(image.width == Int(60 * scale))
+            #expect(image.height == Int(60 * scale))
+            if filter.hasPrefix("drop-shadow") {
+                #expect(pixel(image, x: Int(20 * scale), y: Int(20 * scale)) == [255, 0, 0, 255])
+                #expect(pixel(image, x: Int(50 * scale), y: Int(20 * scale)) == [255, 255, 255, 255])
+            }
+        }
+    }
+
+    @Test(
+        "near-singular 2D affine transforms and sub-ULP translucent boxes render safely",
+        arguments: [false, true]
+    )
+    func nearSingularAffineAndSubUlpBoxesRenderSafely(metal: Bool) throws {
+        if metal && MTLCreateSystemDefaultDevice() == nil { return }
+        for transform in ["scaleX(1e-9)", "scaleX(1e-20) scaleY(1e9)"] {
+            let image = try render(
+                "<div></div>",
+                css: """
+                    body { margin: 0; background: white; }
+                    div { width: 100px; height: 100px; background: rgb(255, 0, 0);
+                          transform: \(transform); }
+                    """,
+                size: CGSize(width: 100, height: 100),
+                metal: metal
+            )
+            #expect(image.width == 100)
+            #expect(image.height == 100)
+        }
+
+        let subUlp = try render(
+            "<div></div>",
+            css: """
+                body { margin: 0; background: white; }
+                div { position: absolute; left: 100px; top: 10px; width: 1e-16px; height: 20px;
+                      background: rgb(255, 0, 0); opacity: 0.5; }
+                """,
+            size: CGSize(width: 120, height: 40),
+            metal: metal
+        )
+        #expect(pixel(subUlp, x: 100, y: 20) == [255, 255, 255, 255])
+    }
+
+    @Test(
+        "clip-path clips the filtered output rather than allowing blur or shadow to bleed outside",
+        arguments: [false, true]
+    )
+    func clipPathClipsFilteredOutputAtBoundary(metal: Bool) throws {
+        if metal && MTLCreateSystemDefaultDevice() == nil { return }
+        let blurred = try render(
+            "<div></div>",
+            css: """
+                body { margin: 0; background: white; }
+                div { width: 60px; height: 60px; background: rgb(255, 0, 0);
+                      clip-path: inset(10px); filter: blur(8px); }
+                """,
+            size: CGSize(width: 60, height: 60),
+            metal: metal
+        )
+        // Pixels outside clip-path inset(10px) ([10, 50) x [10, 50)) stay pure white.
+        #expect(pixel(blurred, x: 5, y: 30) == [255, 255, 255, 255])
+        #expect(pixel(blurred, x: 9, y: 30) == [255, 255, 255, 255])
+        #expect(pixel(blurred, x: 51, y: 30) == [255, 255, 255, 255])
+        #expect(pixel(blurred, x: 30, y: 5) == [255, 255, 255, 255])
+        // Just inside the clip boundary, the full 60x60 box was blurred before clipping so it stays strongly red.
+        let insideEdge = pixel(blurred, x: 12, y: 30)
+        #expect(insideEdge[0] == 255 && insideEdge[1] < 40 && insideEdge[2] < 40)
+
+        let shadowed = try render(
+            "<div class='outer'><div class='inner'></div></div>",
+            css: """
+                body { margin: 0; background: white; }
+                .outer { position: relative; width: 60px; height: 60px;
+                         clip-path: inset(10px);
+                         filter: drop-shadow(20px 0px 0px rgb(255, 0, 0)); }
+                .inner { position: absolute; left: 15px; top: 20px; width: 20px; height: 20px;
+                         background: rgb(0, 0, 255); }
+                """,
+            size: CGSize(width: 70, height: 60),
+            metal: metal
+        )
+        // Original blue child inside clip.
+        #expect(pixel(shadowed, x: 25, y: 30) == [0, 0, 255, 255])
+        // Red drop-shadow inside clip ([35, 50)).
+        #expect(pixel(shadowed, x: 42, y: 30) == [255, 0, 0, 255])
+        // Red drop-shadow past the right clip boundary (x = 50) is clipped to white.
+        #expect(pixel(shadowed, x: 52, y: 30) == [255, 255, 255, 255])
+    }
 }

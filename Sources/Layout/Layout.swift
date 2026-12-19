@@ -556,6 +556,7 @@ public final class LayoutEngine {
         case .unchanged:
             return .unchanged
         case .paint:
+            textIndex = nil
             engine.scrollGeometry = nil
             if engine.hasPositionedBoxes { engine.positionedOrder = PositionedOrder(root: root) }
             return .paint
@@ -1041,6 +1042,7 @@ final class Box {
         guard !overrides.isEmpty || !animatedBaseStyle.isEmpty else {
             return (false, false, false)
         }
+        let wasFixedContainingBlock = establishesFixedContainingBlock
         var changedKeys = Set<String>()
         var propagateKeys = Set<String>()
 
@@ -1109,8 +1111,11 @@ final class Box {
         let changed = !changedKeys.isEmpty || descendant.changed
         guard changed else { return (false, false, false) }
 
+        let fixedContainingBlockChanged =
+            wasFixedContainingBlock != establishesFixedContainingBlock
+            && (!children.isEmpty || !styleChildren.isEmpty)
         let needsLayout =
-            isInlineContainer || typographyChanged || descendant.needsLayout
+            isInlineContainer || typographyChanged || descendant.needsLayout || fixedContainingBlockChanged
             || changedKeys.contains { !DocumentTimeline.mainThreadPaintOnlyProperties.contains($0) }
         return (true, needsLayout, false)
     }
