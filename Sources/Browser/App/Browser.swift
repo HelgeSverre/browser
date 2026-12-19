@@ -40,12 +40,12 @@ final class Browser: NSObject, NSApplicationDelegate {
 
     /// - Parameter appearance: A colour mode that replaces the profile's setting, for debugging.
     init(
-        session: BrowserSession = BrowserSession(),
+        session: BrowserSession? = nil,
         profile: UserProfile = UserProfile(),
         appearance: Settings.ColorMode? = nil,
         launchOptions: AutomationLaunchOptions = AutomationLaunchOptions()
     ) {
-        self.session = session
+        self.session = session ?? Self.makeSession(profile: profile)
         self.profile = profile
         self.launchOptions = launchOptions
         windowSession = WindowSession(profile: profile)
@@ -89,10 +89,6 @@ final class Browser: NSObject, NSApplicationDelegate {
     static func main() {
         let arguments = CommandLine.arguments
         let launchOptions = AutomationLaunchOptions.parse(arguments)
-        if launchOptions.headless {
-            runHeadless(options: launchOptions)
-        }
-        let app = NSApplication.shared
         let location = profileLocation(
             arguments: arguments,
             bundleIdentifier: Bundle.main.bundleIdentifier,
@@ -102,14 +98,26 @@ final class Browser: NSObject, NSApplicationDelegate {
             )
             .first
         )
+        let profile = UserProfile(location: location)
+        if launchOptions.headless {
+            withExtendedLifetime(profile) {
+                runHeadless(options: launchOptions, session: makeSession(profile: profile))
+            }
+        }
+        let app = NSApplication.shared
         let delegate = Browser(
-            profile: UserProfile(location: location),
+            profile: profile,
             appearance: ThemeBridge.colorMode(in: arguments),
             launchOptions: launchOptions
         )
         app.delegate = delegate
         app.setActivationPolicy(.regular)
         withExtendedLifetime(delegate) { app.run() }
+    }
+
+    private static func makeSession(profile: UserProfile) -> BrowserSession {
+        let snapshot = profile.openSnapshot("cookies", default: [Cookie]())
+        return BrowserSession(savedCookies: snapshot.value, writeCookies: snapshot.write)
     }
 
     private nonisolated static func writeStderr(_ line: String) {
@@ -126,7 +134,9 @@ final class Browser: NSObject, NSApplicationDelegate {
         return "https://\(trimmed)"
     }
 
-    private nonisolated static func runHeadless(options: AutomationLaunchOptions) -> Never {
+    private nonisolated static func runHeadless(options: AutomationLaunchOptions, session: BrowserSession)
+        -> Never
+    {
         let (shutdownStream, shutdownContinuation) = AsyncStream<Bool>.makeStream()
         let signalQueue = DispatchQueue(label: "browser.headless.signals")
         signal(SIGTERM, SIG_IGN)
@@ -140,7 +150,7 @@ final class Browser: NSObject, NSApplicationDelegate {
 
         Task.detached {
             let viewport = options.windowSize ?? CGSize(width: 1280, height: 800)
-            let host = HeadlessBrowserHost(defaultViewport: viewport)
+            let host = HeadlessBrowserHost(defaultViewport: viewport, defaultSession: session)
             let hostEvents = await host.events()
             let closeWatcher = Task {
                 for await _ in hostEvents {}

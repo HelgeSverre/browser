@@ -43,11 +43,77 @@ private final class CookieStoreTestProtocol: URLProtocol, @unchecked Sendable {
 }
 
 @Suite(.serialized) struct CookieStoreTests {
-    private func makeSession(handler: CookieStoreTestProtocol.Handler? = nil) -> BrowserSession {
+    private final class Persistence: Sendable {
+        let cookies = Mutex<[Cookie]>([])
+    }
+
+    private func makeSession(
+        persistence: Persistence? = nil,
+        handler: CookieStoreTestProtocol.Handler? = nil
+    ) -> BrowserSession {
         CookieStoreTestProtocol.reset(handler: handler)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [CookieStoreTestProtocol.self]
-        return BrowserSession(configuration: configuration)
+        guard let persistence else { return BrowserSession(configuration: configuration) }
+        return BrowserSession(
+            configuration: configuration,
+            savedCookies: persistence.cookies.withLock { $0 },
+            writeCookies: { snapshot in
+                persistence.cookies.withLock { $0 = snapshot }
+                return true
+            }
+        )
+    }
+
+    @Test func restoringCookiesKeepsHTTPAndBothScriptAPIsInSync() async throws {
+        let persisted = Persistence()
+        let origin = try #require(URL(string: "https://example.org/"))
+        do {
+            let session = makeSession(persistence: persisted) { _ in
+                (
+                    200,
+                    [
+                        "Set-Cookie": "server=one; Max-Age=3600; Secure; HttpOnly",
+                        "Content-Type": "text/html",
+                    ],
+                    """
+                    <script>
+                      document.cookie = "document=two; Max-Age=3600";
+                      document.cookie = "session=temporary";
+                      cookieStore.set({name: "store", value: "three", expires: Date.now() + 3600000})
+                        .then(() => document.title = document.cookie);
+                    </script>
+                    """
+                )
+            }
+            let page = try await Page.load(origin.appending(path: "write"), session: session)
+            defer { page.close() }
+            #expect(page.title == "document=two; session=temporary; store=three")
+        }
+
+        let reopened = makeSession(persistence: persisted) { _ in
+            (
+                200,
+                ["Content-Type": "text/html"],
+                """
+                <script>
+                  (async () => {
+                    document.title = document.cookie + "|" + (await cookieStore.get("store")).value;
+                    await cookieStore.delete("store");
+                    document.cookie = "document=session-only";
+                  })();
+                </script>
+                """
+            )
+        }
+        let page = try await Page.load(origin.appending(path: "read"), session: reopened)
+        defer { page.close() }
+        #expect(page.title == "document=two; store=three|three")
+        #expect(await reopened.documentCookie(for: origin) == "document=session-only")
+        let sent = CookieStoreTestProtocol.recordedCookieHeaders.withLock { $0["/read"] ?? nil }
+        #expect(sent == "server=one; document=two; store=three")
+        let afterDeletion = makeSession(persistence: persisted)
+        #expect(await afterDeletion.allCookies().map(\.name) == ["server"])
     }
 
     private func drain(

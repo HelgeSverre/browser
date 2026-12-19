@@ -63,6 +63,47 @@ extension ViewportTests {
         #expect(makeBrowser().profile.location == .memory)
     }
 
+    @Test func aProfileRestoresOnlyPersistentCookiesAndIsolatesOtherLaunches() async throws {
+        let directory = profileDirectory()
+        let otherDirectory = profileDirectory()
+        let manager = FileManager.default
+        defer {
+            try? manager.removeItem(at: directory)
+            try? manager.removeItem(at: otherDirectory)
+        }
+        let url = try #require(URL(string: "https://example.test/"))
+        do {
+            let browser = Browser(profile: UserProfile(location: .directory(directory)))
+            let session = browser.browserSession
+            await session.setDocumentCookie("saved=one; Max-Age=3600", for: url)
+            await session.setDocumentCookie("temporary=two", for: url)
+            await session.setDocumentCookie("expired=old; Expires=Thu, 01 Jan 1970 00:00:00 GMT", for: url)
+            #expect(await session.documentCookie(for: url) == "saved=one; temporary=two")
+            browser.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+        }
+
+        let reopened = Browser(profile: UserProfile(location: .directory(directory)))
+        #expect(await reopened.browserSession.documentCookie(for: url) == "saved=one")
+        let other = Browser(profile: UserProfile(location: .directory(otherDirectory)))
+        #expect(await other.browserSession.documentCookie(for: url).isEmpty)
+        let memory = Browser()
+        #expect(await memory.browserSession.documentCookie(for: url).isEmpty)
+        await memory.browserSession.setDocumentCookie("saved=memory; Max-Age=3600", for: url)
+        #expect(await Browser().browserSession.documentCookie(for: url).isEmpty)
+        #expect(await reopened.browserSession.documentCookie(for: url) == "saved=one")
+
+        let cookieFile = directory.appending(path: "cookies.json")
+        let attributes = try manager.attributesOfItem(atPath: cookieFile.path(percentEncoded: false))
+        #expect(attributes[.posixPermissions] as? Int == 0o600)
+        let original = try Data(contentsOf: cookieFile)
+        let reader = Browser(profile: UserProfile(location: .directory(directory)))
+        #expect(await reader.browserSession.documentCookie(for: url) == "saved=one")
+        await reader.browserSession.setDocumentCookie("saved=read-only; Max-Age=3600", for: url)
+        #expect(await reader.browserSession.documentCookie(for: url) == "saved=read-only")
+        #expect(try Data(contentsOf: cookieFile) == original)
+        #expect(!manager.fileExists(atPath: otherDirectory.appending(path: "cookies.json").path()))
+    }
+
     enum Ending: CaseIterable {
         case quit, closeWindow
     }
