@@ -336,6 +336,284 @@ struct JavaScriptTests {
         }
     }
 
+    @Test("TypedArray.of and prototype iteration, search, stringification, sort, and copy methods")
+    func typedArrayMethods() throws {
+        let context = JSContext()
+        let staticAndLengths = try context.evaluate(
+            """
+            const TA = Object.getPrototypeOf(Uint8Array);
+            const TP = Object.getPrototypeOf(Uint8Array.prototype);
+            class Bytes extends Uint8Array {}
+            const created = Bytes.of(1, 258, -1);
+            const bigOf = BigInt64Array.of(-2n, 5n);
+            const lengths = [
+                TA.of.length, TP.map.length, TP.filter.length, TP.forEach.length,
+                TP.every.length, TP.some.length, TP.find.length, TP.findIndex.length,
+                TP.findLast.length, TP.findLastIndex.length, TP.reduce.length, TP.reduceRight.length,
+                TP.indexOf.length, TP.lastIndexOf.length, TP.includes.length, TP.at.length,
+                TP.join.length, TP.toString.length, TP.reverse.length, TP.copyWithin.length,
+                TP.sort.length, TP.toReversed.length, TP.toSorted.length, TP.with.length,
+            ];
+            [
+                created instanceof Bytes,
+                created.join(','),
+                Uint8Array.of().length,
+                bigOf.join(','),
+                TP.toString === Array.prototype.toString,
+                lengths.join(','),
+            ].join('|')
+            """
+        )
+        #expect(
+            staticAndLengths.description
+                == "true|1,2,255|0|-2,5|true|0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,2,1,0,1,2"
+        )
+        for badOf in [
+            "Uint8Array.of.call(() => {}, 1)",
+            "Uint8Array.of.call(Array, 1)",
+            "Uint8Array.of.call(function() { return new Uint8Array(0); }, 1)",
+            "BigInt64Array.of(1)",
+        ] {
+            #expect(throws: JSError.self) { try context.evaluate(badOf) }
+        }
+
+        let iterationAndSearch = try context.evaluate(
+            """
+            const nums = new Int32Array([2, 5, 8, 5, 11]);
+            const seen = [];
+            nums.forEach(function (v, i, a) { seen.push(v + i + this.bias + (a === nums ? 0 : 99)); }, { bias: 1 });
+            const doubled = nums.map(function (v) { return v * this.scale; }, { scale: 2 });
+            const fives = nums.filter(v => v >= 5);
+            const bigs = new BigInt64Array([10n, -20n, 30n, -20n]);
+            const bigMapped = bigs.map(v => v * 2n);
+            const bigFiltered = bigs.filter(v => v < 0n);
+            const floats = new Float64Array([NaN, -0, 1, 2, 1]);
+            const customJoin = new Uint8Array([4, 5]);
+            customJoin.join = () => 'custom';
+            [
+                seen.join(','),
+                doubled.join(','),
+                fives.join(','),
+                nums.every(v => v > 0),
+                nums.every(v => v < 10),
+                nums.some(v => v > 10),
+                nums.some(v => v < 0),
+                nums.find(v => v > 4),
+                nums.findIndex(v => v > 4),
+                nums.findLast(v => v < 10),
+                nums.findLastIndex(v => v === 5),
+                nums.reduce((a, b) => a + b),
+                nums.reduceRight((a, b) => a - b, 100),
+                new Int32Array().reduce(() => 1, undefined) === undefined,
+                bigMapped.toString(),
+                bigFiltered.join('|'),
+                bigs.findLast(v => v > 0n),
+                bigs.findLastIndex(v => v === -20n),
+                bigs.reduce((a, b) => a + b),
+                bigs.reduceRight((a, b) => a - b),
+                bigs.indexOf(-20n),
+                bigs.indexOf(-20),
+                bigs.lastIndexOf(-20n),
+                bigs.includes(30n),
+                bigs.includes(30),
+                bigs.at(-2),
+                floats.indexOf(NaN),
+                floats.lastIndexOf(NaN),
+                floats.includes(NaN),
+                floats.indexOf(+0),
+                floats.includes(+0),
+                floats.indexOf(1, 3),
+                floats.indexOf(1, -2),
+                floats.lastIndexOf(1, 3),
+                floats.lastIndexOf(1, undefined),
+                floats.at(-1),
+                floats.at(9) === undefined,
+                customJoin.toString(),
+                Array.from(new Uint8Array([7, 8]).keys()).join(','),
+                Array.from(new Uint8Array([7, 8]).entries()).map(e => e.join(':')).join(','),
+            ].join(';')
+            """
+        )
+        #expect(
+            iterationAndSearch.description
+                == "3,7,11,9,16;4,10,16,10,22;5,8,5,11;true;false;true;false;5;1;5;3;31;69;true;20,-40,60,-40;-20|-20;30;3;0;-40;1;-1;3;true;false;30;-1;-1;true;1;true;4;4;2;-1;1;true;custom;0,1;0:7,1:8"
+        )
+        #expect(throws: JSError.self) { try context.evaluate("new Uint8Array().reduce((a, b) => a + b)") }
+        #expect(throws: JSError.self) {
+            try context.evaluate("new Uint8Array().reduceRight((a, b) => a + b)")
+        }
+
+        let mutationAndCopy = try context.evaluate(
+            """
+            const revBase = new Int32Array([0, 10, 20, 30, 40]);
+            const revSub = revBase.subarray(1, 4);
+            const revRet = revSub.reverse();
+            const cw1 = new Uint8Array([1, 2, 3, 4, 5]).copyWithin(1, 0, 3);
+            const cw2 = new Uint8Array([1, 2, 3, 4, 5]).copyWithin(0, 1, 4);
+            const cw3 = new BigInt64Array([1n, 2n, 3n, 4n, 5n]).copyWithin(-2, -3, -1);
+            const numSort = new Uint8Array([10, 2, 1, 20]).sort();
+            const fSort = new Float64Array([NaN, +0, 2, -0, -Infinity, NaN, Infinity, -1]).sort();
+            const bigSort = new BigInt64Array([10n, -2n, 1n, -20n, 0n]).sort();
+            const ubigSort = new BigUint64Array([10n, 2n, 0n, 18446744073709551615n]).sort();
+            const stable = new Int32Array([21, 10, 22, 12, 23, 11]).sort(
+                (a, b) => Math.floor(a / 10) - Math.floor(b / 10)
+            );
+            const nanCmp = new Int32Array([3, 1, 2]).sort(() => NaN);
+            const bigCmp = new BigInt64Array([1n, 5n, -3n]).sort((a, b) => a > b ? -1 : a < b ? 1 : 0);
+            const orig = new Int16Array([30, 10, 20]);
+            const toRev = orig.toReversed();
+            const toSort = orig.toSorted();
+            const withNeg = orig.with(-1, 99);
+            const bigOrig = new BigInt64Array([3n, 1n, 2n]);
+            const bigWith = bigOrig.with(1, -9n);
+            [
+                revRet === revSub,
+                revBase.join(','),
+                cw1.join(','),
+                cw2.join(','),
+                cw3.join(','),
+                numSort.join(','),
+                fSort[0] === -Infinity && fSort[1] === -1 && Object.is(fSort[2], -0) && Object.is(fSort[3], 0)
+                    && fSort[4] === 2 && fSort[5] === Infinity && Number.isNaN(fSort[6]) && Number.isNaN(fSort[7]),
+                bigSort.join(','),
+                ubigSort.join(','),
+                stable.join(','),
+                nanCmp.join(','),
+                bigCmp.join(','),
+                orig.join(','),
+                toRev.join(','),
+                toSort.join(','),
+                withNeg.join(','),
+                bigOrig.join(','),
+                bigWith.join(','),
+                bigOrig.toReversed().join(','),
+                bigOrig.toSorted().join(','),
+            ].join('|')
+            """
+        )
+        #expect(
+            mutationAndCopy.description
+                == "true|0,30,20,10,40|1,1,2,3,5|2,3,4,4,5|1,2,3,3,4|1,2,10,20|true|-20,-2,0,1,10|0,2,10,18446744073709551615|10,12,11,21,22,23|3,1,2|5,1,-3|30,10,20|20,10,30|10,20,30|30,10,99|3,1,2|3,-9,2|2,1,3|1,2,3"
+        )
+        #expect(throws: JSError.self) {
+            try context.evaluate("new BigInt64Array([2n, 1n]).sort((a, b) => a - b)")
+        }
+        #expect(throws: JSError.self) { try context.evaluate("new Uint8Array([1, 2]).with(2, 9)") }
+        #expect(throws: JSError.self) { try context.evaluate("new Uint8Array([1, 2]).with(-3, 9)") }
+        #expect(
+            try context.evaluate(
+                """
+                let errName = '';
+                try { new BigInt64Array([1n]).with(9, 5); } catch (e) { errName = e.name; }
+                errName
+                """
+            ).description == "TypeError"
+        )
+    }
+
+    @Test("TypedArray methods honor Symbol.species, validate receivers, and reject detached buffers")
+    func typedArraySpeciesAndDetached() throws {
+        let context = JSContext()
+        let speciesResult = try context.evaluate(
+            """
+            class Sub extends Uint8Array {}
+            class FloatSpecies extends Uint8Array {
+                static get [Symbol.species]() { return Float64Array; }
+            }
+            class BadBigSpecies extends Uint8Array {
+                static get [Symbol.species]() { return BigInt64Array; }
+            }
+            const sub = new Sub([3, 1, 2]);
+            const fs = new FloatSpecies([1, 2]);
+            const mappedSub = sub.map(x => x * 2);
+            const filteredSub = sub.filter(x => x > 1);
+            const mappedFloat = fs.map(x => x + 0.5);
+            const revCopy = sub.toReversed();
+            const sortCopy = sub.toSorted();
+            const withCopy = sub.with(0, 9);
+            [
+                mappedSub instanceof Sub,
+                mappedSub.join(','),
+                filteredSub instanceof Sub,
+                filteredSub.join(','),
+                mappedFloat instanceof Float64Array,
+                mappedFloat.join(','),
+                revCopy instanceof Uint8Array && !(revCopy instanceof Sub),
+                sortCopy instanceof Uint8Array && !(sortCopy instanceof Sub),
+                withCopy instanceof Uint8Array && !(withCopy instanceof Sub),
+            ].join('|')
+            """
+        )
+        #expect(speciesResult.description == "true|6,2,4|true|3,2|true|1.5,2.5|true|true|true")
+        #expect(throws: JSError.self) { try context.evaluate("new BadBigSpecies([1]).map(x => x)") }
+        #expect(throws: JSError.self) { try context.evaluate("new BadBigSpecies([1]).filter(() => true)") }
+        #expect(throws: JSError.self) {
+            try context.evaluate("Uint8Array.prototype.map.call([1, 2], x => x)")
+        }
+        #expect(throws: JSError.self) {
+            try context.evaluate("Uint8Array.prototype.sort.call({}, () => 0)")
+        }
+        #expect(throws: JSError.self) {
+            try context.evaluate("Uint8Array.prototype.sort.call(new Uint8Array([1, 2]), 42)")
+        }
+
+        let detachedBuffer = try context.evaluate(
+            "const detBuf = new ArrayBuffer(4); const detView = new Uint8Array(detBuf); detBuf"
+        )
+        try context.detachArrayBuffer(detachedBuffer)
+        for call in [
+            "detView.map(x => x)", "detView.filter(() => true)", "detView.forEach(() => {})",
+            "detView.every(() => true)", "detView.some(() => true)", "detView.find(() => true)",
+            "detView.findIndex(() => true)", "detView.findLast(() => true)",
+            "detView.findLastIndex(() => true)", "detView.reduce((a, b) => a + b, 0)",
+            "detView.reduceRight((a, b) => a + b, 0)", "detView.indexOf(0)", "detView.lastIndexOf(0)",
+            "detView.includes(0)", "detView.at(0)", "detView.join(',')", "detView.toString()",
+            "detView.toLocaleString()", "detView.reverse()", "detView.copyWithin(0, 1)", "detView.sort()",
+            "detView.toReversed()", "detView.toSorted()", "detView.with(0, 1)", "detView.keys()",
+            "detView.entries()",
+        ] {
+            #expect(throws: JSError.self) { try context.evaluate(call) }
+        }
+
+        context.setHostFunction("detachTarget") { [unowned context] arguments in
+            if let buffer = arguments.first { try context.detachArrayBuffer(buffer) }
+            return .number(0)
+        }
+        let midDetach = try context.evaluate(
+            """
+            function caughtName(fn) {
+                try { fn(); return 'ok'; } catch (e) { return e.name; }
+            }
+            const sortErr = caughtName(() => {
+                const a = new Uint8Array([2, 1]);
+                a.sort(() => { detachTarget(a.buffer); return 1; });
+            });
+            const cwThrow = caughtName(() => {
+                const a = new Uint8Array([1, 2, 3]);
+                a.copyWithin(0, { valueOf() { detachTarget(a.buffer); return 1; } });
+            });
+            const cwEmpty = caughtName(() => {
+                const a = new Uint8Array([1, 2, 3]);
+                a.copyWithin(0, 2, { valueOf() { detachTarget(a.buffer); return 1; } });
+            });
+            const withErr = caughtName(() => {
+                const a = new Uint8Array([1, 2]);
+                a.with(0, { valueOf() { detachTarget(a.buffer); return 9; } });
+            });
+            const idxDetached = (() => {
+                const a = new Uint8Array([1, 2]);
+                return a.indexOf(undefined, { valueOf() { detachTarget(a.buffer); return 0; } });
+            })();
+            const incDetached = (() => {
+                const a = new Uint8Array([1, 2]);
+                return a.includes(undefined, { valueOf() { detachTarget(a.buffer); return 0; } });
+            })();
+            [sortErr, cwThrow, cwEmpty, withErr, idxDetached, incDetached].join('|')
+            """
+        )
+        #expect(midDetach.description == "TypeError|TypeError|ok|RangeError|-1|true")
+    }
+
     @Test("host buffer-source bridges preserve view ranges and reject detached storage")
     func hostBufferSources() throws {
         let context = JSContext()
