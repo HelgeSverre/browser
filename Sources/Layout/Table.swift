@@ -393,8 +393,17 @@ extension Engine {
         let fixed = table["table-layout"] == "fixed" && definiteWidth
         let candidates = fixed ? grid.slots.filter { $0.row == 0 } : grid.slots
         var percentageTargets = [Double?](repeating: nil, count: minimum.count)
+        // CSS 2.1 §17.5.2.1: in fixed layout, widths on columns or first-row cells
+        // mark those columns as specified so remaining space goes to auto columns first.
+        var fixedSpecified = grid.columnHints.map { $0 != nil }
         for slot in candidates {
             let widthHint = parseWidthHint(slot.cell, basis: available)
+            if fixed, widthHint != nil {
+                let end = min(minimum.count, slot.column + slot.columnSpan)
+                for index in slot.column..<end {
+                    fixedSpecified[index] = true
+                }
+            }
             if case .percentage(let percentage) = widthHint, definiteWidth {
                 let target = (budget * percentage / 100 / Double(slot.columnSpan)).layoutUnit(scale: scale)
                 for index in slot.column..<min(minimum.count, slot.column + slot.columnSpan) {
@@ -464,11 +473,20 @@ extension Engine {
             }
         }
         if extra > 0 {
-            let recipients = columns.indices.filter {
-                grid.columnHints[$0] == nil && percentageTargets[$0] == nil
+            if fixed {
+                let autoColumns = columns.indices.filter { !fixedSpecified[$0] }
+                if !autoColumns.isEmpty {
+                    distribute(extra, over: autoColumns, into: &columns, scale: scale)
+                } else {
+                    distribute(extra, over: columns.indices, into: &columns, weights: columns, scale: scale)
+                }
+            } else {
+                let recipients = columns.indices.filter {
+                    grid.columnHints[$0] == nil && percentageTargets[$0] == nil
+                }
+                let indices = recipients.isEmpty ? Array(columns.indices) : recipients
+                distribute(extra, over: indices, into: &columns, weights: columns, scale: scale)
             }
-            let indices = recipients.isEmpty ? Array(columns.indices) : recipients
-            distribute(extra, over: indices, into: &columns, weights: columns, scale: scale)
         }
         return columns
     }
