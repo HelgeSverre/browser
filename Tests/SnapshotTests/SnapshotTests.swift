@@ -107,6 +107,15 @@ struct SnapshotTests {
             try Options.parse(["page.html", "page.png", "8192", "100", "--scale", "4", "--metal"]) != nil
         )
         #expect(try Options.parse(["--help"]) == nil)
+
+        let scripted = try #require(
+            try Options.parse([
+                "page.html", "page.png", "320", "200", "--eval", "a()", "--eval", "b()", "--wait", "50",
+            ])
+        )
+        #expect(scripted.scripts)
+        #expect(scripted.scriptsToEvaluate == ["a()", "b()"])
+        #expect(scripted.wait == .milliseconds(50))
     }
 
     @Test(
@@ -250,5 +259,23 @@ struct SnapshotTests {
         #expect(report.status == 0)
         #expect(report.errors.isEmpty)
         #expect(report.output == "Script runtime failure (ReferenceError, other exception)\n")
+    }
+
+    @Test func evalAndWaitRunAfterLoad() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let page = folder.appending(path: "page.html")
+        let output = folder.appending(path: "page.png")
+        try """
+        <button onclick="setTimeout(() => { document.title = 'updated'; }, 10)">go</button>
+        """.write(to: page, atomically: true, encoding: .utf8)
+        let result = await run([
+            page.path, output.path, "32", "32",
+            "--eval", "document.querySelector('button').click()",
+            "--wait", "80",
+        ])
+        try #require(result.status == 0, "\(result.errors)")
+        #expect(result.output.hasPrefix("updated · "))
     }
 }
