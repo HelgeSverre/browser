@@ -1124,6 +1124,44 @@
        ]
       }
      }
+    },
+    "webappapis": {
+     "system-state-and-capabilities": {
+      "the-navigator-object": {
+       "clientinformation.window.js": [
+        "197a3b13e93faf59f30becc455c45c2d574bd8f8",
+        [
+         "html/webappapis/system-state-and-capabilities/the-navigator-object/clientinformation.window.html",
+         {}
+        ]
+       ],
+       "navigator.any.js": [
+        "07bccb788052e7ce2cb722558e416b5c017ed9f0",
+        [
+         "html/webappapis/system-state-and-capabilities/the-navigator-object/navigator.any.html",
+         {}
+        ],
+        [
+         "html/webappapis/system-state-and-capabilities/the-navigator-object/navigator.any.worker.html",
+         {}
+        ]
+       ],
+       "navigatorcookies-cookieenabled-true.html": [
+        "fc7f49d143d687b1aa47cc2a52fdf1a2f35d0fb7",
+        [
+         null,
+         {}
+        ]
+       ],
+       "plugins-and-mimetypes.html": [
+        "af0501580121f4a5ddc1216cb519052a930dda53",
+        [
+         null,
+         {}
+        ]
+       ]
+      }
+     }
     }
    },
    "streams": {

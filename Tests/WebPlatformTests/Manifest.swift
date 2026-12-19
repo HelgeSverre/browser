@@ -97,7 +97,7 @@ struct Manifest: Decodable, Sendable {
             if var file = try? decoder.unkeyedContainer() {
                 let path = decoder.codingPath.map(\.stringValue).dropFirst(2).map { "/" + $0 }.joined()
                 let hash = try file.decode(String.self)
-                if path.hasSuffix(".any.js") {
+                if path.hasSuffix(".any.js") || path.hasSuffix(".window.js") {
                     let script = try AnyScript(source: path, variants: &file)
                     entries[path] = Entry(hash: hash, reference: nil, script: script)
                     return
