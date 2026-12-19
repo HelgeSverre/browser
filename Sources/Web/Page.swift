@@ -375,11 +375,12 @@ public final class Page {
         visibility: Visibility = Visibility(),
         clipboard: ClipboardBackend = ClipboardBackend(),
         inheritedBaseURL: URL? = nil,
-        initialBlank: Bool = false
+        initialBlank: Bool = false,
+        document committed: Node? = nil
     ) {
         self.visibility = visibility
         self.clipboard = clipboard
-        self.document = HTMLParser.parse(html, scriptingEnabled: scripting)
+        self.document = committed ?? HTMLParser.parse(html, scriptingEnabled: scripting)
         authorSheets = DocumentStyleSheets(document: document)
         interaction = DocumentInteraction(document: document)
         self.scriptingEnabled = scripting
