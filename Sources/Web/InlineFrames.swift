@@ -136,6 +136,7 @@ final class InlineFrameDocument {
             navigationContext: parent.navigationContext,
             inlineFrameContext: context,
             visibility: parent.visibility,
+            clipboard: parent.clipboard,
             inheritedBaseURL: inheritedBaseURL,
             initialBlank: markup == nil
         )
@@ -236,6 +237,7 @@ final class InlineFrameDocument {
             page.close()
             page = child
             page.embeddingFrame = self
+            page.clipboard = parent.clipboard
             page.activateWindow()
             page.updateScreen(parent.screenMetrics)
             page.updatePreferences(parent.displayPreferences)

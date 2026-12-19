@@ -64,7 +64,7 @@ extension ScriptBridge {
                     }
                     let range = try dataRange(in: node, offset: offset, count: count)
                     if method == "substringData" { return .domString(node.domData.substring(range)) }
-                    node.domData = node.domData.replacing(range, with: data)
+                    node.replaceData(offset: range.lowerBound, count: range.count, with: data)
                 }
                 needsLayout = true
                 return .undefined
@@ -81,13 +81,11 @@ extension ScriptBridge {
             guard let self else { return .undefined }
             let node = try characterData(receiver, textOnly: true)
             guard let value = arguments.first else { throw JSError.type("Missing offset") }
-            let range = try dataRange(in: node, offset: unsignedLong(value), count: .max)
-            let tail = Node(tag: "#text", domData: node.domData.substring(range))
-            tail.ownerDocument = node.ownerDocument
-            if let parent = node.parent {
-                try insertChildren([tail], into: parent, at: .before(node.nextSibling))
+            let offset = try unsignedLong(value)
+            let range = try dataRange(in: node, offset: offset, count: .max)
+            let tail = try node.splitText(offset: range.lowerBound) { tail, parent, next in
+                try self.insertChildren([tail], into: parent, at: .before(next))
             }
-            node.domData = node.domData.substring(0..<range.lowerBound)
             needsLayout = true
             return wrap(tail)
         }

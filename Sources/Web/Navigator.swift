@@ -7,13 +7,19 @@ enum Navigator: String {
     case window = "Navigator"
     case worker = "WorkerNavigator"
 
+    struct Installed {
+        let object: JSObject
+        let interface: JSHostInterface
+    }
+
+    @discardableResult
     func install(
         in context: JSContext,
         timers: ScriptTimers,
         activation: WindowActivation?,
         isSecureContext: Bool,
         allowsHighEntropyValues: Bool
-    ) {
+    ) -> Installed {
         let preferred = Locale.preferredLanguages
         let languages = preferred.isEmpty ? [Locale.current.identifier(.bcp47)] : preferred
         // Use the realm's intrinsic before any script can replace Object.freeze.
@@ -23,8 +29,10 @@ enum Navigator: String {
             return try context.invoke(freeze, arguments: [array])
         }
 
+        var installed: Installed!
         _ = context.installHostInterface(rawValue) { interface in
             let navigator = context.makeHostObject(prototype: interface.prototype)
+            installed = Installed(object: navigator, interface: interface)
             context.globalObject.defineThrowingAccessor("navigator") { .object(navigator) }
 
             func attribute(_ name: String, _ value: @escaping () throws -> JSValue) {
@@ -105,6 +113,7 @@ enum Navigator: String {
                 flag("isActive") { [now = timers.now] in activation.isActive(at: now()) }
             }
         }
+        return installed
     }
 
     private static func installPluginInterfaces(in context: JSContext) -> (JSObject, JSObject) {

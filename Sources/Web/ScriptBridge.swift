@@ -107,6 +107,8 @@ final class ScriptBridge {
     var attributeInterfaces: AttributeInterfaces { nodeInterfaces.attributes }
     lazy var customElements = CustomElements(self)
     private(set) lazy var nodeInterfaces = NodeInterfaces(self)
+    lazy var ranges = RangeInterfaces(self)
+    lazy var selection = DocumentSelection(bridge: self)
     lazy var canvases = CanvasBindings(self)
     let ruleInterfaces: RuleInterfaces
     lazy var styleDeclarationPrototype = installStyleDeclarationPrototype()
@@ -119,6 +121,7 @@ final class ScriptBridge {
     let location: DocumentLocation
     let history: ScriptHistory
     let focus: DocumentFocus
+    let clipboard: ClipboardBackend
     var viewportWidth: Double { Double(clientGeometry?.viewport?.size.width ?? 0) }
     let computedStyle: (Node, String?) -> [String: String]
     var cookies: CookieView?
@@ -137,6 +140,7 @@ final class ScriptBridge {
         now: @escaping @Sendable () -> ContinuousClock.Instant,
         timeOrigin: ContinuousClock.Instant? = nil,
         focus: DocumentFocus,
+        clipboard: ClipboardBackend = ClipboardBackend(),
         audio: DocumentAudio = DocumentAudio(),
         clientGeometry: ClientGeometry? = nil,
         screen: ScreenMetrics = ScreenMetrics(size: .zero),
@@ -153,6 +157,7 @@ final class ScriptBridge {
         self.document = document
         self.authorSheets = authorSheets
         self.focus = focus
+        self.clipboard = clipboard
         self.audio = audio
         self.clientGeometry = clientGeometry
         self.screen = ScriptScreen(screen)
@@ -211,6 +216,20 @@ final class ScriptBridge {
         objects[ObjectIdentifier(windowTarget)] = window
         window["document"] = bind(document, to: host, origin: self.windowDocument.origin.httpOrigin)
         _ = customElements
+        _ = ranges
+        selection.install(in: self)
+        if policy.isSecureContext {
+            let clipboardObject = ScriptClipboard.install(in: self)
+            let navigatorObject = shared.navigator.object
+            JSHostSlot("clipboard")[navigatorObject] = .object(clipboardObject)
+            shared.navigator.interface.getter("clipboard") {
+                [weak navigatorObject, weak clipboardObject] receiver in
+                guard case .object(let object) = receiver, object === navigatorObject else {
+                    throw JSError.type("Navigator.clipboard requires a Navigator receiver")
+                }
+                return clipboardObject.map(JSValue.object) ?? .undefined
+            }
+        }
         installDOMParser()
         _ = mutationObservers
         _ = intersectionObservers
@@ -346,6 +365,12 @@ final class ScriptBridge {
             selectionEvents.append((control, "selectionchange"))
         }
         if explicit { selectionEvents.append((control, "select")) }
+    }
+
+    func queueDocumentSelectionChange() {
+        if pendingSelectionChanges.insert(ObjectIdentifier(document)).inserted {
+            selectionEvents.append((document, "selectionchange"))
+        }
     }
 
     var nextTaskDeadline: ContinuousClock.Instant? {

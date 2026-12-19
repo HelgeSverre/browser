@@ -143,6 +143,12 @@ extension ScriptBridge {
             fragment.ownerDocument = try wrappedParent(receiver, as: .document)
             return wrapNewNode(fragment)
         }
+        prototype.method("createRange", length: 0) { [weak self] receiver, _ in
+            guard let self else { return .undefined }
+            let owner = try wrappedParent(receiver, as: .document)
+            return ranges.wrap(DOMRange(document: owner), in: context)
+        }
+        installDocumentEditing(on: prototype)
         prototype.method("createEvent", length: 1) { [weak self] receiver, arguments in
             guard let self else { return .undefined }
             _ = try wrappedParent(receiver, as: .document)
