@@ -147,6 +147,7 @@ private final class PaintPass {
     private let observesGeometry: Bool
     private let html: Box?
     private let canvasSource: Box?
+    private let viewportOverflowSource: Box?
     private let viewportSpace: PaintSpace
     private let stack = NativeStackLimit()
     private let order: PositionedOrder?
@@ -217,7 +218,17 @@ private final class PaintPass {
             retained?.interactions
             ?? InteractionGeometry(inlineOutlines: engine.inlineOutlines, candidates: candidates)
         html = root.children.first { $0.node.tag == "html" }
-        canvasSource = html?.hasBackground != true ? html?.children.first { $0.node.tag == "body" } : html
+        let body = html?.children.first { $0.node.tag == "body" }
+        canvasSource = html?.hasBackground != true ? body : html
+        // CSS Overflow §3.2: overflow on the root element (or body when root is
+        // visible) propagates to the viewport instead of clipping the box itself.
+        if let html, html.clipsContents {
+            viewportOverflowSource = html
+        } else if let body, body.clipsContents {
+            viewportOverflowSource = body
+        } else {
+            viewportOverflowSource = nil
+        }
         viewportSpace = PaintSpace(scale: scale)
         order = engine.positionedOrder
         if let retained {
@@ -249,6 +260,7 @@ private final class PaintPass {
             in: viewportSpace,
             clippingTo: HitClip(bounds: canvas),
             fixedClip: HitClip(bounds: canvas),
+            absoluteClip: HitClip(bounds: canvas),
             observationParent: nil
         )
         // Non-atomic inline boxes are flattened by line layout. Their client
@@ -280,11 +292,13 @@ private final class PaintPass {
         in parent: PaintSpace,
         clippingTo inheritedClip: HitClip,
         fixedClip inheritedFixedClip: HitClip,
+        absoluteClip inheritedAbsoluteClip: HitClip,
         observationParent: ObjectIdentifier?,
         enclosingPort: ScrollPort? = nil,
         inheritedVisibility: String = "",
         ancestorTextVisible: Bool = true,
         overflowClips: [DrawCommand] = [],
+        absoluteClips inheritedAbsoluteClips: [DrawCommand] = [],
         flow inheritedFlow: FlowPaint? = nil
     ) {
         guard stack.hasSpace, recording?.supported != false else { return }
@@ -402,11 +416,12 @@ private final class PaintPass {
         }
         let scrolled = box.scrolledContent(in: local)
         let origin = space.map(scrolled).origin
-        let clip = box.clipsContents || box.isReplaced && radii != .zero
+        let clip = (box.clipsContents && box !== viewportOverflowSource) || box.isReplaced && radii != .zero
         var contentClip = hitClip
         let positioned = order?.contexts[ObjectIdentifier(box)]
         let flow = positioned == nil ? inheritedFlow : nil
         var clips = positioned == nil ? overflowClips : []
+        let absBaseClips = positioned == nil ? inheritedAbsoluteClips : []
         if clip {
             let area = box.isReplaced ? content : box.overflow.clip(local.inset(by: box.border))
             let innerRadii =
@@ -425,6 +440,11 @@ private final class PaintPass {
             contentClip = hitClip.intersecting(rect, radii: innerRadii)
             if observe { result.ancestorClips.recordOverflow(box, bounds: rect, frame: space.map(local)) }
         }
+        // CSS 2.1 §11.1.1: overflow clips an absolutely positioned descendant
+        // only when its containing block is at or inside the clipping box.
+        let isAbsoluteContainingBlock = box.positioning != .static || box.establishesFixedContainingBlock
+        let nextAbsoluteClip = isAbsoluteContainingBlock ? contentClip : inheritedAbsoluteClip
+        let nextAbsoluteClips = isAbsoluteContainingBlock ? clips : absBaseClips
         let contentStart = result.displayList.commands.count
         let childParent = observe ? ObjectIdentifier(box.node) : observationParent
         let paintContents = {
@@ -445,32 +465,39 @@ private final class PaintPass {
         }
         func paintChild(_ child: Box, flow: FlowPaint? = nil) {
             let fixed = child.positioning == .fixed
+            let absolute = child.positioning == .absolute
             let id = ObjectIdentifier(child)
             if retained?.bands[id]?.misses(visible) == true { return }
             let delayed = order?.deferred.contains(id) == true
+            let replayClips = fixed ? [] : (absolute ? nextAbsoluteClips : clips)
             func paint() {
                 visit(
                     child,
                     at: fixed ? .zero : scrolled.origin,
                     in: fixed ? viewportSpace : space,
-                    clippingTo: fixed ? fixedClip : contentClip,
+                    clippingTo: fixed ? fixedClip : (absolute ? nextAbsoluteClip : contentClip),
                     fixedClip: fixedClip,
+                    absoluteClip: fixed ? fixedClip : nextAbsoluteClip,
                     observationParent: childParent,
                     enclosingPort: fixed ? nil : port,
                     inheritedVisibility: visibility,
                     ancestorTextVisible: textVisible,
-                    overflowClips: fixed ? [] : clips,
+                    overflowClips: replayClips,
+                    absoluteClips: fixed ? [] : nextAbsoluteClips,
                     flow: delayed ? nil : flow
                 )
             }
             if delayed {
                 // Overflow clips have been restored by the positioned phase.
-                // Replay them for ordinary descendants. Fixed boxes retain
-                // the context's clip path but escape intervening overflow.
+                // Replay only clips that enclose the descendant's containing block.
                 deferred[id] = {
-                    if !fixed { self.result.displayList.commands.append(contentsOf: clips) }
+                    if !replayClips.isEmpty {
+                        self.result.displayList.commands.append(contentsOf: replayClips)
+                    }
                     paint()
-                    if !fixed { for _ in clips { self.result.displayList.commands.append(.restore) } }
+                    if !replayClips.isEmpty {
+                        for _ in replayClips { self.result.displayList.commands.append(.restore) }
+                    }
                 }
             } else {
                 paint()
