@@ -24,10 +24,10 @@ private struct DropShadowUniforms {
 
 private enum CompositorConstants {
     static let quadVertexCount = 6
-    static let atlasSize = 1024
+    static let atlasSize = 2048
     static let maxAtlasRunSide = 512
     static let inlineByteLimit = 4096
-    static let defaultArenaCapacity = 256 * 1024
+    static let defaultArenaCapacity = 512 * 1024
 }
 
 extension TilePattern {
@@ -178,8 +178,6 @@ private struct ColorTextTexture {
 }
 
 private struct AtlasGlyphEntry {
-    // Keep the key's font identity alive for the lifetime of the cached entry.
-    let font: CTFont
     let atlasX: Int
     let atlasY: Int
     let offsetX: Int
@@ -191,8 +189,6 @@ private struct AtlasGlyphEntry {
 }
 
 private struct AtlasRunEntry {
-    // Keep the key's font identity alive for the lifetime of the cached entry.
-    let font: CTFont
     let atlasX: Int
     let atlasY: Int
     let bounds: CGRect
@@ -216,6 +212,8 @@ private final class GlyphAtlas {
     private var nextShelfY = 0
     private var glyphs: [GlyphCoverageKey: AtlasGlyphEntry] = [:]
     private var runs: [MaskRunKey: AtlasRunEntry] = [:]
+    // Keep font identities alive without ARC traffic on every atlas dictionary hit.
+    private var retainedFonts: [ObjectIdentifier: CTFont] = [:]
     private var scratch = GrayScratchContext()
 
     init(device: any MTLDevice, size: Int = CompositorConstants.atlasSize) throws {
@@ -246,6 +244,7 @@ private final class GlyphAtlas {
         nextShelfY = 0
         glyphs.removeAll(keepingCapacity: true)
         runs.removeAll(keepingCapacity: true)
+        retainedFonts.removeAll(keepingCapacity: true)
     }
 
     private func allocate(width: Int, height: Int) -> (x: Int, y: Int)? {
@@ -290,7 +289,6 @@ private final class GlyphAtlas {
         ) { offsetX, offsetY, width, height, basePtr, bytesPerRow in
             if width == 0 || height == 0 || basePtr == nil {
                 let empty = AtlasGlyphEntry(
-                    font: font,
                     atlasX: 0,
                     atlasY: 0,
                     offsetX: 0,
@@ -298,6 +296,7 @@ private final class GlyphAtlas {
                     width: 0,
                     height: 0
                 )
+                retainedFonts[fontID] = font
                 glyphs[key] = empty
                 created = empty
                 return
@@ -319,7 +318,6 @@ private final class GlyphAtlas {
                 bytesPerRow: bytesPerRow
             )
             let entry = AtlasGlyphEntry(
-                font: font,
                 atlasX: slot.x,
                 atlasY: slot.y,
                 offsetX: offsetX,
@@ -327,6 +325,7 @@ private final class GlyphAtlas {
                 width: width,
                 height: height
             )
+            retainedFonts[fontID] = font
             glyphs[key] = entry
             created = entry
         }
@@ -371,11 +370,11 @@ private final class GlyphAtlas {
             bytesPerRow: pitch
         )
         let entry = AtlasRunEntry(
-            font: font,
             atlasX: slot.x,
             atlasY: slot.y,
             bounds: bounds.offsetBy(dx: -pixelsOrigin.x, dy: -pixelsOrigin.y)
         )
+        retainedFonts[ObjectIdentifier(font)] = font
         runs[key] = entry
         return entry
     }
@@ -589,7 +588,16 @@ final class GPUCompositor {
     private let transparentTexture: any MTLTexture
     private var cachedOffscreenTarget: (key: OffscreenKey, texture: any MTLTexture)?
     private var cachedOffscreenReadback: (key: OffscreenKey, buffer: any MTLBuffer)?
-    private var placedAtlasGlyphs: [(entry: AtlasGlyphEntry, destX: Int, destY: Int)] = []
+    private struct PlacedAtlasGlyph {
+        let atlasX: Int
+        let atlasY: Int
+        let destX: Int
+        let destY: Int
+        let width: Int
+        let height: Int
+    }
+
+    private var placedAtlasGlyphs: [PlacedAtlasGlyph] = []
 
     init(
         device: any MTLDevice,
@@ -1219,39 +1227,80 @@ final class GPUCompositor {
                                 break outer
                             }
                             runningMaxX = gx + entry.width
-                            placedAtlasGlyphs.append((entry, gx, gy))
+                            placedAtlasGlyphs.append(
+                                PlacedAtlasGlyph(
+                                    atlasX: entry.atlasX,
+                                    atlasY: entry.atlasY,
+                                    destX: gx,
+                                    destY: gy,
+                                    width: entry.width,
+                                    height: entry.height
+                                )
+                            )
                         }
                     }
                     if glyphAtlas.generation != startGeneration {
                         continue
                     }
                     if !fallbackToWholeRun {
-                        for placed in placedAtlasGlyphs {
-                            let bounds = CGRect(
-                                x: placed.destX,
-                                y: placed.destY,
-                                width: placed.entry.width,
-                                height: placed.entry.height
+                        if batchPipeline != nil {
+                            let clipBounds = clips.currentBounds
+                            let fullyInside =
+                                clips.allIntegral && clipBounds.contains(lineBounds)
+                                && context.viewport.contains(lineBounds)
+                            context.pendingBatch.reserveCapacity(
+                                context.pendingBatch.count + placedAtlasGlyphs.count
                             )
-                            let uvOrigin = SIMD2<Float>(
-                                Float(placed.entry.atlasX),
-                                Float(placed.entry.atlasY)
-                            )
-                            if batchPipeline != nil {
-                                enqueueBatchItem(
-                                    bounds,
-                                    color: color,
-                                    kind: renderKind,
-                                    uvOrigin: uvOrigin,
-                                    clips: clips,
-                                    context: context
-                                )
+                            if fullyInside {
+                                let kindRaw = renderKind.rawValue
+                                for placed in placedAtlasGlyphs {
+                                    let x = Float(placed.destX)
+                                    let y = Float(placed.destY)
+                                    let w = Float(placed.width)
+                                    let h = Float(placed.height)
+                                    context.pendingBatch.append(
+                                        BatchInstance(
+                                            rect: SIMD4(x, y, w, h),
+                                            visible: SIMD4(x, y, x + w, y + h),
+                                            color: color,
+                                            radii: .zero,
+                                            uvOrigin: SIMD2(Float(placed.atlasX), Float(placed.atlasY)),
+                                            lineWidth: 0,
+                                            kind: kindRaw
+                                        )
+                                    )
+                                }
                             } else {
+                                for placed in placedAtlasGlyphs {
+                                    let bounds = CGRect(
+                                        x: placed.destX,
+                                        y: placed.destY,
+                                        width: placed.width,
+                                        height: placed.height
+                                    )
+                                    enqueueBatchItem(
+                                        bounds,
+                                        color: color,
+                                        kind: renderKind,
+                                        uvOrigin: SIMD2(Float(placed.atlasX), Float(placed.atlasY)),
+                                        clips: clips,
+                                        context: context
+                                    )
+                                }
+                            }
+                        } else {
+                            for placed in placedAtlasGlyphs {
+                                let bounds = CGRect(
+                                    x: placed.destX,
+                                    y: placed.destY,
+                                    width: placed.width,
+                                    height: placed.height
+                                )
                                 try encodeItem(
                                     bounds,
                                     color: color,
                                     kind: renderKind,
-                                    uvOrigin: uvOrigin,
+                                    uvOrigin: SIMD2(Float(placed.atlasX), Float(placed.atlasY)),
                                     texture: glyphAtlas.texture,
                                     clips: clips,
                                     context: context
