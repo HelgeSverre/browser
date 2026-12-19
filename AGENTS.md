@@ -18,7 +18,7 @@ Every agent keeps the [Browser project board](https://github.com/users/HelgeSver
 1. **Find the issue before editing.** Find or create one with an acceptance check, area label and milestone, and add it to the project. Independent work gets its own issue or sub-issue.
 2. **Claim it.** Check the Agent field and existing branches first, so no work is duplicated. Set **In progress** and fill in **Agent** with a short role or branch name. Agree on file ownership with the integrator.
 3. **Keep it current.** When scope changes or a blocker appears, record what remains and link the dependency.
-4. **Hand off.** Link the commit or PR and record the tests run, their outcomes and the remaining gaps. Move the issue to **In review**.
+4. **Hand off.** Push the branch and open a pull request linked to the issue once checks pass. Record the PR, tested commit, tests run, outcomes and remaining gaps in the issue, then move it to **In review**.
 5. **Close on evidence.** Close the issue and verify **Done** only after its acceptance checks pass on the default branch. A partial implementation stays open.
 6. **Verify each transition.** Read the board item back after every change. If GitHub access fails, tell the integrator which update is pending and include it in the handoff.
 

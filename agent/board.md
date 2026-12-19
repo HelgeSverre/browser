@@ -70,6 +70,6 @@ gh project item-list 3 --owner HelgeSverre --limit 1000 --format json \
 | In review | `df73e18b` | Awaiting review or integration |
 | Done | `98236657` | Closed and verified on main |
 
-For a handoff, record scope, verification commands, results and open gaps in the issue. Use `gh project item-edit --project-id "$project" --id "$item" --field-id "$agentField" --clear` to release a claim when the issue goes back to Ready. Recheck status after pushes, issue closure and PR merges. GitHub may update the board automatically.
+For a handoff, push the branch and open a pull request linked to the issue, then record the PR, scope, verification commands, results and open gaps in the issue. Use `gh project item-edit --project-id "$project" --id "$item" --field-id "$agentField" --clear` to release a claim when the issue goes back to Ready. Recheck status after pushes, issue closure and PR merges. GitHub may update the board automatically.
 
 If field IDs change, refresh them using `gh project field-list 3 --owner HelgeSverre --format json`. If access fails, report the issue number, owner, intended transition and command error to the integrator.
