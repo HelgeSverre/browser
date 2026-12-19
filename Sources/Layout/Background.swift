@@ -44,6 +44,7 @@ extension Engine {
         tableCell: CGRect? = nil,
         slice: InlineSlice = .whole,
         recording: ScrollSnapshot.Recording? = nil,
+        unclipped: Bool = false,
         commands: inout [DrawCommand]
     ) {
         let color = box.backgroundColor
@@ -89,7 +90,7 @@ extension Engine {
                 let geometry = BackgroundGeometry(
                     box: box,
                     area: area,
-                    visible: bounds.intersection(canvas),
+                    visible: unclipped ? bounds : bounds.intersection(canvas),
                     intrinsic: source?.tileSize(in: area.size),
                     scale: scale,
                     size: sizes[index],

@@ -267,10 +267,15 @@ final class SoftwarePass {
                 defer { context.restoreGState() }
                 let rect = pixelRect(allocation, scale: 1 / scale)
                 context.setAlpha(effects.opacity)
-                if effects.needsRasterization {
+                if effects.needsRasterization, let affine = effects.transform.affine, !effects.preserves3D,
+                    !effects.hidesBackface
+                {
+                    // Singular transforms (e.g. scale(0) or rotateY(90deg) without perspective)
+                    // collapse the layer to zero area.
+                    guard abs(affine.a * affine.d - affine.b * affine.c) > 1e-12 else { continue }
                     // Resolve coverage in the element's own coordinate space,
-                    // then rotate the masked result about its transform origin.
-                    let local = rect.applying(effects.transform.inverted())
+                    // then transform the masked result about its origin.
+                    let local = rect.applying(affine.inverted())
                     let source = pixelRect(local, scale: scale).integral
                     var layer = try rasterize(commands, in: source)
                     if !effects.filters.isEmpty { layer.apply(effects) }
@@ -279,12 +284,19 @@ final class SoftwarePass {
                         try rasterize([.clip($0.clip, radii: .zero), $0.command, .restore], in: source)
                             .makeImage()
                     }
-                    context.concatenate(effects.transform)
+                    context.concatenate(affine)
                     let area = pixelRect(source, scale: 1 / scale)
                     withFlippedRect(area, in: context) {
                         let target = CGRect(origin: .zero, size: area.size)
                         if let coverage { context.clip(to: target, mask: coverage) }
                         context.draw(image, in: target)
+                    }
+                } else if effects.needsRasterization {
+                    // Each plane applies its own opacity.
+                    context.setAlpha(1)
+                    let planes = Plane3D.depthSorted(Plane3D.collect(from: commands, effects: effects))
+                    for plane in planes {
+                        try paint(plane, visible: visible, in: context)
                     }
                 } else if effects.filters.isEmpty && !effects.isPlainLayer {
                     context.clip(to: rect)
@@ -305,6 +317,63 @@ final class SoftwarePass {
                     }
                 }
             }
+        }
+    }
+
+    private func paint(_ plane: Plane3D, visible: CGRect, in context: CGContext) throws {
+        guard plane.effects.opacity > 0 else { return }
+        if plane.effects.hidesBackface && plane.transform.facesBackward { return }
+        // Singular homographies (e.g., rotateY(90deg) edge-on) have zero area.
+        guard abs(plane.transform.homography.determinant) > 1e-12 else { return }
+        let projected = plane.transform.projectedBounds(of: plane.bounds) ?? visible
+        let area = projected.intersection(visible)
+        guard !area.isEmpty, !area.isNull else { return }
+        let target = pixelRect(area, scale: scale).integral
+        guard target.width > 0, target.height > 0 else { return }
+
+        if let affine = plane.transform.affine {
+            // Fast path: affine plane uses Core Graphics directly.
+            let local = pixelRect(area.applying(affine.inverted()), scale: scale).integral
+            guard local.width > 0, local.height > 0 else { return }
+            var layer = try rasterize(plane.commands, in: local)
+            if !plane.effects.filters.isEmpty { layer.apply(plane.effects) }
+            let image = try layer.makeImage()
+            let coverage = try plane.effects.mask.map {
+                try rasterize([.clip($0.clip, radii: .zero), $0.command, .restore], in: local)
+                    .makeImage()
+            }
+            context.saveGState()
+            defer { context.restoreGState() }
+            context.setAlpha(plane.effects.opacity)
+            context.concatenate(affine)
+            let localCSS = pixelRect(local, scale: 1 / scale)
+            withFlippedRect(localCSS, in: context) {
+                let dest = CGRect(origin: .zero, size: localCSS.size)
+                if let coverage { context.clip(to: dest, mask: coverage) }
+                context.draw(image, in: dest)
+            }
+            return
+        }
+
+        // Projective plane: rasterize in local space (clamped to plane bounds and preimage),
+        // then warp bilinearly into the visible target area.
+        let localBounds = plane.bounds.intersection(
+            plane.transform.preimage(of: area).insetBy(dx: -2, dy: -2)
+        )
+        guard !localBounds.isEmpty, !localBounds.isNull else { return }
+        let source = pixelRect(localBounds, scale: scale).integral
+        guard source.width > 0, source.height > 0 else { return }
+        var layer = try rasterize(plane.commands, in: source)
+        if !plane.effects.filters.isEmpty { layer.apply(plane.effects) }
+        let warped = try layer.warped(from: source, through: plane.transform, into: target, scale: scale)
+        let image = try warped.makeImage()
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.setAlpha(plane.effects.opacity)
+        let targetCSS = pixelRect(target, scale: 1 / scale)
+        withFlippedRect(targetCSS, in: context) {
+            context.interpolationQuality = .none
+            context.draw(image, in: CGRect(origin: .zero, size: targetCSS.size))
         }
     }
 }
