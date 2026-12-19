@@ -630,6 +630,20 @@ public actor CDPRouter: AutomationProtocolRouter {
             )
 
         case .lifecycleEvent(let targetId, let frameId, let loaderId, let name, let timestamp):
+            if name == "DOMContentLoaded" {
+                await fanOutTargetEvent(
+                    targetId: targetId,
+                    domain: .page,
+                    requiresLifecycle: true,
+                    method: "Page.lifecycleEvent",
+                    params: .object([
+                        "frameId": .string(frameId),
+                        "loaderId": .string(loaderId),
+                        "name": .string("init"),
+                        "timestamp": .double(timestamp),
+                    ])
+                )
+            }
             await fanOutTargetEvent(
                 targetId: targetId,
                 domain: .page,

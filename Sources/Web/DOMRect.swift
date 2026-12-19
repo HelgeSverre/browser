@@ -305,5 +305,82 @@ extension ScriptBridge {
                 return rectangles.rectangle(bounds.isNull ? frames.first ?? .zero : bounds)
             }
         }
+        prototype.method("checkVisibility", length: 0) { [weak self] receiver, arguments in
+            guard let self else { return .boolean(false) }
+            let node = try wrappedElement(from: receiver)
+            var checkOpacity = false
+            var checkVisibilityCSS = false
+            var contentVisibilityAuto = false
+            if let first = arguments.first {
+                switch first {
+                case .undefined, .null:
+                    break
+                case .object:
+                    checkOpacity =
+                        try context.property("checkOpacity", of: first).isTruthy
+                        || context.property("opacityProperty", of: first).isTruthy
+                    checkVisibilityCSS =
+                        try context.property("checkVisibilityCSS", of: first).isTruthy
+                        || context.property("visibilityProperty", of: first).isTruthy
+                    contentVisibilityAuto =
+                        try context.property("contentVisibilityAuto", of: first).isTruthy
+                default:
+                    throw JSError.type("checkVisibility options must be an object")
+                }
+            }
+            return .boolean(
+                isElementVisible(
+                    node,
+                    checkOpacity: checkOpacity,
+                    checkVisibilityCSS: checkVisibilityCSS,
+                    contentVisibilityAuto: contentVisibilityAuto
+                )
+            )
+        }
+    }
+
+    private func isElementVisible(
+        _ node: Node,
+        checkOpacity: Bool,
+        checkVisibilityCSS: Bool,
+        contentVisibilityAuto: Bool
+    ) -> Bool {
+        let (targetDocument, _) = geometryOwner(for: node)
+        guard node.root(composed: true) === targetDocument else { return false }
+
+        let ownStyle = computedStyle(node, nil)
+        let ownDisplay =
+            ownStyle["display"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        if ownDisplay == "none" || ownDisplay == "contents" { return false }
+
+        if checkVisibilityCSS {
+            let vis =
+                ownStyle["visibility"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                ?? "visible"
+            if vis == "hidden" || vis == "collapse" { return false }
+        }
+
+        var cursor: Node? = node
+        var isFirst = true
+        while let current = cursor, current.isElement {
+            let style = isFirst ? ownStyle : computedStyle(current, nil)
+            let display = style["display"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            if display == "none" { return false }
+            if checkOpacity,
+                let rawOpacity = style["opacity"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                let opacity = Double(rawOpacity), opacity <= 0
+            {
+                return false
+            }
+            if !isFirst,
+                let cv = style["content-visibility"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .lowercased()
+            {
+                if cv == "hidden" || (contentVisibilityAuto && cv == "auto") { return false }
+            }
+            isFirst = false
+            cursor = current.parent
+        }
+        return true
     }
 }

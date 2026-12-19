@@ -1277,6 +1277,13 @@ struct CDPProtocolTests {
         let stubMethods = [
             "Security.enable",
             "Security.setIgnoreCertificateErrors",
+            "Audits.enable",
+            "Audits.disable",
+            "Browser.setDownloadBehavior",
+            "Page.setInterceptFileChooserDialog",
+            "Page.setBypassCSP",
+            "Emulation.setScriptExecutionDisabled",
+            "Network.setBypassServiceWorker",
             "Debugger.enable",
             "CSS.enable",
             "Overlay.enable",
@@ -1289,6 +1296,46 @@ struct CDPProtocolTests {
             #expect(resp["error"] == nil)
             #expect(resp["result"]?.objectValue == [:])
         }
+
+        let bindingResp = try await sendCommand(
+            router,
+            client: client,
+            id: 50,
+            method: "Runtime.addBinding",
+            params: ["name": "__testBinding"]
+        )
+        #expect(bindingResp["error"] == nil)
+
+        // Verify Page.lifecycleEvent emits 'init' before 'DOMContentLoaded'
+        let pageClient = MockWebSocketClient(path: "/devtools/page/page-1")
+        await router.clientConnected(pageClient)
+        _ = try await sendCommand(router, client: pageClient, id: 60, method: "Page.enable")
+        _ = try await sendCommand(
+            router,
+            client: pageClient,
+            id: 61,
+            method: "Page.setLifecycleEventsEnabled",
+            params: ["enabled": true]
+        )
+        await backend.emit(
+            .lifecycleEvent(
+                targetId: "page-1",
+                frameId: "page-1",
+                loaderId: "loader-9",
+                name: "DOMContentLoaded",
+                timestamp: 1.5
+            )
+        )
+        let initEvent = await pageClient.waitForMessage {
+            $0["method"]?.stringValue == "Page.lifecycleEvent"
+                && $0["params"]?["name"]?.stringValue == "init"
+        }
+        let dclEvent = await pageClient.waitForMessage {
+            $0["method"]?.stringValue == "Page.lifecycleEvent"
+                && $0["params"]?["name"]?.stringValue == "DOMContentLoaded"
+        }
+        #expect(initEvent["params"]?["loaderId"]?.stringValue == "loader-9")
+        #expect(dclEvent["params"]?["loaderId"]?.stringValue == "loader-9")
 
         let unknownResp = try await sendCommand(
             router,

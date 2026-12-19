@@ -212,9 +212,14 @@ struct AutomationServerTests {
         let session = URLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
 
-        // /json/version
+        // /json/version (with and without trailing slash)
         let (versionData, versionResp) = try await session.data(from: URL(string: "\(base)/json/version")!)
         #expect((versionResp as? HTTPURLResponse)?.statusCode == 200)
+        let (versionSlashData, versionSlashResp) = try await session.data(
+            from: URL(string: "\(base)/json/version/")!
+        )
+        #expect((versionSlashResp as? HTTPURLResponse)?.statusCode == 200)
+        #expect(try JSONValue.decode(versionSlashData) == JSONValue.decode(versionData))
         let version = try JSONValue.decode(versionData)
         #expect(version["Browser"]?.stringValue == "TestBrowser/1.0.0")
         #expect(version["Protocol-Version"]?.stringValue == "1.3")

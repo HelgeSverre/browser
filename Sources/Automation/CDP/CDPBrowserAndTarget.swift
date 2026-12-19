@@ -68,6 +68,10 @@ extension CDPRouter {
             try await backend.setWindowBounds(targetId: targetId, bounds: current)
             return .object([:])
 
+        case "setDownloadBehavior", "grantPermissions", "resetPermissions", "setPermission",
+            "cancelDownload":
+            return .object([:])
+
         default:
             throw CDPError.methodNotFound("Browser.\(command)")
         }
