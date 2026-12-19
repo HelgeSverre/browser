@@ -80,10 +80,13 @@ public final class Page {
     package private(set) var authorSheetParseCount = 0
     private(set) var screenMetrics = ScreenMetrics(size: .zero)
     var viewportWidth: Double = 0
+    var viewportHeight: Double?
     package var automationOptions = PageAutomationOptions()
     let navigatorOverrides = NavigatorOverrides()
     var selectedFiles: [ObjectIdentifier: [SelectedFile]] = [:]
-    private var computedStyleInputs: (selectors: UInt64, sheets: UInt64, width: Double) = (0, 0, 0)
+    private var computedStyleInputs: (selectors: UInt64, sheets: UInt64, width: Double, height: Double?) = (
+        0, 0, 0, nil
+    )
     private var computedStyles: [DocumentTimeline.Target: [String: String]] = [:]
     private var hiddenStyleRoots = Set<ObjectIdentifier>()
     private let scrollOffsets = ElementScrollOffsets()
@@ -130,6 +133,11 @@ public final class Page {
         }
         shadowSheets = active
         return scopes.isEmpty ? main : main.withShadowSheets(scopes)
+    }
+
+    private func resizedToViewport(_ sheet: StyleSheet) -> StyleSheet {
+        guard let viewportHeight else { return sheet.resized(to: viewportWidth) }
+        return sheet.resized(to: CGSize(width: viewportWidth, height: viewportHeight))
     }
 
     private func documentStyleSheet(_ snapshot: DocumentStyleSheets.Snapshot) -> StyleSheet {
@@ -188,7 +196,7 @@ public final class Page {
         parsedAuthorSheets = parsedAuthorSheets.filter { active.contains($0.key) }
 
         if let composedSheet, composedSheet.inputs == inputs {
-            return composedSheet.sheet.resized(to: viewportWidth)
+            return resizedToViewport(composedSheet.sheet)
         }
         documentFonts?.referrers.removeAll(keepingCapacity: true)
         let bound = zip(snapshot.inputs, parsed).map { input, sheet in
@@ -205,7 +213,8 @@ public final class Page {
         let sheet = LayoutEngine.styleSheet(
             authorSheets: bound,
             scriptingEnabled: scriptingEnabled,
-            viewportWidth: viewportWidth
+            viewportWidth: viewportWidth,
+            viewportHeight: viewportHeight
         )
         composedSheet = (inputs, sheet)
         return sheet
@@ -215,7 +224,15 @@ public final class Page {
     /// viewport. Script-visible computed style reads the same cascade that
     /// layout will use for its next paint.
     func computedStyle(for node: Node, pseudoElement: String? = nil) -> [String: String] {
-        let inputs = (document.selectorRevision, authorSheets.revision, viewportWidth)
+        // An iframe's media queries depend on its box size in the embedding document.
+        if let frame = embeddingFrame, let parent = frame.parent,
+            let box = parent.clientGeometry?.frameViewports()[ObjectIdentifier(frame.element)]?.size,
+            box.width != viewportWidth || box.height != viewportHeight
+        {
+            viewportWidth = box.width
+            viewportHeight = box.height
+        }
+        let inputs = (document.selectorRevision, authorSheets.revision, viewportWidth, viewportHeight)
         if computedStyleInputs != inputs {
             computedStyles.removeAll(keepingCapacity: true)
             hiddenStyleRoots.removeAll(keepingCapacity: true)
@@ -1021,6 +1038,7 @@ public final class Page {
         displayPreferences = network.clientHints.preferences
         shadowSheets.removeAll()
         viewportWidth = Double(viewport?.size.width ?? 0)
+        viewportHeight = viewport.map { Double($0.size.height) }
         console = network.console
         let sandboxPolicies = policyHeaders.flatMap(splitCSPPolicies).compactMap {
             cspDirectives(in: $0)["sandbox"].map(FrameSandbox.parse(tokens:))
@@ -1585,6 +1603,7 @@ public final class Page {
         clientGeometry?.resize(to: size, scale: scale, scrollbarStyle: scrollbarStyle)
         let widthChanged = viewportWidth != size.width
         viewportWidth = size.width
+        viewportHeight = size.height
         let resizedFrom = previous?.size == size ? nil : previous?.size
         if updatePreferences(preferences, resizedFrom: resizedFrom) { return true }
         if widthChanged { updateMediaLinks() }

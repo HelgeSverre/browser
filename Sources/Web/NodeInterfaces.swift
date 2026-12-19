@@ -156,6 +156,7 @@ struct NodeInterfaces {
                 bridge.installNonce(on: $0, namespace: .html)
                 bridge.installOffsets(on: $0)
                 bridge.installClick(on: $0)
+                bridge.installHTMLElementReflection(on: $0)
             }
         )
         svg = SVGInterfaces(bridge, inheriting: element)

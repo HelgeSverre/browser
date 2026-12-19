@@ -260,4 +260,36 @@ import Web
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "true,true,true,true")
     }
+
+    @Test func htmlElementTitleAndLangReflectOnPrototype() async throws {
+        let page = Page(
+            html: """
+                <p id="sample"></p><script>
+                  const el = document.getElementById('sample');
+                  const hasOwn = Object.prototype.hasOwnProperty;
+                  const titleDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'title');
+                  const langDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'lang');
+                  let symbolThrew = false;
+                  try { el.title = Symbol('x'); } catch (e) { symbolThrew = e instanceof TypeError; }
+                  let svgThrew = false;
+                  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+                  try { titleDesc.get.call(svg); } catch (e) { svgThrew = e instanceof TypeError; }
+                  el.title = 'greeting';
+                  el.lang = 'en-GB';
+                  document.title = [
+                    !!titleDesc && typeof titleDesc.get === 'function' && typeof titleDesc.set === 'function',
+                    !!langDesc && typeof langDesc.get === 'function' && typeof langDesc.set === 'function',
+                    !hasOwn.call(el, 'title') && !hasOwn.call(el, 'lang'),
+                    symbolThrew,
+                    svgThrew,
+                    el.getAttribute('title') === 'greeting' && el.getAttribute('lang') === 'en-GB',
+                  ].join(',');
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true,true,true,true,true,true")
+    }
 }

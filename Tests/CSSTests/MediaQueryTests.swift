@@ -172,4 +172,39 @@ struct MediaQueryTests {
         #expect(sheet.resized(to: CGSize(width: 800, height: 400)).style(for: node)["color"] == "black")
         #expect(sheet.resized(to: portrait).style(for: node)["color"] == "black")
     }
+
+    @Test func deviceCapabilityFeaturesAndUnknownQueryLists() {
+        let viewport = CGSize(width: 800, height: 600)
+        #expect(MediaQuery("all and (min-color: 0)").matches(viewport: viewport))
+        #expect(!MediaQuery("not all and (min-color: 0)").matches(viewport: viewport))
+        #expect(MediaQuery("only all and (min-color: 0)").matches(viewport: viewport))
+        #expect(MediaQuery("(color)").matches(viewport: viewport))
+        #expect(MediaQuery("(color = 8)").matches(viewport: viewport))
+        #expect(MediaQuery("(1 <= color <= 16)").matches(viewport: viewport))
+        #expect(!MediaQuery("(monochrome)").matches(viewport: viewport))
+        #expect(!MediaQuery("(color-index)").matches(viewport: viewport))
+        #expect(MediaQuery("(min-color: 1), (min-monochrome: 1)").matches(viewport: viewport))
+        #expect(!MediaQuery("(max-color: 0) and (max-monochrome: 0)").matches(viewport: viewport))
+        #expect(MediaQuery("all and (min-color: 0) and (min-monochrome: 0)").matches(viewport: viewport))
+        #expect(
+            MediaQuery("not all and (min-color: 1), not all and (min-monochrome: 1)")
+                .matches(viewport: viewport)
+        )
+        #expect(MediaQuery("(grid: 0)").matches(viewport: viewport))
+        #expect(!MediaQuery("(grid)").matches(viewport: viewport))
+        #expect(!MediaQuery("(grid: 2)").matches(viewport: viewport))
+        #expect(MediaQuery("(scan) and (scan: progressive)").matches(viewport: viewport))
+        #expect(!MediaQuery("(scan: interlace)").matches(viewport: viewport))
+        #expect(!MediaQuery("(min-color: -1)").matches(viewport: viewport))
+        #expect(!MediaQuery("(color: 1.5)").matches(viewport: viewport))
+
+        // Unknown features evaluate to unknown, while a valid matching branch in a list still matches.
+        #expect(!MediaQuery("(unknown-feature)").matches(viewport: viewport))
+        #expect(!MediaQuery("not all and (unknown-feature)").matches(viewport: viewport))
+        #expect(!MediaQuery("only all and (unknown-feature)").matches(viewport: viewport))
+        #expect(MediaQuery("(unknown-feature), all").matches(viewport: viewport))
+        #expect(MediaQuery("all, not all and (unknown-feature)").matches(viewport: viewport))
+        #expect(!MediaQuery("all and color").matches(viewport: viewport))
+        #expect(!MediaQuery("all and min-color: 0").matches(viewport: viewport))
+    }
 }
