@@ -83,15 +83,23 @@ struct NodeInterfaces {
         // Collection constructors are visible before the first collection is read.
         _ = bridge.collectionInterfaces
         let permissions = PermissionsPolicyInterface(bridge)
-        document = context.installHostInterface("Document", inheriting: node) { [attributes] interface in
-            bridge.installDocumentForms(interface)
-            bridge.installDocumentScripts(interface)
-            bridge.installDocumentPrototype(interface)
-            permissions.install(on: interface, in: bridge, frame: false)
-            bridge.installStyleSheetLists(on: interface, shadow: false)
-            bridge.installGlobalEventHandlers(on: interface, document: true)
-            attributes.install(onDocument: interface, in: bridge)
+        let documentInterface = context.installHostInterface("Document", length: 0, inheriting: node) {
+            [weak bridge] object, _ in
+            guard let bridge else { return }
+            _ = bridge.wrapNewDocument(
+                .emptyDocument(),
+                origin: bridge.windowDocument.origin.httpOrigin,
+                using: object
+            )
         }
+        document = documentInterface.prototype
+        bridge.installDocumentForms(documentInterface)
+        bridge.installDocumentScripts(documentInterface)
+        bridge.installDocumentPrototype(documentInterface)
+        permissions.install(on: documentInterface, in: bridge, frame: false)
+        bridge.installStyleSheetLists(on: documentInterface, shadow: false)
+        bridge.installGlobalEventHandlers(on: documentInterface, document: true)
+        attributes.install(onDocument: documentInterface, in: bridge)
         xmlDocument = context.installHostInterface("XMLDocument", inheriting: document)
         let characterData = context.installHostInterface("CharacterData", inheriting: node) { interface in
             bridge.installCharacterData(on: interface)
@@ -221,14 +229,23 @@ struct NodeInterfaces {
             "ENTITY_REFERENCE_NODE", "ENTITY_NODE", "PROCESSING_INSTRUCTION_NODE", "COMMENT_NODE",
             "DOCUMENT_NODE", "DOCUMENT_TYPE_NODE", "DOCUMENT_FRAGMENT_NODE", "NOTATION_NODE",
         ]
+        let positions: [(String, DocumentPosition)] = [
+            ("DOCUMENT_POSITION_DISCONNECTED", .disconnected),
+            ("DOCUMENT_POSITION_PRECEDING", .preceding),
+            ("DOCUMENT_POSITION_FOLLOWING", .following),
+            ("DOCUMENT_POSITION_CONTAINS", .contains),
+            ("DOCUMENT_POSITION_CONTAINED_BY", .containedBy),
+            ("DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC", .implementationSpecific),
+        ]
         prototype.defineInterfaceConstants(
             names.enumerated().map { ($1, .number(Double($0 + 1))) }
+                + positions.map { ($0.0, .number(Double($0.1.rawValue))) }
         )
     }
 
     func prototype(for node: Node) -> JSObject {
         switch node.tag {
-        case "#document": node.isHTMLDocument ? document : xmlDocument
+        case "#document": node.usesXMLDocumentInterface ? xmlDocument : document
         case "#doctype": documentType
         case "#document-fragment": node.shadowOptions == nil ? documentFragment : shadowRoot
         case "#text": text

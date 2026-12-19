@@ -27,7 +27,13 @@ extension ScriptBridge {
         }
     }
 
-    func installDocument(on object: JSObject, for node: Node, origin: HTTPOrigin?, address: String) {
+    func installDocument(
+        on object: JSObject,
+        for node: Node,
+        origin: HTTPOrigin?,
+        address: String,
+        framePage: Page?
+    ) {
         let instance = context.makeHostObject(prototype: nodeInterfaces.implementation)
         instance.hostState = DocumentImplementation(document: node, origin: origin, address: address)
         implementation[object] = .object(instance)
@@ -37,8 +43,16 @@ extension ScriptBridge {
         installElementCollections(on: object, scope: node)
         object.defineAccessor("compatMode") { .string(node.quirksMode ? "BackCompat" : "CSS1Compat") }
         guard node !== document else { return }
-        for name in ["defaultView", "location"] {
-            object.defineAccessor(name) { .null }
+        let view: () throws -> JSValue = { [weak self, weak framePage] in
+            guard let self, let framePage, frames?.resolve(framePage.windowDocument) === framePage else {
+                return .null
+            }
+            return try proxy(for: framePage.windowDocument.window)
+        }
+        object.defineThrowingAccessor("defaultView", getter: view)
+        object.defineThrowingAccessor("location") { [weak self] in
+            guard let self, case .object(let window) = try view() else { return .null }
+            return try context.property("location", of: .object(window))
         }
         for (name, value) in [
             ("URL", address), ("documentURI", address), ("contentType", node.contentType.rawValue),
@@ -210,7 +224,9 @@ extension ScriptBridge {
 
     func baseURL(for owner: Node?) -> URLRecord? {
         guard let metadata = documentMetadata(for: owner) else { return nil }
-        let inherited = owner === document ? location.inheritedBaseURL : nil
+        let inherited =
+            owner === document
+            ? location.inheritedBaseURL : owner.flatMap { frames?.owner(of: $0)?.location.inheritedBaseURL }
         let fallback = URLRecord.parse(inherited?.absoluteString ?? metadata.address)
         guard let href = owner?.descendants.firstBaseHref else { return fallback }
         return URLRecord.parse(href, base: fallback) ?? fallback

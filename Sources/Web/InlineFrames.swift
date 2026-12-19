@@ -27,9 +27,64 @@ enum InlineFrameSource: Equatable {
     }
 }
 
+/// Synchronous script access is confined to pages that have committed to
+/// the same frame tree. A navigation preparing on another task is invisible.
+struct FrameAccess {
+    weak var page: Page?
+    let session: BrowserSession
+
+    func window(of element: Node) -> WindowIdentity? {
+        guard let page = owner(of: element), element.root(composed: true) === page.document else {
+            return nil
+        }
+        let key = ObjectIdentifier(element)
+        if page.inlineFrames[key] == nil { page.synchronizeDocument() }
+        return page.inlineFrames[key]?.page.windowDocument.window
+    }
+
+    func owner(of node: Node) -> Page? {
+        guard let document = node.nodeDocument else { return nil }
+        return find { $0.document === document }
+    }
+
+    func resolve(_ document: WindowDocument) -> Page? {
+        guard page?.windowDocument.window.resolve(document.window) === document else { return nil }
+        return find { $0.windowDocument === document }
+    }
+
+    private func find(_ matches: (Page) -> Bool) -> Page? {
+        guard let page else { return nil }
+        if matches(page) { return page }
+        var root = page
+        while let parent = root.embeddingFrame?.parent { root = parent }
+        var pending = [root]
+        while let current = pending.popLast() {
+            if matches(current) {
+                return current.windowDocument.origin == page.windowDocument.origin ? current : nil
+            }
+            for frame in current.inlineFrames.values { pending.append(frame.page) }
+        }
+        return nil
+    }
+
+    func realm(for document: WindowDocument) throws -> ScriptBridge? {
+        try resolve(document)?.scriptRealm(using: session)
+    }
+}
+
+extension Page {
+    var frameElement: Node? {
+        guard let frame = embeddingFrame, frame.page === self,
+            let parent = frame.parent, parent.windowDocument.origin == windowDocument.origin
+        else { return nil }
+        return frame.element
+    }
+}
+
 final class InlineFrameDocument {
     let source: InlineFrameSource
     let element: Node
+    private(set) weak var parent: Page?
     private(set) var page: Page
     private var closed = false
     fileprivate var layout: LayoutEngine?
@@ -70,18 +125,21 @@ final class InlineFrameDocument {
         window: WindowIdentity?
     ) {
         let context = Self.context(for: element, parent: parent, window: window)
-        let markup = if case .srcdoc(let value) = source { value } else { "" }
+        let markup: String? = if case .srcdoc(let value) = source { value } else { nil }
+        self.parent = parent
         self.element = element
         self.source = source
         page = Page(
-            html: markup,
+            html: markup ?? "",
             url: parent.url,
             scripting: false,
             navigationContext: parent.navigationContext,
             inlineFrameContext: context,
             visibility: parent.visibility,
-            inheritedBaseURL: inheritedBaseURL
+            inheritedBaseURL: inheritedBaseURL,
+            initialBlank: markup == nil
         )
+        page.embeddingFrame = self
         page.activateWindow()
         page.updatePreferences(parent.displayPreferences)
         page.prepareInlineFrameDocument(inheriting: parent, element: element)
@@ -177,6 +235,7 @@ final class InlineFrameDocument {
         if let prepared, let child = prepared.takePage() {
             page.close()
             page = child
+            page.embeddingFrame = self
             page.activateWindow()
             page.updateScreen(parent.screenMetrics)
             page.updatePreferences(parent.displayPreferences)
@@ -302,7 +361,7 @@ extension Page {
         }
         for node in elements where node.tag == "meta" { policy.applyParserPolicy(node) }
         baseHref = elements.firstBaseHref
-        windowDocument.fetchClient.update(url: url, base: linkBaseURL, policy: policy)
+        inheritFramePolicy(policy, from: parent, element: element)
     }
 
     func activateWindow() {

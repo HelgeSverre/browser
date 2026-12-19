@@ -1,3 +1,91 @@
+/// DOM §4.4. Position of the argument relative to the receiver.
+package struct DocumentPosition: OptionSet, Sendable {
+    package let rawValue: UInt16
+    package init(rawValue: UInt16) { self.rawValue = rawValue }
+
+    package static let disconnected = Self(rawValue: 1)
+    package static let preceding = Self(rawValue: 2)
+    package static let following = Self(rawValue: 4)
+    package static let contains = Self(rawValue: 8)
+    package static let containedBy = Self(rawValue: 16)
+    package static let implementationSpecific = Self(rawValue: 32)
+
+    /// Attributes have identity even when detached. In a tree they come
+    /// immediately after their owner, before its children.
+    package struct Target {
+        private let node: Node?
+        private let attribute: QualifiedName?
+        private let identity: ObjectIdentifier
+
+        package init(_ node: Node) {
+            self.node = node
+            attribute = nil
+            identity = ObjectIdentifier(node)
+        }
+
+        package init(attribute: QualifiedName, owner: Node?, identity: ObjectIdentifier) {
+            self.node = owner
+            self.attribute = attribute
+            self.identity = identity
+        }
+
+        package func compare(to other: Self) -> DocumentPosition {
+            if identity == other.identity { return [] }
+            guard let a = node, let b = other.node, a.root(composed: false) === b.root(composed: false) else {
+                // A stable, antisymmetric order for nodes in different trees.
+                return [
+                    .disconnected, .implementationSpecific,
+                    other.identity < identity ? .preceding : .following,
+                ]
+            }
+            if a === b {
+                if attribute == nil { return [.following, .containedBy] }
+                if other.attribute == nil { return [.preceding, .contains] }
+                for entry in a.attributeList.entries {
+                    if entry.name == attribute { return [.implementationSpecific, .following] }
+                    if entry.name == other.attribute { return [.implementationSpecific, .preceding] }
+                }
+            }
+
+            // Walk up to the two branches below the lowest common ancestor.
+            // An ordinary parent chain stops at a shadow root.
+            var left = a
+            var right = b
+            var difference = a.treeDepth - b.treeDepth
+            while difference > 0, let parent = left.parent {
+                left = parent
+                difference -= 1
+            }
+            while difference < 0, let parent = right.parent {
+                right = parent
+                difference += 1
+            }
+            if left === right {
+                if left === a { return attribute == nil ? [.following, .containedBy] : .following }
+                return other.attribute == nil ? [.preceding, .contains] : .preceding
+            }
+            while let parent = left.parent, let otherParent = right.parent, parent !== otherParent {
+                left = parent
+                right = otherParent
+            }
+            let first = left.parent?.children.first { $0 === left || $0 === right }
+            return first === left ? .following : .preceding
+        }
+    }
+}
+
+extension Node {
+    fileprivate var treeDepth: Int {
+        var depth = 0
+        var ancestor = parent
+        while let current = ancestor {
+            depth += 1
+            ancestor = current.parent
+        }
+        return depth
+    }
+}
+
 package enum DOMTraversalFilterResult: UInt16 {
     case accept = 1
     case reject = 2
