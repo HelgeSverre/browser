@@ -83,7 +83,8 @@ extension Engine {
             let track = tracks[index]
             if columns.count == 1, minimum ? track.hasFixedMinimum : track.isFixed { continue }
             let useMinimum =
-                (minimum && track != .maxContent) || (columns.count == 1 && track.usesMinimumContribution)
+                (minimum && (columns.count > 1 || track.minimumTrack != .maxContent))
+                || (columns.count == 1 && track.usesMinimumContribution)
             let measure =
                 useMinimum
                 ? minimumIntrinsicWidth(of: item, width: width)
@@ -123,7 +124,7 @@ extension Engine {
         }
         // Size intrinsic spans before using their bases in mixed flexible spans.
         for (columns, contribution) in spanning.sorted(by: { $0.columns.count < $1.columns.count }) {
-            let recipients = columns.filter { !tracks[$0].isFixed }
+            let recipients = columns.filter { minimum ? !tracks[$0].hasFixedMinimum : !tracks[$0].isFixed }
             guard !recipients.isEmpty else { continue }
             let extra = max(0, contribution - trackSpan(sizes, range: columns, gap: gap))
             for index in recipients { sizes[index] += extra / Double(recipients.count) }
@@ -154,29 +155,119 @@ extension Engine {
         let columnGutters = columnGap * Double(max(0, columnCount - 1))
         let rowGutters = rowGap * Double(max(0, rowCount - 1))
 
-        // Resolve fixed bases before querying intrinsic widths. An intrinsic pass
-        // gives automatic tracks their min-content-ish base. The full spec has a
-        // multi-phase spanning distribution algorithm. Equal distribution across
-        // eligible tracks is a stable approximation until intrinsic contribution
-        // categories are represented separately in Box.
-        // Percentage minima resolve against the content box, even inside minmax().
-        // Gutters only enter the calculation when we distribute remaining space.
+        // CSS Grid §12.4–12.8: resolve fixed bases and definite growth limits,
+        // update intrinsic minimums and growth limits from placed items, then
+        // maximize tracks to their growth limits before expanding flexible and
+        // stretching automatic tracks. Percentage minima resolve against the
+        // content box, even inside minmax().
         var columnSizes = columns.map { gridMinimum($0, basis: width) }
-        var rowSizes = rows.map { gridMinimum($0, basis: height ?? 0) }
+        var columnLimits = gridInitialGrowthLimits(columns, bases: columnSizes, basis: width)
+        var spanningColumns: [(item: Box, range: Range<Int>)] = []
         for (index, item) in items.enumerated() {
-            let placement = placements[index]
-            let span = placement.columns.count
-            guard span == 1, placement.columns.lowerBound < columnSizes.count else { continue }
-            let track = placement.columns.lowerBound
-            if columns[track].isIntrinsic {
-                let preferred = intrinsic(item, width: width)
-                columnSizes[track] = max(columnSizes[track], preferred + item.margin.horizontal)
+            let range = placements[index].columns.clamped(to: columns.indices)
+            guard !range.isEmpty else { continue }
+            if range.count == 1 {
+                let trackIndex = range.lowerBound
+                let track = columns[trackIndex]
+                if track.hasIntrinsicMinimum {
+                    let fixedMax = gridMaximum(track, basis: width)
+                    let contribution = gridColumnContribution(
+                        of: item,
+                        for: track.minimumTrack,
+                        width: width,
+                        fixedMax: fixedMax
+                    )
+                    columnSizes[trackIndex] = max(columnSizes[trackIndex], contribution)
+                }
+                if track.hasIntrinsicMaximum {
+                    let sizing: GridTrack = track.maximumTrack == .minContent ? .minContent : .maxContent
+                    let contribution = gridColumnContribution(of: item, for: sizing, width: width)
+                    columnLimits[trackIndex] = max(columnLimits[trackIndex] ?? 0, contribution)
+                }
+            } else if !range.contains(where: { columns[$0].flexFactor != nil }) {
+                spanningColumns.append((item, range))
             }
         }
-        // A finite max track such as `minmax(15rem, 20rem)` grows through its
-        // growth limit before free space is handed to flexible `fr` tracks.
-        gridMaximizeFinite(&columnSizes, tracks: columns, available: width, gutters: columnGutters)
-        gridMaximizeFinite(&rowSizes, tracks: rows, available: height ?? 0, gutters: rowGutters)
+        for (item, range) in spanningColumns.sorted(by: { $0.range.count < $1.range.count }) {
+            let intrinsicMin = range.filter { columns[$0].hasIntrinsicMinimum }
+            if !intrinsicMin.isEmpty {
+                let minimumContribution = gridColumnContribution(of: item, for: .auto, width: width)
+                let extra = max(0, minimumContribution - trackSpan(columnSizes, range: range, gap: columnGap))
+                gridDistributeToBases(
+                    &columnSizes,
+                    limits: columnLimits,
+                    recipients: intrinsicMin,
+                    extra: extra,
+                    allowBeyondLimit: true
+                )
+            }
+            let contentMin = range.filter {
+                columns[$0].minimumTrack == .minContent || columns[$0].minimumTrack == .maxContent
+            }
+            if !contentMin.isEmpty {
+                let minContent = gridColumnContribution(of: item, for: .minContent, width: width)
+                let extra = max(0, minContent - trackSpan(columnSizes, range: range, gap: columnGap))
+                gridDistributeToBases(
+                    &columnSizes,
+                    limits: columnLimits,
+                    recipients: contentMin,
+                    extra: extra,
+                    allowBeyondLimit: true
+                )
+            }
+            let maxContentMin = range.filter { columns[$0].minimumTrack == .maxContent }
+            if !maxContentMin.isEmpty {
+                let maxContent = gridColumnContribution(of: item, for: .maxContent, width: width)
+                let extra = max(0, maxContent - trackSpan(columnSizes, range: range, gap: columnGap))
+                gridDistributeToBases(
+                    &columnSizes,
+                    limits: columnLimits,
+                    recipients: maxContentMin,
+                    extra: extra,
+                    allowBeyondLimit: true
+                )
+            }
+            for trackIndex in range {
+                if let limit = columnLimits[trackIndex], limit < columnSizes[trackIndex] {
+                    columnLimits[trackIndex] = columnSizes[trackIndex]
+                }
+            }
+            let intrinsicMax = range.filter { columns[$0].hasIntrinsicMaximum }
+            if !intrinsicMax.isEmpty {
+                let minContent = gridColumnContribution(of: item, for: .minContent, width: width)
+                gridDistributeToLimits(
+                    &columnLimits,
+                    bases: columnSizes,
+                    range: range,
+                    gap: columnGap,
+                    recipients: intrinsicMax,
+                    contribution: minContent
+                )
+            }
+            let maxContentMax = range.filter {
+                columns[$0].maximumTrack == .maxContent || columns[$0].maximumTrack == .auto
+            }
+            if !maxContentMax.isEmpty {
+                let maxContent = gridColumnContribution(of: item, for: .maxContent, width: width)
+                gridDistributeToLimits(
+                    &columnLimits,
+                    bases: columnSizes,
+                    range: range,
+                    gap: columnGap,
+                    recipients: maxContentMax,
+                    contribution: maxContent
+                )
+            }
+        }
+        let resolvedColumnLimits = gridResolveLimits(columnLimits, bases: columnSizes)
+        // Tracks with finite or intrinsic growth limits (such as `minmax(15rem, 20rem)`
+        // or `minmax(0, auto)`) grow to their limits before free space is handed to `fr` tracks.
+        gridMaximizeTracks(
+            &columnSizes,
+            limits: resolvedColumnLimits,
+            available: width,
+            gutters: columnGutters
+        )
         gridExpandFlexible(&columnSizes, tracks: columns, available: width, gutters: columnGutters)
         if gridUsesStretchContent(box["justify-content"]) {
             gridStretchAutomatic(&columnSizes, tracks: columns, available: width, gutters: columnGutters)
@@ -192,10 +283,9 @@ extension Engine {
 
         // Measure intrinsic rows at the final grid area width, including any
         // distributed space between columns spanned by the item (Grid §12.1).
-        func measuresRow(_ placement: GridPlacement) -> Bool {
-            let row = placement.rows.lowerBound
-            return placement.rows.count == 1 && row < rows.count && rows[row].isIntrinsic
-        }
+        let rowBasis = height ?? 0
+        var rowSizes = rows.map { gridMinimum($0, basis: rowBasis) }
+        var rowLimits = gridInitialGrowthLimits(rows, bases: rowSizes, basis: rowBasis)
         var measuredItems = [Bool](repeating: false, count: items.count)
         func measureItemHeight(_ index: Int) -> Double {
             let item = items[index]
@@ -213,12 +303,88 @@ extension Engine {
             }
             return max(0, Double(item.frame.height) + item.margin.vertical)
         }
+        var spanningRows: [(index: Int, range: Range<Int>)] = []
         for index in items.indices {
-            let placement = placements[index]
-            let row = placement.rows.lowerBound
-            guard measuresRow(placement) else { continue }
-            rowSizes[row] = max(rowSizes[row], measureItemHeight(index))
+            let range = placements[index].rows.clamped(to: rows.indices)
+            guard !range.isEmpty else { continue }
+            if range.count == 1 {
+                let row = range.lowerBound
+                let track = rows[row]
+                guard track.hasIntrinsicMinimum || track.hasIntrinsicMaximum else { continue }
+                let measured = measureItemHeight(index)
+                if track.hasIntrinsicMinimum {
+                    let contribution: Double
+                    if track.minimumTrack == .auto {
+                        let fixedMax = gridMaximum(track, basis: rowBasis)
+                        contribution = gridRowMinimumContribution(
+                            of: items[index],
+                            measured: measured,
+                            height: height,
+                            fixedMax: fixedMax
+                        )
+                    } else {
+                        contribution = measured
+                    }
+                    rowSizes[row] = max(rowSizes[row], contribution)
+                }
+                if track.hasIntrinsicMaximum {
+                    rowLimits[row] = max(rowLimits[row] ?? 0, measured)
+                }
+            } else if !range.contains(where: { rows[$0].flexFactor != nil }) {
+                spanningRows.append((index, range))
+            }
         }
+        for (index, range) in spanningRows.sorted(by: { $0.range.count < $1.range.count }) {
+            let intrinsicMin = range.filter { rows[$0].hasIntrinsicMinimum }
+            let intrinsicMax = range.filter { rows[$0].hasIntrinsicMaximum }
+            guard !intrinsicMin.isEmpty || !intrinsicMax.isEmpty else { continue }
+            let measured = measureItemHeight(index)
+            if !intrinsicMin.isEmpty {
+                let minimumContribution = gridRowMinimumContribution(
+                    of: items[index],
+                    measured: measured,
+                    height: height
+                )
+                let extra = max(0, minimumContribution - trackSpan(rowSizes, range: range, gap: rowGap))
+                gridDistributeToBases(
+                    &rowSizes,
+                    limits: rowLimits,
+                    recipients: intrinsicMin,
+                    extra: extra,
+                    allowBeyondLimit: true
+                )
+            }
+            let contentMin = range.filter {
+                rows[$0].minimumTrack == .minContent || rows[$0].minimumTrack == .maxContent
+            }
+            if !contentMin.isEmpty {
+                let extra = max(0, measured - trackSpan(rowSizes, range: range, gap: rowGap))
+                gridDistributeToBases(
+                    &rowSizes,
+                    limits: rowLimits,
+                    recipients: contentMin,
+                    extra: extra,
+                    allowBeyondLimit: true
+                )
+            }
+            for row in range {
+                if let limit = rowLimits[row], limit < rowSizes[row] {
+                    rowLimits[row] = rowSizes[row]
+                }
+            }
+            if !intrinsicMax.isEmpty {
+                gridDistributeToLimits(
+                    &rowLimits,
+                    bases: rowSizes,
+                    range: range,
+                    gap: rowGap,
+                    recipients: intrinsicMax,
+                    contribution: measured
+                )
+            }
+        }
+        let resolvedRowLimits = gridResolveLimits(rowLimits, bases: rowSizes)
+        gridMaximizeTracks(&rowSizes, limits: resolvedRowLimits, available: height, gutters: rowGutters)
         if let height {
             gridExpandFlexible(&rowSizes, tracks: rows, available: height, gutters: rowGutters)
             if gridUsesStretchContent(box["align-content"]) {
@@ -387,12 +553,33 @@ extension Engine {
             }
         }
 
-        var isIntrinsic: Bool {
+        var minimumTrack: GridTrack {
+            if case .minmax(let minimum, _) = self { return minimum }
+            return self
+        }
+
+        var maximumTrack: GridTrack {
+            if case .minmax(_, let maximum) = self { return maximum }
+            return self
+        }
+
+        var isIntrinsicKeyword: Bool {
             switch self {
             case .auto, .minContent, .maxContent: return true
-            case .minmax(let minimum, _): return minimum.isIntrinsic
             default: return false
             }
+        }
+
+        var hasIntrinsicMinimum: Bool {
+            minimumTrack.isIntrinsicKeyword
+        }
+
+        var hasIntrinsicMaximum: Bool {
+            maximumTrack.isIntrinsicKeyword
+        }
+
+        var hasAutoMaximum: Bool {
+            maximumTrack == .auto
         }
 
         var isFixed: Bool {
@@ -408,6 +595,7 @@ extension Engine {
         }
 
         var usesMinimumContribution: Bool {
+            guard minimumTrack != .maxContent else { return false }
             switch self {
             case .minContent, .minmax(_, .minContent), .minmax(.auto, .fixed), .minmax(.minContent, .fixed):
                 return true
@@ -677,24 +865,167 @@ extension Engine {
         guard available > 0 else { return }
         let free = available - sizes.reduce(gutters, +)
         guard free > 0 else { return }
-        let automatic = tracks.enumerated().compactMap { index, track in track == .auto ? index : nil }
+        let automatic = tracks.enumerated().compactMap { index, track in track.hasAutoMaximum ? index : nil }
         guard !automatic.isEmpty else { return }
         let increment = free / Double(automatic.count)
         for index in automatic where index < sizes.count { sizes[index] += increment }
     }
 
-    fileprivate func gridMaximizeFinite(
+    private func gridInitialGrowthLimits(
+        _ tracks: [GridTrack],
+        bases: [Double],
+        basis: Double
+    ) -> [Double?] {
+        zip(tracks, bases).map { track, base in
+            guard let maximum = gridMaximum(track, basis: basis) else { return nil }
+            return max(base, maximum)
+        }
+    }
+
+    private func gridResolveLimits(_ limits: [Double?], bases: [Double]) -> [Double] {
+        zip(bases, limits).map { base, limit in
+            max(base, limit ?? base)
+        }
+    }
+
+    private func gridColumnContribution(
+        of item: Box,
+        for sizing: GridTrack,
+        width: Double,
+        fixedMax: Double? = nil
+    ) -> Double {
+        prepare(item, width: width)
+        switch sizing {
+        case .minContent:
+            let base = minimumIntrinsicWidth(of: item, width: width)
+            let floor = item.dimension("min-width", width, percentagesAreAuto: true) ?? 0
+            return max(0, max(base, floor) + item.margin.horizontal)
+        case .maxContent:
+            let base = intrinsic(item, width: width, percentagesAreAuto: true, maxContent: true)
+            let floor = item.dimension("min-width", width, percentagesAreAuto: true) ?? 0
+            return max(0, max(base, floor) + item.margin.horizontal)
+        case .auto:
+            if item.dimension("width", width, percentagesAreAuto: true) != nil {
+                let base = minimumIntrinsicWidth(of: item, width: width)
+                let floor = item.dimension("min-width", width, percentagesAreAuto: true) ?? 0
+                return max(0, max(base, floor) + item.margin.horizontal)
+            }
+            let minWidth = item["min-width"].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !minWidth.isEmpty && minWidth != "auto",
+                let explicitMin = item.dimension("min-width", width, percentagesAreAuto: true)
+            {
+                return max(0, explicitMin + item.margin.horizontal)
+            }
+            if item.overflow.scrollable {
+                return max(0, item.extras.width + item.margin.horizontal)
+            }
+            let outer = max(0, minimumIntrinsicWidth(of: item, width: width) + item.margin.horizontal)
+            if let fixedMax {
+                return min(fixedMax, outer)
+            }
+            return outer
+        default:
+            return 0
+        }
+    }
+
+    private func gridRowMinimumContribution(
+        of item: Box,
+        measured: Double,
+        height: Double?,
+        fixedMax: Double? = nil
+    ) -> Double {
+        if item.dimension("height", height ?? 0, percentagesAreAuto: true) != nil {
+            return measured
+        }
+        let minHeight = item["min-height"].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !minHeight.isEmpty && minHeight != "auto",
+            let explicitMin = item.dimension("min-height", height ?? 0, percentagesAreAuto: true)
+        {
+            return max(0, explicitMin + item.margin.vertical)
+        }
+        if item.overflow.scrollable {
+            return max(0, item.extras.height + item.margin.vertical)
+        }
+        if let fixedMax {
+            return min(fixedMax, measured)
+        }
+        return measured
+    }
+
+    private func gridDistributeToBases(
         _ sizes: inout [Double],
-        tracks: [GridTrack],
-        available: Double,
+        limits: [Double?],
+        recipients: [Int],
+        extra: Double,
+        allowBeyondLimit: Bool
+    ) {
+        var remainingSpace = extra
+        guard remainingSpace > Self.gridGrowthTolerance, !recipients.isEmpty else { return }
+        var active = recipients
+        while remainingSpace > Self.gridGrowthTolerance, !active.isEmpty {
+            let share = remainingSpace / Double(active.count)
+            var consumed = 0.0
+            var next: [Int] = []
+            for index in active {
+                if let limit = limits[index] {
+                    let room = max(0, limit - sizes[index])
+                    let growth = min(share, room)
+                    sizes[index] += growth
+                    consumed += growth
+                    if sizes[index] + Self.gridGrowthTolerance < limit { next.append(index) }
+                } else {
+                    sizes[index] += share
+                    consumed += share
+                    next.append(index)
+                }
+            }
+            guard consumed > Self.gridGrowthTolerance else { break }
+            remainingSpace -= consumed
+            active = next
+        }
+        if allowBeyondLimit, remainingSpace > Self.gridGrowthTolerance {
+            let share = remainingSpace / Double(recipients.count)
+            for index in recipients { sizes[index] += share }
+        }
+    }
+
+    private func gridDistributeToLimits(
+        _ limits: inout [Double?],
+        bases: [Double],
+        range: Range<Int>,
+        gap: Double,
+        recipients: [Int],
+        contribution: Double
+    ) {
+        guard !recipients.isEmpty else { return }
+        let current =
+            range.reduce(0.0) { $0 + (limits[$1] ?? bases[$1]) } + Double(max(0, range.count - 1)) * gap
+        let extra = contribution - current
+        guard extra > Self.gridGrowthTolerance else { return }
+        let share = extra / Double(recipients.count)
+        for index in recipients {
+            limits[index] = (limits[index] ?? bases[index]) + share
+        }
+    }
+
+    fileprivate func gridMaximizeTracks(
+        _ sizes: inout [Double],
+        limits: [Double],
+        available: Double?,
         gutters: Double
     ) {
+        guard let available else {
+            for index in sizes.indices where index < limits.count {
+                sizes[index] = max(sizes[index], limits[index])
+            }
+            return
+        }
         guard available > 0 else { return }
         var free = max(0, available - sizes.reduce(gutters, +))
-        var candidates = tracks.enumerated().compactMap { index, track -> (Int, Double)? in
-            guard let limit = gridMaximum(track, basis: available), index < sizes.count, limit > sizes[index]
-            else { return nil }
-            return (index, limit)
+        var candidates = sizes.indices.compactMap { index -> (Int, Double)? in
+            guard index < limits.count, limits[index] > sizes[index] else { return nil }
+            return (index, limits[index])
         }
         while free > Self.gridGrowthTolerance, !candidates.isEmpty {
             let share = free / Double(candidates.count)
@@ -716,6 +1047,7 @@ extension Engine {
         switch track {
         case .fixed(let value), .fit(let value): return value
         case .percentage(let value): return basis * value
+        case .collapsed: return 0
         case .minmax(_, let maximum): return gridMaximum(maximum, basis: basis)
         default: return nil
         }

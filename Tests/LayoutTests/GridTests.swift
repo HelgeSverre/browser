@@ -940,6 +940,265 @@ struct GridTests {
         #expect(try frame("flex-b").height == 40)
     }
 
+    @Test(
+        "minmax tracks with intrinsic maxima expand to their growth limits and freeze in tight space",
+        arguments: [
+            (
+                width: 180.0, justify: "center", expectedX: [16.0, 40.0, 148.0],
+                expectedW: [16.0, 100.0, 16.0]
+            ),
+            (
+                width: 148.0, justify: "center", expectedX: [0.0, 24.0, 132.0],
+                expectedW: [16.0, 100.0, 16.0]
+            ),
+            (width: 100.0, justify: "center", expectedX: [0.0, 24.0, 84.0], expectedW: [16.0, 52.0, 16.0]),
+            (
+                width: 180.0, justify: "normal", expectedX: [0.0, 24.0, 164.0],
+                expectedW: [16.0, 132.0, 16.0]
+            ),
+        ]
+    )
+    func minmaxIntrinsicColumnSizing(
+        width: Double,
+        justify: String,
+        expectedX: [Double],
+        expectedW: [Double]
+    ) {
+        let engine = makeEngine()
+        let grid = box(
+            "div",
+            style: [
+                "display": "grid",
+                "grid-template-columns": "min-content minmax(0, auto) min-content",
+                "column-gap": "8px",
+                "justify-content": justify,
+            ],
+            engine: engine
+        )
+        let lead = box("b", style: ["width": "16px", "height": "16px"], engine: engine, parent: grid)
+        let middle = box("span", engine: engine, parent: grid)
+        middle.children = [
+            box(
+                "i",
+                style: ["display": "inline-block", "width": "40px", "height": "16px"],
+                engine: engine,
+                parent: middle
+            ),
+            box(
+                "i",
+                style: ["display": "inline-block", "width": "60px", "height": "16px"],
+                engine: engine,
+                parent: middle
+            ),
+        ]
+        let trail = box("b", style: ["width": "16px", "height": "16px"], engine: engine, parent: grid)
+        grid.children = [lead, middle, trail]
+
+        _ = engine.grid(grid, width: width, height: nil)
+
+        #expect(grid.children.map { Double($0.frame.minX) } == expectedX)
+        #expect(grid.children.map { Double($0.frame.width) } == expectedW)
+    }
+
+    @Test(
+        "minmax intrinsic maxima distinguish auto, max-content, min-content, flex precedence, and inline-flex hosts"
+    )
+    func minmaxIntrinsicMaximumVariants() throws {
+        let document = HTMLParser.parse(
+            """
+            <div id="host">
+                <div id="button">
+                    <b id="lead"></b>
+                    <span id="label"><i></i><i></i></span>
+                    <b id="trail"></b>
+                </div>
+            </div>
+            <div id="max-only"><b id="m1"></b><span id="m2"><i></i><i></i></span></div>
+            <div id="min-only"><span id="n1"><u>alpha</u> <u>beta</u></span><b id="n2"></b></div>
+            <div id="before-fr"><span id="f1"><i></i><i></i></span><b id="f2"></b></div>
+            <div id="shared"><span id="s1"></span><span id="s2"></span></div>
+            <div id="spanned"><b id="sp"></b><b id="sp-col2"></b></div>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 0; font: 10px/12px Menlo }
+                #host { display: inline-flex }
+                #button {
+                    display: grid;
+                    grid-template-columns: min-content minmax(0, auto) min-content;
+                    column-gap: 6px;
+                    justify-content: center;
+                }
+                #lead, #trail { width: 14px; height: 14px }
+                #label i, #m2 i, #f1 i { display: inline-block; width: 30px; height: 14px }
+                #max-only { display: grid; grid-template-columns: minmax(10px, max-content) minmax(0, max-content); width: 200px }
+                #m1 { width: 4px; height: 10px }
+                #min-only { display: grid; grid-template-columns: minmax(0, min-content) 20px; width: 200px }
+                #min-only u { display: inline-block; width: 32px; height: 10px }
+                #n2 { width: 20px; height: 10px }
+                #before-fr { display: grid; grid-template-columns: minmax(0, auto) 1fr; width: 200px }
+                #f2 { height: 10px }
+                #shared { display: grid; grid-template-columns: minmax(0, auto) minmax(10px, 30px); width: 60px }
+                #s1 { width: 80px; height: 10px }
+                #s2 { height: 10px }
+                #spanned { display: grid; grid-template-columns: 20px minmax(0, auto); justify-content: start; width: 160px }
+                #sp { grid-column: 1 / 3; width: 96px; height: 10px }
+                #sp-col2 { grid-column: 2; grid-row: 2; height: 10px }
+                """,
+            viewport: CGSize(width: 400, height: 300)
+        )
+        func frame(_ id: String) throws -> CGRect {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            return try #require(result.frames[ObjectIdentifier(node)])
+        }
+
+        // Inline-flex host sizes to max-content (14 + 6 + 60 + 6 + 14 = 100) and middle track fills 60px.
+        #expect(try frame("button").width == 100)
+        #expect(try frame("lead").minX == 0)
+        #expect(try frame("label").minX == 20 && frame("label").width == 60)
+        #expect(try frame("trail").minX == 86)
+
+        // minmax(10px, max-content) floors at 10px; minmax(0, max-content) stops at 60px without stretching.
+        #expect(try frame("m1").width == 4)
+        #expect(try frame("m2").minX == 10 && frame("m2").width == 60)
+
+        // minmax(0, min-content) grows only to min-content (32px), not max-content, and does not stretch.
+        #expect(try frame("n1").width == 32)
+        #expect(try frame("n2").minX == 32 && frame("n2").width == 20)
+
+        // Maximize Tracks grows minmax(0, auto) to 60px before 1fr receives the remaining 140px.
+        #expect(try frame("f1").width == 60)
+        #expect(try frame("f2").minX == 60 && frame("f2").width == 140)
+
+        // Free space (50px) splits equally across minmax(0, auto) and minmax(10px, 30px); second freezes at 30px.
+        #expect(try frame("s1").width == 80)
+        #expect(try frame("s2").minX == 30 && frame("s2").width == 30)
+
+        // Spanning item raises minmax(0, auto) growth limit from 0 to 76px (96 - 20).
+        #expect(try frame("sp").width == 96)
+        #expect(try frame("sp-col2").minX == 20 && frame("sp-col2").width == 76)
+    }
+
+    @Test("minmax intrinsic row tracks size under indefinite, tight, flexible, and stretched heights")
+    func minmaxIntrinsicRowSizing() {
+        let engine = makeEngine()
+
+        // Indefinite height: minmax(0, auto), minmax(20px, auto), and minmax(0, max-content) expand to content.
+        let indefinite = box(
+            "div",
+            style: [
+                "display": "grid",
+                "grid-template-columns": "80px",
+                "grid-template-rows": "minmax(0, auto) minmax(20px, auto) minmax(0, max-content)",
+            ],
+            engine: engine
+        )
+        let r0 = box("b", style: ["height": "34px"], engine: engine, parent: indefinite)
+        let r1 = box("b", style: ["height": "10px"], engine: engine, parent: indefinite)
+        let r2 = box("b", style: ["height": "26px"], engine: engine, parent: indefinite)
+        indefinite.children = [r0, r1, r2]
+        let totalHeight = engine.grid(indefinite, width: 80, height: nil)
+        #expect(totalHeight == 80)
+        #expect(r0.frame.minY == 0 && r0.frame.height == 34)
+        #expect(r1.frame.minY == 34)
+        #expect(r2.frame.minY == 54 && r2.frame.height == 26)
+
+        // Definite tight height: freeze the smaller row at its growth limit and give the rest to the taller row.
+        let tight = box(
+            "div",
+            style: [
+                "display": "grid",
+                "grid-template-columns": "80px",
+                "grid-template-rows": "minmax(0, auto) minmax(0, auto)",
+            ],
+            engine: engine
+        )
+        let t0 = box("b", style: ["height": "60px"], engine: engine, parent: tight)
+        let t1 = box("b", style: ["height": "20px"], engine: engine, parent: tight)
+        tight.children = [t0, t1]
+        _ = engine.grid(tight, width: 80, height: 50)
+        #expect(t0.frame.minY == 0)
+        #expect(t1.frame.minY == 30)
+
+        // Definite height with align-content: normal stretches minmax(0, auto) but not minmax(0, max-content).
+        let stretched = box(
+            "div",
+            style: [
+                "display": "grid",
+                "grid-template-columns": "80px",
+                "grid-template-rows": "minmax(0, auto) minmax(0, max-content)",
+            ],
+            engine: engine
+        )
+        let a0 = box("b", engine: engine, parent: stretched)
+        a0.children = [box("i", style: ["display": "block", "height": "20px"], engine: engine, parent: a0)]
+        let a1 = box("b", engine: engine, parent: stretched)
+        a1.children = [box("i", style: ["display": "block", "height": "20px"], engine: engine, parent: a1)]
+        stretched.children = [a0, a1]
+        _ = engine.grid(stretched, width: 80, height: 100)
+        #expect(a0.frame.height == 80)
+        #expect(a1.frame.minY == 80 && a1.frame.height == 20)
+
+        // Definite height with flexible row: minmax(0, auto) takes its growth limit before 1fr gets the remainder.
+        let mixed = box(
+            "div",
+            style: [
+                "display": "grid",
+                "grid-template-columns": "80px",
+                "grid-template-rows": "minmax(0, auto) 1fr",
+            ],
+            engine: engine
+        )
+        let x0 = box("b", style: ["height": "25px"], engine: engine, parent: mixed)
+        let x1 = box("b", engine: engine, parent: mixed)
+        mixed.children = [x0, x1]
+        _ = engine.grid(mixed, width: 80, height: 100)
+        #expect(x0.frame.minY == 0 && x0.frame.height == 25)
+        #expect(x1.frame.minY == 25 && x1.frame.height == 75)
+    }
+
+    @Test("preferredGridWidth resolves minmax intrinsic maxima under min-content and max-content constraints")
+    func preferredGridWidthForMinmaxIntrinsicTracks() {
+        let engine = makeEngine()
+        func measure(_ template: String, constraint: Engine.WidthConstraint) -> Double {
+            let grid = box(
+                "div",
+                style: ["display": "grid", "grid-template-columns": template],
+                engine: engine
+            )
+            let item = box("div", engine: engine, parent: grid)
+            item.children = [
+                box(
+                    "i",
+                    style: ["display": "inline-block", "width": "30px", "height": "10px"],
+                    engine: engine,
+                    parent: item
+                ),
+                box(
+                    "i",
+                    style: ["display": "inline-block", "width": "50px", "height": "10px"],
+                    engine: engine,
+                    parent: item
+                ),
+            ]
+            grid.children = [item]
+            return engine.preferredGridWidth(of: grid, width: 200, constraint: constraint)
+        }
+
+        #expect(measure("minmax(0, auto)", constraint: .minContent) == 0)
+        #expect(measure("minmax(0, auto)", constraint: .maxContent) == 80)
+        #expect(measure("minmax(12px, auto)", constraint: .minContent) == 12)
+        #expect(measure("minmax(12px, auto)", constraint: .maxContent) == 80)
+        #expect(measure("minmax(0, min-content)", constraint: .minContent) == 0)
+        #expect(measure("minmax(0, min-content)", constraint: .maxContent) == 50)
+        #expect(measure("minmax(0, max-content)", constraint: .minContent) == 0)
+        #expect(measure("minmax(0, max-content)", constraint: .maxContent) == 80)
+        #expect(measure("minmax(max-content, min-content)", constraint: .minContent) == 80)
+        #expect(measure("minmax(max-content, min-content)", constraint: .maxContent) == 80)
+    }
+
     private func makeEngine() -> Engine {
         Engine(
             viewport: CGSize(width: 400, height: 300),
