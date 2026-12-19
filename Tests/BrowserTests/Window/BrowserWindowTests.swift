@@ -679,12 +679,12 @@ extension ViewportTests {
         let regions = regions(in: root)
         #expect(
             regions.map { seen($0).identifier } == [
-                "tab-strip", "toolbar", "bookmarks-bar", "page-container",
+                "tab-strip", "toolbar", "page-container",
             ]
         )
         let strip = regions[0]
         let toolbar = regions[1]
-        #expect(seen(regions[3]) == Seen(identifier: "page-container", role: .group, label: "Page"))
+        #expect(seen(regions[2]) == Seen(identifier: "page-container", role: .group, label: "Page"))
 
         let stripItems = children(of: strip)
         #expect(
@@ -886,7 +886,7 @@ extension ViewportTests {
             size: content.bounds.size,
             stripHeight: window.frame.height - window.contentLayoutRect.height,
             leadingInset: window.leadingInset,
-            position: .top,
+            position: .hidden,
             fullScreen: false
         )
         #expect(expected.strip.height > 0)

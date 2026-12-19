@@ -161,6 +161,7 @@ extension ViewportTests {
         case .tabs, .emptyProfile, .emptyPanel, .overflow:
             break
         case .folderLists:
+            browser.profile.settings.update { $0.bookmarksPosition = .top }
             let folder = try #require(bookmarks.bar.visibleItems.first { $0.title == "Reading" })
             #expect(folder.accessibilityPerformShowMenu())
             let level = try #require(bookmarks.bar.folders.levels.first)
@@ -201,6 +202,7 @@ extension ViewportTests {
             let menu = try await openedMenu()
             try press("Colour", inLevel: 0, of: menu)
         case .bookmarkMenu:
+            browser.profile.settings.update { $0.bookmarksPosition = .top }
             let item = try #require(bookmarks.bar.item(for: alpha))
             KitMenu.popUp(bookmarks.menu(for: alpha), named: .bookmark, at: .zero, in: item)
             try press("Move to", inLevel: 0, of: await openedMenu())
@@ -365,7 +367,9 @@ extension ViewportTests {
         switch view {
         case .tabStrip: shown = window.tabStrip
         case .toolbar: shown = window.toolbar
-        case .bookmarksBar: shown = window.bookmarks.bar
+        case .bookmarksBar:
+            browser.profile.settings.update { $0.bookmarksPosition = .top }
+            shown = window.bookmarks.bar
         case .bookmarksPanel:
             browser.profile.settings.update { $0.bookmarksPosition = .side }
             shown = window.bookmarks.panel

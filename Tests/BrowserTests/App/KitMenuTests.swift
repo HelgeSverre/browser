@@ -96,6 +96,7 @@ extension ViewportTests {
             try add(try link("Delta"), to: try #require(ids["Reading"]))
             try add(try link("Beta"), to: tree.bar)
         }
+        browser.profile.settings.update { $0.bookmarksPosition = .top }
         let (window, _) = try openWindow(browser)
         return (window, ids)
     }

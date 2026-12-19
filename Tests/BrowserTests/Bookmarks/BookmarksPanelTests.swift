@@ -294,7 +294,7 @@ extension ViewportTests {
             ]
         }
         #expect(toggle.isEnabled && toggle.accessibilityIdentifier() == "bookmarks-panel-toggle")
-        #expect(state() == ["top", "top", "off"])
+        #expect(state() == ["hidden", "hidden", "off"])
         #expect(toggle.accessibilityValue() as? Int == 0)
 
         // The button writes the setting, and shows as on while the panel is open.
@@ -307,7 +307,7 @@ extension ViewportTests {
         )
         #expect(window.bookmarks.panel.superview != nil)
         #expect(toggle.accessibilityPerformPress())
-        #expect(state() == ["top", "top", "off"])
+        #expect(state() == ["hidden", "hidden", "off"])
 
         // The setting moves the button, and the button goes back to where the bookmarks were.
         for position in [Settings.BookmarksPosition.bottom, .hidden, .top] {

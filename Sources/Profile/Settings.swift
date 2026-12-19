@@ -25,7 +25,7 @@ public struct Settings: Codable, Sendable, Equatable {
 
     public var colorMode = ColorMode.system
     public var accent = Accent.blue
-    public var bookmarksPosition = BookmarksPosition.top
+    public var bookmarksPosition = BookmarksPosition.hidden
     public var showsFullAddress = true, compactTabs = false, showsGroupLabels = true
     public var newTabOpensInSameGroup = true
     public var sidePanelWidth = 236.0

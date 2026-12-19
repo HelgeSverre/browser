@@ -183,7 +183,7 @@ extension ViewportTests {
             $0.compactTabs = true
             $0.showsGroupLabels = false
             $0.newTabOpensInSameGroup = false
-            $0.bookmarksPosition = .hidden
+            $0.bookmarksPosition = .bottom
             $0.showsFullAddress = false
             $0.searchTemplate = "https://search.example/?q=%s"
         }
@@ -195,7 +195,7 @@ extension ViewportTests {
         #expect(try value("setting-compact-tabs", in: pages[1]) == "1")
         #expect(try value("setting-group-labels", in: pages[1]) == "0")
         #expect(try value("setting-new-tab-group", in: pages[1]) == "At the end of the strip")
-        #expect(try value("setting-bookmarks-position", in: pages[2]) == "Hidden")
+        #expect(try value("setting-bookmarks-position", in: pages[2]) == "Bottom")
         #expect(try value("setting-full-address", in: pages[2]) == "0")
         #expect(try value("setting-search-address", in: pages[3]) == "https://search.example/?q=%s")
 
@@ -425,7 +425,7 @@ extension ViewportTests {
                     "  StaticText settings-group-toolbar-heading 'Toolbar' = Toolbar",
                     "  Group settings-group-toolbar 'Toolbar'",
                     "    Group setting-bookmarks-position-row 'Bookmarks position'",
-                    "      PopUpButton setting-bookmarks-position 'Bookmarks position' = Top",
+                    "      PopUpButton setting-bookmarks-position 'Bookmarks position' = Hidden",
                     "    Group setting-full-address-row 'Show the full address'",
                     "      CheckBox/Switch setting-full-address 'Show the full address' = 1",
                 ]

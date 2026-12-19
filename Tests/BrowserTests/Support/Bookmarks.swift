@@ -75,7 +75,7 @@ extension ViewportTests {
     /// the bookmarks at `position` when one is given.
     func windowWithBookmarks(
         in browser: Browser,
-        position: Settings.BookmarksPosition? = nil
+        position: Settings.BookmarksPosition? = .top
     ) throws -> (window: BrowserWindow, tab: BrowserTab, ids: BookmarkIDs) {
         var ids: [String: BookmarkID] = [:]
         try browser.profile.bookmarks.update { tree in

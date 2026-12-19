@@ -240,10 +240,10 @@ extension ViewportTests {
         defer { for tab in browser.tabs { tab.close() } }
         let (window, tab) = try openWindow(browser)
         let page = try #require(window.content(of: tab).superview).frame
-        #expect(window.bookmarksPosition == .top)
+        #expect(window.bookmarksPosition == .hidden)
         for (setting, shown) in [
-            (Settings.BookmarksPosition.bottom, ChromeLayout.Position.bottom), (.hidden, .hidden),
-            (.side, .side), (.top, .top),
+            (Settings.BookmarksPosition.bottom, ChromeLayout.Position.bottom), (.top, .top),
+            (.side, .side), (.hidden, .hidden),
         ] {
             browser.profile.settings.update { $0.bookmarksPosition = setting }
             #expect(window.bookmarksPosition == shown)

@@ -660,6 +660,7 @@ extension ViewportTests {
     @Test func theBarFollowsTheStoreAndShowsTheHintWhileItIsEmpty() throws {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }
+        browser.profile.settings.update { $0.bookmarksPosition = .top }
         let tab = browser.openTab()
         let window = try #require(tab.host as? BrowserWindow)
         let bar = window.bookmarks.bar
@@ -710,6 +711,7 @@ extension ViewportTests {
     @Test func itemsThatDoNotFitOpenFromTheOverflowButton() async throws {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }
+        browser.profile.settings.update { $0.bookmarksPosition = .top }
         let tab = browser.openTab()
         let window = try #require(tab.host as? BrowserWindow)
         let bar = window.bookmarks.bar
@@ -768,7 +770,14 @@ extension ViewportTests {
         let size = content.bounds.size
         let top = window.stripHeight + ChromeLayout.toolbarHeight
 
-        // The default is the bar above the page: 32 high, with the rule under it.
+        // The default is hidden so an empty profile starts without an empty bar.
+        #expect(controller.bookmarksPosition == .hidden)
+        #expect(bar.superview == nil)
+        #expect(pages.frame == expected(.hidden).page)
+        #expect(identifiers(regions(in: content)) == ["tab-strip", "toolbar", "page-container"])
+
+        // Placing the bar at the top puts it above the page: 32 high, with the rule under it.
+        browser.profile.settings.update { $0.bookmarksPosition = .top }
         #expect(controller.bookmarksPosition == .top)
         #expect(bar.frame == CGRect(x: 0, y: top, width: size.width, height: 32))
         #expect(pages.frame == CGRect(x: 0, y: top + 33, width: size.width, height: size.height - top - 33))
@@ -1204,6 +1213,7 @@ extension ViewportTests {
     @Test func importingAnExportedFileFillsTheEmptyBarAndFilesTheRestUnderTheDate() async throws {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }
+        browser.profile.settings.update { $0.bookmarksPosition = .top }
         let tab = browser.openTab()
         let window = try #require(tab.host as? BrowserWindow)
         let file = try temporaryFile(Self.exported)
