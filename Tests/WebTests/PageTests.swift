@@ -942,6 +942,72 @@ import Web
         #expect(page.title == "visible/false hidden/true hidden/true")
     }
 
+    @Test func visualViewportTracksResizeAndScroll() async throws {
+        let page = Page(
+            html: """
+                <div style="height:2000px"></div>
+                <script>
+                  const vv = window.visualViewport;
+                  const heightGetter = Object.getOwnPropertyDescriptor(VisualViewport.prototype, 'height').get;
+                  let rejected = false;
+                  try { heightGetter.call(window); } catch (e) { rejected = e instanceof TypeError; }
+                  if (rejected && vv instanceof VisualViewport && vv instanceof EventTarget && vv === visualViewport) {
+                    document.title = [vv.offsetLeft, vv.offsetTop, vv.pageLeft, vv.pageTop, vv.width, vv.height, vv.scale].join('/');
+                  }
+                  vv.addEventListener('resize', e => {
+                    if (e.target === vv && !e.bubbles) {
+                      document.title += '/r:' + vv.width + 'x' + vv.height;
+                      window.scrollTo(0, 120);
+                    }
+                  });
+                  vv.onscroll = e => {
+                    if (e.target === vv && !e.bubbles) document.title += '/s:' + vv.pageTop;
+                  };
+                </script>
+                """,
+            url: origin
+        )
+        let session = BrowserSession()
+        try await page.prepare(
+            session: session,
+            viewport: .init(size: CGSize(width: 320, height: 240))
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "0/0/0/0/320/240/1")
+        _ = page.layout(viewport: CGSize(width: 480, height: 360))
+        #expect(try await page.runDueTask(session: session)?.title == "0/0/0/0/320/240/1/r:480x360")
+        while let update = try await page.runDueTask(session: session) {
+            if update.title?.contains("/s:120") == true { break }
+        }
+        #expect(page.title == "0/0/0/0/320/240/1/r:480x360/s:120")
+    }
+
+    @Test func getAnimationsReturnsArrayOnElementDocumentAndShadowRoot() async throws {
+        let page = Page(
+            html: """
+                <div id="host"></div>
+                <script>
+                  const host = document.getElementById('host');
+                  const shadow = host.attachShadow({ mode: 'open' });
+                  let badReceiver = false;
+                  try { Element.prototype.getAnimations.call({}); } catch (e) { badReceiver = e instanceof TypeError; }
+                  let badOptions = false;
+                  try { host.getAnimations(42); } catch (e) { badOptions = e instanceof TypeError; }
+                  const a = host.getAnimations({ subtree: true });
+                  const b = document.getAnimations();
+                  const c = shadow.getAnimations();
+                  if (badReceiver && badOptions && Array.isArray(a) && Array.isArray(b) && Array.isArray(c)) {
+                    document.title = [a.length, b.length, c.length].join('/');
+                  }
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "0/0/0")
+    }
+
     @Test func screenIsIndependentOfWindowResize() async throws {
         let page = Page(
             html: """

@@ -27,6 +27,24 @@ describe("coercion and numeric formatting", () => {
         const quarters = { minimumFractionDigits: 2, maximumFractionDigits: 2, roundingIncrement: 25 };
         expect((9.875).toLocaleString("en-US", quarters)).toBe("10.00");
         expect((Infinity).toLocaleString("en-US")).toBe("∞");
+        const compact = new Intl.NumberFormat("en-US", {
+            notation: "compact",
+            maximumFractionDigits: 1,
+            roundingMode: "trunc",
+        });
+        expect(compact.resolvedOptions().notation).toBe("compact");
+        expect(compact.resolvedOptions().compactDisplay).toBe("short");
+        expect(compact.format(12999)).toBe("12.9K");
+        expect(compact.format(1500000)).toBe("1.5M");
+        expect(compact.formatToParts(12999).map(p => p.type).join(","))
+            .toBe("integer,decimal,fraction,compact");
+        const defaultCompact = new Intl.NumberFormat("en-US", { notation: "compact" });
+        expect(defaultCompact.format(1234)).toBe("1.2K");
+        expect(defaultCompact.format(999950)).toBe("1M");
+        expect((12345).toLocaleString("en-US", { notation: "scientific", maximumFractionDigits: 2 }))
+            .toBe("1.23E4");
+        expect((12345).toLocaleString("en-US", { notation: "engineering", maximumFractionDigits: 2 }))
+            .toBe("12.35E3");
     });
 
     test("number format validation precedes formatting and rejects incompatible receivers", () => {

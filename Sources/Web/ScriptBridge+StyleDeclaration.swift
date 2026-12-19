@@ -32,6 +32,14 @@ struct StyleDeclarationBinding {
     }
 }
 
+private final class StyleDeclarationState {
+    let binding: StyleDeclarationBinding
+
+    init(_ binding: StyleDeclarationBinding) {
+        self.binding = binding
+    }
+}
+
 extension ScriptBridge {
     func installElementStyle(on object: JSObject, node: Node) {
         var cached: (text: String, value: CSSStyleDeclaration)?
@@ -48,6 +56,7 @@ extension ScriptBridge {
                 let text = value.cssText
                 cached = (text, value)
                 node.setAttribute("style", value: text)
+                styleAttributesChanged = true
                 needsLayout = true
             }
         )
@@ -65,76 +74,136 @@ extension ScriptBridge {
                 declaration = result
                 return .object(result)
             },
-            setter: { value in binding.replace(with: value.description) }
+            setter: { [weak self] value in
+                let text: String
+                if case .null = value {
+                    text = ""
+                } else {
+                    text = (try? self?.context.string(value)) ?? value.description
+                }
+                binding.replace(with: text)
+            }
         )
     }
 
-    private func makeStyleDeclaration(_ binding: StyleDeclarationBinding) -> JSObject {
-        let object = JSObject()
-        object.defineAccessor("length", getter: { .number(Double(binding.read().propertyNames.count)) })
-        object.defineAccessor(
-            "cssText",
-            getter: { .string(binding.read().cssText) },
-            setter: { binding.replace(with: $0.description) }
-        )
-        object.defineHostFunction("getPropertyValue") { arguments in
-            guard let property = arguments.first else { throw JSError.type("Missing property name") }
-            return .string(binding.read().value(for: property.description))
-        }
-        object.defineHostFunction("getPropertyPriority") { arguments in
-            guard let property = arguments.first else { throw JSError.type("Missing property name") }
-            return .string(binding.read().priority(for: property.description))
-        }
-        object.defineHostFunction("setProperty") { [weak self] arguments in
-            guard let self else { return .undefined }
-            guard arguments.count >= 2 else { throw JSError.type("Missing property name or value") }
-            let property = try context.string(arguments[0])
-            // CSSOM uses LegacyNullToEmptyString for both strings. Only priority is optional.
-            let value = if case .null = arguments[1] { "" } else { try context.string(arguments[1]) }
-            let priority: String
-            switch arguments.dropFirst(2).first ?? .undefined {
-            case .null, .undefined: priority = ""
-            case let argument: priority = try context.string(argument)
+    func sharedStyleDeclarationPrototype() -> JSObject {
+        if let styleDeclarationPrototype { return styleDeclarationPrototype }
+        func binding(from receiver: JSValue) throws -> StyleDeclarationBinding {
+            guard case .object(let object) = receiver,
+                let state = object.hostState as? StyleDeclarationState
+            else {
+                throw JSError.type("Expected a CSSStyleDeclaration")
             }
-            binding.set(property: property, value: value, priority: priority)
-            return .undefined
+            return state.binding
         }
-        object.defineHostFunction("removeProperty") { arguments in
-            guard let property = arguments.first else { throw JSError.type("Missing property name") }
-            return .string(binding.remove(property: property.description))
+        func legacyNullToEmptyString(_ value: JSValue, in context: JSContext) throws -> String {
+            if case .null = value { return "" }
+            return try context.string(value)
         }
-        object.defineHostFunction("item") { [weak self] arguments in
-            guard let value = arguments.first else { throw JSError.type("Missing property index") }
-            guard let self else { return .null }
-            let index = Int(try context.int32(value))
-            let names = binding.read().propertyNames
-            return names.indices.contains(index) ? .string(names[index]) : .null
+        let prototype = context.installHostInterface("CSSStyleDeclaration") { [weak self] interface in
+            interface.getter("length") { receiver in
+                .number(Double(try binding(from: receiver).read().propertyNames.count))
+            }
+            interface.accessor(
+                "cssText",
+                get: { receiver in
+                    .string(try binding(from: receiver).read().cssText)
+                },
+                set: { receiver, value in
+                    guard let self else { return }
+                    let target = try binding(from: receiver)
+                    let text = try legacyNullToEmptyString(value, in: self.context)
+                    target.replace(with: text)
+                }
+            )
+            interface.method("getPropertyValue", length: 1) { receiver, arguments in
+                guard let property = arguments.first else { throw JSError.type("Missing property name") }
+                let name = try self?.context.string(property) ?? property.description
+                return .string(try binding(from: receiver).read().value(for: name))
+            }
+            interface.method("getPropertyPriority", length: 1) { receiver, arguments in
+                guard let property = arguments.first else { throw JSError.type("Missing property name") }
+                let name = try self?.context.string(property) ?? property.description
+                return .string(try binding(from: receiver).read().priority(for: name))
+            }
+            interface.method("setProperty", length: 2) { receiver, arguments in
+                guard let self else { return .undefined }
+                guard arguments.count >= 2 else { throw JSError.type("Missing property name or value") }
+                let target = try binding(from: receiver)
+                let property = try self.context.string(arguments[0])
+                // CSSOM uses LegacyNullToEmptyString for both strings. Only priority is optional.
+                let value = try legacyNullToEmptyString(arguments[1], in: self.context)
+                let priority: String
+                switch arguments.dropFirst(2).first ?? .undefined {
+                case .null, .undefined: priority = ""
+                case let argument: priority = try self.context.string(argument)
+                }
+                target.set(property: property, value: value, priority: priority)
+                return .undefined
+            }
+            interface.method("removeProperty", length: 1) { receiver, arguments in
+                guard let property = arguments.first else { throw JSError.type("Missing property name") }
+                let name = try self?.context.string(property) ?? property.description
+                return .string(try binding(from: receiver).remove(property: name))
+            }
+            interface.method("item", length: 1) { receiver, arguments in
+                guard let self else { return .null }
+                guard let value = arguments.first else { throw JSError.type("Missing property index") }
+                let target = try binding(from: receiver)
+                let index = Int(try self.context.int32(value))
+                let names = target.read().propertyNames
+                return names.indices.contains(index) ? .string(names[index]) : .null
+            }
+            for cssProperty in CSSProperty.allCases {
+                let name = cssProperty.rawValue
+                for property in cssOMPropertyNames(name) {
+                    interface.accessor(
+                        property,
+                        get: { receiver in
+                            .string(try binding(from: receiver).read().value(for: name))
+                        },
+                        set: { receiver, value in
+                            guard let self else { return }
+                            let target = try binding(from: receiver)
+                            let text = try legacyNullToEmptyString(value, in: self.context)
+                            target.set(property: name, value: text, priority: "")
+                        }
+                    )
+                }
+            }
         }
+        styleDeclarationPrototype = prototype
+        return prototype
+    }
 
-        let properties = cssOMCommonProperties.union(binding.read().propertyNames)
-        for name in properties {
-            let setter: (JSValue) -> Void = { value in
-                binding.set(property: name, value: value.description, priority: "")
-            }
-            for property in cssOMPropertyNames(name) {
-                object.defineAccessor(
-                    property,
-                    getter: { .string(binding.read().value(for: name)) },
-                    setter: setter
-                )
+    private func makeStyleDeclaration(_ binding: StyleDeclarationBinding) -> JSObject {
+        let object = context.makeHostObject(prototype: sharedStyleDeclarationPrototype())
+        object.hostState = StyleDeclarationState(binding)
+        if binding.kind == .fontFace {
+            for name in ["src", "font-display", "unicode-range"] {
+                for property in cssOMPropertyNames(name) {
+                    object.defineAccessor(
+                        property,
+                        getter: { .string(binding.read().value(for: name)) },
+                        setter: { value in
+                            binding.set(property: name, value: value.description, priority: "")
+                        }
+                    )
+                }
             }
         }
         object.defineLiveProperties(
             keys: {
                 let names = binding.read().propertyNames
-                return names.indices.map(String.init) + names
+                return names.indices.map(String.init)
             },
             value: { key in
                 let names = binding.read().propertyNames
                 if let index = Int(key), index >= 0, String(index) == key, names.indices.contains(index) {
                     return .string(names[index])
                 }
-                return names.contains(key) ? .string(binding.read().value(for: key)) : nil
+                return key.hasPrefix("--") && names.contains(key)
+                    ? .string(binding.read().value(for: key)) : nil
             }
         )
         return object

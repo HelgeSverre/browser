@@ -136,4 +136,42 @@ import Web
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "ok")
     }
+
+    @Test func camelCaseSettersCoverAllCSSPropertiesAndClearOnNull() async throws {
+        let page = Page(
+            html: """
+                <div id="grid"><span></span><span></span></div>
+                <script>
+                  const grid = document.getElementById('grid');
+                  const cell = grid.firstElementChild;
+                  grid.style.display = 'grid';
+                  grid.style.gridTemplateColumns = 'repeat(2, 40px)';
+                  grid.style.maxWidth = '80px';
+                  cell.style.background = 'rgb(10, 20, 30)';
+                  cell.style.aspectRatio = '1';
+                  const beforeClear = [
+                    grid.style instanceof CSSStyleDeclaration,
+                    grid.style.gridTemplateColumns,
+                    grid.style.maxWidth,
+                    cell.style.background,
+                    cell.offsetWidth,
+                    cell.offsetHeight,
+                    getComputedStyle(cell).backgroundColor,
+                  ].join('|');
+                  cell.style.background = null;
+                  document.title = beforeClear + '|' + (cell.style.background === '');
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 200, height: 200))
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "true|repeat(2, 40px)|80px|rgb(10, 20, 30)|40|40|rgb(10, 20, 30)|true"
+        )
+    }
 }
