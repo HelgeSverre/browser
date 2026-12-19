@@ -73,6 +73,8 @@ final class FrameNavigation {
 
     init(
         source: Source,
+        declaredSource: URL,
+        allow: String? = nil,
         policy: FramePolicy,
         context: InlineFrameContext,
         session: BrowserSession,
@@ -124,13 +126,20 @@ final class FrameNavigation {
                     visibility: visibility,
                     inheritedBaseURL: baseURL
                 )
+                let hints = policy.network?.clientHints ?? .navigation
+                let hintContainer = hints.policy?.container(
+                    allow: allow,
+                    src: declaredSource,
+                    sandboxed: context.sandboxedOrigin
+                )
                 try await child.prepare(
                     response: response,
                     inheritedPolicy: inheritedPolicy,
+                    hintContainer: hintContainer,
                     session: session,
                     viewport: viewport,
                     screen: screen,
-                    network: DocumentNetwork(navigation: policy.network?.navigation),
+                    network: DocumentNetwork(navigation: policy.network?.navigation, hints: hints),
                     timeOrigin: timeOrigin,
                     now: now
                 )

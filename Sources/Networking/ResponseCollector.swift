@@ -40,6 +40,9 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
         let data: Data
         let response: HTTPURLResponse
         var pending: PendingDownload?
+        var responseStart: ContinuousClock.Instant?
+        var responseEnd = ContinuousClock.now
+        var transaction: URLSessionTaskTransactionMetrics?
     }
 
     private static let chunkSize = 64 * 1024
@@ -58,6 +61,8 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
         var approved: Response?
         var writer: DownloadWriter?
         var preview = Data()
+        var metrics: URLSessionTaskMetrics?
+        var responseStart: ContinuousClock.Instant?
 
         mutating func read() -> Data {
             let size = min(body.count, chunkSize)
@@ -73,6 +78,9 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
     private let transfers: DownloadTransfers
     private let hop: NetworkLog.Hop?
     private let streaming: Bool
+    private let allowCaching: Bool
+    private let networkHints: NetworkHints?
+    private let timingForDocument: Bool
     private let transfer = Mutex(Transfer())
 
     init(
@@ -80,13 +88,19 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
         downloadFolder: URL?,
         transfers: DownloadTransfers,
         hop: NetworkLog.Hop?,
-        streaming: Bool
+        streaming: Bool,
+        allowCaching: Bool = true,
+        networkHints: NetworkHints? = nil,
+        timingForDocument: Bool = false
     ) {
         self.downloadFolder = downloadFolder
         self.transfers = transfers
         self.hop = hop
         self.limit = limit
         self.streaming = streaming
+        self.allowCaching = allowCaching
+        self.networkHints = networkHints
+        self.timingForDocument = timingForDocument
     }
 
     func load(_ task: URLSessionDataTask) async throws -> Received {
@@ -168,9 +182,20 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
     func urlSession(
         _ session: URLSession,
         dataTask: URLSessionDataTask,
+        willCacheResponse proposedResponse: CachedURLResponse,
+        completionHandler: @escaping @Sendable (CachedURLResponse?) -> Void
+    ) {
+        // Ignoring cached data prevents reads only. Decline writes separately.
+        completionHandler(allowCaching ? proposedResponse : nil)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
         didReceive response: URLResponse,
         completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void
     ) {
+        if timingForDocument { transfer.withLock { $0.responseStart = .now } }
         var pending: PendingDownload?
         if let downloadFolder, let http = response as? HTTPURLResponse, http.isDownload {
             // Attachments stream to disk outside any caller's in-memory size limit.
@@ -246,6 +271,9 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
         didFinishCollecting metrics: URLSessionTaskMetrics
     ) {
         hop?.collect(metrics)
+        if networkHints != nil || timingForDocument {
+            transfer.withLock { if !$0.closed { $0.metrics = metrics } }
+        }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
@@ -253,6 +281,7 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
     }
 
     private func finish(_ task: URLSessionTask, error: Error?, cancel: Bool = false) {
+        let end = ContinuousClock.now
         let completed = transfer.withLock { state -> Transfer? in
             if cancel && !state.body.isEmpty {
                 state.body = Data()
@@ -268,10 +297,14 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
                 state.preview = Data()
                 state.approved = nil
                 state.writer = nil
+                state.metrics = nil
             }
             return state
         }
         guard let completed else { return }
+        if completed.error == nil, let metrics = completed.metrics {
+            networkHints?.record(metrics)
+        }
         completed.decision?(.cancel)
         if cancel { task.cancel() }
         if let response = completed.approved {
@@ -298,7 +331,15 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
         } else {
             if let head = completed.head {
                 if let http = task.response as? HTTPURLResponse {
-                    head.resume(returning: Received(data: completed.body, response: http))
+                    head.resume(
+                        returning: Received(
+                            data: completed.body,
+                            response: http,
+                            responseStart: completed.responseStart,
+                            responseEnd: end,
+                            transaction: timingForDocument ? completed.metrics?.transactionMetrics.last : nil
+                        )
+                    )
                 } else {
                     head.resume(throwing: BrowserSessionError.nonHTTPResponse(task.response?.url))
                 }

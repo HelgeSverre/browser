@@ -7,17 +7,109 @@ struct RuleInterfaces {
     private let rule: JSObject
     private let style: JSObject
     private let declarations: JSObject
+    private let media: JSObject
+    private let mediaList: JSObject
+    private let mediaSlot = JSHostSlot("media")
 
     init(_ context: JSContext) {
         rule = context.installHostInterface("CSSRule")
         let group = context.installHostInterface("CSSGroupingRule", inheriting: rule)
         style = context.installHostInterface("CSSStyleRule", inheriting: group)
         declarations = context.installHostInterface("CSSNestedDeclarations", inheriting: rule)
+        mediaList = Self.installMediaList(in: context)
+        media = Self.installMediaRule(in: context, group: group, slot: mediaSlot)
+    }
+
+    private static func installMediaList(in context: JSContext) -> JSObject {
+        context.installHostInterface("MediaList") { interface in
+            interface.accessor(
+                "mediaText",
+                get: { try .string(RuleBinding.mediaList($0).rule.mediaText) },
+                set: { [weak context] receiver, value in
+                    guard let context else { return }
+                    let binding = try RuleBinding.mediaList(receiver)
+                    let text: String
+                    if case .null = value { text = "" } else { text = try context.string(value) }
+                    binding.rule.mediaQueries = CSSRule.parseMediaQueries(text)
+                }
+            )
+            interface.getter("length") {
+                try .number(Double(RuleBinding.mediaList($0).rule.mediaQueries.count))
+            }
+            interface.method("toString", length: 0) { receiver, _ in
+                try .string(RuleBinding.mediaList(receiver).rule.mediaText)
+            }
+            interface.method("item", length: 1) { [weak context] receiver, arguments in
+                let binding = try RuleBinding.mediaList(receiver)
+                guard let context, let value = arguments.first else { throw JSError.type("Missing index") }
+                let index = Int(UInt32(bitPattern: try context.int32(value)))
+                return binding.medium(at: index) ?? .null
+            }
+            for method in ["appendMedium", "deleteMedium"] {
+                interface.method(method, length: 1) { [weak context] receiver, arguments in
+                    let binding = try RuleBinding.mediaList(receiver)
+                    guard let context, let value = arguments.first else {
+                        throw JSError.type("Missing medium")
+                    }
+                    let parsed = CSSRule.parseMediaQueries(try context.string(value))
+                    guard parsed.count == 1, let query = parsed.first else { return .undefined }
+                    let contains = binding.rule.mediaQueries.contains(query)
+                    if method == "appendMedium" {
+                        if !contains { binding.rule.mediaQueries.append(query) }
+                    } else {
+                        guard contains else { throw JSHostException("NotFoundError", "No such medium") }
+                        binding.rule.mediaQueries.removeAll { $0 == query }
+                    }
+                    return .undefined
+                }
+            }
+            context.installArrayLikeIterator(on: interface.prototype)
+        }
+    }
+
+    private static func installMediaRule(in context: JSContext, group: JSObject, slot: JSHostSlot) -> JSObject
+    {
+        func list(_ receiver: JSValue) throws -> JSValue {
+            guard case .object(let object) = receiver, let list = slot[object] else {
+                throw JSError.type("Expected a CSSMediaRule")
+            }
+            return list
+        }
+        let condition = context.installHostInterface("CSSConditionRule", inheriting: group) { interface in
+            interface.getter("conditionText") { try .string(RuleBinding.mediaList(list($0)).rule.mediaText) }
+        }
+        return context.installHostInterface("CSSMediaRule", inheriting: condition) { interface in
+            interface.accessor(
+                "media",
+                get: list,
+                set: { [weak context] receiver, value in
+                    _ = try list(receiver)
+                    guard let context, case .object(let target) = try context.property("media", of: receiver)
+                    else { throw JSError.type("Expected a media object") }
+                    _ = try context.setProperty("mediaText", of: target, to: value)
+                }
+            )
+        }
+    }
+
+    fileprivate func installMedia(on object: JSObject, in context: JSContext, binding: RuleBinding) {
+        let list = context.makeHostObject(prototype: mediaList)
+        list.hostState = binding
+        list.defineLiveProperties(
+            indexed: true,
+            keys: { binding.rule.mediaQueries.indices.map(String.init) },
+            value: { key in
+                guard let index = Int(key), String(index) == key else { return nil }
+                return binding.medium(at: index)
+            }
+        )
+        mediaSlot[object] = .object(list)
     }
 
     func prototype(for kind: CSSRule.Kind) -> JSObject {
         switch kind {
         case .style: style
+        case .media: media
         case .nestedDeclarations: declarations
         default: rule
         }
@@ -35,6 +127,17 @@ private final class RuleBinding {
         self.rule = rule
         self.list = list
     }
+
+    static func mediaList(_ receiver: JSValue) throws -> RuleBinding {
+        guard case .object(let object) = receiver, let binding = object.hostState as? RuleBinding else {
+            throw JSError.type("Expected a MediaList")
+        }
+        return binding
+    }
+
+    func medium(at index: Int) -> JSValue? {
+        rule.mediaQueries.indices.contains(index) ? .string(rule.mediaQueries[index]) : nil
+    }
 }
 
 /// Sheets and style rules both own a live list. A child edit updates each
@@ -50,7 +153,8 @@ private final class RuleListBinding {
     init(object: JSObject, parent: RuleBinding?, apply: @escaping ([CSSRule]) -> Void) {
         self.object = object
         self.parent = parent
-        depth = (parent?.list?.depth ?? -1) + 1
+        // Grouping rules inherit the surrounding selector's nesting context.
+        depth = (parent?.list?.depth ?? 0) + (parent?.rule.kind == .style ? 1 : 0)
         self.apply = apply
     }
 
@@ -375,11 +479,16 @@ extension ScriptBridge {
             guard let list = binding.list, list.parent != nil, let object = list.object else { return .null }
             return .object(object)
         }
-        if rule.kind == .style {
+        if rule.kind == .style || rule.kind == .media {
             installRules(rule.children, on: object, parent: binding) {
                 binding.rule.children = $0
             }
-            let nested = list.parent != nil
+        }
+        if rule.kind == .media {
+            ruleInterfaces.installMedia(on: object, in: context, binding: binding)
+        }
+        if rule.kind == .style {
+            let nested = list.depth > 0
             object.defineAccessor(
                 "selectorText",
                 getter: { .string(binding.rule.selectorText) },

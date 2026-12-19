@@ -72,6 +72,7 @@ extension ScriptBridge {
             }
             return
         }
+        installSubmissionAttributes(prototype, kind: kind)
         for (name, key) in [("checked", \Node.inputChecked), ("indeterminate", \Node.inputIndeterminate)] {
             property(
                 name,

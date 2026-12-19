@@ -3,9 +3,10 @@ import Foundation
 import JavaScript
 import Networking
 
-/// One network inbox for script-created resources and dynamic imports. Only request
-/// snapshots cross executors. Nodes, promises and execution stay in the realm.
-final class DocumentScriptLoader {
+/// A single document queue shares network slots between images, styles and
+/// scripts. Loading a responsive image does not require a JavaScript realm.
+final class DocumentLoader {
+    let images = DocumentImages()
     private struct Pending {
         let id: ObjectIdentifier
         let fetch: @Sendable (Resources) async throws -> Response
@@ -17,9 +18,7 @@ final class DocumentScriptLoader {
         let response: Result<Response, Error>
     }
 
-    private let map: ModuleMap
-    private let referrerPolicy: () -> ReferrerPolicy
-    private var nextInlineIdentity = 0
+    private weak var map: ModuleMap?
     private var dynamicImports: [ModuleMap.DynamicImport] = []
     private var importReady: ContinuousClock.Instant?
     private var inbox = DocumentInbox<Reply>()
@@ -30,19 +29,14 @@ final class DocumentScriptLoader {
     private var waiting: [ObjectIdentifier: DocumentInbox<Reply>.Entry] = [:]
     var resources: Resources?
 
-    init(context: JSContext, referrerPolicy: @escaping () -> ReferrerPolicy) {
-        map = ModuleMap(context: context, resolver: ModuleResolver(document: true))
-        self.referrerPolicy = referrerPolicy
-        context.setDynamicImportHandler { [weak self] request in
-            guard let self else { throw JSError.type("Document module loader is closed") }
-            let job = try self.map.beginImport(request, policy: self.referrerPolicy())
+    func installModules(_ modules: DocumentModules, referrerPolicy: @escaping () -> ReferrerPolicy) {
+        map = modules.map
+        modules.map.context.setDynamicImportHandler { [weak self] request in
+            guard let self, let map = self.map else { throw JSError.type("Document module loader is closed") }
+            let job = try map.beginImport(request, policy: referrerPolicy())
             self.dynamicImports.append(job)
             return job.value
         }
-    }
-
-    func registerImportMap(_ source: String, base: URLRecord) throws {
-        try map.resolver.merge(map.context.parseJSON(source), base: base)
     }
 
     func enqueue(_ script: DocumentScript, element: Node, address: String, base: URL, policy: ScriptPolicy) {
@@ -99,7 +93,8 @@ final class DocumentScriptLoader {
     func startPending(policy: ScriptPolicy, now: @escaping @Sendable () -> ContinuousClock.Instant) {
         guard let resources else { return }
         // One graph at a time populates the shared module map.
-        if importReady == nil, let graph = dynamicImports.first?.graph, active[ObjectIdentifier(graph)] == nil
+        if let map, importReady == nil, let graph = dynamicImports.first?.graph,
+            active[ObjectIdentifier(graph)] == nil
         {
             if let request = map.pendingFetch(in: graph) {
                 guard active.count < resources.session.requestConcurrency else { return }
@@ -170,7 +165,7 @@ final class DocumentScriptLoader {
         } else {
             moduleReply = nil
         }
-        guard let job = dynamicImports.first else { return false }
+        guard let map, let job = dynamicImports.first else { return false }
         var completed = true
         defer { if completed { dynamicImports.removeFirst() } }
         completed = try map.advance(job, with: moduleReply) == nil
@@ -178,6 +173,8 @@ final class DocumentScriptLoader {
     }
 
     func cancelAll() {
+        map = nil
+        images.close()
         for task in active.values { task.cancel() }
         active.removeAll()
         pending.removeAll()
@@ -188,6 +185,21 @@ final class DocumentScriptLoader {
         inbox = DocumentInbox()
         dynamicImports.removeAll()
         importReady = nil
+    }
+
+}
+
+/// A script realm owns its module map. Resource requests can predate its creation.
+final class DocumentModules {
+    fileprivate let map: ModuleMap
+    private var nextInlineIdentity = 0
+
+    init(context: JSContext) {
+        map = ModuleMap(context: context, resolver: ModuleResolver(document: true))
+    }
+
+    func registerImportMap(_ source: String, base: URLRecord) throws {
+        try map.resolver.merge(map.context.parseJSON(source), base: base)
     }
 
     func prepareEntry(

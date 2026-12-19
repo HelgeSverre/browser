@@ -1039,6 +1039,39 @@ struct JavaScriptTests {
         #expect(try context.evaluate("[1, 2, 3].map(value => value * 2).join()").description == "2,4,6")
     }
 
+    @Test(
+        "releasing a long chain of values does not recurse once per link",
+        arguments: [
+            "{ next: chain }",
+            "[chain]",
+            "Object.create(chain)",
+            "new Map([[0, chain]])",
+            "Promise.resolve(chain)",
+            "(function (inner) { return function () { return inner; }; })(chain)",
+        ]
+    )
+    func releasingLongChainsStaysShallow(link: String) throws {
+        let context = JSContext()
+        // Far past what a thread stack holds when each link nests a native release.
+        try context.evaluate("var chain = null; for (let i = 0; i < 50000; i++) chain = \(link);")
+        try context.evaluate("chain = null;")
+        #expect(try context.evaluate("[1, 2, 3].map(value => value * 2).join()").description == "2,4,6")
+    }
+
+    @Test("live property callbacks release every link when their owning object goes away")
+    func releasesLivePropertyChains() {
+        var head: JSObject? = JSObject()
+        weak let tail = head
+        for _ in 0..<50_000 {
+            let link = JSObject()
+            link.defineLiveProperties(keys: { ["item"] }, value: { [head] _ in head.map(JSValue.object) })
+            head = link
+        }
+        #expect(tail != nil)
+        head = nil
+        #expect(tail == nil)
+    }
+
     @Test("a live generator keeps its locals across collection and releases delivered values")
     func cyclePassKeepsGeneratorLocals() throws {
         let context = JSContext()

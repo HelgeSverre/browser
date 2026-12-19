@@ -371,6 +371,12 @@ public final class JSContext {
         return try interpreter.getValue(value, key)
     }
 
+    /// Ordinary assignment for hosts, including inherited setters and proxy traps.
+    package func setProperty(_ key: String, of object: JSObject, to value: JSValue) throws -> Bool {
+        try requireLive()
+        return try interpreter.set(object, key, value, receiver: .object(object))
+    }
+
     /// Checks an ordinary property, including inherited members, for Web IDL
     /// dictionaries whose distinction between omitted and false is observable.
     package func hasProperty(_ key: String, of value: JSValue) throws -> Bool {

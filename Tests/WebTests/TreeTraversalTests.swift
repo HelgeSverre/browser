@@ -89,6 +89,59 @@ import Testing
         )
     }
 
+    @Test func characterDataEditsUseUTF16AfterArgumentConversion() async throws {
+        try await check(
+            "",
+            #"""
+            const high = "\uD800", low = "\uDC07";
+            const text = new Text(high);
+            text.appendData({toString() { text.data = "x" + high; return low; }});
+            check(text.length === 3 && text.substringData(2, -1) === low, "append after conversion");
+            text.insertData(2, "!");
+            check(text.data === "x" + high + "!" + low, "insert between surrogates");
+            text.deleteData(2, 1);
+            check(text.data === "x" + high + low, "rejoin");
+            check(rejects("IndexSizeError", () => text.replaceData(1, 0,
+              {toString() { text.data = ""; return low; }})) && text.length === 0, "live bounds");
+            const attr = document.createAttribute("a");
+            const content = Object.getOwnPropertyDescriptor(Node.prototype, "textContent");
+            content.set.call(attr, high);
+            check(attr.value === high && content.get.call(attr) === high, "attribute");
+            """#
+        )
+    }
+
+    @Test func textNodeBoundariesPreserveUTF16ThroughCloningAndNormalization() async throws {
+        try await check(
+            "<i></i>",
+            #"""
+            const high = "\uD83D", low = "\uDE00", pair = high + low;
+            const parent = root.firstChild;
+            parent.textContent = {toString() { return pair; }};
+            const first = parent.firstChild, last = first.splitText(1);
+            check(first.data === high && last.nodeValue === low && first.wholeText === pair &&
+              root.textContent === pair, "split");
+            const comment = document.createComment(high);
+            parent.append(comment, low);
+            const copy = root.cloneNode(true);
+            check(copy.isEqualNode(root) && copy.firstChild.firstChild.data === high &&
+              copy.textContent === pair + low && !comment.isEqualNode(new Comment("\uFFFD")), "clone");
+            const observer = new MutationObserver(() => {});
+            observer.observe(parent, {subtree:true, childList:true, characterDataOldValue:true});
+            root.normalize();
+            const records = observer.takeRecords();
+            check(first.data === pair && first.nextSibling === comment && last.parentNode === null &&
+              records[0].oldValue === high && records[1].removedNodes[0] === last, "normalize");
+            comment.data = undefined;
+            check(comment.data === "undefined", "non-nullable data");
+            comment.nodeValue = undefined;
+            check(comment.data === "", "nullable nodeValue");
+            check(rejects("TypeError", () => Text.prototype.splitText.call(comment, 0)) &&
+              rejects("TypeError", () => CharacterData.prototype.appendData.call(parent, "")), "receiver");
+            """#
+        )
+    }
+
     @Test func nodeEqualityDistinguishesNamesAndCharacterData() async throws {
         try await check(
             "<i title=é></i>",
@@ -398,6 +451,86 @@ import Testing
         )
     }
 
+    @Test func xmlDocumentsAdoptDoctypesAfterValidatingTheRoot() async throws {
+        try await check(
+            "",
+            """
+            const impl = document.implementation, type = impl.createDocumentType("p:Box", "id", "/path");
+            check(type instanceof DocumentType && type.ownerDocument === document &&
+              type.name === "p:Box" && type.publicId === "id" && type.systemId === "/path", "doctype");
+            const xml = impl.createDocument("urn:shapes", type.name, type), box = xml.documentElement;
+            check(xml instanceof XMLDocument && xml instanceof Document && xml.defaultView === null &&
+              xml.domain === document.domain && xml.contentType === "application/xml", "document");
+            check(xml.firstChild === type && type.nextSibling === box && type.ownerDocument === xml &&
+              box.nodeName === "p:Box" && box.prefix === "p" && box.namespaceURI === "urn:shapes" &&
+              box.localName === "Box" && box.ownerDocument === xml, "root and type");
+            check(rejects("NamespaceError", () => impl.createDocument(null, "p:Box", type)) &&
+              rejects("InvalidCharacterError", () => impl.createDocument("urn:x", "bad name", type)) &&
+              rejects("TypeError", () => impl.createDocument(null, "", box)) &&
+              rejects("InvalidCharacterError", () => impl.createDocumentType("x>", "", "")) &&
+              xml.doctype === type, "failure is atomic");
+            const next = xml.implementation.createDocument(null, null, type);
+            check(next.documentElement === null && xml.doctype === null && next.doctype === type &&
+              type.ownerDocument === next && xml.implementation.createDocumentType("", "", "").ownerDocument === xml,
+              "adoption");
+            const item = xml.createElement("More:Data");
+            check(item.localName === "More:Data" && item.prefix === null && item.namespaceURI === null &&
+              xml.createAttribute("Name").name === "Name", "case-sensitive names");
+            const xhtml = impl.createDocument("http://www.w3.org/1999/xhtml", "html");
+            const elem = xhtml.createElement("div");
+            elem.setAttribute("Key", "X");
+            check(xhtml.contentType === "application/xhtml+xml" && elem instanceof HTMLElement &&
+              elem.tagName === "div" && elem.getAttribute("key") === null && elem.getAttribute("Key") === "X",
+              "XHTML");
+            """
+        )
+    }
+
+    @Test func cdataParticipatesInWholeTextButStaysSeparateWhenNormalized() async throws {
+        try await check(
+            "",
+            """
+            check(rejects("NotSupportedError", () => document.createCDATASection("]]>")), "HTML");
+            const xml = document.implementation.createDocument("http://www.w3.org/2000/svg", "svg");
+            check(rejects("InvalidCharacterError", () => xml.createCDATASection("a]]>b")), "terminator");
+            const text = xml.createCDATASection("bc"), element = xml.documentElement;
+            check(text instanceof CDATASection && text instanceof Text && text.nodeName === "#cdata-section" &&
+              text.nodeType === Node.CDATA_SECTION_NODE && text.ownerDocument === xml &&
+              rejects("HierarchyRequestError", () => xml.appendChild(text)), "type");
+            element.append("a", text, "d");
+            element.normalize();
+            check(text.wholeText === "abcd" && text.splitText(1).constructor === Text &&
+              element.textContent === "abcd" && text.nodeValue === "b", "text");
+            const copy = xml.cloneNode(true);
+            check(copy instanceof XMLDocument && copy.contentType === "image/svg+xml" &&
+              copy.documentElement.childNodes[1] instanceof CDATASection && copy.isEqualNode(xml), "copy");
+            """
+        )
+    }
+
+    @Test func processingInstructionsHaveAnImmutableXmlNameAndMutableData() async throws {
+        try await check(
+            "",
+            #"""
+            for (const name of ["1a", "a b", "a\uD800", "\u{F0000}"]) {
+              check(rejects("InvalidCharacterError", () => document.createProcessingInstruction(name, "")), name);
+            }
+            check(rejects("InvalidCharacterError", () => document.createProcessingInstruction("a", "x?>y")),
+              "terminator");
+            const pi = document.createProcessingInstruction("a:\u{10000}", "b");
+            check(pi instanceof ProcessingInstruction && pi instanceof CharacterData && !(pi instanceof Text) &&
+              pi.nodeType === Node.PROCESSING_INSTRUCTION_NODE && pi.target === "a:\u{10000}" &&
+              pi.nodeName === pi.target && pi.ownerDocument === document, "instruction");
+            const xml = document.implementation.createDocument(null, "root");
+            xml.documentElement.append("a", pi, "b");
+            pi.appendData("c");
+            check(pi.ownerDocument === xml && pi.textContent === "bc" && xml.documentElement.textContent === "ab" &&
+              pi.isEqualNode(pi.cloneNode()) && !pi.isEqualNode(xml.createProcessingInstruction("z", "bc")),
+              "data and target");
+            """#
+        )
+    }
+
     @Test func detachedHTMLDocumentsHaveTheirOwnTreeAndFactories() async throws {
         try await check(
             "<b id=one></b>",
@@ -530,6 +663,54 @@ import Testing
         )
     }
 
+    @Test func adjacentInsertionReportsTheFragmentAndSubsequentMoveInOrder() async throws {
+        try await check(
+            "<b></b><i></i>",
+            #"""
+            const [first, last] = root.children;
+            const observer = new MutationObserver(() => {});
+            observer.observe(root, {childList: true, subtree: true});
+            first.insertAdjacentHTML("afterEND", "a<em>b</em>");
+            const text = first.nextSibling, em = last.previousSibling;
+            check(last.insertAdjacentElement("afterbegin", em) === em, "move");
+            last.insertAdjacentText("beforeend", "<\uD800");
+            const records = observer.takeRecords();
+            check(records.length === 4 && records[0].previousSibling === first &&
+              records[0].nextSibling === last && records[0].addedNodes.length === 2 &&
+              records[0].addedNodes[0] === text && records[0].addedNodes[1] === em, "fragment");
+            check(records[1].target === root && records[1].removedNodes[0] === em &&
+              records[2].target === last && records[2].addedNodes[0] === em &&
+              records[3].previousSibling === em && last.lastChild.data === "<\uD800", "order");
+            check(rejects("TypeError", () => first.insertAdjacentElement("bad", text)) &&
+              rejects("TypeError", () => first.insertAdjacentHTML("bad", Symbol())) &&
+              rejects("TypeError", () => first.insertAdjacentText.call(text, "afterend", "")) &&
+              !observer.takeRecords().length, "conversion before syntax checks");
+            """#
+        )
+    }
+
+    @Test func adjacentMarkupUsesTheParentAfterConversionAndInsertsIntoTheTarget() async throws {
+        try await check(
+            "<table></table><template>original</template>",
+            """
+            const [table, template] = root.children;
+            table.insertAdjacentHTML("beforeend", "<td>one");
+            const row = table.firstChild.firstChild;
+            row.insertAdjacentHTML("afterend", "<tr><td>two");
+            check(row.nextSibling.firstChild.textContent === "two", "table section");
+            const fragment = document.createDocumentFragment();
+            row.insertAdjacentHTML("beforebegin", {
+              toString() { fragment.append(row); return "<b>moved</b>"; }
+            });
+            check(fragment.firstChild.tagName === "B" && row.previousSibling === fragment.firstChild,
+              "converted parent");
+            template.insertAdjacentHTML("afterbegin", "<i>new</i>");
+            check(template.firstChild.textContent === "new" &&
+              template.content.textContent === "original", "template light tree");
+            """
+        )
+    }
+
     @Test func innerHTMLParsesInTheElementsContext() async throws {
         try await check(
             "<table></table><svg></svg><textarea></textarea><style></style>",
@@ -568,6 +749,14 @@ import Testing
             check(root.outerHTML === '<section>"&lt;\u0301&amp;&gt;&nbsp;</section>', "text escaping");
             const get = Object.getOwnPropertyDescriptor(Element.prototype, "outerHTML").get;
             check(rejects("TypeError", () => get.call(root.firstChild)), "receiver");
+            const xml = document.implementation.createDocument(null, "box");
+            const data = xml.createCDATASection("<&");
+            root.replaceChildren(data, document.createProcessingInstruction("item", "a&b"),
+              document.createProcessingInstruction("empty", ""));
+            check(root.innerHTML === "&lt;&amp;<?item a&b?><?empty ?>", "adopted CDATA and instructions");
+            const style = document.createElement("style");
+            style.append(data);
+            check(style.outerHTML === "<style><&</style>", "raw text CDATA");
             template.innerHTML = "<b>item</b>";
             check(template.content.firstChild.ownerDocument === template.content.ownerDocument &&
               template.firstChild.data === "ignored" && template.innerHTML === "<b>item</b>", "inert target");
@@ -787,6 +976,25 @@ import Testing
         #expect(owner == nil)
     }
 
+    @Test func retainedImplementationKeepsItsAssociatedDocument() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const factory = document.implementation.createDocument(null, "tree").implementation;
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        try await page.prepare(session: BrowserSession())
+        let bridge = try #require(page.scripts)
+        bridge.context.collectCycles()
+        let same = try bridge.context.evaluate(
+            "factory.createDocumentType('x', '', '').ownerDocument.implementation === factory"
+        )
+        #expect(same.isTruthy)
+        page.close()
+    }
+
     @Test func nestedTemplateContentsShareAnInertOwnerUntilAdoption() async throws {
         try await check(
             "<template><i id=a>text</i><template><b></b></template></template>",
@@ -830,6 +1038,38 @@ import Testing
             check(shadow.ownerDocument === inert && item.ownerDocument === inert &&
               !item.isConnected && item.getRootNode({composed:true}) === fresh.content, "returned shadow");
             """
+        )
+    }
+
+    @Test func namedNodeListsFollowDocumentOrderAndExactAttributeValues() async throws {
+        try await check(
+            "<div name=A><i name=A></i></div><b id=A name=a></b><svg name=A></svg>",
+            #"""
+            const find = Document.prototype.getElementsByName;
+            check(rejects("TypeError", () => find.call(root, "A")) &&
+              rejects("TypeError", () => document.getElementsByName()), "receiver and arity");
+            const [host, next, svg] = root.children, child = host.firstChild;
+            const list = find.call(document, {toString() { return "A"; }});
+            check(list instanceof NodeList && list.length === 2 &&
+              list[0] === host && list.item(1) === child, "HTML names only");
+            next.setAttribute("name", "A");
+            svg.append(child);
+            const order = [...list];
+            check(order.length === 3 && order[0] === host && order[1] === next && order[2] === child, "move");
+            host.attachShadow({mode: "open"}).append(next);
+            host.removeAttribute("name");
+            check(list.length === 1 && list[0] === child && list.item(1) === null, "tree boundary");
+            const other = document.implementation.createHTMLDocument();
+            const moved = other.getElementsByName("A");
+            other.body.append(child);
+            check(!list.length && moved[0] === child, "new document");
+            child.setAttribute("name", "\uD800");
+            const exact = other.getElementsByName("\uD800");
+            check(!moved.length && exact[0] === child &&
+              !other.getElementsByName("\uFFFD").length, "UTF-16");
+            child.remove();
+            check(!exact.length, "removal");
+            """#
         )
     }
 

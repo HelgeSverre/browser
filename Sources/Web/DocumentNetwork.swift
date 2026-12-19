@@ -1,14 +1,36 @@
 import Foundation
+import Layout
 import Networking
+import Synchronization
 
 /// Translate the script origin into plain network metadata. Neither the
 /// inspector nor an outstanding transfer should keep the document alive.
 struct DocumentNetwork: Sendable {
     let navigation: NetworkLog.Navigation?
+    var timing: NavigationTiming?
     let console: PageConsole
+    private final class Settings: Sendable {
+        let hints: Mutex<ClientHintContext>
+        init(_ hints: ClientHintContext) { self.hints = Mutex(hints) }
+    }
+    private var settings: Settings
 
-    init(navigation: NetworkLog.Navigation?) {
+    /// All loaders for a document observe the same viewport and opt-ins. Each
+    /// request takes a value copy so redirects retain the initiating settings.
+    var clientHints: ClientHintContext {
+        get { settings.hints.withLock { $0 } }
+        nonmutating set { settings.hints.withLock { $0 = newValue } }
+    }
+
+    func snapshot() -> Self {
+        var copy = self
+        copy.settings = Settings(clientHints)
+        return copy
+    }
+
+    init(navigation: NetworkLog.Navigation?, hints: ClientHintContext = .navigation) {
         self.navigation = navigation
+        settings = Settings(hints)
         console = PageConsole(start: navigation?.start ?? .now)
     }
 
@@ -32,5 +54,13 @@ struct DocumentNetwork: Sendable {
                 position: position
             )
         }
+    }
+}
+
+extension ClientHintContext {
+    mutating func setViewport(_ size: CGSize, scale: Double) {
+        viewportWidth = Int(exactly: size.width.rounded())
+        viewportHeight = Int(exactly: size.height.rounded())
+        self.scale = scale
     }
 }

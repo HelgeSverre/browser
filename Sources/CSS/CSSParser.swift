@@ -8,6 +8,7 @@ struct CSSParser {
     let purpose: Purpose
     let input: String
     let viewportWidth: Double
+    var preferences = MediaPreferences()
     private let stack = NativeStackLimit()
 
     init(_ input: String, viewportWidth: Double, purpose: Purpose = .cascade) {
@@ -81,13 +82,24 @@ struct CSSParser {
             // followed by a colon to avoid interpreting a custom property as a rule.
             if Selector.startsWithCustomProperty(prelude) { continue }
             if purpose == .cssOM {
-                if let rule = Self.declarationRule(prelude: prelude, body: body) {
+                if var rule = Self.declarationRule(prelude: prelude, body: body) {
+                    if rule.kind == .media {
+                        rule.children =
+                            parseRules(
+                                body,
+                                layer: layer,
+                                media: nil,
+                                layers: &layers,
+                                origin: origin,
+                                depth: depth + 1
+                            ).styleRules
+                    }
                     parsed.styleRules.append(rule)
                 }
                 continue
             }
             if keyword == "@media" {
-                let query = MediaQuery(String(suffix))
+                let query = MediaQuery(String(suffix), preferences: preferences)
                 let combined = media.map { $0.combined(with: query) } ?? query
                 parsed += parseRules(
                     body,
@@ -172,7 +184,7 @@ struct CSSParser {
                 }
             case .rule(let prelude, let content):
                 if prelude.prefix(6).lowercased() == "@media" {
-                    let query = MediaQuery(String(prelude.dropFirst(6)))
+                    let query = MediaQuery(String(prelude.dropFirst(6)), preferences: preferences)
                     let combined = media.map { $0.combined(with: query) } ?? query
                     appendStyleRules(
                         in: String(content),
@@ -272,7 +284,12 @@ struct CSSParser {
             switch name {
             case "@font-face" where name == prelude.lowercased(): kind = .fontFace
             case "@page": kind = .page
-            case "@media": kind = .media
+            case "@media":
+                var rule = CSSRule(kind: .media, selectorText: "", style: nil)
+                rule.mediaQueries = CSSRule.parseMediaQueries(String(prelude.dropFirst(name.count)))
+                // A group inside a style rule may also contain bare declarations.
+                if depth > 0 { parseStyleBlock(body, into: &rule, depth: depth) }
+                return rule
             case "@supports": kind = .supports
             case "@layer": kind = .other
             case "@property"
@@ -291,41 +308,41 @@ struct CSSParser {
             let serialized =
                 depth == 0 ? ElementSelector.serialized(prelude) : ElementSelector.serializedNested(prelude)
             guard let serialized else { return nil }
-            var leading: [CSSSpecifiedDeclaration] = []
-            var children: [CSSRule] = []
-            for item in CSSComponentScanner.styleBlock(body) {
-                switch item {
-                case .declarations(let text):
-                    let declarations = specifiedDeclarations(String(text))
-                    if children.isEmpty {
-                        leading.append(contentsOf: declarations)
-                    } else if !declarations.isEmpty {
-                        children.append(
-                            CSSRule(
-                                kind: .nestedDeclarations,
-                                selectorText: "",
-                                style: CSSStyleDeclaration(declarations)
-                            )
-                        )
-                    }
-                case .rule(let child, let content):
-                    if let rule = declarationRule(prelude: child, body: String(content), depth: depth + 1) {
-                        children.append(rule)
-                    }
-                }
-            }
-            return CSSRule(
-                kind: .style,
-                selectorText: serialized,
-                style: CSSStyleDeclaration(leading),
-                children: children
-            )
+            var rule = CSSRule(kind: .style, selectorText: serialized, style: nil)
+            parseStyleBlock(body, into: &rule, depth: depth + 1)
+            return rule
         }
         return CSSRule(
             kind: kind,
             selectorText: selector,
             style: StyleSheet.inlineStyle(body, in: kind)
         )
+    }
+
+    private static func parseStyleBlock(_ body: String, into rule: inout CSSRule, depth: Int) {
+        var leading: [CSSSpecifiedDeclaration] = []
+        for item in CSSComponentScanner.styleBlock(body) {
+            switch item {
+            case .declarations(let text):
+                let declarations = specifiedDeclarations(String(text))
+                if rule.kind == .style && rule.children.isEmpty {
+                    leading.append(contentsOf: declarations)
+                } else if !declarations.isEmpty {
+                    rule.children.append(
+                        CSSRule(
+                            kind: .nestedDeclarations,
+                            selectorText: "",
+                            style: CSSStyleDeclaration(declarations)
+                        )
+                    )
+                }
+            case .rule(let child, let content):
+                if let nested = declarationRule(prelude: child, body: String(content), depth: depth) {
+                    rule.children.append(nested)
+                }
+            }
+        }
+        if rule.kind == .style { rule.style = CSSStyleDeclaration(leading) }
     }
 
     static func specifiedDeclarations(_ text: String) -> [CSSSpecifiedDeclaration] {

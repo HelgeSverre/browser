@@ -10,6 +10,7 @@ splash.computer
 vg.no
 nrk.no
 vgc.no
+browserleaks.com
 schibsted
 _teaser_dpqi1_
 _bundle_6wie6_

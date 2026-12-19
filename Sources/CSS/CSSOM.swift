@@ -33,18 +33,55 @@ package struct CSSRule: Sendable {
     package var selectorText: String
     package var style: CSSStyleDeclaration?
     package var children: [CSSRule] = []
+    package var mediaQueries: [String] = []
+
+    package var mediaText: String { mediaQueries.joined(separator: ", ") }
+
+    /// Invalid alternatives serialize independently. A syntactically valid
+    /// but unknown feature keeps its condition, even when it never matches.
+    package static func parseMediaQueries(_ input: String) -> [String] {
+        let text = CSSComponentScanner.strippingComments(CSSInput.preprocess(input)).trimmingCSSWhitespace()
+        guard !text.isEmpty else { return [] }
+        return CSSComponentScanner.splitTopLevel(text, separator: ",", keepEmptyLast: true).map { query in
+            guard MediaQuery.isValid(query) else { return "not all" }
+            var result = ""
+            var state = CSSComponentScanner.State()
+            var space = false
+            var previous: Unicode.Scalar?
+            for index in query.indices {
+                let literal = state.quote != nil || state.escaped
+                let (_, token) = state.consume(query, at: index)
+                defer { previous = token }
+                let character = query[index]
+                if !literal && isCSSWhitespace(character) {
+                    space = true
+                    continue
+                }
+                let comparison = token == "<" || token == ">" || token == "="
+                let paired = token == "=" && (previous == "<" || previous == ">")
+                if (space || comparison) && token != ":" && token != ")" && result.last != "(" && !paired {
+                    result.append(" ")
+                }
+                result += literal || !character.isASCII ? String(character) : character.lowercased()
+                space = token == ":" || comparison
+            }
+            return result.hasPrefix("all and ") ? String(result.dropFirst("all and ".count)) : result
+        }
+    }
 
     package var cssText: String {
-        guard let style else { return selectorText }
-        let text = style.cssText
+        guard style != nil || kind == .media else { return selectorText }
+        let prelude = kind == .media ? "@media " + mediaText : selectorText
+        let text = style?.cssText ?? ""
         if kind == .nestedDeclarations { return text }
         if children.isEmpty {
-            return selectorText + (text.isEmpty ? " { }" : " { " + text + " }")
+            if kind == .media { return prelude + " {\n}" }
+            return prelude + (text.isEmpty ? " { }" : " { " + text + " }")
         }
         var parts = text.isEmpty ? [] : [text]
         parts.append(contentsOf: children.lazy.map(\.cssText).filter { !$0.isEmpty })
         let body = parts.joined(separator: "\n").replacingOccurrences(of: "\n", with: "\n  ")
-        return selectorText + " {\n  " + body + "\n}"
+        return prelude + " {\n  " + body + "\n}"
     }
 }
 

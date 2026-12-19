@@ -47,6 +47,7 @@ final class TabPages: URLProtocol, @unchecked Sendable {
             return
         }
         let cookie = request.value(forHTTPHeaderField: "Cookie") ?? "missing"
+        let referrer = request.value(forHTTPHeaderField: "Referer") ?? ""
         let body: String =
             switch url.path {
             case "/pending-module":
@@ -292,6 +293,36 @@ final class TabPages: URLProtocol, @unchecked Sendable {
                 </script>
                 """
             case "/answer": cookie
+            case "/launch":
+                """
+                <button>Open</button>
+                <script>
+                  document.title = open() === null ? 'blocked' : 'unexpected';
+                  document.cookie = 'id=shared; Path=/';
+                  sessionStorage.setItem('key', 'first');
+                  onmessage = e => {
+                    if (e.source === child) document.title = e.data + '/' + sessionStorage.getItem('key');
+                  };
+                  document.querySelector('button').onclick = () => {
+                    window.child = open('/slow');
+                    if (child && open() === null) document.title = 'opened';
+                  };
+                </script>
+                """
+            case "/receiver":
+                """
+                <script>
+                  const value = sessionStorage.getItem('key');
+                  if (opener) {
+                    document.title = ['\(cookie)', value, history.length, '\(referrer)'].join(" ");
+                    sessionStorage.setItem('key', 'second');
+                    onmessage = e => { if (e.data === 'finish') close(); };
+                    opener.postMessage('received', '*');
+                  } else {
+                    document.title = 'independent/' + value;
+                  }
+                </script>
+                """
             case "/invalid": "{"
             case "/data":
                 #"""

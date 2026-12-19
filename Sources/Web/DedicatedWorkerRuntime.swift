@@ -51,6 +51,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
     private final class Realm: @unchecked Sendable {
         private let limits: JSExecutionLimits
         private let isSecureContext: Bool
+        private let allowsHighEntropyValues: Bool
         private let storageKey: LocalStorage.Key
         private let console: PageConsole
         private var context: JSContext?
@@ -75,12 +76,14 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         init(
             limits: JSExecutionLimits,
             isSecureContext: Bool,
+            allowsHighEntropyValues: Bool,
             storageKey: LocalStorage.Key,
             console: PageConsole,
             hasDocumentOwner: @escaping @Sendable () -> Bool,
             emit: @escaping @Sendable (DedicatedWorkerEvent) throws -> Void
         ) {
             self.isSecureContext = isSecureContext
+            self.allowsHighEntropyValues = allowsHighEntropyValues
             self.storageKey = storageKey
             self.console = console
             self.hasDocumentOwner = hasDocumentOwner
@@ -277,7 +280,8 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                 fetches: fetches,
                 timers: timers,
                 isWindow: false,
-                isSecureContext: isSecureContext
+                isSecureContext: isSecureContext,
+                allowsHighEntropyValues: allowsHighEntropyValues
             )
             _ = ImageData.install(in: context)
             textEncoding = shared.textEncoding
@@ -322,6 +326,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
     package init(
         limits: JSExecutionLimits = .init(),
         isSecureContext: Bool = false,
+        allowsHighEntropyValues: Bool = true,
         storageKey: LocalStorage.Key = .init(),
         console: PageConsole? = nil,
         hasDocumentOwner: @escaping @Sendable () -> Bool = { false },
@@ -332,6 +337,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         realm = Realm(
             limits: limits,
             isSecureContext: isSecureContext,
+            allowsHighEntropyValues: allowsHighEntropyValues,
             storageKey: storageKey,
             console: console ?? PageConsole(),
             hasDocumentOwner: hasDocumentOwner,

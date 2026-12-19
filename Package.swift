@@ -28,7 +28,7 @@ let package = Package(
             dependencies: ["JavaScript"],
             resources: [.copy("harness.js")]
         ),
-        .target(name: "Networking"),
+        .target(name: "Networking", resources: [.embedInCode("../../VERSION")]),
         .target(name: "Graphics"),
         .target(name: "Layout", dependencies: ["CSS", "DOM", "Graphics", "Platform"]),
         .target(name: "Rendering", dependencies: ["Graphics"]),

@@ -482,6 +482,32 @@ import Web
         #expect(page.title == "TypeError")
     }
 
+    @Test func frameAllowReflectsTheContainerPolicyAsADOMString() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const frame = document.createElement("iframe");
+                  const initial = frame.allow;
+                  frame.setAttribute("allow", "ch-dpr 'none'");
+                  frame.allow += "; ch-ua-arch";
+                  const updated = frame.getAttribute("allow");
+                  frame.removeAttribute("allow");
+                  const cleared = frame.allow;
+                  frame.allow = {toString() { return "ch-ua-model *" }};
+                  if (initial === "" && updated === "ch-dpr 'none'; ch-ua-arch" &&
+                      cleared === "" && frame.getAttribute("allow") === "ch-ua-model *" &&
+                      !frame.hasOwnProperty("allow") && document.createElement("div").allow === undefined) {
+                    document.title = "reflected";
+                  }
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "reflected")
+    }
+
     @Test func sharedMethodsUseTheActualReceiverAndStayInTheirRealm() async throws {
         let page = Page(
             html: """

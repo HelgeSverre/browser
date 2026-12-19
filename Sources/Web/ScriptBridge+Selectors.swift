@@ -150,6 +150,19 @@ extension ScriptBridge {
             guard !id.isEmpty else { return .null }
             return wrap(scope.descendants.first { $0.isElement && $0["id"] == id })
         }
+        guard kind == .document else { return }
+        prototype.method("getElementsByName", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let document = try wrappedParent(receiver, as: .document)
+            guard let value = arguments.first else { throw JSError.type("Missing element name") }
+            let name = try context.domString(value)
+            let attribute = QualifiedName("name")
+            return makeCollection(.nodeList, owner: cachedWrapper(for: document)) {
+                document.descendants.filter {
+                    $0.isElement && $0.namespace == .html && $0.attributeList[dom: attribute] == name
+                }
+            }
+        }
     }
 
     func installElementCollections(on object: JSObject, scope: Node) {
@@ -165,7 +178,7 @@ extension ScriptBridge {
             return makeCollection(owner: cachedWrapper(for: scope)) {
                 scope.descendants.filter {
                     $0.isElement
-                        && (name == "*" || $0.qualifiedName == ($0.namespace == .html ? htmlName : name))
+                        && (name == "*" || $0.qualifiedName == ($0.usesHTMLCasing ? htmlName : name))
                 }
             }
         }

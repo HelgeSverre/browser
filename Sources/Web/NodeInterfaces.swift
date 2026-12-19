@@ -10,12 +10,15 @@ struct NodeInterfaces {
     let documentFragment: JSObject
     private let shadowRoot: JSObject
     private let document: JSObject
+    private let xmlDocument: JSObject
     private let element: JSObject
     let html: JSObject
     let unknownHTML: JSObject
     private let svg: SVGInterfaces
     private let mathML: JSObject
     private let text: JSObject
+    private let cdata: JSObject
+    private let instruction: JSObject
     private let comment: JSObject
 
     /// Resolve shared interfaces and their ancestors once. Each realm installs its own objects in this order.
@@ -70,31 +73,58 @@ struct NodeInterfaces {
                         throw JSError.type("Expected a DocumentType")
                     }
                     switch key {
-                    case "publicId": return .string(type.doctypeIdentifiers?.publicID ?? "")
-                    case "systemId": return .string(type.doctypeIdentifiers?.systemID ?? "")
-                    default: return .string(type.data)
+                    case "publicId": return .domString(type.doctypeIdentifiers?.publicID ?? "")
+                    case "systemId": return .domString(type.doctypeIdentifiers?.systemID ?? "")
+                    default: return .domString(type.domData)
                     }
                 }
             }
         }
         // Collection constructors are visible before the first collection is read.
         _ = bridge.collectionInterfaces
+        let permissions = PermissionsPolicyInterface(bridge)
         document = context.installHostInterface("Document", inheriting: node) { [attributes] interface in
             bridge.installDocumentForms(interface)
             bridge.installDocumentScripts(interface)
             bridge.installDocumentPrototype(interface)
+            permissions.install(on: interface, in: bridge, frame: false)
             bridge.installStyleSheetLists(on: interface, shadow: false)
             bridge.installGlobalEventHandlers(on: interface, document: true)
             attributes.install(onDocument: interface, in: bridge)
         }
+        xmlDocument = context.installHostInterface("XMLDocument", inheriting: document)
         let characterData = context.installHostInterface("CharacterData", inheriting: node) { interface in
+            bridge.installCharacterData(on: interface)
             bridge.installChildNodeMethods(on: interface, accepting: \.isCharacterData)
             bridge.installElementSiblings(on: interface, accepting: \.isCharacterData)
         }
-        text = context.installHostInterface("Text", inheriting: characterData) {
-            bridge.installAssignedSlot(on: $0, text: true)
+        func constructor(_ name: String, tag: String) -> JSHostInterface {
+            context.installHostInterface(name, length: 0, inheriting: characterData) {
+                [weak bridge] object, arguments in
+                guard let bridge else { return }
+                let data: DOMString
+                switch arguments.first {
+                case nil, .undefined?: data = ""
+                case let value?: data = try bridge.context.domString(value)
+                }
+                _ = bridge.wrapNewNode(Node(tag: tag, domData: data), using: object)
+            }
         }
-        comment = context.installHostInterface("Comment", inheriting: characterData)
+        let textInterface = constructor("Text", tag: "#text")
+        bridge.installAssignedSlot(on: textInterface, text: true)
+        bridge.installText(on: textInterface)
+        text = textInterface.prototype
+        cdata = context.installHostInterface("CDATASection", inheriting: text)
+        instruction = context.installHostInterface("ProcessingInstruction", inheriting: characterData) {
+            interface in
+            interface.getter("target") { [weak bridge] receiver in
+                guard let target = try bridge?.wrappedNode(from: receiver).processingInstructionTarget else {
+                    throw JSError.type("Expected a ProcessingInstruction")
+                }
+                return .string(target)
+            }
+        }
+        comment = constructor("Comment", tag: "#comment").prototype
         element = context.installHostInterface(
             "Element",
             inheriting: node,
@@ -132,6 +162,7 @@ struct NodeInterfaces {
             }
             return prototype
         }
+        let validityPrototype = bridge.installValidityState()
         for (kind, parent) in Self.htmlHierarchy {
             let inherited = installedPrototype(parent)
             if kind == .webHTMLCanvasElement {
@@ -139,6 +170,14 @@ struct NodeInterfaces {
                 continue
             }
             elements[kind] = context.installHostInterface(kind.rawValue, inheriting: inherited) { interface in
+                switch kind {
+                case .webHTMLButtonElement, .webHTMLFieldSetElement, .webHTMLFormElement,
+                    .webHTMLInputElement,
+                    .webHTMLObjectElement, .webHTMLOutputElement, .webHTMLSelectElement,
+                    .webHTMLTextAreaElement:
+                    bridge.installValidation(interface, kind: kind, validityPrototype: validityPrototype)
+                default: break
+                }
                 switch kind {
                 case .webHTMLButtonElement, .webHTMLFieldSetElement, .webHTMLFormElement,
                     .webHTMLObjectElement, .webHTMLOutputElement, .webHTMLSelectElement:
@@ -153,7 +192,9 @@ struct NodeInterfaces {
                 }
                 switch kind {
                 case .webHTMLAnchorElement: bridge.installAnchorPrototype(interface)
-                case .webHTMLIFrameElement: bridge.installFramePrototype(interface)
+                case .webHTMLIFrameElement:
+                    bridge.installFramePrototype(interface)
+                    permissions.install(on: interface, in: bridge, frame: true)
                 case .webHTMLImageElement: bridge.installImagePrototype(interface)
                 case .webHTMLButtonElement: bridge.installButtonPrototype(interface)
                 case .webHTMLInputElement, .webHTMLTextAreaElement:
@@ -187,10 +228,12 @@ struct NodeInterfaces {
 
     func prototype(for node: Node) -> JSObject {
         switch node.tag {
-        case "#document": document
+        case "#document": node.isHTMLDocument ? document : xmlDocument
         case "#doctype": documentType
         case "#document-fragment": node.shadowOptions == nil ? documentFragment : shadowRoot
         case "#text": text
+        case "#cdata-section": cdata
+        case "#processing-instruction": instruction
         case "#comment": comment
         default:
             switch node.namespace {

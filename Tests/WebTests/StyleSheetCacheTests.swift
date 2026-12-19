@@ -8,6 +8,140 @@ import Testing
 @Suite struct StyleSheetCacheTests {
     private let origin = URL(string: "https://example.test/document")!
 
+    @Test func mediaListEditsUpdateGroupedStylesUntilRuleRemoval() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  div { height: 7px }
+                  @media PRINT { div { height: 19px } }
+                </style>
+                <div></div>
+                <script>
+                  const sheet = document.styleSheets[0];
+                  const rule = sheet.cssRules[1], list = rule.media;
+                  const box = document.querySelector('div');
+                  const log = [list[0], box.offsetHeight];
+                  rule.media = {toString() { return 'all and (PREFERS-COLOR-SCHEME:light)'; }};
+                  log.push(list === rule.media, rule.conditionText, box.offsetHeight);
+                  rule.cssRules[0].style.height = '23px';
+                  log.push(box.offsetHeight);
+                  list.mediaText = 'print, bad$, print';
+                  list.deleteMedium('PRINT');
+                  list.appendMedium('screen, print');
+                  log.push(String(list), box.offsetHeight);
+                  list.mediaText = null;
+                  log.push(list.length, box.offsetHeight);
+                  sheet.deleteRule(1);
+                  list.appendMedium('screen');
+                  log.push(list.item(0), box.offsetHeight);
+                  document.title = log.join('|');
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 240, height: 160))
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "print|7|true|(prefers-color-scheme: light)|19|23|not all|7|0|23|screen|7")
+    }
+
+    @Test func nestedMediaAssignmentsForwardToTheCurrentSetter() async throws {
+        let page = Page(
+            html: """
+                <style>div { height: 9px; @media print { height: 18px } }</style>
+                <div></div>
+                <script>
+                  const style = document.styleSheets[0].cssRules[0];
+                  const rule = style.cssRules[0];
+                  const box = document.querySelector('div');
+                  const log = [rule instanceof CSSMediaRule, rule.media instanceof MediaList, box.offsetHeight];
+                  rule.media = 'screen';
+                  log.push(box.offsetHeight, rule.parentRule === style);
+                  Object.defineProperty(rule.media, 'mediaText', {set(input) { throw input; }});
+                  const token = {};
+                  try { rule.media = token; } catch (value) { log.push(value === token); }
+                  log.push(rule.conditionText);
+                  document.title = log.join('|');
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 240, height: 160))
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true|true|9|18|true|true|screen")
+    }
+
+    @Test func displayPreferencesUpdateStyleAndQueriesWithoutResizing() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  div { height: 12px }
+                  @media (prefers-color-scheme: dark) and (prefers-reduced-motion) {
+                    div { height: 31px }
+                  }
+                  @media (prefers-contrast: more) and (forced-colors: none) {
+                    div { height: 44px }
+                  }
+                </style>
+                <div></div>
+                <script>
+                  const box = document.querySelector('div');
+                  const style = getComputedStyle(box);
+                  const dark = matchMedia('(prefers-color-scheme: dark)');
+                  const motion = matchMedia('(prefers-reduced-motion: reduce)');
+                  const glass = matchMedia('(prefers-reduced-transparency)');
+                  const contrast = matchMedia('(prefers-contrast)');
+                  const read = () => [dark.matches, motion.matches, glass.matches,
+                                      style.height, box.offsetHeight].join(',');
+                  document.title = read();
+                  dark.onchange = () => {
+                    document.cookie = 'mode=light';
+                    queueMicrotask(() => document.title += '|' + read());
+                  };
+                  contrast.onchange = () => document.title += '|' + read();
+                  addEventListener('resize', () => document.title += '|resize');
+                </script>
+                """,
+            url: origin
+        )
+        let size = CGSize(width: 240, height: 160)
+        var hints = ClientHintContext.navigation
+        hints.preferences = .init(dark: true, reducedMotion: true, reducedTransparency: false)
+        let network = DocumentNetwork(navigation: nil, hints: hints)
+        let session = BrowserSession()
+        try await page.prepare(
+            response: Response(data: Data(), url: origin, status: 200, mimeType: "text/html"),
+            session: session,
+            viewport: .init(size: size),
+            screen: nil,
+            network: network,
+            timeOrigin: .now
+        )
+        let next = ClientHintPreferences(dark: false, reducedMotion: false, reducedTransparency: true)
+        _ = page.viewportDidResize(to: size, preferences: next)
+        let update = try await page.runDueTask(session: session)
+        #expect(update?.title == "true,true,false,31px,31|false,false,true,12px,12")
+        #expect(await session.documentCookie(for: origin) == "mode=light")
+        let contrast = ClientHintPreferences(
+            dark: false,
+            reducedMotion: false,
+            reducedTransparency: true,
+            increasedContrast: true
+        )
+        _ = page.viewportDidResize(to: size, preferences: contrast)
+        _ = page.viewportDidResize(to: size, preferences: contrast)
+        _ = try await page.runDueTask(session: session)
+        #expect(try await page.runDueTask(session: session) == nil)
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true,true,false,31px,31|false,false,true,12px,12|false,false,true,44px,44")
+        #expect(network.clientHints.preferences == contrast)
+    }
+
     @Test("A live declaration sees interaction, ancestor attributes and media changes between reads")
     func liveDeclarationTracksSelectorAndViewportChanges() async throws {
         let page = Page(
@@ -35,11 +169,10 @@ import Testing
             url: origin
         )
 
-        try await page.prepare(
-            session: BrowserSession(),
-            viewport: .init(size: CGSize(width: 300, height: 100))
-        )
+        let session = BrowserSession()
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 300, height: 100)))
         _ = page.viewportDidResize(to: CGSize(width: 500, height: 100))
+        _ = try await page.runDueTask(session: session)
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "10px|10px|20px|30px|40px")
     }
