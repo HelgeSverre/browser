@@ -387,3 +387,31 @@ struct HTMLParserTests {
     #expect(inner.parent?.parent?.parent?.tag == "tbody")
     #expect(tables.first?.textContent == "xy")
 }
+
+@Test func sourceLocationsTrackCRLFAndUTF16Columns() throws {
+    let doc = HTMLParser.parse("a\r\nb\rc\n🙂é€<script>1</script>\r\n<style>p{}</style>")
+    let script = try #require(doc.descendants.first { $0.tag == "script" })
+    let style = try #require(doc.descendants.first { $0.tag == "style" })
+    // Line 1: "a\r\n", Line 2: "b\r", Line 3: "c\n", Line 4: "🙂"(2) + "é"(1) + "€"(1) + "<script>"(8) -> col 13
+    #expect(script.sourceStart?.line == 4)
+    #expect(script.sourceStart?.column == 13)
+    // Line 5: "<style>"(7) -> col 8
+    #expect(style.sourceStart?.line == 5)
+    #expect(style.sourceStart?.column == 8)
+}
+
+@Test func decodesWindows1252AndLiteralAmpersands() throws {
+    let doc = HTMLParser.parse(
+        "<p data-q='a&copy=1&copy;=2'>x & y &#128; &#x99; &#0; &#xD800; &#999999999999999999999; &amp; z</p>"
+    )
+    let p = try #require(doc.descendants.first { $0.tag == "p" })
+    #expect(p["data-q"] == "a&copy=1©=2")
+    #expect(p.textContent == "x & y € ™ \u{FFFD} \u{FFFD} \u{FFFD} & z")
+}
+
+@Test func unclosedTableInTemplateDoesNotLeakTableContext() throws {
+    let doc = HTMLParser.parse("<template><table></template><b>outside</b>")
+    let bold = try #require(doc.descendants.first { $0.tag == "b" })
+    #expect(bold.parent?.tag == "body")
+    #expect(bold.textContent == "outside")
+}

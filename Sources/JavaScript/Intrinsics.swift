@@ -11,11 +11,7 @@ extension JSInterpreter {
     ) -> JSObject {
         let function = makeObject(prototype: functionPrototype, kind: .function)
         function.callable = .builtin(body, constructs: constructs, initialName: name)
-        function.defineOwn(
-            "length",
-            JSProperty(slot: .data(.number(Double(length))), writable: false, enumerable: false)
-        )
-        function.defineOwn("name", JSProperty(slot: .data(.string(name)), writable: false, enumerable: false))
+        function.configureLazyBuiltinProperties(length: length)
         return function
     }
 
@@ -177,19 +173,13 @@ extension JSInterpreter {
             constructs: false,
             initialName: ""
         )
-        functionPrototype.defineOwn(
-            "length",
-            JSProperty(slot: .data(.number(0)), writable: false, enumerable: false)
-        )
-        functionPrototype.defineOwn(
-            "name",
-            JSProperty(slot: .data(.string("")), writable: false, enumerable: false)
-        )
+        functionPrototype.configureLazyBuiltinProperties(length: 0)
 
         // `%ThrowTypeError%` and the restricted function properties that share it.
         let thrower = makeBuiltin("", 0) { _, _, _, _ in
             throw JSError.type("'caller', 'callee' and 'arguments' are restricted function properties")
         }
+        thrower.materializeLazyFunctionProperties()
         for name in ["length", "name"] { thrower.storage[name]?.configurable = false }
         thrower.extensible = false
         throwTypeError = thrower
@@ -648,6 +638,7 @@ extension JSInterpreter {
             return
         }
         object.materializeLazyFunctionProperties()
+        object.materializeLazyProperties()
         object.sparsify(from: 0)
         if object.kind == .array, frozen { object.lengthWritable = false }
         for key in object.storage.keys {

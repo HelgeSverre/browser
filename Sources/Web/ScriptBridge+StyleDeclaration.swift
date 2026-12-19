@@ -46,11 +46,23 @@ extension ScriptBridge {
         "getPropertyValue", "getPropertyPriority", "setProperty", "removeProperty", "item",
     ]
 
+    private static let cssOMProperties: [(idl: JSString, css: String)] = {
+        var installed = cssOMReservedMembers
+        var properties: [(idl: JSString, css: String)] = []
+        for property in CSSProperty.allCases {
+            let name = property.rawValue
+            for idl in cssOMPropertyNames(name) where installed.insert(idl).inserted {
+                properties.append((JSString(idl), name))
+            }
+        }
+        return properties
+    }()
+
+    private static let cssOMSchema = JSLazyPropertySchema(cssOMProperties.map(\.idl))
+
     private static let cssOMPrototypeNames: Set<String> = {
         var names = cssOMReservedMembers
-        for property in CSSProperty.allCases {
-            for idl in cssOMPropertyNames(property.rawValue) { names.insert(idl) }
-        }
+        for entry in cssOMProperties { names.insert(entry.idl.text) }
         return names
     }()
 
@@ -117,22 +129,20 @@ extension ScriptBridge {
                 let names = binding.read().propertyNames
                 return names.indices.contains(index) ? .string(names[index]) : .null
             }
-            var installed = Self.cssOMReservedMembers
-            for property in CSSProperty.allCases {
-                let name = property.rawValue
-                for idl in cssOMPropertyNames(name) where installed.insert(idl).inserted {
-                    interface.accessor(
-                        idl,
-                        get: { .string(try Self.styleDeclarationState($0).read().value(for: name)) },
-                        set: { [weak context] receiver, value in
-                            guard let context else { return }
-                            let binding = try Self.styleDeclarationState(receiver)
-                            let text = if case .null = value { "" } else { try context.string(value) }
-                            binding.set(property: name, value: text, priority: "")
-                        }
-                    )
+            interface.lazyAccessors(
+                schema: Self.cssOMSchema,
+                get: { index, receiver in
+                    let name = Self.cssOMProperties[index].css
+                    return .string(try Self.styleDeclarationState(receiver).read().value(for: name))
+                },
+                set: { [weak context] index, receiver, value in
+                    guard let context else { return }
+                    let name = Self.cssOMProperties[index].css
+                    let binding = try Self.styleDeclarationState(receiver)
+                    let text = if case .null = value { "" } else { try context.string(value) }
+                    binding.set(property: name, value: text, priority: "")
                 }
-            }
+            )
         }
     }
 

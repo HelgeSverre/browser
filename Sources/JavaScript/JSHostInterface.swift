@@ -55,6 +55,29 @@ package final class JSHostInterface {
         }
         prototype.defineOwn(name, JSProperty(slot: .accessor(getter: getter, setter: setter)))
     }
+
+    /// Registers a static table of accessor properties whose getter and setter
+    /// functions materialize into `prototype.storage` on first access.
+    package func lazyAccessors(
+        schema: JSLazyPropertySchema,
+        get: @escaping (Int, JSValue) throws -> JSValue,
+        set: ((Int, JSValue, JSValue) throws -> Void)? = nil
+    ) {
+        prototype.defineLazyProperties(schema: schema) { [weak interpreter] index in
+            guard let interpreter else { return nil }
+            let name = schema.keys[index].text
+            let getter = interpreter.makeBuiltin("get \(name)", 0) { _, receiver, _, _ in
+                try get(index, receiver)
+            }
+            let setter = set.map { set in
+                interpreter.makeBuiltin("set \(name)", 1) { _, receiver, arguments, _ in
+                    try set(index, receiver, arguments.at(0))
+                    return .undefined
+                }
+            }
+            return JSProperty(slot: .accessor(getter: getter, setter: setter))
+        }
+    }
 }
 
 extension JSContext {
