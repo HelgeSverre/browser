@@ -87,6 +87,7 @@ final class ScriptBridge {
     }
     private var currentScript: Node?
     let events: EventInterfaces
+    let animations: ScriptAnimations
     var eventListeners: ScriptEventListeners { events.listeners }
     var mediaEvents: [ObjectIdentifier: (media: String, matches: Bool)] = [:]
     private var mediaQueryLists: [ScriptMediaQueryList] = []
@@ -176,6 +177,7 @@ final class ScriptBridge {
         if windowDocument == nil { self.windowDocument.window.activate(self.windowDocument) }
 
         events = EventInterfaces(context: context, clock: clock)
+        animations = ScriptAnimations(context: context, events: events, clock: clock)
         history = ScriptHistory(location: location, context: context, events: events, now: now)
         let shared = WebGlobals.installShared(
             in: context,
@@ -395,6 +397,7 @@ final class ScriptBridge {
         if let event = audio.nextDeadline { deadline = min(deadline ?? event, event) }
         if let ready = history.nextDeadline { deadline = min(deadline ?? ready, ready) }
         if let ready = storageEvents.nextDeadline { deadline = min(deadline ?? ready, ready) }
+        if let ready = animations.nextDeadline { deadline = min(deadline ?? ready, ready) }
         if !selectionEvents.isEmpty || imageRequests.hasEvents || windowDocument.inbox.nextDeadline != nil
             || workers?.hasEvents == true
         {
@@ -460,6 +463,10 @@ final class ScriptBridge {
             let event = storageEvents.take(before: ready)?.message
         {
             try deliverStorageEvent(event)
+            return
+        }
+        if let ready = animations.nextDeadline, ready == next {
+            try animations.deliverDue()
             return
         }
         if !selectionEvents.isEmpty {
@@ -538,6 +545,7 @@ final class ScriptBridge {
         _ = rejections.drain()
         timers.cancelAll()
         animationFrames.cancelAll()
+        animations.close()
         windowDocument.listening.store(false, ordering: .releasing)
         windowDocument.inbox.removeAll { _ in true }
         windowProxies.removeAllObjects()
@@ -855,6 +863,7 @@ extension ScriptBridge: JSHostObjectCache {
         intersectionObservers.visitActiveNodes(retainTree)
         resizeObservers.visitActiveNodes(retainTree)
         eventListeners.visitActiveNodes(retainTree)
+        animations.visitActiveNodes(retainTree)
         audio.visitActiveNodes(retainTree)
         loader.visitPendingNodes(retainTree)
         imageRequests.visitPendingNodes(retainTree)

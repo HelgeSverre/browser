@@ -1271,4 +1271,125 @@ import Testing
                 == "init|md:65,55,25,25,1|mm:15,-10,80,45|kd:Enter:13:13|kd:Escape:27:27|kd:ArrowDown:40:40|kd:a:65:65|kd:5:53:53|mw:-120:120|wh:60:-60"
         )
     }
+
+    @Test func animationAndTransitionEventsExposeReadOnlyFieldsAndGlobalHandlers() async throws {
+        let worker = DedicatedWorkerRuntime()
+        let workerHidden = await worker.run(
+            """
+            typeof AnimationEvent === "undefined" && typeof TransitionEvent === "undefined" &&
+              typeof AnimationPlaybackEvent === "undefined"
+            """
+        )
+        #expect(workerHidden == .value("true"))
+
+        let page = Page(
+            html: """
+                <div id="box" onanimationstart="log.push('attr:' + event.animationName + ':' + event.elapsedTime)"></div>
+                <svg id="vec" ontransitionend="log.push('svgattr:' + event.propertyName + ':' + event.elapsedTime)"></svg>
+                <script>
+                  const log = [];
+                  const box = document.getElementById("box");
+                  const vec = document.getElementById("vec");
+                  const blankAnim = new AnimationEvent("animationstart");
+                  const anim = new AnimationEvent("animationend", {
+                    animationName: "fade", elapsedTime: 1.5, pseudoElement: "::before", bubbles: true
+                  });
+                  anim.animationName = "changed";
+                  anim.elapsedTime = 99;
+                  anim.pseudoElement = "::after";
+
+                  const blankTrans = new TransitionEvent("transitionend");
+                  const trans = new TransitionEvent("transitionrun", {
+                    propertyName: "opacity", elapsedTime: 0.25, pseudoElement: "::after", bubbles: true
+                  });
+                  trans.propertyName = "changed";
+                  trans.elapsedTime = 99;
+
+                  const blankPlayback = new AnimationPlaybackEvent("finish");
+                  const playback = new AnimationPlaybackEvent("finish", { currentTime: 500, timelineTime: 1200 });
+
+                  let rejects = 0;
+                  for (const fn of [
+                    () => new AnimationEvent(),
+                    () => new AnimationEvent("a", { elapsedTime: NaN }),
+                    () => new TransitionEvent(),
+                    () => new TransitionEvent("t", { elapsedTime: Infinity }),
+                    () => Object.getOwnPropertyDescriptor(AnimationEvent.prototype, "animationName").get.call(new Event("a")),
+                    () => Object.getOwnPropertyDescriptor(TransitionEvent.prototype, "propertyName").get.call(new Event("t")),
+                    () => Object.getOwnPropertyDescriptor(AnimationPlaybackEvent.prototype, "currentTime").get.call(new Event("f")),
+                  ]) {
+                    try { fn(); } catch (e) { if (e instanceof TypeError) rejects++; }
+                  }
+
+                  const handlerNames = [
+                    "onanimationstart", "onanimationiteration", "onanimationend", "onanimationcancel",
+                    "ontransitionrun", "ontransitionstart", "ontransitionend", "ontransitioncancel"
+                  ];
+                  const allNull = [window, document, box, vec].every(target =>
+                    handlerNames.every(name => name in target && (name === "onanimationstart" && target === box || name === "ontransitionend" && target === vec ? typeof target[name] === "function" : target[name] === null))
+                  );
+
+                  window.onanimationend = e => log.push("win:" + e.animationName + ":" + e.isTrusted);
+                  document.ontransitionstart = e => log.push("doc:" + e.propertyName + ":" + e.pseudoElement);
+                  vec.onanimationiteration = e => log.push("svg:" + e.animationName);
+
+                  if (AnimationEvent.length === 1 && TransitionEvent.length === 1 &&
+                      Object.getPrototypeOf(AnimationEvent) === Event &&
+                      Object.getPrototypeOf(TransitionEvent) === Event &&
+                      blankAnim instanceof AnimationEvent && blankAnim instanceof Event &&
+                      blankAnim.animationName === "" && blankAnim.elapsedTime === 0 && blankAnim.pseudoElement === "" &&
+                      !blankAnim.bubbles && !blankAnim.cancelable && !blankAnim.isTrusted &&
+                      anim.animationName === "fade" && anim.elapsedTime === 1.5 && anim.pseudoElement === "::before" && anim.bubbles &&
+                      blankTrans instanceof TransitionEvent && blankTrans instanceof Event &&
+                      blankTrans.propertyName === "" && blankTrans.elapsedTime === 0 && blankTrans.pseudoElement === "" &&
+                      trans.propertyName === "opacity" && trans.elapsedTime === 0.25 && trans.pseudoElement === "::after" &&
+                      blankPlayback instanceof AnimationPlaybackEvent && blankPlayback.currentTime === null && blankPlayback.timelineTime === null &&
+                      playback.currentTime === 500 && playback.timelineTime === 1200 &&
+                      rejects === 7 && allNull) {
+                    log.push("shape-ok");
+                  }
+                </script>
+                """,
+            url: url
+        )
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let box = try #require(page.document.descendants.first { $0.tag == "div" })
+        let vec = try #require(page.document.descendants.first { $0.tag == "svg" })
+
+        let animStart = DOMEvent(type: "animationstart", bubbles: true, cancelable: false)
+        animStart.animation = AnimationEventDetails(animationName: "slide", elapsedTime: 0.0)
+        try box.dispatchEvent(animStart)
+
+        let animEnd = DOMEvent(type: "animationend", bubbles: true, cancelable: false)
+        animEnd.animation = AnimationEventDetails(animationName: "slide", elapsedTime: 2.0)
+        try box.dispatchEvent(animEnd)
+
+        let animIter = DOMEvent(type: "animationiteration", bubbles: true, cancelable: false)
+        animIter.animation = AnimationEventDetails(animationName: "spin", elapsedTime: 1.0)
+        try vec.dispatchEvent(animIter)
+
+        let transStart = DOMEvent(type: "transitionstart", bubbles: true, cancelable: false)
+        transStart.transition = TransitionEventDetails(
+            propertyName: "transform",
+            elapsedTime: 0.0,
+            pseudoElement: "::before"
+        )
+        try box.dispatchEvent(transStart)
+
+        let transEnd = DOMEvent(type: "transitionend", bubbles: true, cancelable: false)
+        transEnd.transition = TransitionEventDetails(propertyName: "opacity", elapsedTime: 0.5)
+        try vec.dispatchEvent(transEnd)
+
+        _ = try await page.evaluateConsole(
+            "document.title = log.join('|')",
+            in: page.console,
+            session: session
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "shape-ok|attr:slide:0|win:slide:true|svg:spin|doc:transform:::before|svgattr:opacity:0.5"
+        )
+    }
 }

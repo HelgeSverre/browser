@@ -70,6 +70,9 @@ final class EventInterfaces {
     private lazy var storagePrototype = installEvent("StorageEvent")
     private lazy var customPrototype = installEvent("CustomEvent")
     private lazy var progressPrototype = installEvent("ProgressEvent")
+    private lazy var animationPrototype = installEvent("AnimationEvent")
+    private lazy var transitionPrototype = installEvent("TransitionEvent")
+    private lazy var animationPlaybackPrototype = installEvent("AnimationPlaybackEvent")
     private(set) lazy var targetPrototype = installTarget()
     private(set) lazy var signalPrototype = ScriptAbortSignal.install(in: context, events: self)
     private(set) lazy var listeners = ScriptEventListeners(context: context) {
@@ -128,6 +131,9 @@ final class EventInterfaces {
             _ = mousePrototype
             _ = pointerPrototype
             _ = wheelPrototype
+            _ = animationPrototype
+            _ = transitionPrototype
+            _ = animationPlaybackPrototype
         }
     }
 
@@ -181,7 +187,22 @@ final class EventInterfaces {
     func wrap(_ event: DOMEvent, prototype: JSObject? = nil) -> JSObject {
         if let cached = wrappers.object(forKey: event) { return cached }
         let ui = nativeUIPrototype(for: event)
-        let intrinsic = prototype ?? ui ?? (event.clipboardData == nil ? eventPrototype : clipboardPrototype)
+        let intrinsic: JSObject =
+            if let prototype {
+                prototype
+            } else if let ui {
+                ui
+            } else if event.animation != nil {
+                animationPrototype
+            } else if event.transition != nil {
+                transitionPrototype
+            } else if event.animationPlayback != nil {
+                animationPlaybackPrototype
+            } else if event.clipboardData != nil {
+                clipboardPrototype
+            } else {
+                eventPrototype
+            }
         let object = context.makeHostObject(prototype: intrinsic)
         if let store = event.clipboardData {
             let transfer = context.makeHostObject(prototype: transferPrototype)
@@ -313,6 +334,52 @@ final class EventInterfaces {
                 total: Double(total)
             )
         }
+    }
+
+    func dispatchAnimation(
+        _ type: String,
+        on endpoint: DOMEventTarget,
+        animationName: String,
+        elapsedTime: Double,
+        pseudoElement: String = ""
+    ) throws {
+        let event = DOMEvent(type: type, bubbles: true, cancelable: false)
+        event.animation = AnimationEventDetails(
+            animationName: animationName,
+            elapsedTime: elapsedTime,
+            pseudoElement: pseudoElement
+        )
+        _ = try endpoint.dispatchEvent(event)
+    }
+
+    func dispatchTransition(
+        _ type: String,
+        on endpoint: DOMEventTarget,
+        propertyName: String,
+        elapsedTime: Double,
+        pseudoElement: String = ""
+    ) throws {
+        let event = DOMEvent(type: type, bubbles: true, cancelable: false)
+        event.transition = TransitionEventDetails(
+            propertyName: propertyName,
+            elapsedTime: elapsedTime,
+            pseudoElement: pseudoElement
+        )
+        _ = try endpoint.dispatchEvent(event)
+    }
+
+    func dispatchAnimationPlayback(
+        _ type: String,
+        on receiver: JSObject,
+        currentTime: Double?,
+        timelineTime: Double?
+    ) throws {
+        let event = DOMEvent(type: type, bubbles: false, cancelable: false)
+        event.animationPlayback = AnimationPlaybackEventDetails(
+            currentTime: currentTime,
+            timelineTime: timelineTime
+        )
+        try dispatch(event, on: receiver, prototype: animationPlaybackPrototype)
     }
 
     private static func progress(_ object: JSObject, computable: Bool, loaded: Double, total: Double) {
@@ -508,6 +575,36 @@ final class EventInterfaces {
                     total: context.eventNumber(member("total"))
                 )
             }
+            if name == "AnimationEvent" {
+                event.animation = try AnimationEventDetails(
+                    animationName: context.eventString(member("animationName")),
+                    elapsedTime: context.eventNumber(member("elapsedTime")),
+                    pseudoElement: context.eventString(member("pseudoElement"))
+                )
+            }
+            if name == "TransitionEvent" {
+                let elapsedTime = try context.eventNumber(member("elapsedTime"))
+                let propertyName = try context.eventString(member("propertyName"))
+                let pseudoElement = try context.eventString(member("pseudoElement"))
+                event.transition = TransitionEventDetails(
+                    propertyName: propertyName,
+                    elapsedTime: elapsedTime,
+                    pseudoElement: pseudoElement
+                )
+            }
+            if name == "AnimationPlaybackEvent" {
+                func nullableTime(_ key: String) throws -> Double? {
+                    let value = try member(key)
+                    switch value {
+                    case .undefined, .null: return nil
+                    default: return try context.eventNumber(value)
+                    }
+                }
+                event.animationPlayback = try AnimationPlaybackEventDetails(
+                    currentTime: nullableTime("currentTime"),
+                    timelineTime: nullableTime("timelineTime")
+                )
+            }
             bind(object, to: event)
         }
         if ui {
@@ -530,6 +627,41 @@ final class EventInterfaces {
             return interface.prototype
         }
         if name == "ProgressEvent" { return interface.prototype }
+        if name == "AnimationEvent" {
+            func details(_ receiver: JSValue) throws -> AnimationEventDetails {
+                guard case .object(let object) = receiver,
+                    let details = (object.hostState as? DOMEvent)?.animation
+                else { throw JSError.type("Expected an AnimationEvent") }
+                return details
+            }
+            interface.getter("animationName") { .string(try details($0).animationName) }
+            interface.getter("elapsedTime") { .number(try details($0).elapsedTime) }
+            interface.getter("pseudoElement") { .string(try details($0).pseudoElement) }
+            return interface.prototype
+        }
+        if name == "TransitionEvent" {
+            func details(_ receiver: JSValue) throws -> TransitionEventDetails {
+                guard case .object(let object) = receiver,
+                    let details = (object.hostState as? DOMEvent)?.transition
+                else { throw JSError.type("Expected a TransitionEvent") }
+                return details
+            }
+            interface.getter("propertyName") { .string(try details($0).propertyName) }
+            interface.getter("elapsedTime") { .number(try details($0).elapsedTime) }
+            interface.getter("pseudoElement") { .string(try details($0).pseudoElement) }
+            return interface.prototype
+        }
+        if name == "AnimationPlaybackEvent" {
+            func details(_ receiver: JSValue) throws -> AnimationPlaybackEventDetails {
+                guard case .object(let object) = receiver,
+                    let details = (object.hostState as? DOMEvent)?.animationPlayback
+                else { throw JSError.type("Expected an AnimationPlaybackEvent") }
+                return details
+            }
+            interface.getter("currentTime") { try details($0).currentTime.map(JSValue.number) ?? .null }
+            interface.getter("timelineTime") { try details($0).timelineTime.map(JSValue.number) ?? .null }
+            return interface.prototype
+        }
         if name == "SubmitEvent" {
             submitter.install(on: interface)
             return interface.prototype

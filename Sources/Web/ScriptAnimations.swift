@@ -1,0 +1,1108 @@
+import DOM
+import Foundation
+import JavaScript
+
+/// Parsed keyframe entry from `Element.animate(keyframes, options)`.
+struct ScriptKeyframe: Sendable {
+    var offset: Double?
+    var easing: String = "linear"
+    var composite: String = "auto"
+    var properties: [String: String] = [:]
+}
+
+/// Parsed effect timing from `Element.animate(keyframes, options)`.
+struct ScriptEffectTiming: Sendable {
+    var duration: Double = 0
+    var delay: Double = 0
+    var endDelay: Double = 0
+    var iterations: Double = 1
+    var iterationStart: Double = 0
+    var direction: String = "normal"
+    var fill: String = "auto"
+    var easing: String = "linear"
+
+    var activeDuration: Double {
+        if duration == 0 || iterations == 0 { return 0 }
+        if iterations.isInfinite || duration.isInfinite { return .infinity }
+        return duration * iterations
+    }
+
+    var endTime: Double {
+        let total = delay + activeDuration + endDelay
+        if total.isNaN { return 0 }
+        return max(0, total)
+    }
+
+    var fillsForwards: Bool {
+        fill == "forwards" || fill == "both"
+    }
+}
+
+/// Optional backing delegate so CSS-owned animations/transitions in DocumentTimeline
+/// can share the exact same JS Animation / CSSAnimation / CSSTransition host object.
+protocol ScriptAnimationDelegate: AnyObject {
+    var playState: String { get }
+    var currentTimeMs: Double? { get }
+    var startTimeMs: Double? { get }
+    var playbackRate: Double { get }
+    var isRelevant: Bool { get }
+    func setCurrentTime(_ ms: Double?) throws
+    func setStartTime(_ ms: Double?) throws
+    func setPlaybackRate(_ rate: Double) throws
+    func play() throws
+    func pause() throws
+    func cancel() throws
+    func finish() throws
+}
+
+/// Host state for Web Animations 1 `Animation`, `CSSAnimation`, and `CSSTransition`.
+final class ScriptAnimation: ScriptEventTarget {
+    enum Kind: Equatable {
+        case script
+        case cssAnimation(name: String)
+        case cssTransition(property: String)
+    }
+
+    let target = DOMEventTarget()
+    let listeners: ScriptEventListeners
+    let kind: Kind
+    let creationOrder: UInt64
+    weak var object: JSObject?
+    weak var owner: ScriptAnimations?
+    weak var element: Node?
+    var pseudoElement: String?
+    var id: String = ""
+    var keyframes: [ScriptKeyframe] = []
+    var timing: ScriptEffectTiming = ScriptEffectTiming()
+    var delegate: (any ScriptAnimationDelegate)?
+
+    private var startTimeMs: Double?
+    private var holdTimeMs: Double?
+    private var playbackRateValue: Double = 1.0
+    private var readyPromise: JSHostPromise?
+    private var finishedPromise: JSHostPromise?
+    private var finishedSettled = false
+    private var finishedEventFired = false
+    private(set) var replaceState: String = "active"
+
+    init(
+        kind: Kind,
+        creationOrder: UInt64,
+        owner: ScriptAnimations,
+        element: Node? = nil,
+        pseudoElement: String? = nil,
+        id: String = "",
+        keyframes: [ScriptKeyframe] = [],
+        timing: ScriptEffectTiming = ScriptEffectTiming(),
+        delegate: (any ScriptAnimationDelegate)? = nil
+    ) {
+        self.kind = kind
+        self.creationOrder = creationOrder
+        self.owner = owner
+        self.element = element
+        self.pseudoElement = pseudoElement
+        self.id = id
+        self.keyframes = keyframes
+        self.timing = timing
+        self.delegate = delegate
+        self.listeners = owner.events.listeners.forSingleTarget()
+    }
+
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        listeners.visitReferences(&graph)
+        if let readyPromise { graph.visit(readyPromise) }
+        if let finishedPromise { graph.visit(finishedPromise) }
+    }
+
+    private func timelineNowMs() -> Double {
+        owner?.timelineNowMs() ?? 0
+    }
+
+    var playbackRate: Double {
+        delegate?.playbackRate ?? playbackRateValue
+    }
+
+    var currentTimeMs: Double? {
+        if let delegate { return delegate.currentTimeMs }
+        if let holdTimeMs { return holdTimeMs }
+        guard let startTimeMs else { return nil }
+        return (timelineNowMs() - startTimeMs) * playbackRateValue
+    }
+
+    var startTime: Double? {
+        if let delegate { return delegate.startTimeMs }
+        return startTimeMs
+    }
+
+    var playState: String {
+        if let delegate { return delegate.playState }
+        guard let ct = currentTimeMs else {
+            return startTimeMs == nil ? "idle" : "running"
+        }
+        if startTimeMs == nil { return "paused" }
+        if (playbackRateValue > 0 && ct >= timing.endTime) || (playbackRateValue < 0 && ct <= 0) {
+            return "finished"
+        }
+        return "running"
+    }
+
+    /// Web Animations 1 §5.4: an animation is relevant while active, in effect
+    /// (forwards-filling after finish), or paused. Idle/canceled animations are not.
+    var isRelevant: Bool {
+        if let delegate { return delegate.isRelevant }
+        switch playState {
+        case "running", "paused":
+            return true
+        case "finished":
+            return timing.fillsForwards
+        default:
+            return false
+        }
+    }
+
+    /// Next instant at which a running finite script animation reaches its end boundary.
+    func completionDeadline(using clock: PerformanceClock) -> ContinuousClock.Instant? {
+        guard delegate == nil, let startTimeMs, holdTimeMs == nil, !finishedEventFired else { return nil }
+        let targetTime: Double
+        if playbackRateValue > 0 {
+            guard timing.endTime.isFinite else { return nil }
+            targetTime = timing.endTime
+        } else if playbackRateValue < 0 {
+            targetTime = 0
+        } else {
+            return nil
+        }
+        let finishTimelineMs = startTimeMs + targetTime / playbackRateValue
+        let remainingMs = finishTimelineMs - timelineNowMs()
+        if remainingMs <= 0 { return clock.now() }
+        let seconds = remainingMs / 1000.0
+        guard Int64(exactly: seconds.rounded(.towardZero)) != nil else { return nil }
+        return clock.now() + .seconds(seconds)
+    }
+
+    func updateFinishedState(didSeek: Bool, dispatchEvents: Bool = true) throws {
+        guard delegate == nil else { return }
+        guard let startTimeMs, holdTimeMs == nil else { return }
+        let unconstrained = (timelineNowMs() - startTimeMs) * playbackRateValue
+        let reachedEnd =
+            (playbackRateValue > 0 && unconstrained >= timing.endTime)
+            || (playbackRateValue < 0 && unconstrained <= 0)
+        guard reachedEnd else { return }
+        let limit = playbackRateValue > 0 ? timing.endTime : 0
+        holdTimeMs = didSeek ? unconstrained : limit
+        try settleFinished(dispatchEvent: dispatchEvents)
+    }
+
+    private func settleFinished(dispatchEvent: Bool) throws {
+        guard let owner, let object else { return }
+        if !finishedSettled {
+            finishedSettled = true
+            if let promise = finishedPromise {
+                try owner.context.resolve(promise, with: .object(object))
+            }
+            // Web Animations 1 §6.4.9 resolves the finished promise before the queued finish event.
+            owner.events.afterCallback()
+        }
+        if dispatchEvent, !finishedEventFired {
+            finishedEventFired = true
+            try owner.events.dispatchAnimationPlayback(
+                "finish",
+                on: object,
+                currentTime: currentTimeMs,
+                timelineTime: timelineNowMs()
+            )
+        }
+        if !isRelevant {
+            owner.pruneIrrelevant()
+        }
+    }
+
+    private func resetFinishedPromise() {
+        finishedPromise = nil
+        finishedSettled = false
+        finishedEventFired = false
+    }
+
+    func ready(in context: JSContext) throws -> JSValue {
+        if let readyPromise { return readyPromise.value }
+        let promise = try context.makePromise(handled: true)
+        readyPromise = promise
+        if let object {
+            try context.resolve(promise, with: .object(object))
+        }
+        return promise.value
+    }
+
+    func finished(in context: JSContext) throws -> JSValue {
+        try updateFinishedState(didSeek: false, dispatchEvents: false)
+        if let finishedPromise { return finishedPromise.value }
+        let promise = try context.makePromise(handled: true)
+        finishedPromise = promise
+        if playState == "finished", let object {
+            finishedSettled = true
+            try context.resolve(promise, with: .object(object))
+        }
+        return promise.value
+    }
+
+    func setCurrentTime(_ ms: Double?) throws {
+        if let delegate {
+            try delegate.setCurrentTime(ms)
+            return
+        }
+        guard let ms else {
+            if currentTimeMs != nil {
+                throw JSError.type("Cannot set currentTime to null when already resolved")
+            }
+            return
+        }
+        let now = timelineNowMs()
+        if startTimeMs != nil, holdTimeMs == nil, playbackRateValue != 0 {
+            startTimeMs = now - ms / playbackRateValue
+        } else {
+            holdTimeMs = ms
+        }
+        if finishedSettled {
+            let stillFinished =
+                (playbackRateValue > 0 && ms >= timing.endTime)
+                || (playbackRateValue < 0 && ms <= 0)
+            if !stillFinished { resetFinishedPromise() }
+        }
+        try updateFinishedState(didSeek: true)
+    }
+
+    func setStartTime(_ ms: Double?) throws {
+        if let delegate {
+            try delegate.setStartTime(ms)
+            return
+        }
+        guard let ms else {
+            if let ct = currentTimeMs { holdTimeMs = ct }
+            startTimeMs = nil
+            return
+        }
+        startTimeMs = ms
+        if playbackRateValue != 0 {
+            holdTimeMs = nil
+        }
+        if finishedSettled, let ct = currentTimeMs {
+            let stillFinished =
+                (playbackRateValue > 0 && ct >= timing.endTime)
+                || (playbackRateValue < 0 && ct <= 0)
+            if !stillFinished { resetFinishedPromise() }
+        }
+        try updateFinishedState(didSeek: false)
+    }
+
+    func setPlaybackRate(_ rate: Double) throws {
+        if let delegate {
+            try delegate.setPlaybackRate(rate)
+            return
+        }
+        let previous = currentTimeMs
+        playbackRateValue = rate
+        if let previous, startTimeMs != nil, holdTimeMs == nil {
+            if rate != 0 {
+                startTimeMs = timelineNowMs() - previous / rate
+            } else {
+                holdTimeMs = previous
+            }
+        }
+        if finishedSettled, let ct = currentTimeMs {
+            let stillFinished =
+                (rate > 0 && ct >= timing.endTime)
+                || (rate < 0 && ct <= 0)
+            if !stillFinished { resetFinishedPromise() }
+        }
+        try updateFinishedState(didSeek: false)
+    }
+
+    func play() throws {
+        if let delegate {
+            try delegate.play()
+            return
+        }
+        let current = currentTimeMs
+        let end = timing.endTime
+        if playbackRateValue > 0, current == nil || current! < 0 || current! >= end {
+            holdTimeMs = 0
+        } else if playbackRateValue < 0, current == nil || current! <= 0 || current! > end {
+            guard end.isFinite else {
+                throw JSHostException("InvalidStateError", "Cannot play an infinite animation in reverse")
+            }
+            holdTimeMs = end
+        } else if playbackRateValue == 0, current == nil {
+            holdTimeMs = 0
+        }
+        let effective = holdTimeMs ?? current ?? 0
+        let now = timelineNowMs()
+        if playbackRateValue != 0 {
+            startTimeMs = now - effective / playbackRateValue
+            holdTimeMs = nil
+        } else {
+            startTimeMs = now
+            holdTimeMs = effective
+        }
+        if finishedSettled {
+            resetFinishedPromise()
+        }
+        if let object { owner?.track(self, object: object) }
+        try updateFinishedState(didSeek: false)
+    }
+
+    func pause() throws {
+        if let delegate {
+            try delegate.pause()
+            return
+        }
+        if playState == "paused" { return }
+        if let current = currentTimeMs {
+            holdTimeMs = current
+        } else if playbackRateValue >= 0 {
+            holdTimeMs = 0
+        } else {
+            guard timing.endTime.isFinite else {
+                throw JSHostException("InvalidStateError", "Cannot pause an infinite animation in reverse")
+            }
+            holdTimeMs = timing.endTime
+        }
+        startTimeMs = nil
+        if let object { owner?.track(self, object: object) }
+    }
+
+    func cancel() throws {
+        if let delegate {
+            try delegate.cancel()
+            return
+        }
+        let wasActive = playState != "idle"
+        if wasActive, let owner {
+            if let promise = finishedPromise, !finishedSettled {
+                try owner.context.reject(
+                    promise,
+                    because: JSHostException("AbortError", "The animation was aborted")
+                )
+            }
+            resetFinishedPromise()
+        }
+        holdTimeMs = nil
+        startTimeMs = nil
+        if wasActive, let owner, let object {
+            try owner.events.dispatchAnimationPlayback(
+                "cancel",
+                on: object,
+                currentTime: nil,
+                timelineTime: timelineNowMs()
+            )
+            owner.pruneIrrelevant()
+        }
+    }
+
+    func finish() throws {
+        if let delegate {
+            try delegate.finish()
+            return
+        }
+        guard playbackRateValue != 0 else {
+            throw JSHostException("InvalidStateError", "Cannot finish an animation with zero playbackRate")
+        }
+        if playbackRateValue > 0, timing.endTime.isInfinite {
+            throw JSHostException("InvalidStateError", "Cannot finish an infinite animation")
+        }
+        let limit = playbackRateValue > 0 ? timing.endTime : 0
+        holdTimeMs = limit
+        startTimeMs = timelineNowMs() - limit / playbackRateValue
+        try settleFinished(dispatchEvent: true)
+    }
+
+    func reverse() throws {
+        let previous = playbackRate
+        try setPlaybackRate(-previous)
+        do {
+            try play()
+        } catch {
+            try? setPlaybackRate(previous)
+            throw error
+        }
+    }
+}
+
+/// Realm-owned controller for Web Animations 1 interfaces (`Animation`, `CSSAnimation`,
+/// `CSSTransition`) and script-driven `Element.animate(...)` instances.
+final class ScriptAnimations {
+    unowned let context: JSContext
+    unowned let events: EventInterfaces
+    private let clock: PerformanceClock
+    private var nextOrder: UInt64 = 0
+
+    let animationPrototype: JSObject
+    let cssAnimationPrototype: JSObject
+    let cssTransitionPrototype: JSObject
+
+    private struct Tracked {
+        let animation: ScriptAnimation
+        let object: JSObject
+    }
+
+    private var tracked: [Tracked] = []
+
+    /// Phase 2 hook: returns live CSSAnimation / CSSTransition objects for a scope.
+    var externalAnimations: ((_ scope: AnimationScope) -> [JSObject])?
+
+    enum AnimationScope {
+        case element(Node, subtree: Bool)
+        case treeRoot(Node)
+    }
+
+    private final class OwnerBox {
+        weak var animations: ScriptAnimations?
+    }
+
+    init(context: JSContext, events: EventInterfaces, clock: PerformanceClock) {
+        self.context = context
+        self.events = events
+        self.clock = clock
+
+        let box = OwnerBox()
+        let animationInterface = context.installHostInterface(
+            "Animation",
+            length: 0,
+            inheriting: events.targetPrototype
+        ) { object, _ in
+            guard let owner = box.animations else { throw JSError.host("Animation realm closed") }
+            let state = ScriptAnimation(
+                kind: .script,
+                creationOrder: owner.allocateOrder(),
+                owner: owner
+            )
+            state.object = object
+            object.hostState = state
+        }
+        let installedAnimation = animationInterface.prototype
+
+        let installedCSSAnimation = context.installHostInterface(
+            "CSSAnimation",
+            inheriting: installedAnimation
+        ) { interface in
+            interface.getter("animationName") { receiver in
+                let animation = try Self.requireAnimation(receiver)
+                guard case .cssAnimation(let name) = animation.kind else {
+                    throw JSError.type("Expected a CSSAnimation")
+                }
+                return .string(name)
+            }
+        }
+
+        let installedCSSTransition = context.installHostInterface(
+            "CSSTransition",
+            inheriting: installedAnimation
+        ) { interface in
+            interface.getter("transitionProperty") { receiver in
+                let animation = try Self.requireAnimation(receiver)
+                guard case .cssTransition(let property) = animation.kind else {
+                    throw JSError.type("Expected a CSSTransition")
+                }
+                return .string(property)
+            }
+        }
+
+        self.animationPrototype = installedAnimation
+        self.cssAnimationPrototype = installedCSSAnimation
+        self.cssTransitionPrototype = installedCSSTransition
+        box.animations = self
+
+        installAnimationMembers(on: animationInterface)
+    }
+
+    private func requireState(_ receiver: JSValue) throws -> ScriptAnimation {
+        try Self.requireAnimation(receiver)
+    }
+
+    private static func requireAnimation(_ receiver: JSValue) throws -> ScriptAnimation {
+        guard case .object(let object) = receiver,
+            let state = object.hostState as? ScriptAnimation
+        else { throw JSError.type("Expected an Animation") }
+        return state
+    }
+
+    private func installAnimationMembers(on interface: JSHostInterface) {
+        interface.accessor(
+            "id",
+            get: { [weak self] receiver in
+                guard let self else { return .undefined }
+                return .string(try requireState(receiver).id)
+            },
+            set: { [weak self] receiver, value in
+                guard let self else { return }
+                let state = try requireState(receiver)
+                state.id = try context.string(value)
+            }
+        )
+        interface.getter("playState") { [weak self] receiver in
+            guard let self else { return .undefined }
+            let state = try requireState(receiver)
+            try state.updateFinishedState(didSeek: false, dispatchEvents: false)
+            return .string(state.playState)
+        }
+        interface.getter("pending") { [weak self] receiver in
+            guard let self else { return .undefined }
+            _ = try requireState(receiver)
+            return .boolean(false)
+        }
+        interface.getter("replaceState") { [weak self] receiver in
+            guard let self else { return .undefined }
+            return .string(try requireState(receiver).replaceState)
+        }
+        interface.accessor(
+            "currentTime",
+            get: { [weak self] receiver in
+                guard let self else { return .undefined }
+                let state = try requireState(receiver)
+                try state.updateFinishedState(didSeek: false, dispatchEvents: false)
+                return state.currentTimeMs.map(JSValue.number) ?? .null
+            },
+            set: { [weak self] receiver, value in
+                guard let self else { return }
+                let state = try requireState(receiver)
+                let ms: Double?
+                switch value {
+                case .null: ms = nil
+                default:
+                    let number = try context.number(value)
+                    guard number.isFinite else { throw JSError.type("Invalid currentTime") }
+                    ms = number
+                }
+                try state.setCurrentTime(ms)
+            }
+        )
+        interface.accessor(
+            "startTime",
+            get: { [weak self] receiver in
+                guard let self else { return .undefined }
+                let state = try requireState(receiver)
+                return state.startTime.map(JSValue.number) ?? .null
+            },
+            set: { [weak self] receiver, value in
+                guard let self else { return }
+                let state = try requireState(receiver)
+                let ms: Double?
+                switch value {
+                case .null: ms = nil
+                default:
+                    let number = try context.number(value)
+                    guard number.isFinite else { throw JSError.type("Invalid startTime") }
+                    ms = number
+                }
+                try state.setStartTime(ms)
+            }
+        )
+        interface.accessor(
+            "playbackRate",
+            get: { [weak self] receiver in
+                guard let self else { return .undefined }
+                return .number(try requireState(receiver).playbackRate)
+            },
+            set: { [weak self] receiver, value in
+                guard let self else { return }
+                let state = try requireState(receiver)
+                let rate = try context.number(value)
+                guard rate.isFinite else { throw JSError.type("Invalid playbackRate") }
+                try state.setPlaybackRate(rate)
+            }
+        )
+        interface.getter("ready") { [weak self] receiver in
+            guard let self else { return .undefined }
+            return try requireState(receiver).ready(in: context)
+        }
+        interface.getter("finished") { [weak self] receiver in
+            guard let self else { return .undefined }
+            return try requireState(receiver).finished(in: context)
+        }
+        for type in ["finish", "cancel", "remove"] {
+            interface.accessor(
+                "on" + type,
+                get: { [weak self] receiver in
+                    guard let self else { return .null }
+                    let state = try requireState(receiver)
+                    return state.listeners.handler(type, on: state.target)
+                },
+                set: { [weak self] receiver, value in
+                    guard let self else { return }
+                    let state = try requireState(receiver)
+                    state.listeners.setHandler(type, on: state.target, to: value)
+                }
+            )
+        }
+        interface.method("play", length: 0) { [weak self] receiver, _ in
+            guard let self else { return .undefined }
+            try requireState(receiver).play()
+            return .undefined
+        }
+        interface.method("pause", length: 0) { [weak self] receiver, _ in
+            guard let self else { return .undefined }
+            try requireState(receiver).pause()
+            return .undefined
+        }
+        interface.method("cancel", length: 0) { [weak self] receiver, _ in
+            guard let self else { return .undefined }
+            try requireState(receiver).cancel()
+            return .undefined
+        }
+        interface.method("finish", length: 0) { [weak self] receiver, _ in
+            guard let self else { return .undefined }
+            try requireState(receiver).finish()
+            return .undefined
+        }
+        interface.method("reverse", length: 0) { [weak self] receiver, _ in
+            guard let self else { return .undefined }
+            try requireState(receiver).reverse()
+            return .undefined
+        }
+        interface.method("updatePlaybackRate", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let state = try requireState(receiver)
+            guard let first = arguments.first else { throw JSError.type("Missing playbackRate") }
+            let rate = try context.number(first)
+            guard rate.isFinite else { throw JSError.type("Invalid playbackRate") }
+            try state.setPlaybackRate(rate)
+            return .undefined
+        }
+    }
+
+    func allocateOrder() -> UInt64 {
+        nextOrder &+= 1
+        return nextOrder
+    }
+
+    func timelineNowMs() -> Double {
+        clock.timestamp(at: clock.now())
+    }
+
+    func track(_ animation: ScriptAnimation, object: JSObject) {
+        guard !tracked.contains(where: { $0.animation === animation }) else { return }
+        tracked.append(Tracked(animation: animation, object: object))
+    }
+
+    func pruneIrrelevant() {
+        tracked.removeAll { !$0.animation.isRelevant }
+    }
+
+    func makeCSSAnimation(
+        name: String,
+        element: Node,
+        pseudoElement: String? = nil,
+        delegate: any ScriptAnimationDelegate
+    ) -> JSObject {
+        let object = context.makeHostObject(prototype: cssAnimationPrototype)
+        let state = ScriptAnimation(
+            kind: .cssAnimation(name: name),
+            creationOrder: allocateOrder(),
+            owner: self,
+            element: element,
+            pseudoElement: pseudoElement,
+            delegate: delegate
+        )
+        state.object = object
+        object.hostState = state
+        return object
+    }
+
+    func makeCSSTransition(
+        property: String,
+        element: Node,
+        pseudoElement: String? = nil,
+        delegate: any ScriptAnimationDelegate
+    ) -> JSObject {
+        let object = context.makeHostObject(prototype: cssTransitionPrototype)
+        let state = ScriptAnimation(
+            kind: .cssTransition(property: property),
+            creationOrder: allocateOrder(),
+            owner: self,
+            element: element,
+            pseudoElement: pseudoElement,
+            delegate: delegate
+        )
+        state.object = object
+        object.hostState = state
+        return object
+    }
+
+    /// `Element.prototype.animate(keyframes, options)` per Web Animations 1 §6.16.
+    func animate(element: Node, arguments: [JSValue]) throws -> JSValue {
+        guard let keyframesArg = arguments.first else {
+            throw JSError.type("Element.animate requires at least 1 argument")
+        }
+        let keyframes = try parseKeyframes(keyframesArg)
+        let (timing, id) = try parseOptions(arguments.dropFirst().first ?? .undefined)
+
+        let object = context.makeHostObject(prototype: animationPrototype)
+        let animation = ScriptAnimation(
+            kind: .script,
+            creationOrder: allocateOrder(),
+            owner: self,
+            element: element,
+            id: id,
+            keyframes: keyframes,
+            timing: timing
+        )
+        animation.object = object
+        object.hostState = animation
+        try animation.play()
+        return .object(object)
+    }
+
+    func animations(for scope: AnimationScope) throws -> [JSValue] {
+        // Refresh finished state of tracked script animations first.
+        for entry in tracked {
+            try entry.animation.updateFinishedState(didSeek: false, dispatchEvents: false)
+        }
+        pruneIrrelevant()
+
+        var result: [JSObject] = externalAnimations?(scope) ?? []
+        let scriptObjects = tracked.compactMap { entry -> JSObject? in
+            guard entry.animation.isRelevant, let target = entry.animation.element else { return nil }
+            let matches: Bool
+            switch scope {
+            case .element(let element, let subtree):
+                matches = target === element || (subtree && element.contains(target))
+            case .treeRoot(let root):
+                matches = target.root(composed: false) === root
+            }
+            return matches ? entry.object : nil
+        }
+        result.append(contentsOf: scriptObjects)
+        return result.map(JSValue.object)
+    }
+
+    var nextDeadline: ContinuousClock.Instant? {
+        var earliest: ContinuousClock.Instant?
+        for entry in tracked {
+            if let deadline = entry.animation.completionDeadline(using: clock) {
+                earliest = min(earliest ?? deadline, deadline)
+            }
+        }
+        return earliest
+    }
+
+    func deliverDue() throws {
+        let snapshot = tracked
+        for entry in snapshot {
+            try entry.animation.updateFinishedState(didSeek: false, dispatchEvents: true)
+        }
+        pruneIrrelevant()
+    }
+
+    func visitActiveNodes(_ visit: (Node) -> Void) {
+        for entry in tracked where entry.animation.isRelevant {
+            if let element = entry.animation.element { visit(element) }
+        }
+    }
+
+    func close() {
+        tracked.removeAll()
+        externalAnimations = nil
+    }
+
+    // MARK: - Keyframe & Options Parsing
+
+    private func parseKeyframes(_ value: JSValue) throws -> [ScriptKeyframe] {
+        switch value {
+        case .null, .undefined:
+            return []
+        case .object(let object):
+            var items: [JSValue] = []
+            let iterable = try context.forEachIterable(value) { items.append($0) }
+            if iterable {
+                return try parseKeyframeList(items)
+            }
+            return try parsePropertyIndexedKeyframes(object)
+        default:
+            throw JSError.type("Keyframes must be null or an object")
+        }
+    }
+
+    private func parseKeyframeList(_ items: [JSValue]) throws -> [ScriptKeyframe] {
+        var result: [ScriptKeyframe] = []
+        result.reserveCapacity(items.count)
+        var lastOffset: Double?
+        for item in items {
+            switch item {
+            case .null, .undefined:
+                result.append(ScriptKeyframe())
+                continue
+            case .object(let object):
+                var frame = ScriptKeyframe()
+                try context.forEachRecordEntry(object, validatingKey: { _ in }) { key, value in
+                    switch key {
+                    case "offset":
+                        switch value {
+                        case .null, .undefined:
+                            frame.offset = nil
+                        default:
+                            let offset = try context.number(value)
+                            guard offset.isFinite, offset >= 0, offset <= 1 else {
+                                throw JSError.type("Keyframe offset must be between 0 and 1")
+                            }
+                            frame.offset = offset
+                        }
+                    case "easing":
+                        if case .undefined = value { break }
+                        frame.easing = try context.string(value)
+                    case "composite":
+                        if case .undefined = value { break }
+                        frame.composite = try validateComposite(context.string(value))
+                    default:
+                        if case .undefined = value { break }
+                        frame.properties[cssPropertyName(from: key)] = try context.string(value)
+                    }
+                }
+                if let offset = frame.offset {
+                    if let lastOffset, offset < lastOffset {
+                        throw JSError.type("Keyframe offsets must be loosely sorted")
+                    }
+                    lastOffset = offset
+                }
+                result.append(frame)
+            default:
+                throw JSError.type("Each keyframe must be an object")
+            }
+        }
+        return result
+    }
+
+    private func parsePropertyIndexedKeyframes(_ object: JSObject) throws -> [ScriptKeyframe] {
+        var offsets: [Double?] = []
+        var easings: [String] = []
+        var composites: [String] = []
+        var propertySeries: [(name: String, values: [String])] = []
+        var maxCount = 0
+
+        try context.forEachRecordEntry(object, validatingKey: { _ in }) { key, value in
+            switch key {
+            case "offset":
+                var list: [JSValue] = []
+                let isList: Bool
+                if case .string = value {
+                    isList = false
+                } else {
+                    isList = try context.forEachIterable(value) { list.append($0) }
+                }
+                if isList {
+                    for entry in list {
+                        switch entry {
+                        case .null, .undefined: offsets.append(nil)
+                        default:
+                            let n = try context.number(entry)
+                            guard n.isFinite, n >= 0, n <= 1 else {
+                                throw JSError.type("Keyframe offset must be between 0 and 1")
+                            }
+                            offsets.append(n)
+                        }
+                    }
+                } else {
+                    switch value {
+                    case .null, .undefined: offsets = [nil]
+                    default:
+                        let n = try context.number(value)
+                        guard n.isFinite, n >= 0, n <= 1 else {
+                            throw JSError.type("Keyframe offset must be between 0 and 1")
+                        }
+                        offsets = [n]
+                    }
+                }
+            case "easing":
+                var list: [String] = []
+                let isList: Bool
+                if case .string = value {
+                    isList = false
+                } else {
+                    isList = try context.forEachIterable(value) { list.append(try context.string($0)) }
+                }
+                if isList {
+                    easings = list
+                } else if case .undefined = value {
+                    break
+                } else {
+                    easings = [try context.string(value)]
+                }
+            case "composite":
+                var list: [String] = []
+                let isList: Bool
+                if case .string = value {
+                    isList = false
+                } else {
+                    isList = try context.forEachIterable(
+                        value,
+                        { list.append(try validateComposite(context.string($0))) }
+                    )
+                }
+                if isList {
+                    composites = list
+                } else if case .undefined = value {
+                    break
+                } else {
+                    composites = [try validateComposite(context.string(value))]
+                }
+            default:
+                if case .undefined = value { break }
+                var list: [String] = []
+                let isList: Bool
+                if case .string = value {
+                    // Strings are iterable in JS, but in property-indexed keyframes a string is a single value.
+                    isList = false
+                } else {
+                    isList = try context.forEachIterable(value) { list.append(try context.string($0)) }
+                }
+                let values = isList ? list : [try context.string(value)]
+                maxCount = max(maxCount, values.count)
+                propertySeries.append((cssPropertyName(from: key), values))
+            }
+        }
+
+        guard maxCount > 0 else { return [] }
+        var frames = (0..<maxCount).map { _ in ScriptKeyframe() }
+        for (name, values) in propertySeries where !values.isEmpty {
+            if values.count == 1 {
+                frames[maxCount - 1].properties[name] = values[0]
+            } else {
+                for (index, val) in values.enumerated() {
+                    frames[index].properties[name] = val
+                }
+            }
+        }
+        var lastOffset: Double?
+        for index in frames.indices {
+            if index < offsets.count, let offset = offsets[index] {
+                if let lastOffset, offset < lastOffset {
+                    throw JSError.type("Keyframe offsets must be loosely sorted")
+                }
+                lastOffset = offset
+                frames[index].offset = offset
+            }
+            if !easings.isEmpty {
+                frames[index].easing = easings[index % easings.count]
+            }
+            if !composites.isEmpty {
+                frames[index].composite = composites[index % composites.count]
+            }
+        }
+        return frames
+    }
+
+    private func validateComposite(_ value: String) throws -> String {
+        switch value {
+        case "replace", "add", "accumulate", "auto":
+            return value
+        default:
+            throw JSError.type("Invalid keyframe composite operation")
+        }
+    }
+
+    private func parseOptions(_ value: JSValue) throws -> (ScriptEffectTiming, String) {
+        var timing = ScriptEffectTiming()
+        var id = ""
+        switch value {
+        case .undefined, .null:
+            return (timing, id)
+        case .object:
+            let delay = try context.property("delay", of: value)
+            if case .undefined = delay {
+            } else {
+                let n = try context.number(delay)
+                guard n.isFinite else { throw JSError.type("Invalid animation delay") }
+                timing.delay = n
+            }
+            let direction = try context.property("direction", of: value)
+            if case .undefined = direction {
+            } else {
+                let d = try context.string(direction)
+                guard ["normal", "reverse", "alternate", "alternate-reverse"].contains(d) else {
+                    throw JSError.type("Invalid animation direction")
+                }
+                timing.direction = d
+            }
+            let duration = try context.property("duration", of: value)
+            if case .undefined = duration {
+            } else {
+                timing.duration = try parseDuration(duration)
+            }
+            let easing = try context.property("easing", of: value)
+            if case .undefined = easing {
+            } else {
+                timing.easing = try context.string(easing)
+            }
+            let endDelay = try context.property("endDelay", of: value)
+            if case .undefined = endDelay {
+            } else {
+                let n = try context.number(endDelay)
+                guard n.isFinite else { throw JSError.type("Invalid animation endDelay") }
+                timing.endDelay = n
+            }
+            let fill = try context.property("fill", of: value)
+            if case .undefined = fill {
+            } else {
+                let f = try context.string(fill)
+                guard ["none", "forwards", "backwards", "both", "auto"].contains(f) else {
+                    throw JSError.type("Invalid animation fill")
+                }
+                timing.fill = f
+            }
+            let idValue = try context.property("id", of: value)
+            if case .undefined = idValue {
+            } else {
+                id = try context.string(idValue)
+            }
+            let iterationStart = try context.property("iterationStart", of: value)
+            if case .undefined = iterationStart {
+            } else {
+                let n = try context.number(iterationStart)
+                guard n.isFinite, n >= 0 else { throw JSError.type("Invalid iterationStart") }
+                timing.iterationStart = n
+            }
+            let iterations = try context.property("iterations", of: value)
+            if case .undefined = iterations {
+            } else {
+                let n = try context.number(iterations)
+                guard !n.isNaN, n >= 0 else { throw JSError.type("Invalid animation iterations") }
+                timing.iterations = n
+            }
+            return (timing, id)
+        default:
+            let duration = try context.number(value)
+            guard !duration.isNaN, duration >= 0 else {
+                throw JSError.type("Animation duration must be non-negative")
+            }
+            timing.duration = duration
+            return (timing, id)
+        }
+    }
+
+    private func parseDuration(_ value: JSValue) throws -> Double {
+        if case .string(let text) = value {
+            if text == "auto" { return 0 }
+        }
+        let number = try context.number(value)
+        guard !number.isNaN, number >= 0 else {
+            throw JSError.type("Animation duration must be non-negative or 'auto'")
+        }
+        return number
+    }
+
+    /// Web Animations 1 §5.3.2: convert IDL camelCase property name to CSS property name.
+    private func cssPropertyName(from idl: String) -> String {
+        if idl.hasPrefix("--") { return idl }
+        if idl == "cssFloat" { return "float" }
+        if idl == "cssOffset" { return "offset" }
+        var output = ""
+        output.reserveCapacity(idl.count + 4)
+        for scalar in idl.unicodeScalars {
+            if scalar.value >= 0x41, scalar.value <= 0x5A {
+                output.append("-")
+                output.append(Character(UnicodeScalar(scalar.value + 0x20)!))
+            } else {
+                output.append(Character(scalar))
+            }
+        }
+        return output
+    }
+}

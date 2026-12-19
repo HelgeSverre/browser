@@ -1,0 +1,251 @@
+import Foundation
+import JavaScript
+import Networking
+import Synchronization
+import Testing
+
+@testable import Web
+
+@Suite struct WebAnimationsTests {
+    private let url = URL(string: "https://example.test/")!
+
+    @Test func animationPrototypesAndWebIDLShape() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const a = new Animation();
+                  let errors = 0;
+                  for (const fn of [
+                    () => new CSSAnimation(),
+                    () => new CSSTransition(),
+                    () => Object.getOwnPropertyDescriptor(CSSAnimation.prototype, "animationName").get.call(a),
+                    () => Object.getOwnPropertyDescriptor(CSSTransition.prototype, "transitionProperty").get.call(a),
+                    () => { a.playbackRate = NaN; },
+                    () => { a.currentTime = Infinity; },
+                    () => { a.startTime = -Infinity; },
+                    () => { a.updatePlaybackRate(NaN); },
+                  ]) {
+                    try { fn(); } catch (e) { if (e instanceof TypeError) errors++; }
+                  }
+
+                  let eventFired = false;
+                  a.addEventListener("custom", () => { eventFired = true; });
+                  a.dispatchEvent(new Event("custom"));
+                  a.id = "idle-one";
+
+                  if (Animation.length === 0 &&
+                      Object.getPrototypeOf(Animation.prototype) === EventTarget.prototype &&
+                      Object.getPrototypeOf(CSSAnimation.prototype) === Animation.prototype &&
+                      Object.getPrototypeOf(CSSAnimation) === Animation &&
+                      Object.getPrototypeOf(CSSTransition.prototype) === Animation.prototype &&
+                      Object.getPrototypeOf(CSSTransition) === Animation &&
+                      a instanceof Animation && a instanceof EventTarget &&
+                      a.id === "idle-one" && a.playState === "idle" &&
+                      a.currentTime === null && a.startTime === null && a.playbackRate === 1 &&
+                      a.onfinish === null && a.oncancel === null && a.onremove === null &&
+                      a.ready instanceof Promise && a.ready === a.ready &&
+                      a.finished instanceof Promise && a.finished === a.finished &&
+                      eventFired && errors === 8) {
+                    document.title = "ok";
+                  }
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ok")
+    }
+
+    @Test func elementAnimateLifecycleAndControlledClockCompletion() async throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <section id="parent"><div id="box"></div></section>
+                <div id="host"></div>
+                <script>
+                  const parent = document.getElementById("parent");
+                  const box = document.getElementById("box");
+                  const host = document.getElementById("host");
+                  const shadow = host.attachShadow({ mode: "open" });
+                  const inner = document.createElement("span");
+                  shadow.appendChild(inner);
+
+                  const log = [];
+                  const anim = box.animate(
+                    [{ opacity: 0 }, { opacity: 1 }],
+                    { duration: 1000, id: "fade", fill: "forwards" }
+                  );
+                  anim.onfinish = e => log.push("onfinish:" + (e instanceof AnimationPlaybackEvent) + ":" + e.currentTime);
+                  anim.addEventListener("finish", e => log.push("listener:" + e.currentTime));
+                  anim.ready.then(resolved => log.push("ready:" + (resolved === anim)));
+                  anim.finished.then(resolved => log.push("finished:" + (resolved === anim)));
+
+                  const shadowAnim = inner.animate({ opacity: [0, 1], backgroundColor: ["red", "blue"] }, 500);
+
+                  const checks1 = [
+                    anim instanceof Animation,
+                    anim.id === "fade",
+                    anim.playState === "running",
+                    anim.currentTime === 0,
+                    anim.startTime === 0,
+                    box.getAnimations().length === 1 && box.getAnimations()[0] === anim,
+                    parent.getAnimations().length === 0,
+                    parent.getAnimations({ subtree: true }).length === 1 && parent.getAnimations({ subtree: true })[0] === anim,
+                    document.getAnimations().length === 1 && document.getAnimations()[0] === anim,
+                    shadow.getAnimations().length === 1 && shadow.getAnimations()[0] === shadowAnim,
+                  ].every(Boolean);
+                  log.push("c1:" + checks1);
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+        #expect(page.diagnostics.isEmpty)
+
+        // Advance 400ms, pause, verify time freezes and no premature finish.
+        clock.withLock { $0 = start + .milliseconds(400) }
+        _ = try await page.evaluateConsole(
+            """
+            const t1 = anim.currentTime;
+            anim.pause();
+            log.push("paused:" + anim.playState + ":" + t1 + ":" + (anim.startTime === null));
+            """,
+            in: page.console,
+            session: session
+        )
+
+        // Advance 500ms while paused; shadowAnim completes at 500ms total.
+        clock.withLock { $0 = start + .milliseconds(900) }
+        _ = try await page.runDueTask(session: session)
+        _ = try await page.evaluateConsole(
+            """
+            log.push("held:" + anim.currentTime + ":" + shadowAnim.playState + ":" + shadow.getAnimations().length);
+            anim.play();
+            log.push("resumed:" + anim.playState + ":" + anim.currentTime);
+            """,
+            in: page.console,
+            session: session
+        )
+
+        // Remaining 600ms of anim finishes at start + 1500ms.
+        #expect(page.nextTaskDeadline == start + .milliseconds(1500))
+        clock.withLock { $0 = start + .milliseconds(1500) }
+        _ = try await page.runDueTask(session: session)
+        #expect(page.nextTaskDeadline == nil)
+
+        _ = try await page.evaluateConsole(
+            """
+            log.push("after:" + anim.playState + ":" + anim.currentTime + ":" + box.getAnimations().length);
+            document.title = log.join("|");
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "c1:true|ready:true|paused:paused:400:true|held:400:finished:0|resumed:running:400|finished:true|onfinish:true:1000|listener:1000|after:finished:1000:1"
+        )
+    }
+
+    @Test func cancelRejectsFinishedPromiseAndFinishRejectsInvalidStates() async throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <div id="box"></div>
+                <script>
+                  const box = document.getElementById("box");
+                  const log = [];
+                  const a = box.animate([{ opacity: 0 }, { opacity: 1 }], 1000);
+                  const oldFinished = a.finished;
+                  oldFinished.catch(err => log.push("abort:" + (err instanceof DOMException) + ":" + err.name));
+                  a.oncancel = e => log.push("oncancel:" + (e instanceof AnimationPlaybackEvent) + ":" + (e.currentTime === null));
+                  a.cancel();
+                  log.push("idle:" + a.playState + ":" + (a.finished !== oldFinished) + ":" + box.getAnimations().length);
+
+                  const inf = box.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 100, iterations: Infinity });
+                  try { inf.finish(); } catch (e) { log.push("inf:" + e.name); }
+                  inf.cancel();
+
+                  const zeroRate = box.animate([{ opacity: 0 }, { opacity: 1 }], 100);
+                  zeroRate.playbackRate = 0;
+                  try { zeroRate.finish(); } catch (e) { log.push("zero:" + e.name); }
+                  zeroRate.cancel();
+
+                  const fast = box.animate([{ opacity: 0 }, { opacity: 1 }], 500);
+                  fast.onfinish = e => log.push("fast:" + e.currentTime);
+                  fast.finish();
+
+                  let badArgs = 0;
+                  for (const fn of [
+                    () => box.animate(),
+                    () => box.animate(42),
+                    () => box.animate([{ opacity: 0 }], -1),
+                    () => box.animate([{ opacity: 0 }], { duration: NaN }),
+                    () => box.animate([{ offset: 1.5, opacity: 1 }], 100),
+                    () => box.animate([{ offset: 0.8 }, { offset: 0.2 }], 100),
+                    () => box.animate([{ opacity: 0 }], { direction: "sideways" }),
+                  ]) {
+                    try { fn(); } catch (e) { if (e instanceof TypeError) badArgs++; }
+                  }
+                  log.push("bad:" + badArgs);
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+        _ = try await page.evaluateConsole(
+            "document.title = log.join('|')",
+            in: page.console,
+            session: session
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "oncancel:true:true|idle:idle:true:0|inf:InvalidStateError|zero:InvalidStateError|fast:500|bad:7|abort:true:AbortError"
+        )
+    }
+
+    @Test func discardedAnimationsReleaseCyclicHandlersAndPromises() throws {
+        let context = JSContext()
+        let clock = PerformanceClock()
+        let events = EventInterfaces(context: context, clock: clock)
+        let animations = ScriptAnimations(context: context, events: events, clock: clock)
+        defer {
+            animations.close()
+            withExtendedLifetime((events, animations)) { context.invalidate() }
+        }
+        weak var tracked: JSObject?
+        context.setHostFunction("track") { arguments in
+            if case .object(let object) = arguments.first { tracked = object }
+            return .undefined
+        }
+        try autoreleasepool {
+            _ = try context.evaluate(
+                """
+                (() => {
+                  const anim = new Animation();
+                  anim.onfinish = () => anim;
+                  anim.addEventListener("cancel", () => anim);
+                  const r = anim.ready;
+                  const f = anim.finished;
+                  anim.finish();
+                  track(anim);
+                  return r && f;
+                })()
+                """
+            )
+            #expect(tracked != nil)
+        }
+        context.collectCycles()
+        #expect(tracked == nil)
+    }
+}

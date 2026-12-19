@@ -74,10 +74,11 @@ extension ScriptBridge {
         option("clonable") { .boolean($0.clonable) }
         prototype.method("getAnimations", length: 0) { [weak self] receiver, _ in
             guard let self else { return .undefined }
-            guard try wrappedNode(from: receiver).shadowOptions != nil else {
+            let root = try wrappedNode(from: receiver)
+            guard root.shadowOptions != nil else {
                 throw JSError.type("Expected a ShadowRoot")
             }
-            return try context.makeArray([])
+            return try context.makeArray(animations.animations(for: .treeRoot(root)))
         }
         prototype.accessor(
             "innerHTML",

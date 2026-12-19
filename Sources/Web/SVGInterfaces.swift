@@ -48,6 +48,7 @@ struct SVGInterfaces {
         }
 
         element = context.installHostInterface("SVGElement", inheriting: parent) { interface in
+            bridge.installGlobalEventHandlers(on: interface, namespace: .svg)
             bridge.installDataset(on: interface, namespace: .svg)
             bridge.installNonce(on: interface, namespace: .svg)
             reflect("className", attribute: "class", on: interface)

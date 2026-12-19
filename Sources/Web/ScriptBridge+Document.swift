@@ -100,8 +100,8 @@ extension ScriptBridge {
         installTreeTraversal(on: prototype)
         prototype.method("getAnimations", length: 0) { [weak self] receiver, _ in
             guard let self else { return .undefined }
-            _ = try wrappedParent(receiver, as: .document)
-            return try context.makeArray([])
+            let owner = try wrappedParent(receiver, as: .document)
+            return try context.makeArray(animations.animations(for: .treeRoot(owner)))
         }
         for name in ["hidden", "visibilityState"] {
             prototype.getter(name) { [weak self] receiver in
