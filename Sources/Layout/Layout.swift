@@ -84,10 +84,7 @@ public final class LayoutEngine {
     package var didPresent: ((LayoutEngine, LayoutViewport) -> Void)?
 
     package func clientBoxes(scroll: Double) -> [ObjectIdentifier: ClientBox] {
-        // Pages without scroll containers skip overflow propagation during layout.
-        // Visible overflowing children still contribute to CSSOM scroll dimensions.
-        if !engine.hasScrollContainers { root.resolveOverflow(offsets: engine.scrollOffsets) }
-        return root.clientBoxes(scroll: scroll, scale: engine.scale, viewport: engine.viewport)
+        root.clientBoxes(scroll: scroll, scale: engine.scale, viewport: engine.viewport)
     }
 
     package func resizeBoxes(for targets: Set<ObjectIdentifier>) -> [ObjectIdentifier: ResizeBox] {
@@ -132,7 +129,7 @@ public final class LayoutEngine {
         return viewports
     }
 
-    public var contentHeight: Double { root.frame.height }
+    public var contentHeight: Double { root.frame.height + root.overflowExtent.height }
     public convenience init(
         _ document: Node,
         css: String,
@@ -784,7 +781,7 @@ final class Box {
     /// Border-box limits. An indefinite containing block gives a percentage
     /// maximum no upper bound, whereas a definite zero resolves it to zero.
     func heightLimits(in height: Double?) -> ClosedRange<Double> {
-        let minimum = dimension("min-height", height ?? 0) ?? extras.height
+        let minimum = dimension("min-height", height ?? 0, percentagesAreAuto: height == nil) ?? extras.height
         let maximum = dimension("max-height", height ?? 0, percentagesAreAuto: height == nil) ?? .infinity
         return minimum...max(minimum, maximum)
     }
@@ -1133,10 +1130,9 @@ final class Engine {
     }
 
     private func hasViewportTypography(_ cascaded: [String: String]) -> Bool {
-        return ["font-size", "line-height", "letter-spacing", "word-spacing"].contains { key in
+        ["font-size", "line-height", "letter-spacing", "word-spacing"].contains { key in
             guard let value = cascaded[key]?.lowercased() else { return false }
-            return value.contains("vw") || value.contains("vh") || value.contains("vmin")
-                || value.contains("vmax")
+            return ["vw", "vh", "vi", "vb", "vmin", "vmax"].contains { value.contains($0) }
         }
     }
 
@@ -1167,11 +1163,7 @@ final class Engine {
             isGenerated: true,
             pseudoElement: pseudoElement
         )
-        box.hasViewportTypography = ["font-size", "line-height", "letter-spacing", "word-spacing"].contains {
-            key in
-            let value = style[key]?.lowercased() ?? ""
-            return ["vw", "vh", "vmin", "vmax"].contains { value.contains($0) }
-        }
+        box.hasViewportTypography = hasViewportTypography(style)
         if !content.isEmpty {
             let text = Node(tag: "#text", data: content)
             text.parent = generated
@@ -1535,7 +1527,7 @@ final class Engine {
         columnMinimums.removeAll(keepingCapacity: true)
         // Flex and grid can measure an item several times. Clamp positions only
         // against the final geometry, never against a speculative measurement.
-        if hasScrollContainers { root.resolveOverflow(offsets: scrollOffsets) }
+        root.resolveOverflow(offsets: scrollOffsets)
         if !fonts.demand.sources.isEmpty {
             requestFonts?(fonts.demand.sources)
             fonts.demand.sources.removeAll(keepingCapacity: true)
@@ -1633,7 +1625,10 @@ final class Engine {
         } else if box.isTable {
             natural = table(box, width: w)
         } else {
-            natural = blockWithFloats(box, width: w, height: h, parent: flowButton ? nil : parent)
+            // CSS 2 §10.1 & §10.5: the root element's containing block is the
+            // initial containing block, whose dimensions match the viewport.
+            let childHeight = box.node.tag == "#document" ? height : h
+            natural = blockWithFloats(box, width: w, height: childHeight, parent: flowButton ? nil : parent)
             if box.select != nil || box.node.isButtonInput, box.children.isEmpty {
                 natural = box.lineHeight
             }

@@ -212,7 +212,7 @@ private final class PaintPass {
             displayList: DisplayList(size: canvas.size),
             frames: retained?.frames.mapValues { $0.offsetBy(dx: 0, dy: delta) } ?? [:],
             embeddedViewports: [:],
-            contentHeight: root.frame.height,
+            contentHeight: root.frame.height + root.overflowExtent.height,
             links: []
         )
         interactions =
