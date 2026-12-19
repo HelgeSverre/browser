@@ -745,6 +745,72 @@ struct GridTests {
         #expect(second.frame.width == 36)
     }
 
+    @Test("indefinite-height grids size flexible rows from item contributions")
+    func indefiniteFlexibleRowTracks() throws {
+        let document = HTMLParser.parse(
+            """
+            <section id="matrix">
+                <div id="labels"><i>A</i><i>B</i><i>C</i><i>D</i></div>
+                <div id="cells">
+                    <span></span><span></span><span></span><span></span>
+                    <span></span><span></span><span></span><span></span>
+                    <span></span><span></span><span></span><span></span>
+                </div>
+            </section>
+            <article id="open"><div class="inner"><p></p></div></article>
+            <article id="closed"><div class="inner"><p></p></div></article>
+            <div id="weighted"><b style="height:20px"></b><b style="height:60px"></b></div>
+            <div id="spanned"><b style="grid-row:2/4;height:100px"></b></div>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 0 }
+                #matrix { display: grid; grid-template-columns: 20px minmax(0, 1fr); column-gap: 4px; width: 120px }
+                #labels { display: grid; grid-template-rows: repeat(4, minmax(0, 1fr)); row-gap: 4px }
+                #cells {
+                    display: grid; grid-auto-flow: column;
+                    grid-template-rows: repeat(4, minmax(0, 1fr));
+                    grid-template-columns: repeat(3, minmax(0, 1fr));
+                    gap: 4px;
+                }
+                #cells span { aspect-ratio: 1 }
+                #open { display: grid; grid-template-rows: 1fr }
+                #closed { display: grid; grid-template-rows: 0fr }
+                .inner { min-height: 0; overflow: hidden }
+                .inner p { margin: 0; height: 64px }
+                #weighted { display: grid; grid-template-rows: 1fr 2fr; row-gap: 10px }
+                #spanned { display: grid; grid-template-rows: 20px 1fr 2fr; row-gap: 10px }
+                """,
+            viewport: CGSize(width: 200, height: 600)
+        )
+        func frame(_ id: String) throws -> CGRect {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            return try #require(result.frames[ObjectIdentifier(node)])
+        }
+
+        // #cells width = 120 - 20 - 4 = 96; 3 columns with 4px gaps => (96 - 8) / 3 = 29.333...
+        // 4 square rows with 4px gaps => 4 * (88/3) + 12 = 129.333...
+        let expectedCell = 88.0 / 3.0
+        let expectedMatrixHeight = 4 * expectedCell + 12
+        #expect(abs(try frame("cells").height - expectedMatrixHeight) < 0.01)
+        #expect(abs(try frame("labels").height - expectedMatrixHeight) < 0.01)
+        let firstCell = try #require(
+            document.descendants.first { $0.tag == "span" }
+                .flatMap { result.frames[ObjectIdentifier($0)] }
+        )
+        #expect(abs(firstCell.width - expectedCell) < 0.01)
+        #expect(abs(firstCell.height - expectedCell) < 0.01)
+
+        #expect(try frame("open").height == 64)
+        #expect(try frame("closed").height == 0)
+        // 1fr row has 20px item, 2fr row has 60px item => fraction = max(20/1, 60/2) = 30 => 30 + 10 + 60 = 100
+        #expect(try frame("weighted").height == 100)
+        // 20px + 10px gap + (1fr + 10px gap + 2fr = 100px => fr = 30 => 30 + 10 + 60) = 130
+        #expect(try frame("spanned").height == 130)
+    }
+
     private func makeEngine() -> Engine {
         Engine(
             viewport: CGSize(width: 400, height: 300),

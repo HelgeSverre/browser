@@ -82,7 +82,7 @@ private func oklabColor(lightness: Double, a: Double, b: Double, alpha: Double) 
     return SIMD4<Float>(Float(encodedSRGB.x), Float(encodedSRGB.y), Float(encodedSRGB.z), Float(alpha))
 }
 
-private func gamutMappedSRGB(for source: SIMD3<Double>) -> SIMD3<Double> {
+func gamutMappedSRGB(for source: SIMD3<Double>) -> SIMD3<Double> {
     let original = linearSRGB(for: source)
     guard !isInSRGBGamut(original) else { return encodedSRGB(original) }
     guard source.x > 0, source.x < 1 else {
@@ -137,12 +137,16 @@ private func linearSRGB(for oklab: SIMD3<Double>) -> SIMD3<Double> {
     )
 }
 
-private func oklab(from encodedSRGB: SIMD3<Double>) -> SIMD3<Double> {
-    let linear = SIMD3(
+func linearSRGB(fromEncoded encodedSRGB: SIMD3<Double>) -> SIMD3<Double> {
+    SIMD3(
         inverseSRGBTransfer(encodedSRGB.x),
         inverseSRGBTransfer(encodedSRGB.y),
         inverseSRGBTransfer(encodedSRGB.z)
     )
+}
+
+func oklab(from encodedSRGB: SIMD3<Double>) -> SIMD3<Double> {
+    let linear = linearSRGB(fromEncoded: encodedSRGB)
     let lms = SIMD3(
         0.4122214708 * linear.x + 0.5363325363 * linear.y + 0.0514459929 * linear.z,
         0.2119034982 * linear.x + 0.6806995451 * linear.y + 0.1073969566 * linear.z,
@@ -170,7 +174,7 @@ private func encodedSRGB(_ linear: SIMD3<Double>) -> SIMD3<Double> {
     SIMD3(srgbTransfer(linear.x), srgbTransfer(linear.y), srgbTransfer(linear.z))
 }
 
-private func clippedEncodedSRGB(_ linear: SIMD3<Double>) -> SIMD3<Double> {
+func clippedEncodedSRGB(_ linear: SIMD3<Double>) -> SIMD3<Double> {
     let encoded = encodedSRGB(linear)
     return SIMD3(
         clampSRGB(encoded.x),
