@@ -23,7 +23,8 @@ enum WebGlobals {
         activation: WindowActivation? = nil,
         isSecureContext: Bool,
         allowsHighEntropyValues: Bool = true,
-        navigatorOverrides: NavigatorOverrides? = nil
+        navigatorOverrides: NavigatorOverrides? = nil,
+        policyAllows: @escaping (String) -> Bool = { _ in true }
     ) -> SharedSubsystems {
         DOMException.install(in: context)
         let point = DOMPoint.install(in: context, isWindow: isWindow)
@@ -51,7 +52,8 @@ enum WebGlobals {
             activation: activation,
             isSecureContext: isSecureContext,
             allowsHighEntropyValues: allowsHighEntropyValues,
-            overrides: navigatorOverrides
+            overrides: navigatorOverrides,
+            policyAllows: policyAllows
         )
         URLBindings.install(in: context, fetches: fetches)
         fetches.now = timers.now

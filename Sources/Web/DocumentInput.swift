@@ -41,6 +41,8 @@ package struct DocumentInput: Sendable {
         case focus(ObjectIdentifier?)
         case select(UUID, index: Int?)
         case edit(EditingCommand, target: ObjectIdentifier)
+        case copySelection(fallbackText: String)
+        case pasteClipboard([DataTransfer.Entry])
         case key(KeyboardEventDetails, down: Bool)
     }
 
@@ -163,6 +165,7 @@ final class DocumentInteraction {
         var handledKeyboardActivation = false
         var selectPicker: SelectPicker?
         var clipboardText: String?
+        var clipboardItems: [(type: String, value: String)] = []
     }
 
     private func element(_ id: ObjectIdentifier?) -> Node? {
@@ -215,6 +218,21 @@ final class DocumentInteraction {
             result.clipboardText = try focus.textEditing.perform(command, in: field) {
                 self.focus.isFocusedAndEligible(field)
             }
+        case .copySelection(let fallbackText):
+            let target = focus.activeElement(in: document) ?? document
+            let eventResult = try target.dispatchClipboardItems(.copy)
+            if !eventResult.allowed {
+                result.canceled = true
+                result.clipboardItems = eventResult.items
+                result.clipboardText = eventResult.items.first(where: { $0.type == "text/plain" })?.value
+            } else if !fallbackText.isEmpty {
+                result.clipboardItems = [("text/plain", fallbackText)]
+                result.clipboardText = fallbackText
+            }
+        case .pasteClipboard(let entries):
+            let target = focus.activeElement(in: document) ?? document
+            let eventResult = try target.dispatchClipboardItems(.pasteRich(entries))
+            result.canceled = !eventResult.allowed
         case .select(let id, let index):
             guard let session = selectSession, session.picker.id == id else { break }
             selectSession = nil

@@ -389,6 +389,7 @@ actor Content {
         await beginTask()
         defer { endTask() }
         try Task.checkCancellation()
+        clipboard.pollExternalChanges()
         guard let current = page else { return nil }
         if let visibilityChange { current.updateVisibility(hidden: visibilityChange) }
         var input = input
