@@ -233,7 +233,7 @@ extension ScriptBridge {
                 guard let self else { return nil }
                 if let index = JSObject.arrayIndex(name) {
                     let frames = frameElements
-                    if frames.indices.contains(index), let identity = frameWindow?(frames[index]) {
+                    if frames.indices.contains(index), let identity = self.frames?.window(of: frames[index]) {
                         return try? proxy(for: identity)
                     }
                 }
@@ -241,7 +241,7 @@ extension ScriptBridge {
                     return nil
                 }
                 if let child = matches.first(where: { $0.tag == "iframe" && $0["name"] == name }),
-                    let identity = frameWindow?(child)
+                    let identity = frames?.window(of: child)
                 {
                     return try? proxy(for: identity)
                 }

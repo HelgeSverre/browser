@@ -94,6 +94,7 @@ public final class Page {
     private var timeOrigin: ContinuousClock.Instant?
     let inlineFrameContext: InlineFrameContext
     private(set) var windowDocument: WindowDocument
+    weak var embeddingFrame: InlineFrameDocument?
     var inlineFrames: [ObjectIdentifier: InlineFrameDocument] = [:]
     var frameRemovalRegistrations: [ObjectIdentifier: DOMMutationRegistration] = [:]
 
@@ -323,14 +324,15 @@ public final class Page {
         navigationContext: NavigationContext,
         inlineFrameContext: InlineFrameContext,
         visibility: Visibility = Visibility(),
-        inheritedBaseURL: URL? = nil
+        inheritedBaseURL: URL? = nil,
+        initialBlank: Bool = false
     ) {
         self.visibility = visibility
         self.document = HTMLParser.parse(html, scriptingEnabled: scripting)
         authorSheets = DocumentStyleSheets(document: document)
         interaction = DocumentInteraction(document: document)
         self.scriptingEnabled = scripting
-        location = DocumentLocation(url: url, inheritedBaseURL: inheritedBaseURL)
+        location = DocumentLocation(url: url, inheritedBaseURL: inheritedBaseURL, initialBlank: initialBlank)
         self.navigationContext = navigationContext
         self.inlineFrameContext = inlineFrameContext
         windowDocument = WindowDocument(
@@ -1236,6 +1238,17 @@ public final class Page {
         clientGeometry?.invalidate()
     }
 
+    /// Initial documents share the embedder's policy and clock. A scriptless
+    /// child can defer creating a realm until another window uses it.
+    func inheritFramePolicy(_ policy: ScriptPolicy, from parent: Page, element: Node) {
+        framePolicy = policy
+        permitsScripting =
+            parent.permitsScripting && FrameSandbox.parse(element["sandbox"])?.allowsScripts == true
+        frameClock = parent.frameClock
+        timeOrigin = frameClock()
+        windowDocument.fetchClient.update(url: url, base: linkBaseURL, policy: policy)
+    }
+
     private func installScripts(policy: ScriptPolicy, session: BrowserSession) throws -> ScriptBridge {
         let bridge = ScriptBridge(
             document: document,
@@ -1259,11 +1272,7 @@ public final class Page {
         )
         requestedHidden = visibility.hidden
         bridge.documentHidden = requestedHidden
-        bridge.frameWindow = { [weak self] frame in
-            guard let self, frame.root(composed: true) === document else { return nil }
-            if inlineFrames[ObjectIdentifier(frame)] == nil { synchronizeDocument() }
-            return inlineFrames[ObjectIdentifier(frame)]?.page.windowDocument.window
-        }
+        bridge.frames = FrameAccess(page: self, session: session)
         func area(_ store: LocalStorage) -> LocalStorage.Area? {
             sandboxedOrigin ? nil : store.area(for: url, ancestors: inlineFrameContext.ancestorURLs)
         }
@@ -1281,8 +1290,14 @@ public final class Page {
     func consoleBridge(for console: PageConsole) throws -> ScriptBridge? {
         guard self.console === console else { return nil }
         if let scripts { return scripts }
-        guard permitsScripting, let resources = loader.resources, let framePolicy else { return nil }
-        let bridge = try installScripts(policy: framePolicy, session: resources.session)
+        guard let session = loader.resources?.session else { return nil }
+        return try scriptRealm(using: session)
+    }
+
+    func scriptRealm(using session: BrowserSession) throws -> ScriptBridge? {
+        if let scripts { return scripts }
+        guard permitsScripting, let framePolicy else { return nil }
+        let bridge = try installScripts(policy: framePolicy, session: session)
         bridge.readyState = .complete
         if imageUpdate != nil {
             imageUpdate = nil

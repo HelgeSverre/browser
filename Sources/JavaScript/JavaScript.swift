@@ -672,6 +672,7 @@ public final class JSContext {
     }
 
     package var globalObject: JSObject { interpreter.globalObject }
+    package var globalPropertyNames: [String] { globalObject.ownKeys() }
 
     /// Publish a realm-local error type for native bindings. Treat the constructor
     /// as a public name only. Throwing must never execute script that replaced it.
@@ -781,6 +782,21 @@ public final class JSContext {
             throw JSError.type("host promise belongs to a different context")
         }
         return promise.capability
+    }
+
+    /// A synchronous operation initiated by another realm. A thrown value
+    /// must cross the same boundary as a returned value before JS catches it.
+    package func withRealmAccess<Result>(
+        translatingErrors translate: (JSValue) throws -> JSValue,
+        _ operation: () throws -> Result
+    ) throws -> Result {
+        try requireLive()
+        defer { settle() }
+        do {
+            return try interpreter.withActivation(operation)
+        } catch let error as JSThrow {
+            throw JSThrow(value: try translate(error.value))
+        }
     }
 
     func perform<Result>(_ operation: () throws -> Result) throws -> Result {

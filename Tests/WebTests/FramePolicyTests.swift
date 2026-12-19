@@ -702,6 +702,77 @@ struct FramePolicyTests {
         #expect(page.title == "TypeError")
     }
 
+    @Test func sameOriginShadowFrameExposesEvalAndContentDocument() async throws {
+        let page = Page(
+            html: """
+                <div id="host"></div><script>
+                const root = document.getElementById("host").attachShadow({mode: "open"});
+                const frame = document.createElement("iframe");
+                root.append(frame);
+                const child = frame.contentWindow;
+                const documentChild = frame.contentDocument;
+                if (documentChild.URL !== "about:blank" || documentChild.location !== child.location)
+                  throw new Error("wrong initial document");
+                let result = typeof child.eval + ":" + child.eval("1 + 2");
+                result += ":" + (child.document === documentChild);
+                result += ":" + (documentChild.defaultView === child) + ":" + (child.frameElement === frame);
+                result += ":" + (child.eval("window.frameElement !== null"));
+                documentChild.title = "child";
+                result += ":" + documentChild.title + ":" + child.eval("document.title");
+                result += ":" + child.eval("window.fromChild = 7") + ":" + child.fromChild;
+                child.fromParent = "ok";
+                result += ":" + child.eval("window.fromParent");
+                document.title = result;
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "function:3:true:true:true:true:child:child:7:7:ok")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func frameGlobalsUseTheOwningRealmAndRoundTripObjects() async throws {
+        let page = Page(
+            html: """
+                <iframe srcdoc="<p>example</p>"></iframe><script>
+                const f = document.querySelector('iframe');
+                f.onload = () => {
+                  const w = f.contentWindow;
+                  const run = w.eval, marker = {};
+                  w.input = marker;
+                  run("let privateValue = 1; window.item = {count: 2, add(n) { this.count += n; }}");
+                  run("Object.defineProperty(window, 'answer', {get() { item.count++; return 42; }})");
+                  if (!("answer" in w) || !Object.getOwnPropertyNames(w).includes("answer"))
+                    throw new Error("missing property");
+                  const item = w.item;
+                  item.add(3);
+                  const list = run("[item, input]");
+                  let thrown;
+                  try { run("throw input"); } catch (e) { thrown = e; }
+                  const checks = {
+                    lexical: run("typeof privateValue") === "undefined",
+                    getter: w.item.count === 5 && w.answer === 42,
+                    identity: item === run("item") && run === w.eval && w.eval(marker) === marker,
+                    globals: run("window") === w && run("document") === f.contentDocument,
+                    array: list[0] === item && list[1] === marker && Array.isArray(list),
+                    exception: thrown === marker,
+                    constructor: new w.Array() instanceof w.Array,
+                    missing: !("absent" in w)
+                  };
+                  document.title = Object.keys(checks).filter(k => !checks[k]).join() || w.document.URL;
+                };
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "about:srcdoc")
+    }
+
     @Test func movingAFrameDiscardsItsBrowsingContext() async throws {
         let page = Page(
             html: """
@@ -758,7 +829,7 @@ struct FramePolicyTests {
             html: """
                 <body><iframe src="/echo?key=value"></iframe><script>
                 const f = document.querySelector('iframe'), w = f.contentWindow;
-                let saved;
+                let saved, evaluate, record;
                 function denied(read) {
                   try { read(); } catch (e) { return e.name === "SecurityError"; }
                   return false;
@@ -767,6 +838,9 @@ struct FramePolicyTests {
                 f.onload = () => {
                   if (!saved) {
                     saved = w.location;
+                    evaluate = w.eval;
+                    record = evaluate("({value:42})");
+                    if (record.value !== 42 || f.contentDocument !== w.document) return;
                     if (saved !== w.location || saved.search !== "?key=value" ||
                         new URL(saved).href !== origin + "/echo?key=value") return;
                     const ch = new MessageChannel();
@@ -780,6 +854,8 @@ struct FramePolicyTests {
                     if (w === f.contentWindow && w.parent === window) document.title += ':same';
                     try { w.DOMException; } catch (e) { document.title += ':' + e.name; }
                     if (!denied(() => w.location) || !denied(() => String(saved))) return;
+                    if (f.contentDocument !== null || !denied(() => w.document) || !denied(() => w.frameElement) ||
+                        !denied(() => evaluate("0")) || !denied(() => record.value)) return;
                     f.remove();
                     if (f.contentWindow === null && w.closed && denied(() => saved.search))
                       document.title += ':closed';

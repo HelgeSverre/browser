@@ -23,7 +23,8 @@ extension Node {
 
     // Keep uncommon node properties in the same optional slot.
     indirect enum XMLMetadata {
-        case document(ContentType)
+        case document
+        case xmlDocument(ContentType)
         case doctype(DoctypeIdentifiers)
         case instruction(String)
     }
@@ -42,8 +43,24 @@ extension Node {
     }
 
     package var contentType: ContentType {
-        guard case .document(let type) = xmlMetadata else { return .html }
-        return type
+        switch xmlMetadata {
+        case .document: .xml
+        case .xmlDocument(let type): type
+        default: .html
+        }
+    }
+
+    /// The Document constructor creates an XML document with the Document
+    /// interface. Only the XML factory gives it the XMLDocument interface.
+    package static func emptyDocument() -> Node {
+        let document = Node(tag: "#document")
+        document.xmlMetadata = .document
+        return document
+    }
+
+    package var usesXMLDocumentInterface: Bool {
+        if case .xmlDocument = xmlMetadata { return true }
+        return false
     }
 
     package var isHTMLDocument: Bool { tag == "#document" && contentType == .html }
@@ -62,7 +79,7 @@ extension Node {
             case .svg: .svg
             default: .xml
             }
-        document.xmlMetadata = .document(type)
+        document.xmlMetadata = .xmlDocument(type)
         let root = name.isEmpty ? nil : try document.createElement(named: name, namespace: namespace)
         if let doctype { document.append(doctype) }
         if let root { document.append(root) }
