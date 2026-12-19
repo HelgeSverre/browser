@@ -172,6 +172,11 @@ final class AttributeInterfaces {
             && a.value == b.value
     }
 
+    static func position(of value: JSValue) throws -> DocumentPosition.Target {
+        let view = try AttributeView.from(value)
+        return .init(attribute: view.name, owner: view.owner, identity: ObjectIdentifier(view))
+    }
+
     static func isAttribute(_ receiver: JSValue) -> Bool {
         guard case .object(let object) = receiver else { return false }
         return object.hostState is AttributeView

@@ -132,12 +132,7 @@ extension ScriptBridge {
     /// Shadow trees participate in connection, template contents do not.
     func prepareConnectedScripts(_ inserted: [Node], in parent: Node) {
         prepareInsertedScript(parent)
-        var stack = Array(inserted.reversed())
-        while let node = stack.popLast() {
-            prepareInsertedScript(node)
-            stack.append(contentsOf: node.children.reversed())
-            if let shadow = node.shadowRoot { stack.append(shadow) }
-        }
+        Node.forEachShadowIncluding(inserted, prepareInsertedScript)
     }
 
     func prepareInsertedScript(_ node: Node) {

@@ -1092,6 +1092,11 @@ final class Engine {
             if !control.label.isEmpty {
                 box.children = [build(Node(tag: "#text", data: control.label), parent: box)]
             }
+        } else if node.isButtonInput {
+            let label = node.buttonInputLabel
+            if !label.isEmpty {
+                box.children = [build(Node(tag: "#text", data: label), parent: box)]
+            }
         } else if box.display != "none", !box.isReplaced, !box.usesTextControl {
             if let generated = buildGenerated("before", for: node, parent: box) {
                 box.children.append(generated)
@@ -1464,7 +1469,12 @@ final class Engine {
     func minimumIntrinsicWidth(of box: Box, width: Double) -> Double {
         guard NativeStackLimit().hasSpace else { return 0 }
         prepare(box, width: width)
-        if let specified = box.dimension("width", width, percentagesAreAuto: true) { return specified }
+        if let specified = box.dimension("width", width, percentagesAreAuto: true) {
+            if (box.isReplaced || box.node.tag == "img") && box["max-width"].contains("%") {
+                return box.clampWidth(specified, in: 0)
+            }
+            return specified
+        }
         return minimumContentWidth(of: box, width: width)
     }
 
@@ -1473,7 +1483,20 @@ final class Engine {
         box.measuredIntrinsicWidth = true
         if box.node.tag == "#text" { return minimumTextWidth(box) }
         if box.isReplaced || box.isTable || box.usesNativeRange || box.usesTextControl {
-            return intrinsicContentWidth(of: box, width: width, percentagesAreAuto: true, maxContent: true)
+            let natural = intrinsicContentWidth(
+                of: box,
+                width: width,
+                percentagesAreAuto: true,
+                maxContent: true
+            )
+            // CSS Sizing 3 §5.2.2: a compressible replaced element resolves a
+            // percentage width or max-width against zero for its min-content
+            // contribution, so `max-width: 100%` lets its container shrink.
+            guard box.isReplaced, box["width"].contains("%") || box["max-width"].contains("%") else {
+                return natural
+            }
+            let compressed = box["width"].contains("%") ? box.dimension("width", 0) ?? natural : natural
+            return box.clampWidth(compressed, in: 0)
         }
         let available = max(0, width - box.extras.width)
         var content = 0.0
@@ -1590,7 +1613,7 @@ final class Engine {
         let fixed = specifiedHeight ?? ratio?.height(forWidth: outer)
         let h = forcedHeightIsDefinite ? fixed.map { max(minimum, min($0 - extra.height, maximum)) } : nil
         let flowButton =
-            box.node.tag == "button" && box.node.namespace == .html
+            (box.node.tag == "button" && box.node.namespace == .html || box.node.isButtonInput)
             && !box.isFlex && !box.isGrid && !box.isTable
         var natural = 0.0
         if box.node.tag == "#text" {
@@ -1611,7 +1634,7 @@ final class Engine {
             natural = table(box, width: w)
         } else {
             natural = blockWithFloats(box, width: w, height: h, parent: flowButton ? nil : parent)
-            if box.select != nil, box.children.isEmpty {
+            if box.select != nil || box.node.isButtonInput, box.children.isEmpty {
                 natural = box.lineHeight
             }
         }

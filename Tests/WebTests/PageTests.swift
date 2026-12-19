@@ -22,9 +22,44 @@ import Web
                   n.language = "changed";
                   let rejected = false;
                   try { get.call(Object.create(proto)); } catch (e) { rejected = e instanceof TypeError; }
-                  if (rejected && n === window.navigator && n === clientInformation &&
-                      Object.getPrototypeOf(n) === proto &&
-                      typeof WorkerNavigator === "undefined" && n.vendor === "" && n.platform === "macOS" &&
+                  let methodRejected = false;
+                  try { proto.javaEnabled.call({}); } catch (e) { methodRejected = e instanceof TypeError; }
+                  let pluginRejected = false;
+                  try { PluginArray.prototype.item.call({}); } catch (e) { pluginRejected = e instanceof TypeError; }
+                  let missingArgRejected = false;
+                  try { n.plugins.item(); } catch (e) { missingArgRejected = e instanceof TypeError; }
+                  let constructPluginRejected = false;
+                  try { new PluginArray(); } catch (e) { constructPluginRejected = e instanceof TypeError; }
+                  const plugins = n.plugins, mimeTypes = n.mimeTypes;
+                  const pluginChecks =
+                    plugins instanceof PluginArray && plugins === n.plugins &&
+                    plugins.length === 0 && plugins.item(0) === null &&
+                    plugins.namedItem("PDF Viewer") === null && plugins.refresh() === undefined &&
+                    Array.from(plugins).length === 0 &&
+                    mimeTypes instanceof MimeTypeArray && mimeTypes === n.mimeTypes &&
+                    mimeTypes.length === 0 && mimeTypes.item(0) === null &&
+                    mimeTypes.namedItem("application/pdf") === null &&
+                    Array.from(mimeTypes).length === 0 &&
+                    typeof Plugin === "function" && typeof MimeType === "function";
+                  const idChecks =
+                    n.appCodeName === "Mozilla" && n.appName === "Netscape" &&
+                    typeof n.appVersion === "string" && n.appVersion.length > 0 &&
+                    n.product === "Gecko" && n.productSub === "20100101" &&
+                    n.vendor === "" && n.vendorSub === "" &&
+                    n.oscpu === "macOS" && n.taintEnabled() === false &&
+                    n.cookieEnabled === true && n.webdriver === false &&
+                    n.maxTouchPoints === 0 && n.pdfViewerEnabled === false &&
+                    n.javaEnabled() === false &&
+                    Number.isInteger(n.hardwareConcurrency) && n.hardwareConcurrency >= 1;
+                  const replaceableClientInfo = (() => {
+                    const initial = window.clientInformation === n;
+                    window.clientInformation = 1;
+                    return initial && window.clientInformation === 1;
+                  })();
+                  if (rejected && methodRejected && pluginRejected && missingArgRejected &&
+                      constructPluginRejected && pluginChecks && idChecks && replaceableClientInfo &&
+                      n === window.navigator && Object.getPrototypeOf(n) === proto &&
+                      typeof WorkerNavigator === "undefined" && n.platform === "macOS" &&
                       n.onLine && n.language === languages[0] && Object.isFrozen(languages) &&
                       languages === n.languages) {
                     try { new Navigator(); } catch (e) {
@@ -665,6 +700,45 @@ import Web
         let host = try #require(page.document.descendants.first { $0.tag == "div" })
         let inner = try #require(host.shadowRoot?.children.first)
         #expect(result.frames[ObjectIdentifier(inner)]?.size == CGSize(width: 55, height: 45))
+    }
+
+    @Test func cssEscapeSerializesIdentifiersForSelectors() async throws {
+        let page = Page(
+            html: """
+                <select>
+                  <option value="123">numeric</option>
+                  <option value="-1abc">negative</option>
+                  <option value="two words">space</option>
+                  <option value="a.b">dot</option>
+                  <option value="a\\b">slash</option>
+                  <option value="a&quot;b">quote</option>
+                  <option value="é😀">unicode</option>
+                </select>
+                <script>
+                  const escapes = [
+                    CSS.escape("123"), CSS.escape("-1abc"), CSS.escape("-"), CSS.escape("--x"),
+                    CSS.escape("two words"), CSS.escape("a.b"), CSS.escape("a\\\\b"),
+                    CSS.escape('a"b'), CSS.escape("\\u0000"), CSS.escape("\\u0001"),
+                    CSS.escape("\\u007f"), CSS.escape("é😀"), CSS.escape("a\\nb")
+                  ];
+                  const values = ["123", "-1abc", "two words", "a.b", "a\\\\b", 'a"b', "é😀"];
+                  const matches = values.map(value => {
+                    const option = document.querySelector(`option[value="${CSS.escape(value)}"]`);
+                    return option ? option.textContent : "missing";
+                  });
+                  let missing = "";
+                  try { CSS.escape(); } catch (error) { missing = error.name; }
+                  document.title = [CSS.escape.length, ...escapes, matches.join(","), missing].join("|");
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "1|\\31 23|-\\31 abc|\\-|--x|two\\ words|a\\.b|a\\\\b|a\\\"b|�|\\1 |\\7f |é😀|a\\a b|numeric,negative,space,dot,slash,quote,unicode|TypeError"
+        )
     }
 
     @Test func synchronousTextMeasurementsRespectLineBreaksAndChildSelectors() async throws {

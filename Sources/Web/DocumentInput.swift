@@ -142,6 +142,10 @@ final class DocumentInteraction {
     private var selectSession: SelectSession?
     private let listBox = ListBoxInteraction()
     private weak var pressedListBox: Node?
+    let pointerCapture = PointerCapture()
+    /// Pointer Events §11. A canceled pointerdown suppresses mouse events
+    /// other than click and boundary events until release.
+    private var suppressesMouse = false
 
     init(document: Node) {
         self.document = document
@@ -178,6 +182,7 @@ final class DocumentInteraction {
             hovered = current
         }
         if let press, press.path.first?.flatTreeElementAncestors.last?.parent !== document { releasePress() }
+        if let pending = pointerCapture.pending, !isConnected(pending) { pointerCapture.pending = nil }
         focusDidChange()
     }
 
@@ -266,8 +271,12 @@ final class DocumentInteraction {
             }
             try activateFromKeyboard(details, down: down, target: focused, pressed: pressed, into: &result)
         case .pointer(let phase, let id, let focusID, let mouse):
+            if phase == .down || (phase != .up && phase != .cancel && mouse.buttons != 0) {
+                pointerCapture.pressed = true
+            }
+            try processPendingPointerCapture(mouse: mouse)
             let captured = phase == .move || phase == .up ? rangeInteraction.captured : nil
-            let target = captured ?? element(id)
+            let target = pointerCapture.target ?? captured ?? element(id)
             let path = target?.flatTreeElementAncestors ?? []
             if !hovered.elementsEqual(path, by: { $0 === $1 }) {
                 try transition(to: path, mouse: mouse)
@@ -275,7 +284,10 @@ final class DocumentInteraction {
             }
             switch phase {
             case .move:
-                if let target { try send("mousemove", to: target, mouse: mouse) }
+                if let target {
+                    try sendPointer("pointermove", to: target, mouse: mouse)
+                    if !suppressesMouse { try send("mousemove", to: target, mouse: mouse) }
+                }
                 if mouse.buttons & 1 != 0, let focused = focus.focused {
                     try rangeInteraction.move(to: mouse.clientX)
                     focus.textEditing.point(mouse, in: focused, dragging: true)
@@ -293,7 +305,8 @@ final class DocumentInteraction {
                 let allowed =
                     try target.map { target in
                         notifyActivation?(action)
-                        return try send("mousedown", to: target, mouse: mouse)
+                        suppressesMouse = try !sendPointer("pointerdown", to: target, mouse: mouse)
+                        return try suppressesMouse || send("mousedown", to: target, mouse: mouse)
                     } ?? true
                 result.canceled = !allowed
                 if allowed, mouse.button == 0 {
@@ -316,8 +329,15 @@ final class DocumentInteraction {
                 let list = pressedListBox
                 releasePress(cancelRange: target == nil)
                 if original?.button == 0 { result.changes.insert(.active) }
-                guard let target else { break }
-                let allowed = try send("mouseup", to: target, mouse: mouse)
+                guard let target else {
+                    suppressesMouse = false
+                    try releasePointer(mouse: mouse)
+                    break
+                }
+                try sendPointer("pointerup", to: target, mouse: mouse)
+                try releasePointer(mouse: mouse)
+                let allowed = try suppressesMouse || send("mouseup", to: target, mouse: mouse)
+                suppressesMouse = false
                 try rangeInteraction.commit()
                 // When down and up hit different descendants, click their
                 // nearest common inclusive ancestor, never an unrelated link.
@@ -342,6 +362,9 @@ final class DocumentInteraction {
             case .cancel:
                 if press?.button == 0 { result.changes.insert(.active) }
                 releasePress()
+                if let target { try sendPointer("pointercancel", to: target, mouse: mouse) }
+                try releasePointer(mouse: mouse)
+                suppressesMouse = false
             }
         }
         if !result.canceled, let element = element(selectionStartTarget) {
@@ -515,6 +538,29 @@ final class DocumentInteraction {
         return common
     }
 
+    private func isConnected(_ node: Node) -> Bool { node.root(composed: true) === document }
+
+    /// Pointer Events §10.2. Runs before each pointer event and after release.
+    private func processPendingPointerCapture(mouse: MouseEventDetails) throws {
+        if let pending = pointerCapture.pending, !isConnected(pending) { pointerCapture.pending = nil }
+        let old = pointerCapture.target
+        let new = pointerCapture.pending
+        guard old !== new else { return }
+        // Update first, so a listener that changes capture sees current state.
+        pointerCapture.target = new
+        if let old {
+            try sendPointer("lostpointercapture", to: isConnected(old) ? old : document, mouse: mouse)
+        }
+        if let new { try sendPointer("gotpointercapture", to: new, mouse: mouse) }
+    }
+
+    /// §10.3. Releasing the buttons or canceling the pointer ends its capture.
+    private func releasePointer(mouse: MouseEventDetails) throws {
+        pointerCapture.pressed = false
+        pointerCapture.pending = nil
+        try processPendingPointerCapture(mouse: mouse)
+    }
+
     private func transition(to path: [Node], mouse: MouseEventDetails) throws {
         let previous = hovered
         let common = commonAncestor(of: previous, and: path)
@@ -523,6 +569,18 @@ final class DocumentInteraction {
         var boundary = mouse
         boundary.detail = 0
         boundary.button = 0
+        if let old = previous.first {
+            try sendPointer("pointerout", to: old, mouse: boundary, related: path.first)
+            for node in previous.prefix(while: { $0 !== common }) {
+                try sendPointer("pointerleave", to: node, mouse: boundary, related: path.first)
+            }
+        }
+        if let new = path.first {
+            try sendPointer("pointerover", to: new, mouse: boundary, related: previous.first)
+            for node in path.prefix(while: { $0 !== common }).reversed() {
+                try sendPointer("pointerenter", to: node, mouse: boundary, related: previous.first)
+            }
+        }
         if let old = previous.first {
             try send("mouseout", to: old, mouse: boundary, related: path.first)
             for node in previous.prefix(while: { $0 !== common }) {
@@ -548,6 +606,33 @@ final class DocumentInteraction {
         let event = DOMEvent(type: type, bubbles: bubbles, cancelable: bubbles)
         event.composed = type != "mouseenter" && type != "mouseleave"
         event.mouse = mouse
+        event.relatedTarget = related
+        return try target.dispatchEvent(event)
+    }
+
+    /// Pointer Events §4.2. Boundary events neither bubble nor cancel, and
+    /// capture notifications stay inside their shadow tree.
+    @discardableResult
+    private func sendPointer(
+        _ type: String,
+        to target: Node,
+        mouse: MouseEventDetails,
+        related: Node? = nil
+    ) throws -> Bool {
+        let boundary = type == "pointerenter" || type == "pointerleave"
+        let capture = type == "gotpointercapture" || type == "lostpointercapture"
+        let event = DOMEvent(
+            type: type,
+            bubbles: !boundary,
+            cancelable: !boundary && !capture && type != "pointercancel"
+        )
+        event.composed = !boundary && !capture
+        var details = mouse
+        details.detail = 0
+        // §4.1.3. Only a press or release changes a button.
+        if type != "pointerdown" && type != "pointerup" { details.button = -1 }
+        event.mouse = details
+        event.pointer = pointerCapture.details(buttons: mouse.buttons)
         event.relatedTarget = related
         return try target.dispatchEvent(event)
     }

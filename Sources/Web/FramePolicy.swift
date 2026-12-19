@@ -18,7 +18,12 @@ struct FrameSandbox: Equatable, Sendable {
         let tokens = Set(classTokens(value.asciiLowercased))
         // Accept allow-popups on the container. Creating a popup still
         // requires an auxiliary browsing context, which frames do not own.
-        let supported = ["allow-same-origin", "allow-scripts", "allow-forms", "allow-popups"]
+        // Popup escape is equally inert here, but accepting the standard token
+        // keeps the surrounding origin and script flags intact.
+        let supported = [
+            "allow-same-origin", "allow-scripts", "allow-forms", "allow-popups",
+            "allow-popups-to-escape-sandbox",
+        ]
         guard tokens.isSubset(of: supported) else { return nil }
         return FrameSandbox(
             allowsScripts: tokens.contains("allow-scripts"),

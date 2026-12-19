@@ -171,8 +171,13 @@ extension ScriptBridge {
         } else if scope.htmlInterface == .webHTMLFormElement {
             installCollectionIndices(on: object, nodes: { scope.formControls })
         }
-        object.defineHostFunction("getElementsByTagName") { [weak self, weak scope] arguments in
-            guard let self, let scope else { return .null }
+        context.defineHostMethod("getElementsByTagName", length: 1, on: object) {
+            [weak self] receiver, arguments in
+            guard let self else { return .null }
+            let scope = try wrappedNode(from: receiver)
+            guard scope.isElement || scope.tag == "#document" else {
+                throw JSError.type("Expected an Element or Document")
+            }
             guard let name = arguments.first?.description else { throw JSError.type("Missing tag name") }
             let htmlName = name.asciiLowercased
             return makeCollection(owner: cachedWrapper(for: scope)) {
@@ -182,8 +187,13 @@ extension ScriptBridge {
                 }
             }
         }
-        object.defineHostFunction("getElementsByClassName") { [weak self, weak scope] arguments in
-            guard let self, let scope else { return .null }
+        context.defineHostMethod("getElementsByClassName", length: 1, on: object) {
+            [weak self] receiver, arguments in
+            guard let self else { return .null }
+            let scope = try wrappedNode(from: receiver)
+            guard scope.isElement || scope.tag == "#document" else {
+                throw JSError.type("Expected an Element or Document")
+            }
             guard let source = arguments.first?.description else { throw JSError.type("Missing class names") }
             let requested = classTokens(source)
             return makeCollection(owner: cachedWrapper(for: scope)) {
@@ -233,7 +243,7 @@ extension ScriptBridge {
                 guard let self else { return nil }
                 if let index = JSObject.arrayIndex(name) {
                     let frames = frameElements
-                    if frames.indices.contains(index), let identity = frameWindow?(frames[index]) {
+                    if frames.indices.contains(index), let identity = self.frames?.window(of: frames[index]) {
                         return try? proxy(for: identity)
                     }
                 }
@@ -241,7 +251,7 @@ extension ScriptBridge {
                     return nil
                 }
                 if let child = matches.first(where: { $0.tag == "iframe" && $0["name"] == name }),
-                    let identity = frameWindow?(child)
+                    let identity = frames?.window(of: child)
                 {
                     return try? proxy(for: identity)
                 }

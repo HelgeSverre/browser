@@ -112,6 +112,38 @@ struct ObservedGeometryTests {
         #expect(result.ancestorClips[ObjectIdentifier(inner)] == CGRect(x: 0, y: 0, width: 30, height: 18))
     }
 
+    @Test func viewportOverflowPropagationAndAbsoluteContainingBlockClipping() throws {
+        let document = HTMLParser.parse(
+            """
+            <div id="static-clip"><div id="escaped"></div></div>
+            <div id="cb-clip"><div id="contained"></div></div>
+            """
+        )
+        let engine = layout(
+            document,
+            css: """
+                html, body { margin:0; overflow:hidden }
+                #static-clip { width:100px; height:0; overflow:hidden }
+                #escaped { position:absolute; left:10px; top:10px; width:40px; height:30px; background:green }
+                #cb-clip { position:relative; width:100px; height:20px; overflow:hidden }
+                #contained { position:absolute; left:0; top:0; width:40px; height:50px; background:blue }
+                """,
+            viewport: CGSize(width: 200, height: 150),
+            didPaint: { _, _ in }
+        )
+        let result = engine.paint(scroll: 0)
+        let escaped = try #require(document.descendants.first { $0["id"] == "escaped" })
+        let contained = try #require(document.descendants.first { $0["id"] == "contained" })
+        let escapedID = ObjectIdentifier(escaped)
+        let containedID = ObjectIdentifier(contained)
+
+        // Escaped absolute box is hit-testable and not clipped by the 0-height static or root/body overflow.
+        #expect(result.hitRegions.last { $0.contains(CGPoint(x: 20, y: 20)) }?.nodeID == escapedID)
+        // Contained absolute box is still clipped to its positioned containing block (height 20).
+        #expect(result.hitRegions.last { $0.contains(CGPoint(x: 5, y: 10)) }?.nodeID == containedID)
+        #expect(result.hitRegions.last { $0.contains(CGPoint(x: 5, y: 35)) }?.nodeID != containedID)
+    }
+
     private func layout(
         _ document: Node,
         css: String,

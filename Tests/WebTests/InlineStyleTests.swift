@@ -114,6 +114,48 @@ import Web
         #expect(page.title == "ok")
     }
 
+    @Test func computedStyleReportsInitialValuesForUnsetProperties() async throws {
+        let page = Page(
+            html: """
+                <div id=plain></div><p id=set style="transform-style: preserve-3d; filter: invert(1)"></p>
+                <script>
+                  const plain = getComputedStyle(document.getElementById('plain'));
+                  const set = getComputedStyle(document.getElementById('set'));
+                  document.title = [plain.animationName, plain.filter, plain.mixBlendMode, plain.clipPath,
+                    plain.backgroundImage, plain.transformStyle, plain.perspective, plain.backfaceVisibility,
+                    plain.isolation, plain.willChange, plain.getPropertyValue('mask-image'),
+                    set.transformStyle, set.filter].join();
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title == "none,none,normal,none,none,flat,none,visible,auto,auto,none,preserve-3d,invert(1)"
+        )
+    }
+
+    @Test func computedTransformResolvesToAMatrix() async throws {
+        let page = Page(
+            html: """
+                <i id=a style="transform: translate(4px, 6px) scale(2)"></i>
+                <i id=b style="transform: translateZ(10px)"></i><i id=c></i>
+                <script>
+                  const read = id => getComputedStyle(document.getElementById(id)).transform;
+                  document.title = [read('a'), read('b'), read('c')].join('|');
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "matrix(2, 0, 0, 2, 4, 6)|matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 10, 1)|none"
+        )
+    }
+
     @Test func inlineStyleRetainsCustomPropertyCaseAndRejectsInvalidPriorities() async throws {
         let page = Page(
             html: """
@@ -173,5 +215,45 @@ import Web
             page.title
                 == "true|repeat(2, 40px)|80px|rgb(10, 20, 30)|40|40|rgb(10, 20, 30)|true"
         )
+    }
+
+    @Test func styleDeclarationsExposeAllSupportedPropertiesForDetectionAndAssignment() async throws {
+        let page = Page(
+            html: """
+                <style>.rule { gap: 4px; }</style>
+                <div id=box></div>
+                <script>
+                  const el = document.getElementById('box');
+                  const s = el.style;
+                  const ruleStyle = document.styleSheets[0].cssRules[0].style;
+                  const unset = s.flex === '' && s.flexDirection === '' && s.WebkitFlex === '' &&
+                    s.webkitFlex === '' && s['-webkit-flex'] === '' && s.top === '' &&
+                    s.gridTemplateColumns === '' && s.objectFit === '' && s.cssFloat === '' &&
+                    'flex' in s && 'top' in s && 'gridTemplateColumns' in s && 'cssFloat' in s &&
+                    !('notAProperty' in s) && s.notAProperty === undefined &&
+                    s instanceof CSSStyleDeclaration && ruleStyle instanceof CSSStyleDeclaration &&
+                    ruleStyle.gap === '4px' && ruleStyle.flex === '';
+                  s.flex = '1 0 auto';
+                  s.flexDirection = 'column';
+                  s.top = '12px';
+                  s['object-fit'] = 'cover';
+                  s.cssFloat = 'left';
+                  ruleStyle.justifyContent = 'center';
+                  const assigned = s.flex === '1 0 auto' && s.getPropertyValue('flex') === '1 0 auto' &&
+                    s.flexDirection === 'column' && s.top === '12px' && s.objectFit === 'cover' &&
+                    s.float === 'left' && ruleStyle.getPropertyValue('justify-content') === 'center' &&
+                    el.getAttribute('style').includes('flex: 1 0 auto;') &&
+                    el.getAttribute('style').includes('top: 12px;');
+                  s.flex = '2';
+                  s.top = null;
+                  const updated = s.flex === '2' && s.top === '' && !el.getAttribute('style').includes('top:');
+                  document.title = [unset, assigned, updated].join(',');
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true,true,true")
     }
 }

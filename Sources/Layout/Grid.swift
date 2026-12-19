@@ -25,6 +25,7 @@ extension Engine {
             .column,
             in: box,
             items: items,
+            areas: areas,
             basis: width ?? 0,
             available: width,
             gap: columnGap,
@@ -34,6 +35,7 @@ extension Engine {
             .row,
             in: box,
             items: items,
+            areas: areas,
             basis: height ?? width ?? 0,
             available: height,
             gap: rowGap,
@@ -43,7 +45,6 @@ extension Engine {
             items,
             columns: &columnAxis,
             rows: &rowAxis,
-            areas: areas,
             flow: box["grid-auto-flow"]
         )
         columnAxis.collapseEmptyTracks(placements, span: \.columns)
@@ -724,6 +725,7 @@ extension Engine {
         _ axis: GridAxis,
         in container: Box,
         items: [Box],
+        areas: [String: GridPlacement],
         basis: Double,
         available: Double?,
         gap: Double,
@@ -744,17 +746,38 @@ extension Engine {
         while tracks.count < minimum { tracks.append(implicit) }
 
         // Resolve all lines against the explicit grid before growing it in either direction.
+        // The cascade expands the placement shorthands; styles assigned
+        // directly may still carry them, so they serve as fallbacks.
         let property = "grid-\(name)"
-        let placements = items.map { item in
-            let parts = item[property].split(separator: "/", maxSplits: 1).map {
-                $0.trimmingCharacters(in: .whitespaces)
+        let areaLines = axis == .column ? [1, 3] : [0, 2]
+        func line(_ value: String, end: Bool) -> Int? {
+            if let line = gridLinePosition(value, explicitTrackCount: tracks.count) { return line }
+            // CSS Grid 2 §8.3.1. A named area implies `name-start` and
+            // `name-end` lines; a bare name selects the line for its side.
+            var name = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            var edge = end
+            if areas[name] == nil, let suffix = ["-start", "-end"].first(where: name.hasSuffix) {
+                name.removeLast(suffix.count)
+                edge = suffix == "-end"
             }
-            let start = item["\(property)-start"].isEmpty ? parts.first ?? "" : item["\(property)-start"]
-            let end =
-                item["\(property)-end"].isEmpty ? parts.dropFirst().first ?? "" : item["\(property)-end"]
+            guard let area = areas[name] else { return nil }
+            let range = axis == .column ? area.columns : area.rows
+            return edge ? range.upperBound : range.lowerBound
+        }
+        let placements = items.map { item in
+            let shorthand = gridPlacementLines(property, item[property]) ?? []
+            let area = gridPlacementLines("grid-area", item["grid-area"]) ?? []
+            func value(_ side: Int) -> String {
+                let longhand = item["\(property)-\(side == 0 ? "start" : "end")"]
+                if !longhand.isEmpty { return longhand }
+                return shorthand.indices.contains(side)
+                    ? shorthand[side] : area.isEmpty ? "" : area[areaLines[side]]
+            }
+            let start = value(0)
+            let end = value(1)
             return GridAxisPlacement(
-                start: gridLinePosition(start, explicitTrackCount: tracks.count),
-                end: gridLinePosition(end, explicitTrackCount: tracks.count),
+                start: line(start, end: false),
+                end: line(end, end: true),
                 span: gridSpanValue(start) ?? gridSpanValue(end) ?? 1
             )
         }
@@ -775,38 +798,29 @@ extension Engine {
         _ items: [Box],
         columns: inout GridTrackList,
         rows: inout GridTrackList,
-        areas: [String: GridPlacement],
         flow: String
     ) -> [GridPlacement] {
         let dense = flow.contains("dense")
         // The column algorithm is the row algorithm with the axes exchanged.
         if flow.contains("column") {
-            return placeGridRows(
-                items,
-                columns: &rows,
-                rows: &columns,
-                areas: areas.mapValues(\.transposed),
-                dense: dense
-            ).map(\.transposed)
+            return placeGridRows(items, columns: &rows, rows: &columns, dense: dense).map(\.transposed)
         }
-        return placeGridRows(items, columns: &columns, rows: &rows, areas: areas, dense: dense)
+        return placeGridRows(items, columns: &columns, rows: &rows, dense: dense)
     }
 
     private func placeGridRows(
         _ items: [Box],
         columns: inout GridTrackList,
         rows: inout GridTrackList,
-        areas: [String: GridPlacement],
         dense: Bool
     ) -> [GridPlacement] {
         var used: GridOccupancy = [:]
-        let candidates = items.enumerated().map { index, item in
-            let area = areas[item["grid-area"]]
+        let candidates = items.indices.map { index in
             let column = columns.placements[index]
             let row = rows.placements[index]
             return (
-                columns: columns.shifted(area?.columns ?? column.range),
-                rows: rows.shifted(area?.rows ?? row.range),
+                columns: columns.shifted(column.range),
+                rows: rows.shifted(row.range),
                 columnSpan: column.span,
                 rowSpan: row.span
             )
@@ -967,22 +981,38 @@ extension Engine {
         }
     }
 
-    fileprivate func gridSelf(_ item: Box, axis: GridAxis, container: Box) -> String {
+    private func rawGridSelf(_ item: Box, axis: GridAxis, container: Box) -> String {
         let itemProperty = axis == .column ? item["justify-self"] : item["align-self"]
         let containerProperty = axis == .column ? container["justify-items"] : container["align-items"]
         let itemPlace = gridAlignment(item["place-self"], axis: axis)
         let containerPlace = gridAlignment(container["place-items"], axis: axis)
-        let resolved: String
-        if !itemProperty.isEmpty, itemProperty != "auto" {
-            resolved = itemProperty
-        } else if !itemPlace.isEmpty, itemPlace != "auto" {
-            resolved = itemPlace
-        } else if !containerProperty.isEmpty {
-            resolved = containerProperty
-        } else {
-            resolved = containerPlace
+        if !itemProperty.isEmpty, itemProperty != "auto" { return itemProperty }
+        if !itemPlace.isEmpty, itemPlace != "auto" { return itemPlace }
+        if !containerProperty.isEmpty { return containerProperty }
+        return containerPlace
+    }
+
+    fileprivate func gridSelf(_ item: Box, axis: GridAxis, container: Box) -> String {
+        let resolved = rawGridSelf(item, axis: axis, container: container)
+        guard resolved.isEmpty || resolved == "normal" else { return resolved }
+        guard item.preferredRatio != nil else { return "stretch" }
+        // CSS Box Alignment 3 §6.1 / CSS Grid 2 §11.1: `normal` behaves as
+        // `start` for replaced items. For non-replaced items with a preferred
+        // aspect ratio, it stretches on an axis unless the cross axis already
+        // determines the size, preserving the ratio without collapsing empty
+        // aspect-ratio boxes to zero.
+        if item.isReplaced { return "start" }
+        switch axis {
+        case .column:
+            let hasHeight = !item["height"].isEmpty && item["height"] != "auto"
+            let blockStretch = rawGridSelf(item, axis: .row, container: container) == "stretch"
+            return hasHeight || blockStretch ? "start" : "stretch"
+        case .row:
+            let hasWidth = !item["width"].isEmpty && item["width"] != "auto"
+            let inlineRaw = rawGridSelf(item, axis: .column, container: container)
+            let inlineStretches = inlineRaw.isEmpty || inlineRaw == "normal" || inlineRaw == "stretch"
+            return hasWidth || inlineStretches ? "start" : "stretch"
         }
-        return resolved.isEmpty || resolved == "normal" ? "stretch" : resolved
     }
 
     fileprivate func gridAlignment(_ value: String, axis: GridAxis) -> String {

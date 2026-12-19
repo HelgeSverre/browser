@@ -84,6 +84,10 @@ extension ScriptBridge {
             getter: { [origin = windowDocument.origin] in .string(origin.serialized) },
             setter: { [weak context] value in context?.setGlobal("origin", value: value) }
         )
+        window.defineAccessor("frameElement") { [weak self] in
+            guard let self else { return .null }
+            return wrap(frames?.page?.frameElement)
+        }
         window.defineThrowingAccessor("parent") { [weak self] in
             try self?.proxy(for: identity.parent ?? identity) ?? .null
         }

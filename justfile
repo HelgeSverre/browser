@@ -22,6 +22,11 @@ default:
 @dev *args: build
     open -n "$PWD/dist/Browser.app" --args "$@"
 
+# Launch an optimized build, optionally with a URL.
+[group('run')]
+@run *args: bundle-release
+    open -n "$PWD/dist/Browser.app" --args "$@"
+
 # Save a full-page screenshot of a URL or file, with optional Snapshot options.
 [group('run')]
 @screenshot url *args:

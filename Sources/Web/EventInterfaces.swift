@@ -59,6 +59,7 @@ final class EventInterfaces {
     private lazy var submitPrototype = installEvent("SubmitEvent")
     private lazy var transferPrototype = ScriptDataTransfer.install(in: context)
     private lazy var mousePrototype = installEvent("MouseEvent")
+    private lazy var pointerPrototype = installEvent("PointerEvent")
     private lazy var messagePrototype = installEvent("MessageEvent")
     private lazy var closePrototype = installEvent("CloseEvent")
     private lazy var errorPrototype = installEvent("ErrorEvent")
@@ -122,6 +123,7 @@ final class EventInterfaces {
             _ = keyboardPrototype
             _ = inputPrototype
             _ = mousePrototype
+            _ = pointerPrototype
         }
     }
 
@@ -131,6 +133,28 @@ final class EventInterfaces {
             return .object(source)
         }
         return wrapNode(endpoint)
+    }
+
+    func initializeConstructedEvent(_ object: JSObject, arguments: [JSValue]) throws -> JSValue {
+        guard let first = arguments.first else { throw JSError.type("Missing event type") }
+        let type = try context.string(first)
+        let options = arguments.dropFirst().first ?? .undefined
+        func member(_ key: String) throws -> JSValue {
+            switch options {
+            case .null, .undefined: return .undefined
+            case .object: return try context.property(key, of: options)
+            default: throw JSError.type("Expected an event options dictionary")
+            }
+        }
+        let event = try DOMEvent(
+            type: type,
+            bubbles: member("bubbles").isTruthy,
+            cancelable: member("cancelable").isTruthy
+        )
+        event.composed = try member("composed").isTruthy
+        event.isTrusted = false
+        bind(object, to: event)
+        return options
     }
 
     private func bind(_ object: JSObject, to event: DOMEvent, created: ContinuousClock.Instant? = nil) {
@@ -144,6 +168,7 @@ final class EventInterfaces {
         if event.compositionData != nil { return compositionPrototype }
         if event.keyboard != nil { return keyboardPrototype }
         if event.input != nil { return inputPrototype }
+        if event.pointer != nil { return pointerPrototype }
         if event.mouse != nil { return mousePrototype }
         return nil
     }
@@ -373,11 +398,14 @@ final class EventInterfaces {
         let message = name == "MessageEvent"
         let storage = name == "StorageEvent"
         let inheritsUI = ["InputEvent", "MouseEvent", "CompositionEvent", "KeyboardEvent"].contains(name)
-        let ui = inheritsUI || name == "UIEvent"
+        let ui = inheritsUI || name == "UIEvent" || name == "PointerEvent"
+        let parent =
+            name == "Event"
+            ? nil : name == "PointerEvent" ? mousePrototype : inheritsUI ? uiPrototype : eventPrototype
         let interface = context.installHostInterface(
             name,
             length: name == "FormDataEvent" ? 2 : 1,
-            inheriting: name == "Event" ? nil : (inheritsUI ? uiPrototype : eventPrototype)
+            inheriting: parent
         ) {
             [weak self] object, arguments in
             guard let self, let first = arguments.first else { throw JSError.type("Missing event type") }
@@ -484,6 +512,7 @@ final class EventInterfaces {
                     self?.wrapNode($0) ?? .null
                 }
             case "KeyboardEvent": uiFields.installKeyboard(on: interface, in: context)
+            case "PointerEvent": uiFields.installPointer(on: interface, in: context)
             case "CompositionEvent": uiFields.installComposition(on: interface)
             default: uiFields.install(on: interface)
             }

@@ -282,6 +282,27 @@ import Testing
         }
     }
 
+    @Test func quotedAttributeSelectorsDecodeCSSIdentifierEscapes() {
+        let cases = [
+            ("123", #"[value="\31 23"]"#),
+            ("-1abc", #"[value="-\31 abc"]"#),
+            ("two words", #"[value="two\ words"]"#),
+            ("a.b", #"[value="a\2e b"]"#),
+            ("a\"b", #"[value="a\"b"]"#),
+            ("a\\b", #"[value="a\\b"]"#),
+            ("\u{FFFD}", #"[value="\0"]"#),
+        ]
+        for (value, selector) in cases {
+            #expect(
+                ElementSelector(selector).matches(Node(tag: "option", attributes: ["value": value])),
+                "value: \(value), selector: \(selector)"
+            )
+        }
+
+        let continued = "[value=\"a\\" + "\n" + "b\"]"
+        #expect(ElementSelector(continued).matches(Node(tag: "option", attributes: ["value": "ab"])))
+    }
+
     @Test func unclosedBlocksAndNamespaceWildcardsFollowSelectorGrammar() {
         let document = Node(tag: "#document")
         let html = Node(tag: "html")

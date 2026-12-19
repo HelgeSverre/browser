@@ -161,17 +161,46 @@ private final class WindowProxy {
         }
         let add = listener("addEventListener", adding: true)
         let remove = listener("removeEventListener", adding: false)
+        let shared = [
+            "window", "self", "frames", "length", "parent", "top", "opener", "closed", "postMessage", "close",
+        ]
+        let local = ["origin", "DOMException", "fetch", "location"]
+        let initial = ["onload", "addEventListener", "removeEventListener"]
         let wrapper = try context.makeHostProxy(
             keys: {
-                let sameOrigin = self.accessibleDocument != nil
-                return (self.destination?.frames.indices.map(String.init) ?? [])
-                    + [
-                        "window", "self", "frames", "length", "parent", "top", "opener", "closed",
-                        "postMessage", "close",
-                    ]
-                    + (sameOrigin ? ["origin", "DOMException", "fetch", "location"] : [])
-                    + (sameOrigin && self.object?.hostState is InitialWindowEvents
-                        ? ["onload", "addEventListener", "removeEventListener"] : [])
+                var keys = (self.destination?.frames.indices.map(String.init) ?? []) + shared
+                guard let document = self.accessibleDocument else { return keys }
+                keys += local
+                if self.object?.hostState is InitialWindowEvents { keys += initial }
+                if let frames = self.bridge?.frames, frames.resolve(document) != nil {
+                    keys += ["document", "frameElement"]
+                    if let source = try frames.realm(for: document) {
+                        keys += source.context.globalPropertyNames
+                    }
+                }
+                var seen = Set<JSString>()
+                return keys.filter { seen.insert(JSString($0)).inserted }
+            },
+            has: { key in
+                if shared.contains(key) { return true }
+                if let index = JSObject.arrayIndex(key),
+                    self.destination?.frames.indices.contains(index) == true
+                {
+                    return true
+                }
+                guard let document = self.accessibleDocument else {
+                    if key == "then" { return false }
+                    throw JSHostException("SecurityError", "Cross-origin window access")
+                }
+                if local.contains(key)
+                    || (self.object?.hostState is InitialWindowEvents && initial.contains(key))
+                {
+                    return true
+                }
+                guard let frames = self.bridge?.frames, frames.resolve(document) != nil else { return false }
+                if key == "document" || key == "frameElement" { return true }
+                guard let source = try frames.realm(for: document) else { return false }
+                return try source.context.hasProperty(key, of: .object(source.window))
             },
             read: { key in
                 guard let bridge = self.bridge else { return nil }
@@ -192,7 +221,7 @@ private final class WindowProxy {
                     )
                 case "close": return .object(close)
                 case "postMessage": return .object(send)
-                case "then": return nil
+                case "then" where self.accessibleDocument == nil: return nil
                 default:
                     if let index = JSObject.arrayIndex(key), let frames = self.destination?.frames,
                         frames.indices.contains(index)
@@ -204,7 +233,11 @@ private final class WindowProxy {
                     }
                     switch key {
                     case "location": return .object(self.locationObject(for: document, in: bridge.context))
-                    case "onload", "addEventListener", "removeEventListener":
+                    case "document":
+                        guard let page = bridge.frames?.resolve(document) else { return nil }
+                        return bridge.wrapFrameDocument(page)
+                    case "frameElement": return bridge.wrap(bridge.frames?.resolve(document)?.frameElement)
+                    case _ where self.object?.hostState is InitialWindowEvents && initial.contains(key):
                         guard let events = self.object?.hostState as? InitialWindowEvents else { return nil }
                         if key == "onload" { return events.listeners.handler("load", on: events.target) }
                         return .object(key == "addEventListener" ? add : remove)
@@ -212,7 +245,9 @@ private final class WindowProxy {
                     case "DOMException":
                         return self.exceptionType(for: document).map { .object($0.constructor) }
                     case "origin": return .string(document.origin.serialized)
-                    default: return nil
+                    default:
+                        guard let source = try bridge.frames?.realm(for: document) else { return nil }
+                        return try bridge.readGlobal(key, from: source)
                     }
                 }
             },
@@ -225,10 +260,17 @@ private final class WindowProxy {
                 case "opener":
                     guard case .null = value, let bridge else { return false }
                     bridge.windowDocument.disownOpener(of: document)
-                case "onload":
+                case "onload" where object?.hostState is InitialWindowEvents:
                     guard let events = object?.hostState as? InitialWindowEvents else { return false }
                     events.listeners.setHandler("load", on: events.target, to: value)
-                default: return false
+                case "window", "self", "frames", "parent", "top", "length", "closed", "document",
+                    "frameElement":
+                    return false
+                default:
+                    guard let bridge, let source = try bridge.frames?.realm(for: document) else {
+                        return false
+                    }
+                    return try bridge.writeGlobal(key, to: source, value: value)
                 }
                 return true
             }
@@ -272,8 +314,16 @@ extension ScriptBridge {
         interface.getter("contentWindow") { [weak self] receiver in
             guard let self else { return .null }
             let node = try wrappedElement(receiver, as: .webHTMLIFrameElement)
-            guard let identity = frameWindow?(node) else { return .null }
+            guard let identity = frames?.window(of: node) else { return .null }
             return try proxy(for: identity)
+        }
+        interface.getter("contentDocument") { [weak self] receiver in
+            guard let self else { return .null }
+            let node = try wrappedElement(receiver, as: .webHTMLIFrameElement)
+            guard let identity = frames?.window(of: node), let document = identity.active,
+                let page = frames?.resolve(document)
+            else { return .null }
+            return wrapFrameDocument(page)
         }
     }
 }

@@ -1,5 +1,6 @@
 import DOM
 import Foundation
+import Graphics
 import HTML
 import Networking
 import Testing
@@ -131,5 +132,96 @@ struct FormSubmissionTests {
             + "--\(boundary)\r\nContent-Disposition: form-data; name=\"f\"; filename=\"\"\r\n"
             + "Content-Type: application/octet-stream\r\n\r\n\r\n--\(boundary)--\r\n"
         #expect(multipart.data == Data(body.utf8))
+    }
+
+    @Test func buttonTypeInputsMeasurePaintUpdateAndSubmitNormally() async throws {
+        let url = URL(string: "https://example.org/form")!
+        let page = Page(
+            html: """
+                <style>
+                  .styled { background: #005cba; color: #ffffff; border: 0; border-radius: 20px; width: 180px; height: 40px; }
+                </style>
+                <form action="/done">
+                  <input id=sub type=submit class=styled name=go value="Continue">
+                  <input id=defsub type=submit>
+                  <input id=defrst type=reset>
+                  <input id=empty type=submit value="">
+                  <input id=btn type=button value="Details">
+                  <input id=blankbtn type=button>
+                </form>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let viewport = CGSize(width: 600, height: 240)
+        let first = page.layout(viewport: viewport)
+
+        func textRuns(in commands: [DrawCommand]) -> [(text: String, origin: CGPoint, color: Color)] {
+            commands.compactMap {
+                guard case .text(let text, _, let color, let origin, _) = $0 else { return nil }
+                return (text, origin, color)
+            }
+        }
+        let runs = textRuns(in: first.displayList.commands)
+        let texts = runs.map(\.text)
+        #expect(texts.contains("Continue"))
+        #expect(texts.contains("Submit"))
+        #expect(texts.contains("Reset"))
+        #expect(texts.contains("Details"))
+
+        let sub = try #require(page.document.descendants.first { $0["id"] == "sub" })
+        let defsub = try #require(page.document.descendants.first { $0["id"] == "defsub" })
+        let empty = try #require(page.document.descendants.first { $0["id"] == "empty" })
+        let btn = try #require(page.document.descendants.first { $0["id"] == "btn" })
+        let blankbtn = try #require(page.document.descendants.first { $0["id"] == "blankbtn" })
+
+        let subFrame = try #require(first.frames[ObjectIdentifier(sub)])
+        let defsubFrame = try #require(first.frames[ObjectIdentifier(defsub)])
+        let emptyFrame = try #require(first.frames[ObjectIdentifier(empty)])
+        let btnFrame = try #require(first.frames[ObjectIdentifier(btn)])
+        let blankFrame = try #require(first.frames[ObjectIdentifier(blankbtn)])
+
+        #expect(subFrame.size == CGSize(width: 180, height: 40))
+        #expect(defsubFrame.width > emptyFrame.width)
+        #expect(btnFrame.width > blankFrame.width)
+        #expect(emptyFrame.height > 10)
+        #expect(blankFrame.height > 10)
+
+        let styledRun = try #require(runs.first { $0.text == "Continue" })
+        #expect(styledRun.color == Color(1, 1, 1, 1))
+        #expect(styledRun.origin.x > subFrame.minX + 20 && styledRun.origin.x < subFrame.maxX - 20)
+        #expect(styledRun.origin.y > subFrame.minY + 12 && styledRun.origin.y < subFrame.maxY - 6)
+
+        // Updating value dynamically updates the painted label.
+        sub.setControlValue("Proceed")
+        btn.setAttribute("value", value: "More Info")
+        let updated = page.layout(viewport: viewport)
+        let updatedTexts = textRuns(in: updated.displayList.commands).map(\.text)
+        #expect(updatedTexts.contains("Proceed"))
+        #expect(!updatedTexts.contains("Continue"))
+        #expect(updatedTexts.joined(separator: " ").contains("More Info"))
+
+        // Clicking the labeled submit input hits the input and submits its form.
+        let subID = ObjectIdentifier(sub)
+        let center = CGPoint(x: subFrame.midX, y: subFrame.midY)
+        #expect(updated.hitRegions.last { $0.contains(center) }?.nodeID == subID)
+        let docID = ObjectIdentifier(page.document)
+        let down = DocumentInput(
+            documentID: docID,
+            action: .pointer(.down, target: subID, focus: subID, mouse: .init())
+        )
+        let up = DocumentInput(
+            documentID: docID,
+            action: .pointer(.up, target: subID, focus: subID, mouse: .init())
+        )
+        _ = try await page.runDueTask(session: session, input: down)
+        let result = try await page.runDueTask(session: session, input: up)
+        guard case .submit(let navigation) = result?.navigation else {
+            Issue.record("Expected clicking labeled <input type=submit> to submit the form")
+            return
+        }
+        #expect(navigation.url.absoluteString == "https://example.org/done?go=Proceed")
     }
 }

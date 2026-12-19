@@ -1,3 +1,4 @@
+import DOM
 import Foundation
 import JavaScript
 import Layout
@@ -223,11 +224,17 @@ extension ScriptBridge {
         case client, offset, scroll
     }
 
+    private func geometryOwner(for node: Node) -> (document: Node, geometry: ClientGeometry?) {
+        if let page = frames?.owner(of: node) { return (page.document, page.clientGeometry) }
+        return (document, clientGeometry)
+    }
+
     private func measuredBox(_ receiver: JSValue, kind: DimensionKind) throws -> ClientBox? {
         let node = try wrappedElement(from: receiver)
         if kind == .offset, node.namespace != .html { throw JSError.type("Expected an HTMLElement") }
-        guard node.root(composed: true) === document else { return nil }
-        return clientGeometry?.box(for: node)
+        let (targetDocument, geometry) = geometryOwner(for: node)
+        guard node.root(composed: true) === targetDocument else { return nil }
+        return geometry?.box(for: node)
     }
 
     func installOffsets(on prototype: JSHostInterface) {
@@ -289,8 +296,10 @@ extension ScriptBridge {
             prototype.method(method, length: 0) { [weak self] receiver, _ in
                 guard let self else { return .undefined }
                 let node = try wrappedElement(from: receiver)
+                let (targetDocument, geometry) = geometryOwner(for: node)
                 let frames =
-                    node.root(composed: false) === document ? clientGeometry?.box(for: node)?.rects ?? [] : []
+                    node.root(composed: false) === targetDocument
+                    ? geometry?.box(for: node)?.rects ?? [] : []
                 if method == "getClientRects" { return rectangles.snapshot(frames) }
                 let bounds = frames.reduce(CGRect.null) { $1.isEmpty ? $0 : $0.union($1) }
                 return rectangles.rectangle(bounds.isNull ? frames.first ?? .zero : bounds)

@@ -41,6 +41,8 @@ To refresh, copy only the selected files and their dependencies from one upstrea
 
 Point `BROWSER_WPT_ROOT` at a matching local directory to exercise an expanded manifest without committing it. `BROWSER_WPT_FILTER` selects paths by substring. Keep the manifest, revision and tests together when updating the pin.
 
+The [CSSOM selection](tests/css/cssom) runs the upstream `escape.html` and `CSS-namespace-object-class-string.html` pages unchanged. They cover identifier serialization, argument conversion, function arity, lone surrogates, and the namespace object's `Symbol.toStringTag` descriptor.
+
 ## Web API cross-reference
 
 [api-index.tsv](api-index.tsv) records paths from the same WPT Git tree as the selection. Its directory rows are the intersection of actual WPT directories with declared WPT test paths for the [pinned Webref specs with IDL](https://github.com/w3c/webref/blob/8d48b3927592f2bb829c15092eececff61941e56/ed/index.json). Webref test paths for other repositories are excluded. The interface rows list upstream IDL files. The inventory matches a spec shortname first, then its series shortname.
