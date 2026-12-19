@@ -10,6 +10,15 @@ enum Navigator: String {
     struct Installed {
         let object: JSObject
         let interface: JSHostInterface
+
+        func defineGetter(_ name: String, value: @escaping () throws -> JSValue) {
+            interface.getter(name) { [weak object] receiver in
+                guard case .object(let target) = receiver, target === object else {
+                    throw JSError.type("Navigator.\(name) requires a Navigator receiver")
+                }
+                return try value()
+            }
+        }
     }
 
     @discardableResult

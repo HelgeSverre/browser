@@ -147,6 +147,26 @@ extension ScriptBridge {
                 return name == "hidden" ? .boolean(hidden) : .string(hidden ? "hidden" : "visible")
             }
         }
+        prototype.getter("wasDiscarded") { [weak self] receiver in
+            guard let self else { return .undefined }
+            _ = try wrappedParent(receiver, as: .document)
+            return .boolean(false)
+        }
+        for type in ["freeze", "resume"] {
+            prototype.accessor(
+                "on" + type,
+                get: { [weak self] receiver in
+                    guard let self else { return .undefined }
+                    let owner = try wrappedParent(receiver, as: .document)
+                    return eventListeners.handler(type, on: owner)
+                },
+                set: { [weak self] receiver, value in
+                    guard let self else { return }
+                    let owner = try wrappedParent(receiver, as: .document)
+                    eventListeners.setHandler(type, on: owner, to: value)
+                }
+            )
+        }
         prototype.getter("implementation") { [implementation] receiver in
             guard case .object(let object) = receiver, let value = implementation[object] else {
                 throw JSError.type("Expected a Document")

@@ -105,7 +105,14 @@ final class ScriptBridge {
     let rectangles: RectangleInterfaces
     let screen: ScriptScreen
     let visualViewportTarget = DOMEventTarget()
-    var documentHidden = false
+    var documentHidden = false {
+        didSet {
+            if documentHidden && !oldValue {
+                wakeLock?.documentDidBecomeHidden()
+            }
+        }
+    }
+    var wakeLock: ScriptWakeLock?
     let documentReferrer: String
     var titleChanged = false
     let windowTarget: DOMEventTarget
@@ -298,6 +305,7 @@ final class ScriptBridge {
                 }
                 return clipboardObject.map(JSValue.object) ?? .undefined
             }
+            wakeLock = ScriptWakeLock.install(on: shared.navigator, in: self)
         }
         installDOMParser()
         _ = mutationObservers
@@ -733,6 +741,8 @@ final class ScriptBridge {
         resizeObservers.close()
         attributeInterfaces.close()
         canvases.close()
+        wakeLock?.close()
+        wakeLock = nil
         automation.releaseAll()
         cachedFileSnapshots.removeAll()
         context.invalidate()
