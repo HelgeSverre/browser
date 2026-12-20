@@ -240,6 +240,27 @@ import Testing
         #expect(title == "16/6/true/true/true")
     }
 
+    @Test func evalRecognizesTrustedScriptAcrossSameOriginFrames() async throws {
+        let title = try await runPage(
+            """
+            <iframe></iframe><script>
+              const child = document.querySelector('iframe').contentWindow;
+              const options = { createScript: text => text };
+              const outer = trustedTypes.createPolicy('outer', options).createScript('globalThis.mark *= 3');
+              const inner = child.trustedTypes.createPolicy('inner', options).createScript('globalThis.mark *= 3');
+              globalThis.mark = 4;
+              child.mark = 7;
+              const proxy = new Proxy(outer, {});
+              document.title = [
+                child.trustedTypes.isScript(outer), trustedTypes.isScript(inner),
+                child.eval(outer), eval(inner), child.mark, mark, child.eval(proxy) === proxy
+              ].join('/');
+            </script>
+            """
+        )
+        #expect(title == "true/true/21/12/21/12/true")
+    }
+
     @Test func evalChecksTrustedTypesAndScriptPolicyBeforeCompiling() async throws {
         let title = try await runPage(
             """

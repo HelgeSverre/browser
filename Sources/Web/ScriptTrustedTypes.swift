@@ -111,13 +111,10 @@ final class ScriptTrustedTypes {
         for kind in [Kind.html, .script, .scriptURL] {
             let prototype = context.installHostInterface(kind.rawValue) { interface in
                 func readValue(_ receiver: JSValue) throws -> String {
-                    guard case .object(let object) = receiver,
-                        let state = object.hostState as? TrustedValueState,
-                        state.kind == kind
-                    else {
+                    guard let data = ScriptTrustedTypes.data(receiver, as: kind) else {
                         throw JSError.type("Illegal invocation: expected \(kind.rawValue)")
                     }
-                    return state.value
+                    return data
                 }
                 interface.method("toString", length: 0) { receiver, _ in
                     .string(try readValue(receiver))
@@ -294,11 +291,15 @@ final class ScriptTrustedTypes {
     }
 
     func unwrap(_ value: JSValue, as kind: Kind) -> String? {
-        guard case .object(let object) = value,
-            let state = object.hostState as? TrustedValueState,
-            state.kind == kind
-        else { return nil }
-        return state.value
+        Self.data(value, as: kind)
+    }
+
+    private static func data(_ value: JSValue, as kind: Kind) -> String? {
+        guard case .object(let object) = value else { return nil }
+        if let state = object.hostState as? TrustedValueState {
+            return state.kind == kind ? state.value : nil
+        }
+        return unwrapFrameValue(object, as: kind)
     }
 
     private func createPolicy(on factory: JSObject, arguments: [JSValue]) throws -> JSValue {
