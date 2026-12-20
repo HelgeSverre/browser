@@ -124,7 +124,11 @@ public actor OpenSSLDTLSAssociation {
             }
         }
         guard let session else {
-            throw RTCDTLSError.initializationFailed(String(cString: initializationError))
+            let message = String(
+                decoding: initializationError.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) },
+                as: UTF8.self
+            )
+            throw RTCDTLSError.initializationFailed(message)
         }
         native = NativeSession(session)
     }

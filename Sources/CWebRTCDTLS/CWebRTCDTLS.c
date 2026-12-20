@@ -257,7 +257,7 @@ rtc_dtls_result_t rtc_dtls_handle_timeout(rtc_dtls_session_t *session) {
   if (session == NULL || session->ssl == NULL)
     return RTC_DTLS_ERROR;
   ERR_clear_error();
-  int result = DTLSv1_handle_timeout(session->ssl);
+  long result = DTLSv1_handle_timeout(session->ssl);
   if (result < 0) {
     set_error(session, "Could not handle DTLS retransmission timeout");
     return RTC_DTLS_ERROR;

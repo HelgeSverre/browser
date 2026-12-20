@@ -384,7 +384,7 @@ final class ScriptMediaTrack: ScriptEventTarget {
     }
 
     func removeIncomingFrameHandler(for owner: AnyObject) {
-        presentationLock.withLock { incomingFrameHandlers.removeValue(forKey: ObjectIdentifier(owner)) }
+        _ = presentationLock.withLock { incomingFrameHandlers.removeValue(forKey: ObjectIdentifier(owner)) }
     }
 
     func removeIncomingFrameSink() {

@@ -1061,8 +1061,8 @@ final class ScriptBridge {
 
     /// HTML §3.2.6: `title` and `lang` reflect on `HTMLElement.prototype`.
     func installHTMLElementReflection(on interface: JSHostInterface) {
-        func htmlElement(_ receiver: JSValue) throws -> Node {
-            let node = try wrappedElement(from: receiver)
+        func htmlElement(_ bridge: ScriptBridge, _ receiver: JSValue) throws -> Node {
+            let node = try bridge.wrappedElement(from: receiver)
             guard node.namespace == .html else {
                 throw JSError.type("Expected an HTMLElement")
             }
@@ -1073,11 +1073,13 @@ final class ScriptBridge {
                 name,
                 get: { [weak self] receiver in
                     guard let self else { return .undefined }
-                    return .domString(try htmlElement(receiver).attributeList[dom: QualifiedName(name)] ?? "")
+                    return .domString(
+                        try htmlElement(self, receiver).attributeList[dom: QualifiedName(name)] ?? ""
+                    )
                 },
                 set: { [weak self] receiver, value in
                     guard let self else { return }
-                    let node = try htmlElement(receiver)
+                    let node = try htmlElement(self, receiver)
                     node.updateAttribute(QualifiedName(name), value: try context.domString(value))
                     attributeDidChange(name, on: node)
                 }

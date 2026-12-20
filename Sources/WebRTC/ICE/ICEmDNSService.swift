@@ -16,34 +16,29 @@ public final class ICEMDNSPublication: @unchecked Sendable {
     public let hostname: String
 
     private let queue: DispatchQueue
-    private let reference: DNSServiceRef
-    private let callbackContext: UnsafeMutableRawPointer
+    private let lifetime: DNSServiceLifetime
     private let state: RegistrationState
 
     fileprivate init(
         advertisement: ICECandidateAdvertisement,
         hostname: String,
         queue: DispatchQueue,
-        reference: DNSServiceRef,
-        callbackContext: UnsafeMutableRawPointer,
+        lifetime: DNSServiceLifetime,
         state: RegistrationState
     ) {
         self.advertisement = advertisement
         self.hostname = hostname
         self.queue = queue
-        self.reference = reference
-        self.callbackContext = callbackContext
+        self.lifetime = lifetime
         self.state = state
     }
 
     public var status: Status { state.status }
 
     deinit {
-        let reference = reference
-        let callbackContext = callbackContext
+        let lifetime = lifetime
         queue.async {
-            DNSServiceRefDeallocate(reference)
-            Unmanaged<RegistrationState>.fromOpaque(callbackContext).release()
+            lifetime.deallocate()
         }
     }
 }
@@ -89,6 +84,11 @@ public actor ICEMDNSPublisher {
             Unmanaged<RegistrationState>.fromOpaque(callbackContext).release()
             throw ICEMDNSError.registrationFailed(connectionResult)
         }
+        let lifetime = DNSServiceLifetime(
+            reference: reference,
+            callbackContext: callbackContext,
+            contextKind: .registration
+        )
         var recordReference: DNSRecordRef?
         let registrationResult = hostname.withCString { name in
             record.data.withUnsafeBytes { bytes in
@@ -109,22 +109,19 @@ public actor ICEMDNSPublisher {
             }
         }
         guard registrationResult == kDNSServiceErr_NoError else {
-            DNSServiceRefDeallocate(reference)
-            Unmanaged<RegistrationState>.fromOpaque(callbackContext).release()
+            lifetime.deallocate()
             throw ICEMDNSError.registrationFailed(registrationResult)
         }
         let schedulingResult = DNSServiceSetDispatchQueue(reference, queue)
         guard schedulingResult == kDNSServiceErr_NoError else {
-            DNSServiceRefDeallocate(reference)
-            Unmanaged<RegistrationState>.fromOpaque(callbackContext).release()
+            lifetime.deallocate()
             throw ICEMDNSError.registrationFailed(schedulingResult)
         }
         return ICEMDNSPublication(
             advertisement: advertisement,
             hostname: hostname,
             queue: queue,
-            reference: reference,
-            callbackContext: callbackContext,
+            lifetime: lifetime,
             state: state
         )
     }
@@ -180,6 +177,50 @@ private final class RegistrationState: @unchecked Sendable {
     }
 }
 
+/// Owns the C resources that must be released together exactly once. The lock
+/// serializes a DNS-SD callback, cancellation, and final object destruction.
+private final class DNSServiceLifetime: @unchecked Sendable {
+    private let lock = NSLock()
+    private var reference: DNSServiceRef?
+    private var callbackContext: UnsafeMutableRawPointer?
+    private let contextKind: DNSServiceContextKind
+
+    init(
+        reference: DNSServiceRef,
+        callbackContext: UnsafeMutableRawPointer,
+        contextKind: DNSServiceContextKind
+    ) {
+        self.reference = reference
+        self.callbackContext = callbackContext
+        self.contextKind = contextKind
+    }
+
+    func deallocate() {
+        lock.lock()
+        let reference = reference
+        self.reference = nil
+        let callbackContext = callbackContext
+        self.callbackContext = nil
+        lock.unlock()
+        if let reference { DNSServiceRefDeallocate(reference) }
+        if let callbackContext { releaseCallbackContext(callbackContext, kind: contextKind) }
+    }
+}
+
+private enum DNSServiceContextKind: Sendable {
+    case registration
+    case resolution
+}
+
+private func releaseCallbackContext(_ context: UnsafeMutableRawPointer, kind: DNSServiceContextKind) {
+    switch kind {
+    case .registration:
+        Unmanaged<RegistrationState>.fromOpaque(context).release()
+    case .resolution:
+        Unmanaged<Resolution>.fromOpaque(context).release()
+    }
+}
+
 private let registrationCallback: DNSServiceRegisterRecordReply = { _, _, _, errorCode, context in
     guard errorCode != kDNSServiceErr_NoError, let context else { return }
     Unmanaged<RegistrationState>.fromOpaque(context).takeUnretainedValue().didFail(errorCode)
@@ -192,9 +233,7 @@ private final class Resolution: @unchecked Sendable {
     private let lock = NSLock()
     private var endpoints: Set<ICEEndpoint> = []
     private var continuation: CheckedContinuation<[ICECandidate], Error>?
-    private var reference: DNSServiceRef?
-    private var callbackContext: UnsafeMutableRawPointer?
-    private var isScheduled = false
+    private var lifetime: DNSServiceLifetime?
     private var completed = false
 
     init(candidate: ICECandidate, hostname: String) {
@@ -214,7 +253,6 @@ private final class Resolution: @unchecked Sendable {
                 }
                 self.continuation = continuation
                 let context = Unmanaged.passRetained(self).toOpaque()
-                callbackContext = context
                 lock.unlock()
                 var reference: DNSServiceRef?
                 let result = hostname.withCString { name in
@@ -229,20 +267,32 @@ private final class Resolution: @unchecked Sendable {
                     )
                 }
                 guard result == kDNSServiceErr_NoError, let reference else {
+                    Unmanaged<Resolution>.fromOpaque(context).release()
                     finish(.failure(ICEMDNSError.resolutionFailed(result)))
                     return
                 }
+                let lifetime = DNSServiceLifetime(
+                    reference: reference,
+                    callbackContext: context,
+                    contextKind: .resolution
+                )
                 lock.lock()
-                self.reference = reference
-                lock.unlock()
+                guard !completed else {
+                    lock.unlock()
+                    lifetime.deallocate()
+                    return
+                }
+                self.lifetime = lifetime
                 let queueResult = DNSServiceSetDispatchQueue(reference, queue)
+                if queueResult != kDNSServiceErr_NoError {
+                    self.lifetime = nil
+                }
+                lock.unlock()
                 guard queueResult == kDNSServiceErr_NoError else {
+                    lifetime.deallocate()
                     finish(.failure(ICEMDNSError.resolverUnavailable(queueResult)))
                     return
                 }
-                lock.lock()
-                isScheduled = true
-                lock.unlock()
             }
         } onCancel: {
             finish(.failure(CancellationError()))
@@ -291,17 +341,14 @@ private final class Resolution: @unchecked Sendable {
         completed = true
         let continuation = continuation
         self.continuation = nil
-        let reference = reference
-        self.reference = nil
-        let callbackContext = callbackContext
-        self.callbackContext = nil
-        let isScheduled = isScheduled
+        let lifetime = lifetime
+        self.lifetime = nil
         lock.unlock()
-        let release = {
-            if let reference { DNSServiceRefDeallocate(reference) }
-            if let callbackContext { Unmanaged<Resolution>.fromOpaque(callbackContext).release() }
+        if let lifetime {
+            queue.async {
+                lifetime.deallocate()
+            }
         }
-        if isScheduled { queue.async(execute: release) } else { release() }
         continuation?.resume(with: result)
     }
 }
