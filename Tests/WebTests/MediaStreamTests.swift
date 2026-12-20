@@ -10,6 +10,8 @@ import WebRTC
 struct MediaStreamTests {
     private final class TestCaptureSource: ScriptMediaCaptureSource {
         private(set) var stopped = false
+        var videoSettings: ScriptVideoSettings?
+        func configureVideo(_ settings: ScriptVideoSettings) throws { videoSettings = settings }
         func stop() { stopped = true }
     }
 
@@ -28,10 +30,18 @@ struct MediaStreamTests {
             granted ? "granted" : "prompt"
         }
 
-        func devices(for kinds: Set<ScriptMediaCaptureKind>) throws -> [ScriptMediaDevice] {
+        func devices(for kinds: Set<ScriptMediaCaptureKind>, origin: String) throws -> [ScriptMediaDevice] {
             kinds.flatMap { kind in
-                ["first", "second"].map {
-                    ScriptMediaDevice(kind: kind, deviceID: $0, groupID: "", label: "Test input")
+                ["first", "second"].map { id in
+                    var modes = [ScriptVideoMode(width: 640, height: 480, frameRates: 15...30)]
+                    if id == "second" { modes.append(.init(width: 1280, height: 720, frameRates: 30...60)) }
+                    return ScriptMediaDevice(
+                        kind: kind,
+                        deviceID: id,
+                        groupID: "group-" + id,
+                        label: "Test input",
+                        videoModes: kind == .video ? modes : []
+                    )
                 }
             }
         }
@@ -53,13 +63,14 @@ struct MediaStreamTests {
         func startCapture(
             for kinds: Set<ScriptMediaCaptureKind>,
             origin: String,
-            deviceIDs: [ScriptMediaCaptureKind: String]
+            selections: [ScriptMediaCaptureKind: ScriptCaptureSelection]
         ) throws -> [(
             kind: ScriptMediaCaptureKind, deviceID: String, label: String,
             source: (any ScriptMediaCaptureSource)?
         )] {
-            selectedDeviceIDs = deviceIDs
-            return kinds.map { ($0, deviceIDs[$0] ?? "first", "Test input", source) }
+            selectedDeviceIDs = selections.mapValues(\.deviceID)
+            source.videoSettings = selections[.video]?.video
+            return kinds.map { ($0, selectedDeviceIDs[$0] ?? "first", "Test input", source) }
         }
     }
 
@@ -169,7 +180,15 @@ struct MediaStreamTests {
                   try {
                     await navigator.mediaDevices.getUserMedia({video: {deviceId: {exact: "missing"}}});
                   } catch (error) { rejected = error.name === "OverconstrainedError" && error.constraint === "deviceId"; }
-                  document.title = [track.getSettings().deviceId, rejected].join("|");
+                  const input = (await navigator.mediaDevices.enumerateDevices()).find(d => d.deviceId === "second");
+                  const grouped = input.groupId === track.getSettings().groupId && input.groupId === track.getCapabilities().groupId;
+                  let missing;
+                  try {
+                    await navigator.mediaDevices.getUserMedia({
+                      video: {deviceId: {exact: "first"}, width: {min: 800}}
+                    });
+                  } catch (error) { missing = error.constraint; }
+                  document.title = [track.getSettings().deviceId, rejected, missing, grouped].join("|");
                   track.stop();
                 })();
                 </script>
@@ -181,7 +200,7 @@ struct MediaStreamTests {
         let session = BrowserSession()
         try await page.prepare(session: session)
         while page.nextTaskDeadline != nil { _ = try await page.runDueTask(session: session) }
-        #expect(page.title == "second|true")
+        #expect(page.title == "second|true|width|true")
         #expect(provider.selectedDeviceIDs[.video] == "second")
         #expect(page.diagnostics.isEmpty)
     }
@@ -208,6 +227,74 @@ struct MediaStreamTests {
         #expect(provider.permissionRequests == 1)
         #expect(page.title == "live")
         #expect(provider.source.stopped)
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func videoConstraintsSelectACompatibleModeAndApplyAtomically() async throws {
+        let provider = TestCaptureProvider()
+        let page = Page(
+            html: """
+                <script>
+                (async () => {
+                  let reads = 0;
+                  const stream = await navigator.mediaDevices.getUserMedia({
+                    get video() {
+                      reads++;
+                      return { width: {min: 800}, height: 720, frameRate: {ideal: 50} };
+                    }
+                  });
+                  const track = stream.getVideoTracks()[0];
+                  const settings = track.getSettings();
+                  const capabilities = track.getCapabilities();
+                  function check(ok, rule) { if (!ok) throw new Error(rule); }
+                  async function reject(request, name) {
+                    try { await track.applyConstraints(request); }
+                    catch (e) {
+                      check(e.name === "OverconstrainedError" && e.constraint === name, name);
+                      return;
+                    }
+                    throw new Error("accepted impossible " + name);
+                  }
+                  check(reads === 1 && settings.deviceId === "second", "input selection");
+                  check(settings.width === 1280 && settings.height === 720 &&
+                        settings.frameRate === 50, "initial capture");
+                  check(capabilities.width.min === 640 && capabilities.frameRate.max === 60, "capabilities");
+                  await track.applyConstraints({width: {exact: 640}, frameRate: {min: 25, max: 28}});
+                  const snapshot = track.getConstraints();
+                  snapshot.width.exact = 100;
+                  const clone = track.clone();
+                  await reject({height: {min: 2000}}, "height");
+                  await reject({width: {exact: 1280}}, "width");
+                  await reject({groupId: {exact: "unknown"}}, "groupId");
+                  await reject({resizeMode: {exact: "unknown"}}, "resizeMode");
+                  check(track.getSettings().width === 640 && track.getSettings().frameRate === 28, "atomic rejection");
+                  check(clone.getConstraints().width.exact === 640 &&
+                        track.getConstraints().width.exact === 640, "independent snapshots");
+                  clone.stop();
+                  await track.applyConstraints({
+                    deviceId: {exact: ["second"]},
+                    advanced: [{width: 640, height: 720}, {aspectRatio: 16 / 9, frameRate: 55}]
+                  });
+                  check(Array.isArray(track.getConstraints().deviceId.exact), "singleton list");
+                  check(track.getSettings().width === 1280 && track.getSettings().frameRate === 55, "advanced set");
+                  await track.applyConstraints({frameRate: {exact: 30}});
+                  check(track.getSettings().width === 1280, "preserve size when changing rate");
+                  const ended = clone.getSettings();
+                  check(ended.deviceId === "second" && !("width" in ended) &&
+                        clone.clone().readyState === "ended", "ended track");
+                  track.stop();
+                  document.title = "complete";
+                })().catch(e => document.title = String(e));
+                </script>
+                """,
+            url: URL(string: "https://media.example.test/")!
+        )
+        page.mediaCapture = provider
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        while page.nextTaskDeadline != nil { _ = try await page.runDueTask(session: session) }
+        #expect(page.title == "complete")
         #expect(page.diagnostics.isEmpty)
     }
 
