@@ -26,14 +26,51 @@ struct LanguageSemanticsTests {
             patterns[0].exec("a");
             patterns[0].note = 1;
             const keys = Object.getOwnPropertyNames(patterns[0]).join("/");
+            patterns[1].compile("(?<tail>z+)$", "id");
+            const renamed = patterns[1].exec("xxZz");
+            const original = patterns[0].exec("ba");
+            const offsets = renamed.indices.groups.tail.join("-");
             const before = re.flags;
             Object.defineProperty(RegExp.prototype, "global", { get() { return this === re; } });
             const after = re.flags;
             Object.defineProperty(re, "unicode", { value: false });
             [match.index, match[0], first === null, second.index, before, after, re.flags,
-             patterns[0].lastIndex, patterns[1].lastIndex, keys].join();
+             original.index, patterns[1].lastIndex, keys, renamed.groups.tail, offsets].join();
             """
-        #expect(try JSContext().evaluate(source).description == "2,K!,true,1,iu,giu,gi,1,0,lastIndex/note")
+        #expect(
+            try JSContext().evaluate(source).description == "2,K!,true,1,iu,giu,gi,1,0,lastIndex/note,Zz,2-4"
+        )
+    }
+
+    @Test func literalMatchObservesPrototypeChanges() throws {
+        let source = """
+            function find() { return "tall".match(/(a)l/d); }
+            const first = find();
+            first[0] = "changed";
+            const second = find();
+            const result = [second[0], second.indices[1].join("-")];
+            let receiver;
+            const original = RegExp.prototype.exec;
+            RegExp.prototype.exec = function(text) {
+                result.push(this === receiver, text);
+                receiver = this;
+                return null;
+            };
+            find();
+            find();
+            RegExp.prototype.exec = original;
+            Object.defineProperty(RegExp.prototype, "global", { get() { result.push("flag"); return false; } });
+            result.push(find().length);
+            RegExp.prototype[Symbol.match] = function(text) { return text + this.source; };
+            result.push(find());
+            String.prototype.match = function() { return "replaced"; };
+            result.push(find());
+            result.join();
+            """
+        #expect(
+            try JSContext().evaluate(source).description
+                == "al,1-2,false,tall,false,tall,flag,2,tall(a)l,replaced"
+        )
     }
 
     @Test(

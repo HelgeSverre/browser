@@ -932,7 +932,7 @@ extension JSInterpreter {
             return try getSuper(reference, try toPropertyKey(reference.key))
         case .superCall(let arguments): return try callSuper(arguments, in: scope)
         case .newTarget: return functionScope(of: scope)?.newTarget.map(JSValue.object) ?? .undefined
-        case .regExp(let source, let program): return .object(makeRegExp(source: source, program: program))
+        case .regExp(let pattern): return .object(makeRegExp(pattern))
         default: preconditionFailure("expression classification changed")
         }
     }
@@ -1013,7 +1013,7 @@ extension JSInterpreter {
 
     private func evaluateMemberExpression(_ expression: JSExpression, in scope: JSScope) throws -> JSValue {
         switch expression {
-        case .member(let object, let key):
+        case .member(let object, let key, let packed):
             if case .identifier(let identifier) = object, !key.isLiteralString {
                 let borrowed: JSValue?? = withCachedIdentifierValue(identifier, in: scope) {
                     pointer -> JSValue? in
@@ -1028,7 +1028,7 @@ extension JSInterpreter {
             }
             let base = try evaluate(object, in: scope)
             if case .literal(.string(let name)) = key, !JSInterpreter.isNullish(base) {
-                return try getValue(base, .string(name))
+                return try getValue(base, .string(name), packed: packed)
             }
             let keyValue = try evaluate(key, in: scope)
             if let value = try fastGetElement(base, keyValue) { return value }
@@ -1053,7 +1053,7 @@ extension JSInterpreter {
             try step()
             return (try readIdentifier(identifier, in: scope), .undefined)
         }
-        if case .member(let objectExpr, let keyExpr) = callee,
+        if case .member(let objectExpr, let keyExpr, _) = callee,
             case .identifier(let identifier) = objectExpr,
             !keyExpr.isLiteralString
         {
@@ -1105,13 +1105,10 @@ extension JSInterpreter {
                 )
             }
         }
-        let values: [JSValue]
-        if let literals = operands.literals {
-            for _ in literals.indices { try step() }
-            values = literals
-        } else {
-            values = try evaluateList(arguments, in: scope)
+        if arguments.count == 1, let result = try matchLiteral(function, receiver, arguments[0]) {
+            return result
         }
+        let values = try evaluateArguments(operands, in: scope)
         return try invoke(callee, function: function, this: receiver, arguments: values, in: scope)
     }
 
@@ -1241,7 +1238,7 @@ extension JSInterpreter {
     private static func describe(_ expression: JSExpression) -> String {
         switch expression {
         case .identifier(let identifier): return identifier.name
-        case .member(let object, .literal(.string(let name))): return "\(describe(object)).\(name)"
+        case .member(let object, .literal(.string(let name)), _): return "\(describe(object)).\(name)"
         case .this: return "this"
         default: return "value"
         }
@@ -1259,11 +1256,11 @@ extension JSInterpreter {
     /// Evaluates the callee of a call and the `this` value its reference provides.
     func evaluateCallee(_ callee: JSExpression, in scope: JSScope) throws -> (JSValue, JSValue) {
         switch callee {
-        case .member(let object, let key):
+        case .member(let object, let key, let packed):
             try step()
             let base = try evaluate(object, in: scope)
             if case .literal(.string(let name)) = key, !JSInterpreter.isNullish(base) {
-                return (try getValue(base, .string(name)), base)
+                return (try getValue(base, .string(name), packed: packed), base)
             }
             let keyValue = try evaluate(key, in: scope)
             if let value = try fastGetElement(base, keyValue) { return (value, base) }
@@ -1353,7 +1350,7 @@ extension JSInterpreter {
 
     private func evaluateDelete(_ operand: JSExpression, in scope: JSScope) throws -> Bool {
         switch operand {
-        case .member(let object, let key):
+        case .member(let object, let key, _):
             let base = try evaluate(object, in: scope)
             let keyValue = try evaluate(key, in: scope)
             return try deleteMember(base, keyValue)
@@ -1379,7 +1376,7 @@ extension JSInterpreter {
         switch target {
         case .identifier(let identifier):
             return .binding(identifier.name, try lookup(identifier, in: scope))
-        case .member(let object, let key):
+        case .member(let object, let key, _):
             return .property(try evaluate(object, in: scope), try evaluate(key, in: scope))
         case .privateMember(let object, let name):
             return .privateProperty(try evaluate(object, in: scope), try privateName(name, in: scope))
@@ -1477,7 +1474,7 @@ extension JSInterpreter {
                 try writeBinding(identifier, value, inRaw: holder)
                 return value
             }
-            if case .member(let objectExpression, let keyExpression) = target {
+            if case .member(let objectExpression, let keyExpression, _) = target {
                 if case .identifier(let identifier) = objectExpression,
                     !keyExpression.isLiteralString
                 {
@@ -1519,7 +1516,7 @@ extension JSInterpreter {
                 try writeBinding(identifier, value, inRaw: holderRaw)
                 return value
             }
-            if case .member(let objectExpression, let keyExpression) = target {
+            if case .member(let objectExpression, let keyExpression, _) = target {
                 let base = try evaluate(objectExpression, in: scope)
                 let keyValue = try evaluate(keyExpression, in: scope)
                 let existing: JSValue
@@ -1613,7 +1610,7 @@ extension JSInterpreter {
             return try update(readBinding(identifier, in: holder)) {
                 try writeBinding(identifier, $0, inRaw: holderRaw)
             }
-        case .member(let object, let key):
+        case .member(let object, let key, _):
             let base = try evaluate(object, in: scope)
             let keyValue = try evaluate(key, in: scope)
             if let old = try fastGetElement(base, keyValue) {

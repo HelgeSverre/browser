@@ -45,6 +45,7 @@ extension Node {
     }
 
     func slotChildrenChanged() {
+        guard nodeDocument?.mayHaveShadowTrees != false else { return }
         shadowRoot?.assignSlots()
         let root = root(composed: false)
         guard root.shadowOptions != nil else { return }

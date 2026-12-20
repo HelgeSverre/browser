@@ -368,8 +368,9 @@ extension JSParser {
             advance()
             return optional ? .optionalPrivateMember(object, name) : .privateMember(object, name)
         }
-        let key = JSExpression.literal(.string(try propertyName()))
-        return optional ? .optionalMember(object, key) : .member(object, key)
+        let name = try propertyName()
+        let key = JSExpression.literal(.string(name))
+        return optional ? .optionalMember(object, key) : .member(object, key, packed: name.packedASCII)
     }
 
     func leftHandSide() throws -> JSExpression {
@@ -572,7 +573,8 @@ extension JSParser {
                 let (pattern, flags) = try tokens.regularExpression(at: index)
                 advance()
                 let source = JSString(pattern)
-                return .regExp(source, try JSInterpreter.compileRegExp(source, flags))
+                let program = try JSInterpreter.compileRegExp(source, flags)
+                return .regExp(JSRegExpState(source: source, program: program))
             } catch var failure as JSSyntaxFailure {
                 failure.tokenIndex = start
                 throw failure
