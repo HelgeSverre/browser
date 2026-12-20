@@ -12,6 +12,10 @@ struct WebPlatformTests {
 
     @Test("Pinned upstream cases", arguments: try Manifest.loaded.get().tests)
     func run(_ test: Manifest.Test) async throws {
+        if let skipReason = test.skipReason {
+            print("\(test.path) — skipped: \(skipReason)")
+            return
+        }
         if let reference = test.reference {
             let session = OfflineTransport.session()
             let page = try await load(test.path, session: session)
