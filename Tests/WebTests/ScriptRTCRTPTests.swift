@@ -138,6 +138,8 @@ struct ScriptRTCRTPTests {
                   const offerer = new RTCPeerConnection();
                   const answerer = new RTCPeerConnection();
                   const transceiver = offerer.addTransceiver("audio");
+                  const arrivals = [];
+                  offerer.ontrack = event => arrivals.push(event.track);
                   const offer = await offerer.createOffer();
                   await offerer.setLocalDescription(offer);
                   await answerer.setRemoteDescription(offer);
@@ -150,7 +152,8 @@ struct ScriptRTCRTPTests {
                   await offerer.setRemoteDescription(answer);
                   document.title = [
                     transceiver.currentDirection === "recvonly",
-                    answerer.getTransceivers()[0].currentDirection === "sendonly"
+                    answerer.getTransceivers()[0].currentDirection === "sendonly",
+                    arrivals.length === 1 && arrivals[0] === transceiver.receiver.track
                   ].join(",");
                   offerer.close();
                   answerer.close();
@@ -161,7 +164,7 @@ struct ScriptRTCRTPTests {
         )
         defer { page.close() }
         try await page.prepare(session: BrowserSession())
-        #expect(page.title == "true,true")
+        #expect(page.title == "true,true,true")
         #expect(page.diagnostics.isEmpty)
     }
 
@@ -177,6 +180,9 @@ struct ScriptRTCRTPTests {
                   const receive = RTCRtpReceiver.getCapabilities("audio");
                   const pc = new RTCPeerConnection();
                   const transceiver = pc.addTransceiver("audio");
+                  const video = pc.addTransceiver("video");
+                  const codec = RTCRtpSender.getCapabilities("video").codecs[0];
+                  video.setCodecPreferences([{...codec, mimeType: codec.mimeType.toLowerCase()}]);
                   const preferences = send.codecs.map(codec => ({...codec}));
                   transceiver.setCodecPreferences([preferences[1], preferences[0], preferences[1]]);
                   const offer = await pc.createOffer();
@@ -189,6 +195,7 @@ struct ScriptRTCRTPTests {
                     receive.codecs.length === 2 && RTCRtpSender.getCapabilities("application") === null,
                     ordered.endsWith(" 0 111"),
                     defaultOrder.endsWith(" 111 0"),
+                    offer.sdp.includes(" H264/90000") && offer.sdp.includes(" PCMU/8000"),
                     errorName(() => transceiver.setCodecPreferences([{ mimeType: "audio/opus", clockRate: 8_000, channels: 2 }])) === "InvalidModificationError"
                   ].join(",");
                 })();
@@ -198,7 +205,7 @@ struct ScriptRTCRTPTests {
         )
         defer { page.close() }
         try await page.prepare(session: BrowserSession())
-        #expect(page.title == "true,true,true,true,true")
+        #expect(page.title == "true,true,true,true,true,true")
         #expect(page.diagnostics.isEmpty)
     }
 
@@ -208,28 +215,36 @@ struct ScriptRTCRTPTests {
                 <script>
                 (async () => {
                   const sender = new RTCPeerConnection();
+                  const shared = new MediaStream();
+                  const options = { direction: "sendonly", streams: [shared] };
+                  sender.addTransceiver("audio", options);
+                  sender.addTransceiver("video", options);
                   sender.addTransceiver("audio", { direction: "sendonly" });
-                  sender.addTransceiver("video", { direction: "sendonly" });
                   const offer = await sender.createOffer();
 
                   const receiver = new RTCPeerConnection();
                   const received = [];
-                  receiver.ontrack = event => received.push([
-                    event.track.kind,
-                    event.track === event.receiver.track,
-                    event.transceiver.receiver === event.receiver,
-                    event.streams.length
-                  ].join(":"));
+                  let first;
+                  receiver.ontrack = event => {
+                    const stream = event.streams[0];
+                    if (stream && !first) first = stream;
+                    received.push([
+                      event.track.kind,
+                      event.track === event.receiver.track,
+                      event.transceiver.receiver === event.receiver,
+                      stream ? stream === first && stream.id === shared.id && stream.getTracks().length === 2 : 0
+                    ].join(":"));
+                  };
                   await receiver.setRemoteDescription(offer);
 
                   const transceivers = receiver.getTransceivers();
                   const tracks = receiver.getReceivers().map(item => item.track);
                   document.title = [
-                    transceivers.length === 2,
-                    tracks.length === 2,
+                    transceivers.length === 3,
+                    tracks.length === 3,
                     tracks[0] !== null && tracks[1] !== null,
                     transceivers.every(item => item.direction === "recvonly" && item.mid !== null),
-                    received.slice().sort().join(",") === "audio:true:true:0,video:true:true:0",
+                    received.slice().sort().join(",") === "audio:true:true:0,audio:true:true:true,video:true:true:true",
                     tracks[0] === receiver.getReceivers()[0].track,
                     tracks[1] === receiver.getReceivers()[1].track
                   ].join(",");
@@ -381,6 +396,12 @@ struct ScriptRTCRTPTests {
             sends: true,
             receives: false
         )
+        #expect(source.handlers.isEmpty)
+        bridge.transportStateChanged(mid: "0", state: .active)
+        #expect(source.handlers.count == 1)
+        bridge.transportStateChanged(mid: "0", state: .stopped)
+        #expect(source.handlers.isEmpty)
+        bridge.transportStateChanged(mid: "0", state: .active)
         #expect(source.handlers.count == 1)
     }
 

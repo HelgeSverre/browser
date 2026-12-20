@@ -37,7 +37,9 @@ public struct ICECandidateAdvertisement: Sendable, Hashable {
             throw ICEMDNSError.invalidHostname
         }
         let endpoint = ICEEndpoint(
-            host: .hostname(normalizedHostname),
+            // ICE signals "label.local" with exactly one dot. DNS-SD uses
+            // the absolute presentation form with a trailing root label.
+            host: .hostname(String(normalizedHostname.dropLast())),
             port: transportCandidate.endpoint.port
         )
         self.endpoint = endpoint

@@ -1,7 +1,6 @@
 import Darwin
 import Dispatch
 import Foundation
-import Security
 import dnssd
 
 /// A live DNS-SD registration. Keeping this object alive keeps the hostname
@@ -59,7 +58,7 @@ public actor ICEMDNSPublisher {
         guard policy == .mdns else { return [] }
         var result: [ICEMDNSPublication] = []
         for candidate in candidates where candidate.type == .host {
-            let hostname = try Self.randomHostname()
+            let hostname = UUID().uuidString.lowercased() + ".local."
             let advertisement = try ICEMDNSCandidatePolicy.advertise(candidate, hostname: hostname)
             let publication = try register(advertisement: advertisement, hostname: hostname)
             result.append(publication)
@@ -140,13 +139,6 @@ public actor ICEMDNSPublisher {
         }
     }
 
-    private static func randomHostname() throws -> String {
-        var bytes = [UInt8](repeating: 0, count: 16)
-        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
-            throw ICEMDNSError.registrationFailed(Int32(errSecAllocate))
-        }
-        return "rtc-\(bytes.map { String(format: "%02x", $0) }.joined()).local."
-    }
 }
 
 /// Resolves remote `.local.` candidate names with mDNS and returns numeric

@@ -17,7 +17,7 @@ struct ICEMDNSTests {
         let advertisement = try ICEMDNSCandidatePolicy.advertise(candidate, hostname: "rtc-abc123.local.")
         #expect(
             advertisement.candidateForSignaling.endpoint
-                == ICEEndpoint(host: .hostname("rtc-abc123.local."), port: 50_000)
+                == ICEEndpoint(host: .hostname("rtc-abc123.local"), port: 50_000)
         )
         #expect(advertisement.candidateForSignaling.relatedEndpoint == nil)
         #expect(advertisement.localTransportCandidate == candidate)
@@ -35,8 +35,9 @@ struct ICEMDNSTests {
             let advertisement = try ICEMDNSCandidatePolicy.advertise(candidate, hostname: hostname)
             #expect(
                 advertisement.candidateForSignaling.endpoint
-                    == ICEEndpoint(host: .hostname("peer-id.local."), port: 50_000)
+                    == ICEEndpoint(host: .hostname("peer-id.local"), port: 50_000)
             )
+            #expect(ICECandidateAdvertisement.canonicalLocalHostname(hostname) == "peer-id.local.")
         }
     }
 

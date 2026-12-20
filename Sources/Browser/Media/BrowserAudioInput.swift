@@ -9,24 +9,7 @@ struct BrowserAudioInput {
     let latency: Double?
 
     init(uid: String) {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyTranslateUIDToDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var id = AudioDeviceID(kAudioObjectUnknown)
-        var size = UInt32(MemoryLayout.size(ofValue: id))
-        let status = withUnsafePointer(to: uid as CFString) { key in
-            AudioObjectGetPropertyData(
-                AudioObjectID(kAudioObjectSystemObject),
-                &address,
-                UInt32(MemoryLayout<CFString>.size),
-                key,
-                &size,
-                &id
-            )
-        }
-        guard status == noErr, id != kAudioObjectUnknown else {
+        guard let id = AudioHardwareDeviceLookup.deviceID(for: uid) else {
             deviceID = nil
             latency = nil
             return

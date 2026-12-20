@@ -877,9 +877,10 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             // A remotely offered SCTP association remains part of subsequent
             // offers even when this peer has not created a local channel yet.
             hasDataChannel = hasDataChannel || description.media.contains { $0.kind == .application }
-            if type == "offer" {
+            if type == "offer" || type == "answer" || type == "pranswer" {
                 try materializeRemoteReceivers(
                     from: description,
+                    isOffer: type == "offer",
                     on: peerObject,
                     in: context,
                     events: events
@@ -1189,11 +1190,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             mediaBridge.receive(frame, mid: mid)
 
         case .mediaState(let mid, let state):
-            if state == .stopped,
-                let transceiver = rtpState.transceivers.first(where: { $0.mid == mid })
-            {
-                mediaBridge.remove(mid: mid, sender: transceiver.sender, receiver: transceiver.receiver)
-            }
+            mediaBridge.transportStateChanged(mid: mid, state: state)
 
         case .rtcp, .mediaError:
             break
@@ -1357,42 +1354,30 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         case .video: implemented = [.h264]
         case .application, .unknown: return []
         }
-        let source: [RTPCodec]
-        if let preferences {
-            source = preferences.compactMap { preference in
-                implemented.first { codec in
-                    let parameters =
-                        codec.formatParameters.isEmpty
-                        ? nil
-                        : codec.formatParameters.sorted { $0.key < $1.key }
-                            .map { "\($0.key)=\($0.value)" }
-                            .joined(separator: ";")
-                    return preference.matches(
-                        mimeType: codec.mimeType,
-                        clockRate: codec.clockRate,
-                        channels: codec.channels,
-                        sdpFmtpLine: parameters
+        guard let supported = ScriptRTCRtpCodecCapability.capabilities(for: kind.token) else { return [] }
+        return (preferences ?? supported).compactMap { preference in
+            // Use the registered encoding name on the wire. The transport's
+            // normalized MIME type is only a case-insensitive lookup key.
+            guard
+                let capability = supported.first(where: {
+                    $0.matches(
+                        mimeType: preference.mimeType,
+                        clockRate: preference.clockRate,
+                        channels: preference.channels,
+                        sdpFmtpLine: preference.sdpFmtpLine
                     )
-                }
-            }
-        } else {
-            source = implemented
-        }
-        return source.map { codec in
-            let name =
-                codec.mimeType.split(separator: "/", maxSplits: 1).last.map(String.init) ?? codec.mimeType
-            let parameters =
-                codec.formatParameters.isEmpty
-                ? nil
-                : codec.formatParameters.sorted { $0.key < $1.key }
-                    .map { "\($0.key)=\($0.value)" }
-                    .joined(separator: ";")
+                }),
+                let codec = implemented.first(where: {
+                    $0.mimeType == capability.mimeType.lowercased() && $0.clockRate == capability.clockRate
+                        && $0.channels == capability.channels
+                }), let name = capability.mimeType.split(separator: "/", maxSplits: 1).last
+            else { return nil }
             return RTCSDPCodec(
                 payloadType: codec.payloadType,
-                name: name,
+                name: String(name),
                 clockRate: codec.clockRate,
                 channels: codec.channels,
-                formatParameters: parameters
+                formatParameters: capability.sdpFmtpLine
             )
         }
     }
@@ -1564,10 +1549,20 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
     /// only Sendable encoded frames with `PeerTransport`.
     private func materializeRemoteReceivers(
         from description: RTCSDPDocument,
+        isOffer: Bool,
         on peerObject: JSObject,
         in context: JSContext,
         events: EventInterfaces
     ) throws {
+        var streamsByID: [String: JSObject] = [:]
+        for transceiver in rtpState.transceivers {
+            for object in transceiver.receiver.streamObjects {
+                if let stream = object.hostState as? ScriptMediaStream { streamsByID[stream.id] = object }
+            }
+        }
+        // Associate every track first. The first track event must already
+        // expose all tracks from this description with the same MSID.
+        var pending: [(receiver: JSObject, track: JSObject, streams: [JSObject], transceiver: JSObject)] = []
         for section in description.media {
             let kind: String
             switch section.kind {
@@ -1575,20 +1570,27 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             case .video: kind = "video"
             case .application, .unknown: continue
             }
-            guard section.port != 0, let mid = section.mid,
+            guard let mid = section.mid else { continue }
+            let associated = rtpState.transceivers.first { $0.mid == mid }
+            guard section.port != 0,
                 section.direction == .sendOnly || section.direction == .sendRecv
-            else { continue }
+            else {
+                associated?.receiver.receivingRemoteTrack = false
+                continue
+            }
 
             let transceiver: ScriptRTCRtpTransceiver
             let transceiverObject: JSObject
-            let isNewRemoteAssociation: Bool
-            if let existing = rtpState.transceivers.first(where: {
-                $0.mid == mid || ($0.mid == nil && $0.kind == kind)
-            }), let object = existing.wrapperObject {
+            if let existing = associated
+                ?? rtpState.transceivers.first(where: {
+                    isOffer && $0.mid == nil && $0.kind == kind && !$0.stopped
+                }), let object = existing.wrapperObject
+            {
+                guard !existing.stopped, existing.kind == kind else { continue }
                 transceiver = existing
                 transceiverObject = object
-                isNewRemoteAssociation = existing.mid != mid
             } else {
+                guard isOffer else { continue }
                 transceiverObject = try ScriptRTCRtpBindings.makeTransceiver(
                     kind: kind,
                     localTrack: nil,
@@ -1608,17 +1610,33 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
                     throw JSError.host("Remote RTCRtpTransceiver was not installed")
                 }
                 transceiver = state
-                isNewRemoteAssociation = true
             }
             transceiver.updateNegotiated(mid: mid, currentDirection: transceiver.currentDirection)
-            guard isNewRemoteAssociation else { continue }
+            guard !transceiver.receiver.receivingRemoteTrack else { continue }
             guard let track = transceiver.receiver.trackObject,
                 let receiver = transceiver.receiver.wrapperObject
             else { continue }
-            let streams = try section.streamIDs.map { _ in
-                try ScriptMedia.makeStream(tracks: [track], in: context, events: events)
+            var streams: [JSObject] = []
+            for id in section.streamIDs.map(\.streamID) where id != "-" {
+                if let object = streamsByID[id], let stream = object.hostState as? ScriptMediaStream {
+                    stream.add(track)
+                    if !streams.contains(where: { $0 === object }) { streams.append(object) }
+                } else {
+                    let object = try ScriptMedia.makeStream(
+                        id: id,
+                        tracks: [track],
+                        in: context,
+                        events: events
+                    )
+                    streamsByID[id] = object
+                    streams.append(object)
+                }
             }
             transceiver.receiver.setTrack(track, streams: streams)
+            transceiver.receiver.receivingRemoteTrack = true
+            pending.append((receiver, track, streams, transceiverObject))
+        }
+        for (receiver, track, streams, transceiverObject) in pending {
             try events.dispatch(
                 DOMEvent(type: "track"),
                 on: peerObject,

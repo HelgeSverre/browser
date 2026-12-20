@@ -9,6 +9,9 @@ import WebRTC
 /// source directly.
 public protocol ScriptMediaCaptureSource: AnyObject {
     func stop()
+    /// A source can end independently of MediaStreamTrack.stop(), e.g. from the system picker.
+    func addEndHandler(_ handler: @escaping @Sendable () -> Void) -> UUID?
+    func removeEndHandler(_ token: UUID)
     var audioSettings: ScriptAudioSettings? { get }
     func configureAudio(_ settings: ScriptAudioSettings) throws
     var videoSettings: ScriptVideoSettings? { get }
@@ -16,6 +19,8 @@ public protocol ScriptMediaCaptureSource: AnyObject {
 }
 
 extension ScriptMediaCaptureSource {
+    public func addEndHandler(_ handler: @escaping @Sendable () -> Void) -> UUID? { nil }
+    public func removeEndHandler(_ token: UUID) {}
     public var audioSettings: ScriptAudioSettings? { nil }
     public func configureAudio(_ settings: ScriptAudioSettings) throws {
         throw ScriptMediaCaptureError.notReadable
@@ -51,9 +56,11 @@ final class ScriptMediaIncomingFrameSink: @unchecked Sendable {
     func close() { lock.withLock { handler = nil } }
 }
 
-private final class ScriptMediaCaptureLease {
+final class ScriptMediaCaptureLease {
     private var source: (any ScriptMediaCaptureSource)?
     private var holders: [String: MediaConstraints] = [:]
+    private let tracks = NSHashTable<ScriptMediaTrack>.weakObjects()
+    private var cancelObservation: (() -> Void)?
     var videoSettings: ScriptVideoSettings? { source?.videoSettings }
     var audioSettings: ScriptAudioSettings? { source?.audioSettings }
 
@@ -64,8 +71,36 @@ private final class ScriptMediaCaptureLease {
     init(_ source: any ScriptMediaCaptureSource) { self.source = source }
 
     func acquire(_ track: ScriptMediaTrack) {
+        tracks.add(track)
         holders[track.id] = track.constraints
         (source as? CanvasCaptureSource)?.tracks.add(track)
+    }
+
+    func observeEnd(in bridge: ScriptBridge) {
+        guard let source, cancelObservation == nil else { return }
+        let requests = bridge.mediaEndRequests
+        let id = requests.register { [weak self, weak bridge] _ in
+            guard let self, let bridge, !bridge.isClosed else { return }
+            let live = tracks.allObjects.filter { !$0.ended }
+            for track in live { track.stop() }
+            for track in live {
+                if let wrapper = track.wrapperObject {
+                    try? bridge.events.dispatch(DOMEvent(type: "ended"), on: wrapper)
+                }
+            }
+        }
+        guard
+            let observer = source.addEndHandler({ [weak requests] in
+                requests?.reply((), for: id, at: .now)
+            })
+        else {
+            requests.cancel(id)
+            return
+        }
+        cancelObservation = { [weak requests, weak source] in
+            requests?.cancel(id)
+            source?.removeEndHandler(observer)
+        }
     }
 
     func apply(_ constraints: MediaConstraints, to id: String, device: ScriptMediaDevice) throws {
@@ -89,6 +124,8 @@ private final class ScriptMediaCaptureLease {
 
     func release(_ id: String) {
         guard holders.removeValue(forKey: id) != nil, holders.isEmpty else { return }
+        cancelObservation?()
+        cancelObservation = nil
         source?.stop()
         source = nil
     }
@@ -155,37 +192,44 @@ public struct ScriptMediaDevice: Sendable {
 /// Routes shell permission replies back to the document task queue. Provider
 /// callbacks may arrive on any native queue, but actions that touch a realm
 /// are registered and invoked only by `ScriptBridge.runNextTask`.
-final class ScriptMediaPermissionRequests: @unchecked Sendable {
+protocol ScriptMediaRequestQueue: AnyObject {
+    var nextDeadline: ContinuousClock.Instant? { get }
+    func observe(_ wake: @escaping @Sendable () -> Void)
+    func deliver(before deadline: ContinuousClock.Instant?)
+    func cancelAll()
+}
+
+final class ScriptMediaRequests<Value: Sendable>: ScriptMediaRequestQueue, @unchecked Sendable {
     private struct Reply: Sendable {
         let identifier: UUID
-        let granted: Bool
+        let value: Value
     }
 
     private let replies = DocumentInbox<Reply>()
-    private var actions: [UUID: (Bool) -> Void] = [:]
+    private var actions: [UUID: (Value) -> Void] = [:]
 
     var nextDeadline: ContinuousClock.Instant? { replies.nextDeadline }
 
     func observe(_ wake: @escaping @Sendable () -> Void) { replies.observe(wake) }
 
-    func register(_ action: @escaping (Bool) -> Void) -> UUID {
+    func register(_ action: @escaping (Value) -> Void) -> UUID {
         let identifier = UUID()
         actions[identifier] = action
         return identifier
     }
 
     /// This is the only operation a provider callback may use.
-    func reply(_ granted: Bool, for identifier: UUID, at time: ContinuousClock.Instant) {
-        replies.post(Reply(identifier: identifier, granted: granted), at: time)
+    func reply(_ value: Value, for identifier: UUID, at time: ContinuousClock.Instant) {
+        replies.post(Reply(identifier: identifier, value: value), at: time)
     }
 
-    @discardableResult
-    func deliver(before deadline: ContinuousClock.Instant?) -> Bool {
-        guard let reply = replies.take(before: deadline)?.message else { return false }
+    func deliver(before deadline: ContinuousClock.Instant?) {
+        guard let reply = replies.take(before: deadline)?.message else { return }
         let action = actions.removeValue(forKey: reply.identifier)
-        action?(reply.granted)
-        return true
+        action?(reply.value)
     }
+
+    func cancel(_ identifier: UUID) { actions.removeValue(forKey: identifier) }
 
     func cancelAll() {
         actions.removeAll()
@@ -319,6 +363,12 @@ final class ScriptMediaTrack: ScriptEventTarget {
     private var owners = Set<ObjectIdentifier>()
     private var sourceLease: ScriptMediaCaptureLease?
     var captureSource: (any ScriptMediaRawFrameSource)? { sourceLease?.rawFrameSource }
+    func observeSourceEnd(in bridge: ScriptBridge) { sourceLease?.observeEnd(in: bridge) }
+    func registerInput(in bridge: ScriptBridge) {
+        guard let sourceLease else { return }
+        bridge.activeInputLeases.add(sourceLease)
+        sourceLease.observeEnd(in: bridge)
+    }
     private var remoteAudioOutput: RemoteAudioOutput?
     private weak var documentAudio: DocumentAudio?
     private var incomingFrameSink: ScriptMediaIncomingFrameSink?
@@ -401,10 +451,23 @@ final class ScriptMediaTrack: ScriptEventTarget {
         outputGate.setEnabled(value)
     }
 
+    func addPresentationFrameHandler(for owner: AnyObject, _ handler: @escaping (RTCTrackRawFrame) -> Void) {
+        if captureSource != nil {
+            setOutgoingFrameHandler(for: owner, handler)
+        } else {
+            addIncomingFrameHandler(for: owner, handler)
+        }
+    }
+
+    func removePresentationFrameHandler(for owner: AnyObject) {
+        removeOutgoingFrameHandler(for: owner)
+        removeIncomingFrameHandler(for: owner)
+    }
+
     /// A sender owns its own subscription, because one track can be sent by
     /// more than one peer connection at the same time.
     func setOutgoingFrameHandler(
-        for owner: JSObject,
+        for owner: AnyObject,
         _ handler: @escaping (RTCTrackRawFrame) -> Void
     ) {
         removeOutgoingFrameHandler(for: owner)
@@ -417,7 +480,7 @@ final class ScriptMediaTrack: ScriptEventTarget {
         }
     }
 
-    func removeOutgoingFrameHandler(for owner: JSObject) {
+    func removeOutgoingFrameHandler(for owner: AnyObject) {
         let owner = ObjectIdentifier(owner)
         if let identifier = outgoingFrameHandlers.removeValue(forKey: owner) {
             sourceLease?.rawFrameSource?.removeRawFrameHandler(identifier)
@@ -528,6 +591,11 @@ final class ScriptMediaTrack: ScriptEventTarget {
         stopRemoteAudioOutput()
     }
 
+    func setAudioOutputRoute(_ routingID: String?) throws {
+        let output = presentationLock.withLock { remoteAudioOutput }
+        try output?.setOutputDevice(routingID)
+    }
+
     private func stopRemoteAudioOutput() {
         let remoteAudioOutput = presentationLock.withLock {
             defer { self.remoteAudioOutput = nil }
@@ -550,10 +618,11 @@ final class ScriptMediaTrack: ScriptEventTarget {
 final class ScriptMediaStream: ScriptEventTarget {
     let target = DOMEventTarget()
     let listeners: ScriptEventListeners
-    let id = UUID().uuidString.lowercased()
+    let id: String
     private var trackObjects: [JSObject]
 
-    init(tracks: [JSObject] = [], events: EventInterfaces) {
+    init(id: String = UUID().uuidString.lowercased(), tracks: [JSObject] = [], events: EventInterfaces) {
+        self.id = id
         trackObjects = tracks
         listeners = events.listeners.forSingleTarget()
     }
@@ -584,8 +653,27 @@ final class ScriptMediaStream: ScriptEventTarget {
 }
 
 private final class ScriptMediaDeviceBox {
-    let value: ScriptMediaDevice
-    init(_ value: ScriptMediaDevice) { self.value = value }
+    let input: ScriptMediaDevice?
+    let kind: String
+    let deviceID: String
+    let groupID: String
+    let label: String
+
+    init(_ device: ScriptMediaDevice) {
+        input = device
+        kind = "\(device.kind.rawValue)input"
+        deviceID = device.deviceID
+        groupID = device.groupID
+        label = device.label
+    }
+
+    init(_ output: ScriptAudioOutputDevice) {
+        input = nil
+        kind = "audiooutput"
+        deviceID = output.deviceID
+        groupID = output.groupID
+        label = output.label
+    }
 }
 
 /// W3C Media Capture and Streams bindings for secure Window realms. The shell
@@ -595,6 +683,7 @@ enum ScriptMedia {
     private static let localTrackPrototype = JSHostSlot("localTrackPrototype")
     private static let baseTrackPrototype = JSHostSlot("mediaTrackPrototype")
     private static let baseStreamPrototype = JSHostSlot("mediaStreamPrototype")
+    private static let baseDevicePrototype = JSHostSlot("mediaDevicePrototype")
 
     static func install(
         on navigator: Navigator.Installed,
@@ -619,6 +708,7 @@ enum ScriptMedia {
         ScriptWebAudio.install(in: bridge)
         installTrackEvent(in: context, events: bridge.events)
         let devicePrototypes = installDeviceInfo(in: context)
+        baseDevicePrototype[context.globalObject] = .object(devicePrototypes.device)
         let devices = installDevices(
             in: context,
             bridge: bridge,
@@ -627,13 +717,22 @@ enum ScriptMedia {
             devicePrototype: devicePrototypes.input,
             constraintError: constraintError
         )
+        ScriptDisplayCapture.install(on: devices, in: bridge)
+        ScriptAudioOutput.install(on: devices, in: bridge)
         JSHostSlot("mediaDevices")[navigator.object] = .object(devices)
         navigator.defineGetter("mediaDevices") { [weak devices] in devices.map(JSValue.object) ?? .undefined }
         if let permissionValue = try? context.property("permissions", of: .object(navigator.object)),
             case .object(let permissions) = permissionValue
         {
             ScriptPermissions.setStateOverride(on: permissions) { [weak bridge] name in
-                guard name == "camera" || name == "microphone", let bridge else { return nil }
+                guard let bridge else { return nil }
+                if name == "display-capture" {
+                    guard bridge.mediaCapture is any ScriptDisplayCaptureProvider,
+                        bridge.policy.network?.clientHints.policy?.allowsFeature(name) ?? true
+                    else { return "denied" }
+                    return "prompt"
+                }
+                guard name == "camera" || name == "microphone" else { return nil }
                 let kind: ScriptMediaTrack.Kind = name == "camera" ? .video : .audio
                 return bridge.mediaCapture?.permissionState(
                     for: kind,
@@ -679,7 +778,8 @@ enum ScriptMedia {
         kind: ScriptMediaTrack.Kind,
         source: any ScriptMediaCaptureSource,
         in bridge: ScriptBridge,
-        trackPrototype: JSObject? = nil
+        trackPrototype: JSObject? = nil,
+        label: String = ""
     ) throws -> JSObject {
         let context = bridge.context
         guard case .object(let base)? = baseTrackPrototype[context.globalObject] else {
@@ -687,11 +787,13 @@ enum ScriptMedia {
         }
         let track = makeTrack(
             kind: kind,
+            label: label,
             source: source,
             prototype: trackPrototype ?? base,
             context: context,
             events: bridge.events
         )
+        (track.hostState as? ScriptMediaTrack)?.observeSourceEnd(in: bridge)
         if let trackPrototype { localTrackPrototype[track] = .object(trackPrototype) }
         return try makeStream(tracks: [track], in: context, events: bridge.events)
     }
@@ -745,6 +847,7 @@ enum ScriptMedia {
     }
 
     static func makeStream(
+        id: String = UUID().uuidString.lowercased(),
         tracks: [JSObject],
         in context: JSContext,
         events: EventInterfaces
@@ -754,7 +857,7 @@ enum ScriptMedia {
             throw JSError.host("MediaStream is unavailable in this realm")
         }
         let stream = context.makeHostObject(prototype: prototype)
-        stream.hostState = ScriptMediaStream(tracks: tracks, events: events)
+        stream.hostState = ScriptMediaStream(id: id, tracks: tracks, events: events)
         return stream
     }
 
@@ -961,19 +1064,30 @@ enum ScriptMedia {
         }
     }
 
+    static func makeAudioOutputInfo(_ device: ScriptAudioOutputDevice, in context: JSContext) throws
+        -> JSObject
+    {
+        guard case .object(let prototype)? = baseDevicePrototype[context.globalObject] else {
+            throw JSError.host("MediaDeviceInfo is unavailable")
+        }
+        let object = context.makeHostObject(prototype: prototype)
+        object.hostState = ScriptMediaDeviceBox(device)
+        return object
+    }
+
     private static func installDeviceInfo(in context: JSContext) -> (device: JSObject, input: JSObject) {
-        func require(_ receiver: JSValue) throws -> ScriptMediaDevice {
+        func require(_ receiver: JSValue) throws -> ScriptMediaDeviceBox {
             guard case .object(let object) = receiver, let box = object.hostState as? ScriptMediaDeviceBox
             else {
                 throw JSError.type("Illegal invocation: expected a MediaDeviceInfo receiver")
             }
-            return box.value
+            return box
         }
         let device = context.installHostInterface("MediaDeviceInfo") { interface in
             interface.getter("deviceId") { .string(try require($0).deviceID) }
             interface.getter("groupId") { .string(try require($0).groupID) }
             interface.getter("label") { .string(try require($0).label) }
-            interface.getter("kind") { .string("\(try require($0).kind.rawValue)input") }
+            interface.getter("kind") { .string(try require($0).kind) }
             interface.method("toJSON", length: 0) { [weak context] receiver, _ in
                 guard let context else { throw JSError.host("Context closed") }
                 let device = try require(receiver)
@@ -981,14 +1095,17 @@ enum ScriptMedia {
                 result["deviceId"] = .string(device.deviceID)
                 result["groupId"] = .string(device.groupID)
                 result["label"] = .string(device.label)
-                result["kind"] = .string("\(device.kind.rawValue)input")
+                result["kind"] = .string(device.kind)
                 return .object(result)
             }
         }
         let input = context.installHostInterface("InputDeviceInfo", inheriting: device) { interface in
             interface.method("getCapabilities", length: 0) { [weak context] receiver, _ in
                 guard let context else { throw JSError.host("Context closed") }
-                return try require(receiver).capabilities(in: context)
+                guard let input = try require(receiver).input else {
+                    throw JSError.type("Illegal invocation: expected an InputDeviceInfo receiver")
+                }
+                return try input.capabilities(in: context)
             }
         }
         return (device, input)
@@ -1106,10 +1223,18 @@ enum ScriptMedia {
                             }
                         )
                         let devices = try state.devices(from: provider, kinds: allowed, origin: origin)
-                        let values = devices.map { device -> JSValue in
+                        var values = devices.map { device -> JSValue in
                             let item = context.makeHostObject(prototype: devicePrototype)
                             item.hostState = ScriptMediaDeviceBox(device)
                             return .object(item)
+                        }
+                        if let outputs = provider as? any ScriptAudioOutputProvider,
+                            bridge.policy.network?.clientHints.policy?.allowsFeature("speaker-selection")
+                                ?? true
+                        {
+                            for output in outputs.audioOutputs(for: origin) {
+                                values.append(.object(try makeAudioOutputInfo(output, in: context)))
+                            }
                         }
                         try context.resolve(promise, with: try context.makeArray(values))
                     } catch {
@@ -1183,7 +1308,7 @@ enum ScriptMedia {
                                 let device = devices.first {
                                     $0.kind == capture.kind && $0.deviceID == capture.deviceID
                                 }
-                                return makeTrack(
+                                let track = makeTrack(
                                     kind: capture.kind,
                                     label: capture.label,
                                     device: device,
@@ -1193,6 +1318,8 @@ enum ScriptMedia {
                                     context: context,
                                     events: bridge.events
                                 )
+                                (track.hostState as? ScriptMediaTrack)?.registerInput(in: bridge)
+                                return track
                             }
                             let stream = context.makeHostObject(prototype: streamPrototype)
                             stream.hostState = ScriptMediaStream(tracks: tracks, events: bridge.events)
