@@ -2,7 +2,7 @@ import DOM
 import JavaScript
 
 /// Keep the intrinsic prototypes even if script replaces their global bindings.
-struct NodeInterfaces {
+final class NodeInterfaces {
     let attributes: AttributeInterfaces
     let implementation: JSObject
     private let documentType: JSObject
@@ -255,7 +255,7 @@ struct NodeInterfaces {
         )
     }
 
-    func prototype(for node: Node) -> JSObject {
+    func prototype(for node: Node, htmlInterface: WebInterface?) -> JSObject {
         switch node.tag {
         case "#document": node.usesXMLDocumentInterface ? xmlDocument : document
         case "#doctype": documentType
@@ -267,7 +267,7 @@ struct NodeInterfaces {
         default:
             switch node.namespace {
             case .html:
-                node.htmlInterface.flatMap { htmlElements[$0] }
+                htmlInterface.flatMap { htmlElements[$0] }
                     ?? (Node.isValidCustomElementName(node.tag) ? html : unknownHTML)
             case .svg: svg.prototype(for: node)
             case .mathML: mathML

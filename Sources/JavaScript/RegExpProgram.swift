@@ -514,7 +514,14 @@ struct JSRegExpProgram: Sendable {
                     pc = first
                 case .jump(let target): pc = target
                 case .save(let slot):
-                    setCapture(slot, position)
+                    // The outer match starts before all choice points and
+                    // ends immediately before accept. No alternative can
+                    // read either slot, so neither needs an undo record.
+                    if slot < 2 {
+                        captures[slot] = position
+                    } else {
+                        setCapture(slot, position)
+                    }
                     pc += 1
                 case .clear(let groups):
                     for slot in (groups.lowerBound * 2)..<(groups.upperBound * 2) {

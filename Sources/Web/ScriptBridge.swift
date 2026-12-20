@@ -290,7 +290,9 @@ final class ScriptBridge {
             self?.trackPromiseRejection(event)
         }
         context.installGlobalInterface("Window", inheriting: events.targetPrototype)
-        let host = context.makeHostObject(prototype: nodeInterfaces.prototype(for: document))
+        let host = context.makeHostObject(
+            prototype: nodeInterfaces.prototype(for: document, htmlInterface: nil)
+        )
         document.documentWindow = windowTarget
         document.didAdoptElement = { [weak self] in self?.installContentHandlers(on: $0) }
         document.textSelectionDidChange = { [weak self] control, explicit in
@@ -950,11 +952,16 @@ final class ScriptBridge {
         address: String = "about:blank",
         framePage: Page? = nil
     ) -> JSValue {
-        let object = instance ?? context.makeHostObject(prototype: nodeInterfaces.prototype(for: node))
+        let htmlInterface = node.isElement ? node.htmlInterface : nil
+        let object =
+            instance
+            ?? context.makeHostObject(
+                prototype: nodeInterfaces.prototype(for: node, htmlInterface: htmlInterface)
+            )
         objects[ObjectIdentifier(node)] = object
         nodes[ObjectIdentifier(object)] = node
         object.hostState = node
-        if node.isElement { installElementCollections(on: object, scope: node) }
+        if let htmlInterface { installElementCollections(on: object, scope: node, for: htmlInterface) }
         if node.tag == "#document" {
             node.installControlValidators()
             installDocument(on: object, for: node, origin: origin, address: address, framePage: framePage)
@@ -975,7 +982,7 @@ final class ScriptBridge {
             installStyleSheet(on: object, node: node)
         }
         if node.namespace == .html, node.tag == "audio" { installAudio(on: object, node: node) }
-        if node.htmlInterface == .webHTMLIFrameElement {
+        if htmlInterface == .webHTMLIFrameElement {
             for attribute in ["src", "srcdoc", "sandbox", "name"] {
                 if attribute == "srcdoc" {
                     object.defineThrowingAccessor(

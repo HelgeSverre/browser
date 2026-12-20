@@ -30,22 +30,39 @@ package struct AttributeList {
     package private(set) var entries: [Entry] = []
     /// CSP checks the parse error even though only the first attribute survives.
     package var hadDuplicateAttribute = false
+    // A lone attribute already has a known position. Allocate the index
+    // only when a second entry arrives, including namespaced entries.
     private var indices: [String: Int] = [:]
 
     package init(_ values: [String: String] = [:]) {
+        guard !values.isEmpty else { return }
         for name in values.keys.sorted() { self[name] = values[name] }
     }
 
     package var names: [String] { entries.map { $0.name.qualified } }
-    var values: [String: String] { indices.mapValues { entries[$0].value } }
+    var values: [String: String] {
+        if entries.count == 1, entries[0].name.namespace == nil {
+            return [entries[0].name.localName: entries[0].value]
+        }
+        return indices.mapValues { entries[$0].value }
+    }
+
+    private func unqualifiedIndex(_ name: String) -> Int? {
+        guard entries.count > 1 else {
+            guard let first = entries.first, first.name.namespace == nil, first.name.localName == name
+            else { return nil }
+            return 0
+        }
+        return indices[name]
+    }
 
     package subscript(name: String) -> String? {
-        get { indices[name].map { entries[$0].value } }
+        get { unqualifiedIndex(name).map { entries[$0].value } }
         set { self[QualifiedName(name)] = newValue }
     }
 
     private func index(of name: QualifiedName) -> Int? {
-        guard let namespace = name.namespace else { return indices[name.localName] }
+        guard let namespace = name.namespace else { return unqualifiedIndex(name.localName) }
         return entries.firstIndex {
             $0.name.namespace == namespace && $0.name.localName == name.localName
         }
@@ -74,11 +91,18 @@ package struct AttributeList {
                 if let index {
                     entries[index] = entry
                 } else {
-                    if name.namespace == nil { indices[name.localName] = entries.count }
+                    if entries.count == 1, entries[0].name.namespace == nil {
+                        indices[entries[0].name.localName] = 0
+                    }
+                    if !entries.isEmpty, name.namespace == nil { indices[name.localName] = entries.count }
                     entries.append(entry)
                 }
             } else if let index {
                 entries.remove(at: index)
+                if entries.count < 2 {
+                    indices = [:]
+                    return
+                }
                 if name.namespace == nil { indices[name.localName] = nil }
                 for i in index..<entries.count where entries[i].name.namespace == nil {
                     indices[entries[i].name.localName] = i
@@ -94,7 +118,7 @@ package struct AttributeList {
     }
 
     mutating func replace(with newValues: [String: String]) {
-        for key in indices.keys where newValues[key] == nil { self[key] = nil }
+        for key in values.keys where newValues[key] == nil { self[key] = nil }
         for key in newValues.keys.sorted() { self[key] = newValues[key] }
     }
 }

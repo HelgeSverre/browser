@@ -101,7 +101,8 @@ extension Node {
     func updateRadioGroups(adding added: [Node], removing removed: [Node]) {
         var changedIDs = false
         func visit(_ node: Node, inserted: Bool) {
-            if nodeDocument?.hasExplicitRadioOwners == true, node["id"] != nil { changedIDs = true }
+            guard node.isElement else { return }
+            if node["id"] != nil, nodeDocument?.hasExplicitRadioOwners == true { changedIDs = true }
             for child in node.children.reversed() { visit(child, inserted: inserted) }
             guard node.checkableType == .radio else { return }
             if node["form"] != nil { nodeDocument?.hasExplicitRadioOwners = true }
