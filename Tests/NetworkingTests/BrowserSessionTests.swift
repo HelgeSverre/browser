@@ -594,6 +594,27 @@ final class BrowserSessionTests: XCTestCase {
         XCTAssertTrue(log.snapshot.isEmpty)
     }
 
+    func testInspectorRequestEventReadinessWaitsForPreparationOrFailure() throws {
+        let log = NetworkLog()
+        log.isRecording = true
+        let url = URL(string: "https://example.test/neutral")!
+        let source = NetworkLog.Source(log.navigate(), kind: .fetch)
+
+        let prepared = source.begin(url, method: "POST")
+        XCTAssertFalse(try XCTUnwrap(log.snapshot.last).isReadyForRequestEvent)
+        var request = URLRequest(url: url)
+        request.setValue("value", forHTTPHeaderField: "X-Neutral")
+        prepared.prepare(&request)
+        let captured = try XCTUnwrap(log.snapshot.last)
+        XCTAssertTrue(captured.isReadyForRequestEvent)
+        XCTAssertEqual(captured.requestHeaders["x-neutral"], ["value"])
+
+        let rejected = source.begin(url)
+        XCTAssertFalse(try XCTUnwrap(log.snapshot.last).isReadyForRequestEvent)
+        rejected.fail(BrowserSessionError.policyRejected)
+        XCTAssertTrue(try XCTUnwrap(log.snapshot.last).isReadyForRequestEvent)
+    }
+
     func testInspectorUsesTheSelectedContentTypesCharset() throws {
         let log = NetworkLog()
         log.isRecording = true

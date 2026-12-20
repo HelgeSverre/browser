@@ -2559,7 +2559,10 @@ private actor HeadlessTarget {
                         encodedDataLength: record.transferredSize,
                         errorText: Self.errorText(for: record.state)
                     )
-                    if !state.sentRequest {
+                    // A log entry exists before BrowserSession has applied the
+                    // complete request. Hold the CDP event until that snapshot,
+                    // while still representing requests rejected before setup.
+                    if !state.sentRequest, record.isReadyForRequestEvent {
                         state.sentRequest = true
                         eventBus.emit(.networkRequestWillBeSent(targetId: targetId, record: autoRecord))
                     }
