@@ -1183,7 +1183,7 @@ extension Page {
 
     package func automationNode(forObjectId objectId: String) -> Node? {
         guard let scripts, let object = scripts.automation.object(for: objectId) else { return nil }
-        return (object.hostState as? Node) ?? scripts.nodes[ObjectIdentifier(object)]
+        return object.hostState as? Node
     }
 
     package func automationEvaluateXPath(
@@ -1209,7 +1209,7 @@ extension Page {
                 arguments: [.number(Double(i))]
             )
             if case .object(let obj) = item,
-                let node = (obj.hostState as? Node) ?? bridge.nodes[ObjectIdentifier(obj)]
+                let node = obj.hostState as? Node
             {
                 nodes.append(node)
             }

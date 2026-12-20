@@ -99,6 +99,13 @@ final class JSInterpreter {
     let initialRegExpProperties: FastStringMap<JSString, JSProperty> = [
         "lastIndex": JSProperty(slot: .data(.number(0)), enumerable: false, configurable: false)
     ]
+    // Exec results have the same named own properties in creation order.
+    // Leave all data slots independent when replacing the template values.
+    let initialMatchProperties: FastStringMap<JSString, JSProperty> = [
+        "index": JSProperty(slot: .data(.undefined), sequence: 0),
+        "input": JSProperty(slot: .data(.undefined), sequence: 1),
+        "groups": JSProperty(slot: .data(.undefined), sequence: 2),
+    ]
     let arrayBufferPrototype: JSObject
     let typedArrayPrototype: JSObject
     var typedArrayIntrinsics: [JSTypedElementKind: (prototype: JSObject, constructor: JSObject)] = [:]
@@ -577,11 +584,10 @@ final class JSInterpreter {
 
     func get(_ object: JSObject, _ key: JSPropertyKey, receiver: JSValue) throws -> JSValue {
         var current: JSObject? = object
-        // Pack a short name once for the whole chain. Leave proxies, lazy
-        // descriptors and other exotic objects to their normal lookup.
-        if object.hasOrdinaryStorage, case .string(let name) = key, let packed = name.packedASCII {
-            while let holder = current, holder.hasOrdinaryStorage {
-                if let property = holder.storage.lookupPacked(packed) {
+        // Pack a short name once for the whole chain, including lazy host prototypes.
+        if object.supportsPackedLookup, case .string(let name) = key, let packed = name.packedASCII {
+            while let holder = current, holder.supportsPackedLookup {
+                if let property = holder.packedProperty(name, packed) {
                     return try read(property.slot, receiver: receiver)
                 }
                 current = prototype(of: holder)
@@ -608,9 +614,17 @@ final class JSInterpreter {
         case .data(let value): return value
         case .accessor(let getter, _):
             guard let getter else { return .undefined }
-            return try call(.object(getter), this: receiver, [])
+            return try callAccessor(getter, receiver: receiver)
         case .host(let accessor): return realm.adopt(accessor.getter())
         }
+    }
+
+    private func callAccessor(_ getter: JSObject, receiver: JSValue) throws -> JSValue {
+        if case .builtin(let body, _, _) = getter.callable {
+            try checkStack()
+            return try body(self, receiver, [], nil)
+        }
+        return try call(.object(getter), this: receiver, [])
     }
 
     /// `GetV`: reads a property of any value that is not `undefined` or `null`.
@@ -1478,6 +1492,7 @@ final class JSInterpreter {
         return .object(error)
     }
 
+    @inline(__always)
     func callHost(_ body: ([JSValue]) throws -> JSValue, arguments: [JSValue]) throws -> JSValue {
         do {
             return realm.adopt(try body(arguments))
@@ -2237,6 +2252,7 @@ final class JSInterpreter {
     }
 
     /// Returns the cached static resolution when its layout and slot are still valid.
+    @inline(__always)
     func fastCachedStaticResolution(
         _ identifier: JSIdentifier,
         in scope: JSScope
@@ -2270,6 +2286,7 @@ final class JSInterpreter {
     /// The cache remembers a binding's location, never the property's value.
     /// Recheck global data properties on each read. Getters, deletions and
     /// inherited names continue through the full environment lookup.
+    @inline(__always)
     private func fastStaticBindingValue(_ identifier: JSIdentifier, in scope: JSScope) -> JSValue? {
         guard let resolved = fastCachedStaticResolution(identifier, in: scope) else { return nil }
         let target = Unmanaged<JSScope>.fromOpaque(resolved.raw).takeUnretainedValue()
