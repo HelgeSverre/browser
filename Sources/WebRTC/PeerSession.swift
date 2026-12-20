@@ -332,14 +332,18 @@ actor PeerSession {
                 return
             }
             guard let candidate = try parseCandidate(source).iceCandidate else {
-                output.yield(
-                    .candidateError(url: "", code: 701, message: "Unsupported ICE candidate transport")
-                )
+                // `icecandidateerror` with 701 is reserved for failures to
+                // gather through a configured STUN/TURN server. A remote
+                // candidate using a transport this implementation cannot use
+                // is not a server-gathering failure, so it is ignored.
                 return
             }
             try await addRemoteCandidate(candidate, to: ice)
         } catch {
-            output.yield(.candidateError(url: "", code: 701, message: "Invalid ICE candidate: \(error)"))
+            // This is not a STUN/TURN gathering failure, so it must not be
+            // reported as `icecandidateerror` 701. Keep unexpected parsing,
+            // mDNS-resolution, and ICE-agent failures observable instead.
+            output.yield(.error("Remote ICE candidate failed: \(error)"))
         }
     }
 
