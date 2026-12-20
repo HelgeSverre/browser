@@ -48,6 +48,8 @@ rtc_dtls_export_srtp_keying_material(rtc_dtls_session_t *session,
                                      size_t destination_length);
 uint16_t rtc_dtls_selected_srtp_profile(const rtc_dtls_session_t *session);
 bool rtc_dtls_is_handshake_complete(const rtc_dtls_session_t *session);
+bool rtc_dtls_is_compatible_webrtc_alpn(const uint8_t *protocol,
+                                        size_t protocol_length);
 bool rtc_dtls_has_webrtc_alpn(const rtc_dtls_session_t *session);
 const char *rtc_dtls_last_error(const rtc_dtls_session_t *session);
 
