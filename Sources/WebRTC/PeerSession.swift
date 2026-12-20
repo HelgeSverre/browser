@@ -528,26 +528,37 @@ actor PeerSession {
     private func receive(_ event: RTCDTLSEvent, generation: UInt64) async {
         guard !closed, generation == transportGeneration else { return }
         switch event {
-        case .stateChanged(.connecting):
-            output.yield(.connectionState(.connecting))
-        case .stateChanged(.connected):
-            dtlsIsConnected = true
-            // The peer connection's aggregate transport state is driven by
-            // ICE and DTLS. SCTP is optional and a media-only description has
-            // no SCTP association to establish.
-            output.yield(.connectionState(.connected))
-            await activateMedia(generation: generation)
-            guard !closed, generation == transportGeneration, dtlsIsConnected else { return }
-            await startSCTP()
-        case .stateChanged(.failed), .failed:
+        case .stateChanged(let state):
+            output.yield(.dtlsState(state))
+            switch state {
+            case .connecting:
+                output.yield(.connectionState(.connecting))
+            case .connected:
+                dtlsIsConnected = true
+                // The peer connection's aggregate transport state is driven by
+                // ICE and DTLS. SCTP is optional and a media-only description has
+                // no SCTP association to establish.
+                output.yield(.connectionState(.connected))
+                await activateMedia(generation: generation)
+                guard !closed, generation == transportGeneration, dtlsIsConnected else { return }
+                await startSCTP()
+            case .failed:
+                await closeDataChannelsAfterTerminalTransport()
+                output.yield(.connectionState(.failed))
+            case .closed:
+                // A clean peer DTLS shutdown ends its channels but does not close
+                // the peer connection's aggregate state while ICE is connected.
+                await closeDataChannelsAfterTerminalTransport()
+            case .new:
+                break
+            }
+        case .failed:
+            output.yield(.dtlsState(.failed))
             await closeDataChannelsAfterTerminalTransport()
             output.yield(.connectionState(.failed))
-        case .stateChanged(.closed), .closed:
-            // A clean peer DTLS shutdown ends its channels but does not close
-            // the peer connection's aggregate state while ICE is connected.
+        case .closed:
+            output.yield(.dtlsState(.closed))
             await closeDataChannelsAfterTerminalTransport()
-        case .stateChanged(.new):
-            break
         case .applicationData(let datagram):
             guard let sctp else { return }
             await process(await sctp.receive(datagram, at: now()))
@@ -1279,6 +1290,8 @@ actor PeerSession {
         closed = true
         input.finish()
         await retireTransportGeneration()
+        output.yield(.dtlsState(.closed))
+        output.yield(.iceState(.closed))
         pendingRemoteCandidates.removeAll()
         for identifier in pendingChannels.keys {
             output.yield(.channelClosed(identifier))

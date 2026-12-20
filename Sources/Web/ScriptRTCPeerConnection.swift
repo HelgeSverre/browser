@@ -320,6 +320,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
     private let rtpPrototypes: ScriptRTCRtpBindings.Prototypes
     private let trackEvent: ScriptRTCTrackEventArtifacts
     private let sctpTransportPrototype: JSObject
+    private let transportPrototypes: ScriptRTCTransportPrototypes
 
     private(set) var configuration: ScriptRTCConfiguration
     private(set) var certificateObjects: [JSObject]
@@ -334,9 +335,15 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
     private(set) var currentRemoteDescription: StoredDescription?
     private(set) var pendingRemoteDescription: StoredDescription?
     private(set) var sctpTransport: StoredSCTPTransport?
+    private(set) var transportObjects: ScriptRTCTransportObjects?
 
     private var channels: [WeakChannel] = []
     private var selectedCandidatePair: ICECandidatePair?
+    /// These mirror only native `PeerTransport` indications. They are never
+    /// derived from RTCPeerConnection's aggregate states.
+    private var nativeICETransportState: ScriptRTCIceTransport.State = .new
+    private var nativeICEGatheringState: ScriptRTCIceTransport.GatheringState = .new
+    private var nativeDTLSTransportState: ScriptRTCDTLSTransport.State = .new
     private var mediaSequenceNumbers: [String: UInt16] = [:]
     let rtpState = ScriptRTCRtpPeerState()
     private let transport: PeerTransport
@@ -380,7 +387,8 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         connections: ScriptRTCConnections,
         rtpPrototypes: ScriptRTCRtpBindings.Prototypes,
         trackEvent: ScriptRTCTrackEventArtifacts,
-        sctpTransportPrototype: JSObject
+        sctpTransportPrototype: JSObject,
+        transportPrototypes: ScriptRTCTransportPrototypes
     ) throws {
         self.configuration = configuration
         self.certificateObjects = certificates
@@ -392,6 +400,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         self.rtpPrototypes = rtpPrototypes
         self.trackEvent = trackEvent
         self.sctpTransportPrototype = sctpTransportPrototype
+        self.transportPrototypes = transportPrototypes
         self.sessionID = ScriptRTCSDP.randomSessionID()
         self.iceUfrag = ScriptRTCSDP.randomICEUfrag()
         self.icePwd = ScriptRTCSDP.randomICEPwd()
@@ -419,6 +428,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         graph.visit(currentRemoteDescription.map { .object($0.object) })
         graph.visit(pendingRemoteDescription.map { .object($0.object) })
         graph.visit(sctpTransport.map { .object($0.object) })
+        transportObjects?.visitReferences(&graph)
         certificateObjects.claimStorage()
         for certificate in certificateObjects { graph.visit(.object(certificate)) }
         rtpState.visitReferences(&graph)
@@ -434,6 +444,8 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         pendingRemoteDescription = nil
         sctpTransport?.state.releaseReferences()
         sctpTransport = nil
+        transportObjects?.releaseReferences()
+        transportObjects = nil
         certificateObjects.removeAll()
         channels.removeAll()
         mediaBridge.close(rtpState.transceivers)
@@ -914,6 +926,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         for transceiver in rtpState.transceivers { transceiver.stop() }
         for box in owned { box.channel?.closeFromPeerConnection() }
         sctpTransport?.state.closeWithPeerConnection()
+        transportObjects?.closeWithPeerConnection()
         discardTransport()
     }
 
@@ -947,6 +960,14 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         guard !isClosed else { return }
         switch event {
         case .gathering:
+            nativeICEGatheringState = .gathering
+            if let transportObjects {
+                try transportObjects.iceState.update(
+                    gatheringState: .gathering,
+                    on: transportObjects.iceObject,
+                    events: events
+                )
+            }
             guard iceGatheringState != .gathering else { return }
             iceGatheringState = .gathering
             try events.dispatch(DOMEvent(type: "icegatheringstatechange"), on: peerObject)
@@ -971,6 +992,14 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             }
 
         case .gatheringComplete:
+            nativeICEGatheringState = .complete
+            if let transportObjects {
+                try transportObjects.iceState.update(
+                    gatheringState: .complete,
+                    on: transportObjects.iceObject,
+                    events: events
+                )
+            }
             guard iceGatheringState != .complete else { return }
             iceGatheringState = .complete
             try events.dispatch(DOMEvent(type: "icegatheringstatechange"), on: peerObject)
@@ -997,10 +1026,30 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             }
 
         case .iceState(let state):
+            let transportState = ScriptRTCIceTransport.State(state)
+            nativeICETransportState = transportState
+            if let transportObjects {
+                try transportObjects.iceState.update(
+                    state: transportState,
+                    on: transportObjects.iceObject,
+                    events: events
+                )
+            }
             let next = Self.iceState(from: state)
             guard iceConnectionState != next else { return }
             iceConnectionState = next
             try events.dispatch(DOMEvent(type: "iceconnectionstatechange"), on: peerObject)
+
+        case .dtlsState(let state):
+            let transportState = ScriptRTCDTLSTransport.State(state)
+            nativeDTLSTransportState = transportState
+            if let transportObjects {
+                try transportObjects.dtlsState.update(
+                    state: transportState,
+                    on: transportObjects.dtlsObject,
+                    events: events
+                )
+            }
 
         case .connectionState(let state):
             let next = Self.connectionState(from: state)
@@ -1433,14 +1482,33 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             }
             return
         }
+        let transportObjects = ensureTransportObjects(in: context, events: events)
         let state = ScriptRTCSCTPTransport(
             remoteMaxMessageSize: remoteMaxMessageSize,
+            dtlsTransportObject: transportObjects.dtlsObject,
             events: events
         )
         let object = context.makeHostObject(prototype: sctpTransportPrototype)
         state.wrapperObject = object
         object.hostState = state
         sctpTransport = .init(state: state, object: object)
+    }
+
+    private func ensureTransportObjects(
+        in context: JSContext,
+        events: EventInterfaces
+    ) -> ScriptRTCTransportObjects {
+        if let transportObjects { return transportObjects }
+        let created = ScriptRTCTransportBindings.makeObjects(
+            prototypes: transportPrototypes,
+            iceState: nativeICETransportState,
+            gatheringState: nativeICEGatheringState,
+            dtlsState: nativeDTLSTransportState,
+            in: context,
+            events: events
+        )
+        transportObjects = created
+        return created
     }
 
     /// Applies the receiver side of a remote offer before answer generation.
