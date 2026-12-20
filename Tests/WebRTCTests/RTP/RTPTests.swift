@@ -58,6 +58,19 @@ struct RTPTests {
         #expect(frames.isEmpty)
     }
 
+    @Test func h264PacketizerRejectsAnRTPAggregationHeaderAsANALUnit() throws {
+        var packetizer = try RTPPacketizer(
+            codec: .h264,
+            ssrc: 4,
+            initialSequenceNumber: 8,
+            maximumPacketSize: 1_200
+        )
+
+        #expect(throws: RTPError.invalidH264Payload) {
+            try packetizer.packetizeH264(nalUnits: [Data([24])], timestamp: 90_000)
+        }
+    }
+
     @Test func receiverReportRoundTripsLossAndJitter() throws {
         let report = RTCPReceptionReport(
             ssrc: 9,
@@ -101,6 +114,33 @@ struct RTPTests {
         #expect(throws: RTPError.frameTooLarge) {
             try packetizer.packetize(RTPFrame(timestamp: 0, payload: Data(repeating: 1, count: 9)))
         }
+    }
+
+    @Test func packetizerAcceptsTheExactRTPHeaderBudgetForAnEmptyPacket() throws {
+        #expect(throws: RTPError.mtuTooSmall) {
+            try RTPPacketizer(codec: .pcmu, ssrc: 1, initialSequenceNumber: 1, maximumPacketSize: 11)
+        }
+        var packetizer = try RTPPacketizer(
+            codec: .pcmu,
+            ssrc: 1,
+            initialSequenceNumber: 1,
+            maximumPacketSize: 12
+        )
+
+        let packets = try packetizer.packetize(RTPFrame(timestamp: 0, payload: Data()))
+        #expect(
+            packets == [
+                RTPPacket(
+                    marker: true,
+                    payloadType: 0,
+                    sequenceNumber: 1,
+                    timestamp: 0,
+                    ssrc: 1,
+                    payload: Data()
+                )
+            ]
+        )
+        #expect(try packets[0].wireData().count == 12)
     }
 
     @Test func receiveStatisticsTrackSequenceWrapAndLoss() {

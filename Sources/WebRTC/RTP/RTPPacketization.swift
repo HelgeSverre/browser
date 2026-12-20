@@ -14,7 +14,9 @@ public struct RTPPacketizer: Sendable {
     public init(codec: RTPCodec, ssrc: UInt32, initialSequenceNumber: UInt16, maximumPacketSize: Int)
         throws
     {
-        guard maximumPacketSize > 14 else { throw RTPError.mtuTooSmall }
+        // A bare RTP packet consists of its fixed 12-octet header. Codecs that
+        // need payload or FU-A headers validate their own minimum below.
+        guard maximumPacketSize >= 12 else { throw RTPError.mtuTooSmall }
         self.codec = codec
         self.ssrc = ssrc
         nextSequenceNumber = initialSequenceNumber
@@ -43,6 +45,13 @@ public struct RTPPacketizer: Sendable {
         for nalIndex in nalUnits.indices {
             let nal = nalUnits[nalIndex]
             guard let nalHeader = nal.first else { throw RTPError.invalidH264Payload }
+            let type = nalHeader & 0x1F
+            // RFC 6184 single-NAL packets carry a real H.264 NAL unit. RTP
+            // aggregation and fragmentation types are packetization headers,
+            // never input NAL units.
+            guard nalHeader & 0x80 == 0, type > 0, type < 24 else {
+                throw RTPError.invalidH264Payload
+            }
             let isLast = nalIndex == nalUnits.index(before: nalUnits.endIndex)
             if nal.count <= maxPayload {
                 packets.append(nextPacket(payload: nal, timestamp: timestamp, marker: marker && isLast))
@@ -52,8 +61,6 @@ public struct RTPPacketizer: Sendable {
             let fragmentSize = maxPayload - 2
             let forbidden = nalHeader & 0x80
             let nri = nalHeader & 0x60
-            let type = nalHeader & 0x1F
-            guard type > 0, type < 24 else { throw RTPError.invalidH264Payload }
             let fuIndicator = forbidden | nri | 28
             let body = nal.dropFirst()
             var cursor = body.startIndex
@@ -84,10 +91,10 @@ public struct RTPPacketizer: Sendable {
 
     private mutating func packetizeGeneric(_ frame: RTPFrame) throws -> [RTPPacket] {
         let maxPayload = maximumPacketSize - 12
-        guard maxPayload > 0 else { throw RTPError.mtuTooSmall }
         if frame.payload.isEmpty {
             return [nextPacket(payload: Data(), timestamp: frame.timestamp, marker: frame.marker)]
         }
+        guard maxPayload > 0 else { throw RTPError.mtuTooSmall }
         guard codec.mimeType == "audio/pcmu" else {
             guard frame.payload.count <= maxPayload else { throw RTPError.frameTooLarge }
             return [nextPacket(payload: frame.payload, timestamp: frame.timestamp, marker: frame.marker)]
