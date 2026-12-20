@@ -1,12 +1,11 @@
 import Foundation
 import Networking
 import Synchronization
-import Testing
 import Web
 
 /// Each test owns a group of top-level documents. Only the driver touches
 /// active pages. A navigation task transfers its prepared page exactly once.
-final class OfflineWindows {
+package final class OfflineWindows {
     private final class Prepared: Sendable {
         private let page: Mutex<Page?>
 
@@ -64,15 +63,27 @@ final class OfflineWindows {
     private var windows: [Window] = []
     private var loads: [UUID: Task<Void, Never>] = [:]
 
-    init(transport: OfflineTransport.Type = OfflineTransport.self, viewport: CGSize) {
-        session = transport.session()
+    private let checkResources: () throws -> Void
+    private let checkRetired: (Page) -> Void
+    private let timeout: Duration
+    package init(
+        session: BrowserSession,
+        viewport: CGSize,
+        timeout: Duration,
+        checkResources: @escaping () throws -> Void,
+        checkRetired: @escaping (Page) -> Void
+    ) {
+        self.session = session
+        self.timeout = timeout
+        self.checkResources = checkResources
+        self.checkRetired = checkRetired
         self.viewport = viewport
         root = AuxiliaryContext(allowWithoutActivation: true) { [inbox] command in
             inbox.post(.command(command))
         }
     }
 
-    func run<T>(
+    package func run<T>(
         load: (BrowserSession, AuxiliaryContext) async throws -> Page,
         report: (Page) -> T?,
         finish: (Page, T?) -> Void
@@ -105,12 +116,12 @@ final class OfflineWindows {
                 retire(window.page)
             }
         }
-        try OfflineTransport.checkResources()
+        try checkResources()
         return try result.get()
     }
 
     private func drive<T>(_ main: Window, report: (Page) -> T?) async throws -> T {
-        let deadline = ContinuousClock.now + .seconds(4)
+        let deadline = ContinuousClock.now + timeout
         var signals = inbox.signals.makeAsyncIterator()
         while .now < deadline {
             try Task.checkCancellation()
@@ -260,7 +271,7 @@ final class OfflineWindows {
     }
 
     private func retire(_ page: Page) {
-        #expect(page.diagnostics.isEmpty, "\(page.url) \(page.diagnostics)")
+        checkRetired(page)
         page.close()
     }
 }

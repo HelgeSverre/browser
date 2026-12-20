@@ -87,6 +87,12 @@ let package = Package(
             dependencies: ["Commands", "DOM", "Networking", "Web"]
         ),
         .target(name: "ConformanceSupport", dependencies: ["Networking"], path: "Tests/ConformanceSupport"),
+        .target(name: "WPTSupport", dependencies: ["Web", "Networking"], path: "Tests/WPTSupport"),
+        .executableTarget(
+            name: "WPTWorker",
+            dependencies: ["WPTSupport", "Web", "Networking", "Rendering", "PixelTest"],
+            path: "agent/qa/wpt/Swift"
+        ),
         .testTarget(name: "BenchmarkTests", dependencies: ["Benchmarks"]),
         .testTarget(name: "CommandsTests", dependencies: ["Commands"]),
         .testTarget(name: "LineEditorTests", dependencies: ["LineEditor"]),
@@ -133,6 +139,7 @@ let package = Package(
             name: "WebPlatformTests",
             dependencies: [
                 "Web", "DOM", "Layout", "Networking", "PixelTest", "Rendering", "ConformanceSupport",
+                "WPTSupport",
             ]
         ),
         .testTarget(
