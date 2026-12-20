@@ -227,22 +227,80 @@ struct SCTPAssociationTests {
         )
     }
 
-    @Test("uses negotiated reconfiguration sequence and last assigned TSN")
-    func resetCarriesNegotiatedReconfigurationFields() async throws {
+    @Test("uses initial TSNs and replays a duplicate reconfiguration response")
+    func resetCarriesInitialTSNsAndReplaysDuplicateResponse() async throws {
         let (first, second) = makePeers()
         try await establish(first, second)
 
         let peerRequest = try await second.reset(streams: [7], at: 1)
-        _ = await first.receive(try datagram(from: peerRequest), at: 2)
+        let firstReceipt = await first.receive(try datagram(from: peerRequest), at: 2)
+        let firstResponse = try datagram(from: firstReceipt)
+        #expect(firstReceipt.contains(.event(.peerStreamReset([7]))))
+
         let localRequest = try await first.reset(streams: [8], at: 3)
         let packet = try SCTPCodec.decode(try datagram(from: localRequest))
         guard case .reconfig(let request)? = packet.chunks.first else {
             Issue.record("Expected an RFC 6525 RE-CONFIG chunk")
             return
         }
-        #expect(request.requestSequenceNumber == 1)
-        #expect(request.requestResponseSequenceNumber == 1)
+        #expect(request.requestSequenceNumber == 100)
+        #expect(request.requestResponseSequenceNumber == 200)
         #expect(request.senderLastAssignedTSN == 99)
+
+        let replay = await first.receive(try datagram(from: peerRequest), at: 4)
+        #expect(replay == [.datagram(firstResponse)])
+    }
+
+    @Test("processes a reconfiguration response bundled with a reset request")
+    func combinedReconfigurationRequestAndResponse() async throws {
+        let (first, second) = makePeers()
+        try await establish(first, second)
+
+        _ = try await first.reset(streams: [3], at: 1)
+        let peerRequest = try await second.reset(streams: [4], at: 2)
+        let initialReceipt = await first.receive(try datagram(from: peerRequest), at: 3)
+        let cachedResponse = try datagram(from: initialReceipt)
+        var combined = try SCTPCodec.decode(try datagram(from: peerRequest))
+        guard case .reconfig(let request)? = combined.chunks.first else {
+            Issue.record("Expected an RFC 6525 RE-CONFIG chunk")
+            return
+        }
+        combined.chunks = [
+            .reconfig(
+                SCTPReconfig(
+                    requestSequenceNumber: request.requestSequenceNumber,
+                    requestResponseSequenceNumber: request.requestResponseSequenceNumber,
+                    senderLastAssignedTSN: request.senderLastAssignedTSN,
+                    streams: request.streams,
+                    responseSequenceNumber: 100,
+                    result: 1
+                )
+            )
+        ]
+
+        let output = await first.receive(try SCTPCodec.encode(combined), at: 4)
+        #expect(output == [.datagram(cachedResponse), .event(.streamReset([3]))])
+    }
+
+    @Test("rejects stale reconfiguration requests without a duplicate peer reset")
+    func staleReconfigurationRequestDoesNotResetPeerStreamAgain() async throws {
+        let (first, second) = makePeers()
+        try await establish(first, second)
+
+        let firstRequest = try await second.reset(streams: [5], at: 1)
+        _ = await first.receive(try datagram(from: firstRequest), at: 2)
+        let secondRequest = try await second.reset(streams: [6], at: 3)
+        _ = await first.receive(try datagram(from: secondRequest), at: 4)
+
+        let delayed = await first.receive(try datagram(from: firstRequest), at: 5)
+        #expect(!delayed.contains(.event(.peerStreamReset([5]))))
+        let response = try SCTPCodec.decode(try datagram(from: delayed))
+        guard case .reconfig(let reconfiguration)? = response.chunks.first else {
+            Issue.record("Expected an RFC 6525 RE-CONFIG response")
+            return
+        }
+        #expect(reconfiguration.responseSequenceNumber == 200)
+        #expect(reconfiguration.result == 5)
     }
 
     private func makePeers() -> (SCTPAssociation, SCTPAssociation) {
