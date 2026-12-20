@@ -178,6 +178,11 @@ import Web
               const copy = document.createElement('canvas').getContext('2d');
               copy.drawImage(c, 0, 0, 1, 1, 0, 0, 1, 1);
               results.push(read(), read(copy));
+              try {
+                const track = c.captureStream().getVideoTracks()[0];
+                results.push(track.readyState);
+                track.stop();
+              } catch (error) { results.push(error.name); }
               ctx.putImageData(ctx.createImageData(1, 1), 0, 0);
               results.push(read());
               c.width = c.width;
@@ -188,8 +193,8 @@ import Web
             in: page.console,
             session: session
         )
-        let denied = "SecurityError|SecurityError|SecurityError|0,0,0,0"
-        #expect(page.title == "255,0,0,128|255,0,0,128|0,0,0,0|0,0,0,0|\(denied)|\(denied)")
+        let denied = "SecurityError|SecurityError|SecurityError|SecurityError|0,0,0,0"
+        #expect(page.title == "255,0,0,128|255,0,0,128|live|0,0,0,0|0,0,0,0|\(denied)|\(denied)")
         #expect(page.diagnostics.isEmpty)
     }
 

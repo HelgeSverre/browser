@@ -1616,7 +1616,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
                 let receiver = transceiver.receiver.wrapperObject
             else { continue }
             let streams = try section.streamIDs.map { _ in
-                try ScriptMedia.makeRemoteStream(tracks: [track], in: context, events: events)
+                try ScriptMedia.makeStream(tracks: [track], in: context, events: events)
             }
             transceiver.receiver.setTrack(track, streams: streams)
             try events.dispatch(
