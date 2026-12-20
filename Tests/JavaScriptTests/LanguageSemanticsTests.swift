@@ -4,6 +4,22 @@ import Testing
 
 @Suite("ECMAScript source validation and embedding semantics")
 struct LanguageSemanticsTests {
+    @Test("constructors returning objects still observe this, new.target and prototype access")
+    func constructorReplacementObjects() throws {
+        let source = """
+            let events = "";
+            function Box(n) { return { read() { return n; } }; }
+            function Receiver() { return { read: () => this, target: new.target }; }
+            const other = new Proxy(function() {}, {
+              get(obj, key) { events += key; return obj[key]; }
+            });
+            const a = new Box(3), b = Reflect.construct(Box, [7], other);
+            const c = new Receiver();
+            [a.read(), b.read(), events, c.read() instanceof Receiver, c.target === Receiver].join();
+            """
+        #expect(try JSContext().evaluate(source).description == "3,7,prototype,true,true")
+    }
+
     @Test("update conversion can reenter the same lexical binding")
     func reentrantUpdateConversion() throws {
         for source in [

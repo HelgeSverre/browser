@@ -166,8 +166,10 @@ extension JSInterpreter {
             }
         }
         let result = makeArray(values)
-        try createDataProperty(result, "index", .number(Double(captures[0])))
-        try createDataProperty(result, "input", .string(text))
+        // A fresh, extensible array has no own named properties besides
+        // length. These non-index keys always get ordinary data descriptors.
+        result.defineOwn("index", JSProperty(slot: .data(.number(Double(captures[0])))))
+        result.defineOwn("input", JSProperty(slot: .data(.string(text))))
 
         // A name that several groups share stands for the one that took part in the match.
         func namedGroups(_ source: [JSValue]) throws -> JSValue {
@@ -183,7 +185,7 @@ extension JSInterpreter {
             }
             return groups.map(JSValue.object) ?? .undefined
         }
-        try createDataProperty(result, "groups", try namedGroups(values))
+        result.defineOwn("groups", JSProperty(slot: .data(try namedGroups(values))))
         if flags.contains(.hasIndices) {
             let indices = makeArray(pairs)
             try createDataProperty(indices, "groups", try namedGroups(pairs))
