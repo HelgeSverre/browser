@@ -2,8 +2,9 @@
 <style>
 section > div { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:8px 12px; align-items:baseline; padding:8px }
 label { justify-self:end; font-size:16px }
-input { font:inherit; min-width:0; padding:6px 8px; border:1px solid #2f5fd0; border-radius:4px }
-input:last-child { padding-block:10px; border-color:#0f7480 }
+input[type] { vertical-align:top; margin:4px }
+input:not([type]) { font:inherit; min-width:0; padding:6px 8px; border:1px solid #2f5fd0; border-radius:4px }
+input:not([type]):last-child { padding-block:10px; border-color:#0f7480 }
 </style>
 <section title="Grid baselines"><div><label for="a">Name</label><input id="a" value="River"><label for="b">Location</label><input id="b" value="West bank"></div></section>
 <section title="Centered labels"><div style="align-items:center"><label for="c">Name</label><input id="c" value="River"><label for="d">Location</label><input id="d" value="West bank"></div></section>
@@ -13,3 +14,7 @@ input:last-child { padding-block:10px; border-color:#0f7480 }
 <button style="width:96px;min-height:64px;padding:8px;border:0"><b style="width:48px"></b></button>
 <button style="display:flex;width:96px;min-height:64px;padding:8px;border:0"><b style="width:48px"></b></button>
 </div></section>
+<section title="Checkable edges on dark and light backgrounds">
+<div style="display:block;background:black"><input type="radio"><input type="checkbox"><input type="radio" style="width:24px;height:24px"><input type="checkbox" style="width:24px;height:24px"></div>
+<div style="display:block"><input type="radio"><input type="checkbox"><input type="radio" style="width:24px;height:24px"><input type="checkbox" style="width:24px;height:24px"></div>
+</section>
