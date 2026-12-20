@@ -434,6 +434,17 @@ struct WorkerLoadingTests {
         #expect(request.value(forHTTPHeaderField: "Referer") == nil)
     }
 
+    @Test(arguments: [false, true])
+    func noCORSFetchFiltersCrossOriginResponses(inWorker: Bool) async throws {
+        try await runChecks(WorkerTransport.noCORSChecks, worker: inWorker ? "opaque.js" : nil)
+        let requests = WorkerTransport.requests.withLock { $0 }
+        let head = try #require(requests.first { $0.httpMethod == "HEAD" })
+        #expect(head.value(forHTTPHeaderField: "Origin") == nil)
+        #expect(head.value(forHTTPHeaderField: "X-Test") == nil)
+        let post = try #require(requests.first { $0.httpMethod == "POST" })
+        #expect(post.value(forHTTPHeaderField: "Origin") == "null")
+    }
+
     @Test func requestUsesTheDocumentBaseWithoutChangingItsOrigin() async throws {
         let page = Page(
             html: """
@@ -1051,12 +1062,13 @@ struct WorkerLoadingTests {
             });
             const result = r => r.status, failed = e => e.name;
             Promise.all([xhr, fetch("detail").then(result, failed),
-              fetch("detail", {mode: "same-origin"}).then(result, failed)])
+              fetch("detail", {mode: "same-origin"}).then(result, failed),
+              fetch("detail", {mode: "no-cors"}).then(result, failed)])
               .then(values => document.title = values.join("/"));
             """,
             policy: ["sandbox allow-scripts"]
         )
-        try await drain(page, until: "0/TypeError/TypeError")
+        try await drain(page, until: "0/TypeError/TypeError/TypeError")
         #expect(WorkerTransport.requests.withLock { $0.isEmpty })
     }
 
@@ -1354,6 +1366,28 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
               }
             }, seen);
             if (seen.join("/") !== "a=1, 2/b=added" || list.getSetCookie().length) return "mutation";
+          }
+          return "passed";
+        """
+    )
+
+    static let noCORSChecks = reporting(
+        """
+          const remote = "https://other.example.test/dir/";
+          const options = {mode: "no-cors"};
+          const local = await fetch("detail", options);
+          if (local.type !== "basic" || local.status !== 404 || await local.text() !== "missing") return "local";
+          const head = await fetch(remote + "detail", {...options, method: "HEAD", headers: {"X-Test":"test"}});
+          const post = await fetch(remote + "detail", {...options, method: "POST", body:"text", referrerPolicy:"no-referrer"});
+          const roundTrip = await fetch(remote + "return", options);
+          for (const response of [head, post, post.clone(), roundTrip, await fetch("leave", options)]) {
+            if (response.type !== "opaque" || response.status !== 0 || response.ok || response.statusText ||
+                response.url || response.redirected || [...response.headers].length || response.body !== null ||
+                await response.text() !== "" || response.bodyUsed) return "exposed";
+          }
+          for (const [url, init] of [[remote + "detail", {}], [remote + "private", options],
+                                     ["http://other.example.test/dir/detail", options]]) {
+            try { await fetch(url, init); return "policy"; } catch (e) { if (!(e instanceof TypeError)) throw e; }
           }
           return "passed";
         """
@@ -1670,6 +1704,12 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
             headers["Content-Type"] = "Application/Octet-Stream"
             binary = Data([128, 0])
         case "/dir/empty": break
+        case "/dir/opaque.js": body = Self.noCORSChecks
+        case "/dir/return":
+            status = 302
+            headers["Location"] = "https://scripts.example.test/dir/detail"
+        case "/dir/private":
+            headers["Cross-Origin-Resource-Policy"] = "same-origin"
         case "/dir/leave", "/dir/preserve":
             status = url.path == "/dir/leave" ? 302 : 307
             headers["Location"] = "https://other.example.test/dir/public.txt"

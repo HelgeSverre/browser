@@ -115,13 +115,13 @@ final class PerformanceTimeline {
                 responseStart = min(resStart, responseEndTime)
                 nextHopProtocol = fetch?.nextHopProtocol ?? ""
                 deliveryType = fetch?.cached == true ? "cache" : ""
-                responseStatus = response.status
-                contentType = response.mimeType ?? ""
+                responseStatus = response.isOpaque ? 0 : response.status
+                contentType = response.isOpaque ? "" : response.mimeType ?? ""
                 let encoding =
                     !response.contentEncoding.isEmpty
                     ? response.contentEncoding
                     : (response.headerValues(for: "Content-Encoding").first?.lowercased() ?? "")
-                contentEncoding = encoding
+                contentEncoding = response.isOpaque ? "" : encoding
                 let safeDecoded = max(0, decodedSize)
                 decodedBodySize = Double(safeDecoded)
                 let encoded: Int64
