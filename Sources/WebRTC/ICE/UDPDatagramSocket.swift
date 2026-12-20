@@ -5,16 +5,11 @@ import Foundation
 /// cookies, or HTTP state, so it can safely be shared by candidate checks and
 /// subsequently by the selected DTLS tuple.
 public final class UDPDatagramSocket: @unchecked Sendable, ICEDatagramTransport {
-    private final class SocketState: @unchecked Sendable {
-        let lock = NSLock()
-        var closed = false
-    }
-
     private let descriptor: Int32
     private let stream: AsyncThrowingStream<ICEDatagram, Error>
     private let continuation: AsyncThrowingStream<ICEDatagram, Error>.Continuation
-    private let state = SocketState()
-    private var reader: Task<Void, Never>?
+    private let sendQueue = DispatchQueue(label: "WebRTC.UDP.send", qos: .userInitiated)
+    private let reader: DispatchSourceRead
     private let boundEndpoint: ICEEndpoint
 
     public var localEndpoint: ICEEndpoint {
@@ -85,15 +80,17 @@ public final class UDPDatagramSocket: @unchecked Sendable, ICEDatagramTransport 
         let incoming = AsyncThrowingStream<ICEDatagram, Error>.makeStream()
         stream = incoming.stream
         continuation = incoming.continuation
-        let socketDescriptor = fileDescriptor
-        let socketState = state
-        reader = Task.detached(priority: .userInitiated) {
-            Self.readLoop(
-                descriptor: socketDescriptor,
-                continuation: incoming.continuation,
-                state: socketState
-            )
+        // Waiting for packets must not occupy a Swift concurrency worker per ICE candidate.
+        reader = DispatchSource.makeReadSource(
+            fileDescriptor: fileDescriptor,
+            queue: .global(qos: .userInitiated)
+        )
+        reader.setEventHandler { [weak self] in self?.readAvailableDatagrams() }
+        // Dispatch waits for the last read handler. Queue close behind any in-flight send too.
+        reader.setCancelHandler { [sendQueue] in
+            sendQueue.async { Darwin.close(fileDescriptor) }
         }
+        reader.activate()
     }
 
     deinit {
@@ -101,6 +98,17 @@ public final class UDPDatagramSocket: @unchecked Sendable, ICEDatagramTransport 
     }
 
     public func send(_ payload: Data, to destination: ICEEndpoint) async throws {
+        try ensureOpen()
+        // Even a datagram send can block in the kernel. Suspend the caller while it runs.
+        try await withCheckedThrowingContinuation { completion in
+            sendQueue.async { [self] in
+                completion.resume(with: Result { try sendSynchronously(payload, to: destination) })
+            }
+        }
+    }
+
+    private func sendSynchronously(_ payload: Data, to destination: ICEEndpoint) throws {
+        // The socket may have closed while this send waited on the queue.
         try ensureOpen()
         try destination.withSocketAddress { address, length in
             let result = payload.withUnsafeBytes { bytes in
@@ -155,40 +163,32 @@ public final class UDPDatagramSocket: @unchecked Sendable, ICEDatagramTransport 
     }
 
     private func ensureOpen() throws {
-        state.lock.lock()
-        defer { state.lock.unlock() }
-        guard !state.closed else { throw ICETransportError.closed }
+        guard !reader.isCancelled else { throw ICETransportError.closed }
     }
 
     private func closeSynchronously() {
-        state.lock.lock()
-        guard !state.closed else {
-            state.lock.unlock()
-            return
-        }
-        state.closed = true
-        state.lock.unlock()
-        reader?.cancel()
-        _ = Darwin.shutdown(descriptor, SHUT_RDWR)
-        Darwin.close(descriptor)
+        reader.cancel()
         continuation.finish()
     }
 
-    private static func readLoop(
-        descriptor: Int32,
-        continuation: AsyncThrowingStream<ICEDatagram, Error>.Continuation,
-        state: SocketState
-    ) {
+    private func readAvailableDatagrams() {
         // UDP's maximum payload is defined by its 16-bit length field.
         let maximumDatagramBytes = 65_535
-        while !Task.isCancelled {
+        while !reader.isCancelled {
             var payload = Data(count: maximumDatagramBytes)
             var source = sockaddr_storage()
             var sourceLength = socklen_t(MemoryLayout<sockaddr_storage>.size)
             let received = payload.withUnsafeMutableBytes { bytes in
                 withUnsafeMutablePointer(to: &source) {
                     $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                        Darwin.recvfrom(descriptor, bytes.baseAddress, bytes.count, 0, $0, &sourceLength)
+                        Darwin.recvfrom(
+                            descriptor,
+                            bytes.baseAddress,
+                            bytes.count,
+                            MSG_DONTWAIT,
+                            $0,
+                            &sourceLength
+                        )
                     }
                 }
             }
@@ -198,11 +198,11 @@ public final class UDPDatagramSocket: @unchecked Sendable, ICEDatagramTransport 
                 continuation.yield(ICEDatagram(payload: payload, source: endpoint))
                 continue
             }
-            if errno == EINTR { continue }
-            state.lock.lock()
-            let closed = state.closed
-            state.lock.unlock()
-            if !closed { continuation.finish(throwing: ICETransportError.socket(errno)) }
+            let error = errno
+            if error == EINTR { continue }
+            if error == EAGAIN || error == EWOULDBLOCK { return }
+            reader.cancel()
+            continuation.finish(throwing: ICETransportError.socket(error))
             return
         }
     }
