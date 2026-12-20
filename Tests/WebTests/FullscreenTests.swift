@@ -93,6 +93,33 @@ import Testing
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test func documentFullscreenMembersAreInheritedAndInactiveDocumentsAreDisabled() async throws {
+        let page = Page(
+            html: """
+                <script>
+                const parsed = document.implementation.createHTMLDocument();
+                document.title = [
+                    typeof Document.prototype.exitFullscreen,
+                    document.exitFullscreen === Document.prototype.exitFullscreen,
+                    document.fullscreenEnabled,
+                    document.fullscreen,
+                    document.fullscreenElement === null,
+                    typeof parsed.exitFullscreen,
+                    parsed.fullscreenEnabled,
+                    parsed.fullscreen,
+                    parsed.fullscreenElement === null,
+                ].join('/');
+                parsed.exitFullscreen().catch(error => document.title += '/' + error.name);
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "function/true/true/false/true/function/false/false/true/TypeError")
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func sameOriginFramePromotesItsContainerAndEscapeExitsTheTree() async throws {
         let page = Page(
             html: """

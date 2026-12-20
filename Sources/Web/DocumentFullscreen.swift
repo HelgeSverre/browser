@@ -6,9 +6,13 @@ import Networking
 /// top layer. The root page's fullscreen state drives the native window.
 final class DocumentFullscreen {
     func isAvailable(in bridge: ScriptBridge) -> Bool {
-        guard let page = bridge.frames?.page, page.document === bridge.document,
+        guard bridge.windowDocument.window.active === bridge.windowDocument,
             bridge.policy.network?.clientHints.policy?.allowsFeature("fullscreen") != false
         else { return false }
+        guard let page = bridge.frames?.page else {
+            return bridge.windowDocument.window.parent == nil
+        }
+        guard page.document === bridge.document else { return false }
         var current = page
         while current.windowDocument.window.active === current.windowDocument {
             guard let frame = current.embeddingFrame else {
