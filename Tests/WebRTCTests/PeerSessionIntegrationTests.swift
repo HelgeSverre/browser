@@ -491,12 +491,21 @@ struct PeerSessionIntegrationTests {
                     where observed.side == .offerer && identifier == channel:
                         guard opened, !closedChannel else { throw LoopbackFailure.transportFailure }
                         closedChannel = true
+                        // The queued rollback is an ordering marker: events
+                        // emitted by the remote terminal notification must
+                        // precede the subsequent command's `.new` state.
+                        offerer.submit(.rollback(local: true))
 
-                    case .connectionState(.closed) where observed.side == .offerer:
+                    case .connectionState(.new) where observed.side == .offerer:
                         guard closedChannel else { throw LoopbackFailure.transportFailure }
                         return
 
-                    case .connectionState(.failed), .error, .channelError:
+                    case .connectionState(.failed),
+                        .connectionState(.closed)
+                    where observed.side == .offerer:
+                        throw LoopbackFailure.transportFailure
+
+                    case .error, .channelError:
                         throw LoopbackFailure.transportFailure
 
                     default:

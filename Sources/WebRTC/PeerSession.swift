@@ -483,8 +483,9 @@ actor PeerSession {
             await closeDataChannelsAfterTerminalTransport()
             output.yield(.connectionState(.failed))
         case .stateChanged(.closed), .closed:
+            // A clean peer DTLS shutdown ends its channels but does not close
+            // the peer connection's aggregate state while ICE is connected.
             await closeDataChannelsAfterTerminalTransport()
-            output.yield(.connectionState(.closed))
         case .stateChanged(.new):
             break
         case .applicationData(let datagram):
@@ -776,12 +777,12 @@ actor PeerSession {
             }
             self.dcep = dcep
         case .closed:
+            // SCTP is optional for a peer connection. Its terminal state
+            // closes data channels without changing the ICE/DTLS aggregate.
             await closeDataChannelsAfterTerminalTransport()
-            output.yield(.connectionState(.closed))
         case .failed(let failure):
             await closeDataChannelsAfterTerminalTransport()
             output.yield(.error("SCTP failed: \(failure)"))
-            output.yield(.connectionState(.failed))
         }
     }
 
