@@ -16,14 +16,20 @@ struct LanguageSemanticsTests {
             patterns[0].exec("a");
             patterns[0].note = 1;
             const keys = Object.getOwnPropertyNames(patterns[0]).join("/");
+            patterns[1].compile("(?<tail>z+)$", "id");
+            const renamed = patterns[1].exec("xxZz");
+            const original = patterns[0].exec("ba");
+            const offsets = renamed.indices.groups.tail.join("-");
             const before = re.flags;
             Object.defineProperty(RegExp.prototype, "global", { get() { return this === re; } });
             const after = re.flags;
             Object.defineProperty(re, "unicode", { value: false });
             [match.index, match[0], first === null, second.index, before, after, re.flags,
-             patterns[0].lastIndex, patterns[1].lastIndex, keys].join();
+             original.index, patterns[1].lastIndex, keys, renamed.groups.tail, offsets].join();
             """
-        #expect(try JSContext().evaluate(source).description == "2,K!,true,1,iu,giu,gi,1,0,lastIndex/note")
+        #expect(
+            try JSContext().evaluate(source).description == "2,K!,true,1,iu,giu,gi,1,0,lastIndex/note,Zz,2-4"
+        )
     }
 
     @Test(

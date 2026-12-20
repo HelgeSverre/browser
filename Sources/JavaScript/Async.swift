@@ -1357,7 +1357,7 @@ final class JSAsyncExecution: JSReferenceHolder {
                     }
                 }
             }
-        case .unary(.delete, .member(let object, let key)):
+        case .unary(.delete, .member(let object, let key, _)):
             evaluateMember(object, key) { [unowned self] result in
                 completion(
                     self.strictResult {
@@ -1714,7 +1714,7 @@ final class JSAsyncExecution: JSReferenceHolder {
             )
         }
         switch expression {
-        case .member(let object, let key):
+        case .member(let object, let key, _):
             evaluateMember(object, key, completion: read)
         case .optionalMember(let object, let key):
             evaluateMember(object, key, optional: true, completion: read)
@@ -1740,7 +1740,7 @@ final class JSAsyncExecution: JSReferenceHolder {
         completion: @escaping (Result<JSReference, Error>) -> Void
     ) {
         switch target {
-        case .member(let object, let key) where Self.containsSuspension(target):
+        case .member(let object, let key, _) where Self.containsSuspension(target):
             evaluateMember(object, key) { completion($0.map { .property($0.0, $0.1) }) }
         default:
             completion(strictResult { try interpreter.assignmentReference(target, in: scope) })
@@ -2039,7 +2039,7 @@ final class JSAsyncExecution: JSReferenceHolder {
         case .unary(_, let value), .update(let value, _, _), .spread(let value), .optionalChain(let value),
             .privateIn(_, let value):
             return containsAwait(value)
-        case .binary(let a, _, let b), .assignment(let a, _, let b), .member(let a, let b),
+        case .binary(let a, _, let b), .assignment(let a, _, let b), .member(let a, let b, _),
             .optionalMember(let a, let b):
             return containsAwait(a) || containsAwait(b)
         case .destructure(let pattern, let value): return containsAwait(value) || containsAwait(pattern)

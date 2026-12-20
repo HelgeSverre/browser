@@ -582,10 +582,13 @@ final class JSInterpreter {
         try get(object, .string(key), receiver: receiver)
     }
 
-    func get(_ object: JSObject, _ key: JSPropertyKey, receiver: JSValue) throws -> JSValue {
+    func get(_ object: JSObject, _ key: JSPropertyKey, receiver: JSValue, packed: PackedASCII? = nil) throws
+        -> JSValue
+    {
         var current: JSObject? = object
         // Pack a short name once for the whole chain, including lazy host prototypes.
-        if object.supportsPackedLookup, case .string(let name) = key, let packed = name.packedASCII {
+        if object.supportsPackedLookup, case .string(let name) = key, let packed = packed ?? name.packedASCII
+        {
             while let holder = current, holder.supportsPackedLookup {
                 if let property = holder.packedProperty(name, packed) {
                     return try read(property.slot, receiver: receiver)
@@ -677,9 +680,9 @@ final class JSInterpreter {
         return nil
     }
 
-    func getValue(_ base: JSValue, _ key: JSPropertyKey) throws -> JSValue {
+    func getValue(_ base: JSValue, _ key: JSPropertyKey, packed: PackedASCII? = nil) throws -> JSValue {
         switch base {
-        case .object(let object): return try get(object, key, receiver: base)
+        case .object(let object): return try get(object, key, receiver: base, packed: packed)
         case .string(let text):
             if case .string(let name) = key {
                 if name == "length" { return .number(Double(text.length)) }

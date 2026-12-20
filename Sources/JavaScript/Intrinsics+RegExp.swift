@@ -1,13 +1,16 @@
 import Foundation
 
-/// The internal slots of a regular expression object.
+/// Literals reuse their immutable pattern. Each evaluation still creates
+/// a distinct object with its own lastIndex. compile replaces the pattern.
 final class JSRegExpState {
-    var source: JSString
-    var program: JSRegExpProgram
+    let source: JSString
+    let program: JSRegExpProgram
+    let flagText: JSString
 
     init(source: JSString, program: JSRegExpProgram) {
         self.source = source
         self.program = program
+        self.flagText = JSString(program.flags.text)
     }
 }
 
@@ -74,9 +77,9 @@ extension JSInterpreter {
         return object
     }
 
-    func makeRegExp(source: JSString, program: JSRegExpProgram) -> JSObject {
+    func makeRegExp(_ pattern: JSRegExpState) -> JSObject {
         let object = allocateRegExp(prototype: regExpPrototype)
-        object.regExp = JSRegExpState(source: source, program: program)
+        object.regExp = pattern
         return object
     }
 
@@ -127,13 +130,26 @@ extension JSInterpreter {
 
     /// `RegExpBuiltinExec`.
     private func builtinExec(_ object: JSObject, _ state: JSRegExpState, _ text: JSString) throws -> JSValue {
-        var index = try lastIndex(of: object)
-        let program = state.program
+        let index = try lastIndex(of: object)
+        if var ascii = text.asciiText {
+            return try ascii.withUTF8 { bytes in
+                try executePattern(object, state.program, text, .ascii(bytes), index)
+            }
+        }
+        return try executePattern(object, state.program, text, .utf16(text.utf16), index)
+    }
+
+    private func executePattern(
+        _ object: JSObject,
+        _ program: JSRegExpProgram,
+        _ text: JSString,
+        _ units: JSRegExpProgram.Input,
+        _ lastIndex: Int
+    ) throws -> JSValue {
         let flags = program.flags
         let isGlobal = flags.contains(.global)
         let isSticky = flags.contains(.sticky)
-        if !isGlobal, !isSticky { index = 0 }
-        let units = text.utf16
+        let index = isGlobal || isSticky ? lastIndex : 0
         let captures = try program.firstMatch(in: units, from: index) { try self.step() }
         guard let captures else {
             if isGlobal || isSticky { try setOrThrow(object, "lastIndex", .number(0)) }
@@ -150,7 +166,7 @@ extension JSInterpreter {
         var pairs: [JSValue] = []
         for group in 0...program.groupCount {
             if let range = range(group) {
-                values.append(.string(JSString(utf16: units[range])))
+                values.append(.string(units.substring(range)))
                 if flags.contains(.hasIndices) {
                     pairs.append(
                         .object(
@@ -298,7 +314,7 @@ extension JSInterpreter {
             var flagValue = flags
             if case .object(let object) = pattern, let state = object.regExp {
                 source = .string(state.source)
-                if case .undefined = flags { flagValue = .string(state.program.flags.text) }
+                if case .undefined = flags { flagValue = .string(state.flagText) }
             } else if patternIsRegExp, case .object(let object) = pattern {
                 source = try interpreter.get(object, "source")
                 if case .undefined = flags { flagValue = try interpreter.get(object, "flags") }
@@ -372,7 +388,7 @@ extension JSInterpreter {
                     throw JSError.type("flags cannot be given when compiling from a regular expression")
                 }
                 source = .string(state.source)
-                flags = .string(state.program.flags.text)
+                flags = .string(state.flagText)
             }
             try interpreter.initializeRegExp(object, source, flags)
             return this
@@ -403,7 +419,7 @@ extension JSInterpreter {
                     return getter === entry.function
                 })
             {
-                return .string(state.program.flags.text)
+                return .string(state.flagText)
             }
             var text = ""
             for entry in getters where JSInterpreter.toBoolean(try interpreter.get(object, entry.name)) {

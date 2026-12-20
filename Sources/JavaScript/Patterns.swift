@@ -443,7 +443,7 @@ final class JSDestructuring: JSReferenceHolder {
         switch target {
         case .identifier(let identifier):
             return .ready(.binding(identifier.name, try interpreter.lookup(identifier, in: scope)))
-        case .member(let object, let key):
+        case .member(let object, let key, _):
             guard let operand else { return .evaluate(object) }
             guard let base = memberBase else {
                 memberBase = operand
