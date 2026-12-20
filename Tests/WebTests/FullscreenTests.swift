@@ -293,6 +293,12 @@ import Testing
         #expect(page.computedStyle(for: state)["width"] == "22px")
         #expect(page.title == "true/false/true/false/false/false/true/1")
         #expect(child.title == "true/1")
+        _ = try await page.evaluateConsole(
+            "matchMedia('(display-mode: fullscreen)').matches",
+            in: page.console,
+            session: session
+        )
+        #expect(page.console.snapshot.last?.text == "true")
 
         #expect(target.parent?.remove(target) == true)
         while try await page.runDueTask(session: session) != nil {}

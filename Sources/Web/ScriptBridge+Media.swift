@@ -43,35 +43,27 @@ final class ScriptMediaQueryList {
         viewport: CGSize,
         preferences: MediaPreferences,
         object: JSObject,
+        emulatedType: String?,
         viewportProvider: (() -> CGSize?)? = nil
     ) {
         self.object = object
         self.viewportProvider = viewportProvider
         lastViewport = viewport
         media = source.trimmingCharacters(in: .whitespacesAndNewlines)
-        query = MediaQuery(source, preferences: preferences)
+        query = MediaQuery(
+            ScriptBridge.normalizeMediaQuery(media, emulatedType: emulatedType),
+            preferences: preferences
+        )
         cachedMatches = query.matches(viewport: viewport)
         reportedMatches = cachedMatches
     }
 
-    convenience init(source: String, viewportWidth: Double, preferences: MediaPreferences, object: JSObject) {
-        self.init(
-            source: source,
-            viewport: CGSize(width: viewportWidth, height: 0),
-            preferences: preferences,
-            object: object
-        )
-    }
-
-    func update(width: Double, preferences: MediaPreferences?) {
-        if let preferences { query = MediaQuery(media, preferences: preferences) }
+    func update(width: Double, preferences: MediaPreferences?, emulatedType: String?) {
+        if let preferences {
+            let source = ScriptBridge.normalizeMediaQuery(media, emulatedType: emulatedType)
+            query = MediaQuery(source, preferences: preferences)
+        }
         let viewport = viewportProvider?() ?? CGSize(width: width, height: lastViewport.height)
-        lastViewport = viewport
-        cachedMatches = query.matches(viewport: viewport)
-    }
-
-    func update(viewport: CGSize, preferences: MediaPreferences?) {
-        if let preferences { query = MediaQuery(media, preferences: preferences) }
         lastViewport = viewport
         cachedMatches = query.matches(viewport: viewport)
     }
@@ -98,6 +90,7 @@ extension ScriptBridge {
                 viewport: viewport,
                 preferences: currentMediaPreferences,
                 object: context.makeHostObject(prototype: prototype),
+                emulatedType: emulatedMediaType?(),
                 viewportProvider: { [weak self] in self?.clientGeometry?.viewport?.size }
             )
             appendMediaQueryList(list)

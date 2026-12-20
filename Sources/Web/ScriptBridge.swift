@@ -383,7 +383,6 @@ final class ScriptBridge {
         installViewportMetrics()
         self.screen.install(in: self)
         installMediaQueries()
-        installEmulatedMatchMedia()
         installWindowDialogs()
         installComputedStyle()
         animationFrames.install(in: context)
@@ -865,7 +864,10 @@ final class ScriptBridge {
         let width = viewportWidth
         if previous?.width != CGFloat(width) || preferences != nil {
             if let preferences { currentMediaPreferences = preferences }
-            for list in mediaQueryLists { list.update(width: width, preferences: preferences) }
+            let type = emulatedMediaType?()
+            for list in mediaQueryLists {
+                list.update(width: width, preferences: preferences, emulatedType: type)
+            }
         }
         if resizeFrom == nil, eventListeners.observes("resize") { resizeFrom = previous }
         guard !mediaUpdateQueued else { return }
