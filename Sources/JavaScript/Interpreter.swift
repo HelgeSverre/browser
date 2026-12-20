@@ -147,6 +147,19 @@ final class JSInterpreter {
     private var keptObjects: [JSValue] = []
     var promiseRejectionTracker: ((JSPromiseRejectionEvent) -> Void)?
 
+    // The interpreter holds these for its entire lifetime. Enroll them directly
+    // so frequent access to prototypes and globals does not pay for weak ARC.
+    var permanentObjects: [JSObject] {
+        [
+            objectPrototype, functionPrototype, asyncFunctionPrototype, arrayPrototype, stringPrototype,
+            asyncGeneratorFunctionPrototype, asyncIteratorPrototype, asyncGeneratorPrototypeObject,
+            numberPrototype, bigIntPrototype, booleanPrototype, symbolPrototype, datePrototype,
+            regExpPrototype,
+            errorPrototype,
+            globalObject, promisePrototype, arrayBufferPrototype, typedArrayPrototype, dataViewPrototype,
+        ]
+    }
+
     init(limits: JSExecutionLimits) {
         self.limits = limits
         objectPrototype = JSObject(prototype: nil)
@@ -183,19 +196,12 @@ final class JSInterpreter {
         globalObjectScope.hasDynamicLayout = false
         globalScope.layoutID = Unmanaged.passUnretained(globalScopeLayout).toOpaque()
         globalScope.hasDynamicLayout = false
-        for object in [
-            objectPrototype, functionPrototype, asyncFunctionPrototype, arrayPrototype, stringPrototype,
-            asyncGeneratorFunctionPrototype, asyncIteratorPrototype, asyncGeneratorPrototypeObject,
-            numberPrototype, bigIntPrototype, booleanPrototype, symbolPrototype, datePrototype,
-            regExpPrototype,
-            errorPrototype,
-            globalObject, promisePrototype, arrayBufferPrototype, typedArrayPrototype, dataViewPrototype,
-        ] {
+        for object in permanentObjects {
             object.isIntrinsicPrototype = true
-            realm.register(object)
+            object.realm = realm
         }
-        realm.register(globalObjectScope)
-        realm.register(globalScope)
+        globalObjectScope.registeredInRealm = true
+        globalScope.registeredInRealm = true
         installIntrinsics()
     }
 
@@ -203,7 +209,7 @@ final class JSInterpreter {
 
     func makeObject(prototype: JSObject?, kind: JSObject.Kind = .ordinary) -> JSObject {
         let object = JSObject(prototype: prototype, kind: kind)
-        realm.register(object)
+        realm.register(object, duringScript: activations > 0)
         return object
     }
 
@@ -305,6 +311,9 @@ final class JSInterpreter {
     /// values obtained from it lose their properties.
     func releaseObjectGraph() {
         realm.releaseReferences()
+        for object in permanentObjects { object.releaseReferences() }
+        globalObjectScope.releaseReferences()
+        globalScope.releaseReferences()
         nativeErrorPrototypes = [:]
         makeHostException = nil
         hostFunctions = [:]
@@ -439,6 +448,7 @@ final class JSInterpreter {
     private func endActivation() {
         activations -= 1
         if activations == 0 {
+            realm.finishRegistration()
             clearKeptObjects()
         }
     }
@@ -544,6 +554,9 @@ final class JSInterpreter {
             } else {
                 break
             }
+            // A job can register a short-lived finalization target. Let it
+            // die before choosing the next cleanup or counting pending jobs.
+            defer { realm.finishRegistration() }
             sourceStack?.unwinding = nil
             jobsRun += 1
             do {

@@ -1,3 +1,10 @@
+// Concrete weak slots let Swift use native weak loads for both classes.
+private protocol RealmReference {
+    associatedtype Value: AnyObject
+    var value: Value? { get set }
+    init(value: Value?)
+}
+
 /// One identity and weak registry per context. Objects retain this identity
 /// so a stale callback cannot be reused by a later context.
 final class JSRealm {
@@ -7,19 +14,24 @@ final class JSRealm {
     // Host references may be released when a different executor drains its
     // autorelease pool. Only the realm mutates these arrays. ARC clears weak
     // slots, and a successful weak load keeps the value alive during enrollment.
-    private struct Reference<Value: AnyObject> {
-        weak var value: Value?
+    private struct ObjectReference: RealmReference {
+        weak var value: JSObject?
     }
 
-    private struct Registry<Value: AnyObject> {
-        private(set) var entries: [Reference<Value>] = []
+    private struct ScopeReference: RealmReference {
+        weak var value: JSScope?
+    }
+
+    private struct FinalizationReference {
+        weak var value: JSFinalizationRegistry?
+    }
+
+    private struct Registry<Reference: RealmReference> {
+        typealias Value = Reference.Value
+        private(set) var entries: [Reference] = []
         private var compactionThreshold = 4096
 
         mutating func insert(_ value: Value) {
-            if !entries.isEmpty, entries[entries.count - 1].value == nil {
-                entries[entries.count - 1].value = value
-                return
-            }
             entries.append(Reference(value: value))
             // A long activation can allocate many temporaries before the
             // next cycle pass. Amortize scans over the surviving entries.
@@ -27,14 +39,29 @@ final class JSRealm {
         }
 
         mutating func compact() {
-            entries.removeAll { $0.value == nil }
-            compactionThreshold = max(4096, entries.count * 2)
+            var live = 0
+            for index in entries.indices {
+                guard let value = entries[index].value else { continue }
+                if live != index { entries[live].value = value }
+                live += 1
+            }
+            entries.removeLast(entries.count - live)
+            compactionThreshold = max(4096, live * 2)
+        }
+
+        func snapshot() -> [Value] {
+            var result = [Value]()
+            result.reserveCapacity(entries.count)
+            for index in entries.indices {
+                if let value = entries[index].value { result.append(value) }
+            }
+            return result
         }
     }
 
-    private var objects = Registry<JSObject>()
-    private var scopes = Registry<JSScope>()
-    private var finalizationRegistries: [Reference<JSFinalizationRegistry>] = []
+    private var objects = Registry<ObjectReference>()
+    private var scopes = Registry<ScopeReference>()
+    private var finalizationRegistries: [FinalizationReference] = []
     private var finalizationRegistryCompactionThreshold = 64
     private var allocationsSinceCollection = 0
     private var collectionInterval = JSRealm.minimumCollectionInterval
@@ -42,11 +69,34 @@ final class JSRealm {
     /// Whether enough has been allocated since the last cycle pass to justify another.
     var isDueForCollection: Bool { allocationsSinceCollection >= collectionInterval }
 
-    func register(_ object: JSObject) {
+    // Keep a short window of fresh script objects so temporaries can die
+    // without moving their reference counts into Swift weak side tables.
+    // The window bounds the extra lifetimes, never the number of live objects.
+    private var recent = [JSObject?](repeating: nil, count: 4)
+    private var next = 0
+
+    func register(_ object: JSObject, duringScript: Bool = false) {
         guard object.realm == nil else { return }
         object.realm = self
-        objects.insert(object)
         allocationsSinceCollection += 1
+        if duringScript && (object.kind == .ordinary || object.kind == .array) {
+            replaceOldest(with: object)
+        } else {
+            objects.insert(object)
+        }
+    }
+
+    private func replaceOldest(with object: JSObject?) {
+        var oldest = object
+        swap(&recent[next], &oldest)
+        next = (next + 1) % recent.count
+        // A host release can race this decision. An extra reference only
+        // causes a weak registration, and the local keeps the object alive.
+        if !isKnownUniquelyReferenced(&oldest), let oldest { objects.insert(oldest) }
+    }
+
+    func finishRegistration() {
+        for _ in recent.indices { replaceOldest(with: nil) }
     }
 
     func register(_ scope: JSScope) {
@@ -57,7 +107,7 @@ final class JSRealm {
     }
 
     func registerFinalizationRegistry(_ registry: JSFinalizationRegistry) {
-        finalizationRegistries.append(Reference(value: registry))
+        finalizationRegistries.append(FinalizationReference(value: registry))
         if finalizationRegistries.count > finalizationRegistryCompactionThreshold {
             compactFinalizationRegistries()
         }
@@ -119,12 +169,18 @@ final class JSRealm {
     /// intact, together with everything reachable from it. The next pass waits until as many
     /// allocations have been made as survived this one, so the work stays proportional to them.
     @discardableResult
-    func collectCycles(cache: (any JSHostObjectCache)?) -> JSCycleCollection {
+    func collectCycles(in interpreter: JSInterpreter, cache: (any JSHostObjectCache)?) -> JSCycleCollection {
         objects.compact()
         scopes.compact()
-        var graph = JSReferenceGraph(registeredCount: objects.entries.count + scopes.entries.count)
-        for entry in objects.entries { graph.enroll(entry.value) }
-        for entry in scopes.entries { graph.enroll(entry.value) }
+        let roots = interpreter.permanentObjects
+        var graph = JSReferenceGraph(
+            registeredCount: objects.entries.count + scopes.entries.count + roots.count + 2
+        )
+        for object in roots { graph.enroll(object) }
+        graph.enroll(interpreter.globalObjectScope)
+        graph.enroll(interpreter.globalScope)
+        for i in objects.entries.indices { graph.enroll(objects.entries[i].value) }
+        for i in scopes.entries.indices { graph.enroll(scopes.entries[i].value) }
         let outcome = graph.releaseUnreachable(cache: cache)
         allocationsSinceCollection = 0
         collectionInterval = max(JSRealm.minimumCollectionInterval, outcome.examined - outcome.reclaimed)
@@ -132,8 +188,8 @@ final class JSRealm {
     }
 
     func releaseReferences() {
-        let liveObjects = objects.entries.compactMap(\.value)
-        let liveScopes = scopes.entries.compactMap(\.value)
+        let liveObjects = objects.snapshot()
+        let liveScopes = scopes.snapshot()
         objects = Registry()
         scopes = Registry()
         finalizationRegistries.removeAll()
