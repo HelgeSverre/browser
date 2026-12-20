@@ -1,3 +1,4 @@
+import CWebRTCDTLS
 import Foundation
 import Testing
 
@@ -5,6 +6,23 @@ import Testing
 
 @Suite("OpenSSL WebRTC DTLS")
 struct OpenSSLDTLSAssociationTests {
+    @Test("accepts legacy WebRTC peers without an ALPN selection")
+    func acceptsLegacyALPNAbsenceButRejectsAnUnrelatedProtocol() {
+        #expect(rtc_dtls_is_compatible_webrtc_alpn(nil, 0))
+        let webRTC = Array("webrtc".utf8)
+        let other = Array("other".utf8)
+        #expect(
+            webRTC.withUnsafeBufferPointer {
+                rtc_dtls_is_compatible_webrtc_alpn($0.baseAddress, $0.count)
+            }
+        )
+        #expect(
+            !other.withUnsafeBufferPointer {
+                rtc_dtls_is_compatible_webrtc_alpn($0.baseAddress, $0.count)
+            }
+        )
+    }
+
     @Test func authenticatedPeersHandshakeAndDeliverApplicationData() async throws {
         let clientIdentity = try RTCDTLSIdentity.makeEphemeral(validFor: .seconds(60))
         let serverIdentity = try RTCDTLSIdentity.makeEphemeral(validFor: .seconds(60))

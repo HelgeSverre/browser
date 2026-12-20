@@ -353,6 +353,17 @@ bool rtc_dtls_is_handshake_complete(const rtc_dtls_session_t *session) {
   return session != NULL && session->ssl != NULL &&
          SSL_is_init_finished(session->ssl);
 }
+bool rtc_dtls_is_compatible_webrtc_alpn(const uint8_t *protocol,
+                                        size_t protocol_length) {
+  // RFC 8833 section 2 recommends that an endpoint willing to accept
+  // `webrtc` treat a peer that lacks ALPN support as having negotiated it.
+  if (protocol_length == 0)
+    return true;
+  static const unsigned char web_rtc[] = {'w', 'e', 'b', 'r', 't', 'c'};
+  return protocol != NULL && protocol_length == sizeof(web_rtc) &&
+         CRYPTO_memcmp(protocol, web_rtc, sizeof(web_rtc)) == 0;
+}
+
 bool rtc_dtls_has_webrtc_alpn(const rtc_dtls_session_t *session) {
   if (session == NULL || session->ssl == NULL ||
       !SSL_is_init_finished(session->ssl))
@@ -360,9 +371,7 @@ bool rtc_dtls_has_webrtc_alpn(const rtc_dtls_session_t *session) {
   const unsigned char *protocol = NULL;
   unsigned int protocol_length = 0;
   SSL_get0_alpn_selected(session->ssl, &protocol, &protocol_length);
-  static const unsigned char web_rtc[] = {'w', 'e', 'b', 'r', 't', 'c'};
-  return protocol_length == sizeof(web_rtc) && protocol != NULL &&
-         CRYPTO_memcmp(protocol, web_rtc, sizeof(web_rtc)) == 0;
+  return rtc_dtls_is_compatible_webrtc_alpn(protocol, protocol_length);
 }
 const char *rtc_dtls_last_error(const rtc_dtls_session_t *session) {
   return session == NULL ? "Invalid DTLS session" : session->last_error;
