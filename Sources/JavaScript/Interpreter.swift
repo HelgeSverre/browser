@@ -94,6 +94,11 @@ final class JSInterpreter {
     let promisePrototype: JSObject
     let datePrototype: JSObject
     let regExpPrototype: JSObject
+    // All newly allocated patterns have the same data descriptor. The map
+    // is copy-on-write, including when an individual lastIndex is changed.
+    let initialRegExpProperties: FastStringMap<JSString, JSProperty> = [
+        "lastIndex": JSProperty(slot: .data(.number(0)), enumerable: false, configurable: false)
+    ]
     let arrayBufferPrototype: JSObject
     let typedArrayPrototype: JSObject
     var typedArrayIntrinsics: [JSTypedElementKind: (prototype: JSObject, constructor: JSObject)] = [:]
@@ -1839,7 +1844,7 @@ final class JSInterpreter {
     private func prepareSimpleUserDirect(
         _ node: JSFunctionNode,
         closure: JSScope,
-        function: JSObject,
+        function: JSObject?,
         this: JSValue,
         argCount: Int,
         arg0: JSValue,
@@ -1904,7 +1909,7 @@ final class JSInterpreter {
     func callSimpleUser(
         _ node: JSFunctionNode,
         closure: JSScope,
-        function: JSObject,
+        function: JSObject?,
         this: JSValue,
         argCount: Int,
         arg0: JSValue = .undefined,

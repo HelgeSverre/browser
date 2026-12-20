@@ -631,38 +631,26 @@ public final class JSObject: CustomStringConvertible {
 
     deinit {
         realm?.unregister(self)
-        // Primitive arrays cannot create recursive destruction chains, so
-        // their references can be released directly without the drain queue.
-        if kind == .array, symbolStorage.isEmpty, privateElements.isEmpty,
-            mappedParameters.isEmpty, homeObject == nil, callable == nil, parameterScope == nil,
-            hostState == nil, captures == nil, classElements == nil, iteration == nil,
-            generator == nil, regExpIteration == nil, hostProperties == nil,
-            numberFormat == nil, dateTimeFormat == nil, arrayBuffer == nil, typedArray == nil,
-            dataView == nil, collection == nil, weakCollection == nil, weakRef == nil,
-            finalizationRegistry == nil, promise == nil, proxy == nil,
-            prototype == nil || prototype!.isIntrinsicPrototype,
-            storage.hasOnlyPrimitiveData(),
-            elements.allSatisfy({
-                if case .object = $0 { return false }
-                return true
-            })
-        {
-            return
+        // Most objects only hold script references in their properties
+        // and callable. Move just those fields through the constant-depth
+        // release queue. Primitive data needs no queue entry at all.
+        func holdsObject(_ value: JSValue) -> Bool {
+            if case .object = value { return true }
+            return false
         }
-        var primitiveIsObject = false
-        if let primitive, case .object = primitive { primitiveIsObject = true }
-        if kind == .ordinary || kind == .date || kind == .regExp,
-            elements.isEmpty, symbolStorage.isEmpty, privateElements.isEmpty,
-            mappedParameters.isEmpty, homeObject == nil, callable == nil, parameterScope == nil,
-            hostState == nil, captures == nil, classElements == nil, iteration == nil,
-            generator == nil, regExpIteration == nil, hostProperties == nil,
-            numberFormat == nil, dateTimeFormat == nil, arrayBuffer == nil, typedArray == nil,
-            dataView == nil, collection == nil, weakCollection == nil, weakRef == nil,
-            finalizationRegistry == nil, promise == nil, proxy == nil,
-            !primitiveIsObject,
+        if symbolStorage.isEmpty, privateElements.isEmpty, mappedParameters.isEmpty,
+            homeObject == nil, parameterScope == nil, hostState == nil, captures == nil,
+            classElements == nil, iteration == nil, generator == nil, regExpIteration == nil,
+            hostProperties == nil, numberFormat == nil, dateTimeFormat == nil, arrayBuffer == nil,
+            typedArray == nil, dataView == nil, collection == nil, weakCollection == nil,
+            weakRef == nil, finalizationRegistry == nil, promise == nil, proxy == nil,
             prototype == nil || prototype!.isIntrinsicPrototype,
-            storage.hasOnlyPrimitiveData()
+            lazyPrototypeBase == nil || lazyPrototypeBase!.isIntrinsicPrototype,
+            primitive.map(holdsObject) != true, !elements.contains(where: holdsObject)
         {
+            if callable != nil || !storage.hasOnlyPrimitiveData() {
+                JSRelease.discardProperties(of: self)
+            }
             return
         }
         // Releasing a long chain of objects must not recurse once per link. See `JSRelease`.
@@ -1007,6 +995,14 @@ public final class JSObject: CustomStringConvertible {
         ownStringKeys().map(JSPropertyKey.string) + ownSymbols().map(JSPropertyKey.symbol)
     }
 
+    /// Install a fresh object's initial own properties in enumeration order.
+    /// The template contains only consecutively numbered data properties.
+    func initializeProperties(_ properties: FastStringMap<JSString, JSProperty>) {
+        precondition(nextSequence == 0 && storage.isEmpty)
+        storage = properties
+        nextSequence = properties.count
+    }
+
     /// Creates or replaces an own property without applying any validation.
     func defineOwn(_ key: String, _ property: JSProperty) {
         defineOwn(JSString(key), property)
@@ -1056,14 +1052,15 @@ public final class JSObject: CustomStringConvertible {
             arrayLength = max(arrayLength, index + 1)
         }
         var stored = property
-        if let existing = storage[key] {
+        if !storage.isEmpty, let existing = storage[key] {
             stored.sequence = existing.sequence
         } else {
             stored.sequence = nextSequence
             nextSequence += 1
         }
         storage[key] = stored
-        if let index = JSObject.arrayIndex(key), let name = mappedParameters[index] {
+        if !mappedParameters.isEmpty, let index = JSObject.arrayIndex(key), let name = mappedParameters[index]
+        {
             if case .data(let value) = property.slot {
                 _ = parameterScope?.withBinding(named: name) { $0.value = value }
             }

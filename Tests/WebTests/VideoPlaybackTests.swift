@@ -95,6 +95,38 @@ import Testing
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test(arguments: ["innerHTML", "insertAdjacentHTML"])
+    func insertedVideoSelectsItsSourceWithoutAScriptReference(method: String) async throws {
+        let page = Page(
+            html: """
+                <main></main><script>
+                document.onkeydown = () => {
+                  const box = document.querySelector("main");
+                  const movie = '<video src="clip.mp4" muted autoplay></video>';
+                  if ("\(method)" === "innerHTML") box.innerHTML = movie;
+                  else box.insertAdjacentHTML("beforeend", movie);
+                };
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let output = RecordingVideo()
+        let bridge = try #require(page.scripts)
+        bridge.video.makeOutput = { _, _, _, callback in
+            output.notify = callback
+            return output
+        }
+        try await activate(page, session)
+        try await drain(page, session)
+        output.notify?(.ready(duration: 3, naturalSize: CGSize(width: 32, height: 24), hasAudio: false))
+        try await drain(page, session)
+        #expect(output.muted && output.playing)
+        #expect(page.diagnostics.isEmpty)
+    }
+
     private func activate(_ page: Page, _ session: BrowserSession) async throws {
         let input = DocumentInput(
             documentID: ObjectIdentifier(page.document),

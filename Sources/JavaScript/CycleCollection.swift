@@ -66,7 +66,13 @@ package struct JSReferenceGraph {
         hostLinks[source, default: []].append(destination)
     }
 
-    init() {
+    init(registeredCount: Int) {
+        // The compact registries give a lower bound on the graph size.
+        // Reserve space for their entries and the calibration holder.
+        holders.reserveCapacity(registeredCount + 1)
+        positions.reserveCapacity(registeredCount + 1)
+        firstTarget.reserveCapacity(registeredCount + 2)
+        targets.reserveCapacity(registeredCount)
         // A holder nothing else references measures the retains the pass itself adds.
         enroll(JSScope(parent: nil))
     }
@@ -232,7 +238,7 @@ extension JSObject: JSReferenceHolder {
         graph.visit(primitive)
         graph.visit(numberFormat?.boundFormat)
         for element in elements { graph.visit(element) }
-        for property in storage.values { graph.visit(property) }
+        storage.forEachValue { graph.visit($0) }
         for property in symbolStorage.values { graph.visit(property) }
         for property in privateElements.values { graph.visit(property) }
         switch callable {
@@ -275,7 +281,7 @@ extension JSScope: JSReferenceHolder {
         graph.visit(importMeta)
         graph.visit(function)
         graph.visit(newTarget)
-        for binding in bindings.values {
+        bindings.forEachValue { binding in
             graph.visit(binding.value)
             graph.visit(binding.imported?.scope)
         }
