@@ -6,9 +6,15 @@ import Layout
 extension ScriptBridge {
     private static let commonComputedNames = cssOMCommonProperties.union(["content", "margin"])
         .union(cssOMInitialValues.keys)
-    private static let computedAccessors = commonComputedNames.sorted().flatMap { css in
-        cssOMPropertyNames(css).map { (idl: JSString($0), css: css) }
-    }
+    // CSSOM exposes supported property names as IDL members. Custom properties
+    // are read with getPropertyValue(). They can number in the thousands and
+    // must not allocate getter/setter pairs for every declaration a page reads.
+    private static let computedAccessors =
+        commonComputedNames
+        .union(CSSProperty.allCases.map(\.rawValue))
+        .sorted().flatMap { css in
+            cssOMPropertyNames(css).map { (idl: JSString($0), css: css) }
+        }
     private static let computedSchema = JSLazyPropertySchema(computedAccessors.map(\.idl))
 
     func installComputedStyle() {
@@ -62,12 +68,11 @@ extension ScriptBridge {
             }
             return .string(cssOMValue(property, in: style))
         }
-        let common = Self.commonComputedNames
-        let names = { [weak self, weak node] () -> Set<String> in
-            guard let self, let node else { return [] }
-            return common.union(computedStyle(node, pseudo).keys)
+        declaration.defineAccessor("length") { [weak self, weak node] in
+            guard let self, let node else { return .number(0) }
+            let names = Self.commonComputedNames.union(computedStyle(node, pseudo).keys)
+            return .number(Double(names.count))
         }
-        declaration.defineAccessor("length") { .number(Double(names().count)) }
         func rejectWrite(_ value: JSValue) throws {
             throw JSHostException("NoModificationAllowedError", "Computed styles are read-only")
         }
@@ -76,15 +81,6 @@ extension ScriptBridge {
             get: { read(Self.computedAccessors[$0].css) },
             set: { _, value in try rejectWrite(value) }
         )
-        for property in names() where !common.contains(property) {
-            for name in cssOMPropertyNames(property) {
-                declaration.defineThrowingAccessor(
-                    name,
-                    getter: { read(property) },
-                    setter: rejectWrite
-                )
-            }
-        }
         declaration.defineHostFunction("getPropertyValue") { [weak self] arguments in
             guard let self else { return .string("") }
             guard let value = arguments.first else { throw JSError.type("Missing property name") }

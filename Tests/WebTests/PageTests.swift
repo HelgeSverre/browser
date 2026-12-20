@@ -470,6 +470,9 @@ import Web
                 <script>
                   const node = document.getElementById('sample');
                   const style = getComputedStyle(node);
+                  if ('--tone' in style || typeof style.paddingInlineEnd !== 'string') {
+                    throw new Error('CSS custom properties are not IDL members');
+                  }
                   const inherited = getComputedStyle(document.getElementById('inherited')).color;
                   const initial = style.transform + ':' + style.contentVisibility;
                   const before = inherited + ':' + style.color + ':' + style.backgroundColor + ':' +
