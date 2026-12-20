@@ -8,6 +8,7 @@ default:
 # Build the development app bundle.
 [group('build')]
 @build:
+    Tools/BuildWebRTCOpenSSL.sh
     swift build --product Browser
     swift Tools/Bundle.swift debug
 
@@ -42,6 +43,7 @@ default:
 # Run the test suite.
 [group('test')]
 @test *args:
+    Tools/BuildWebRTCOpenSSL.sh
     swift test "$@"
 
 # Compare Acid1, Acid2 and Acid3 with their references in Preview.
@@ -83,5 +85,6 @@ reinstall: install
 
 [private]
 @bundle-release:
+    Tools/BuildWebRTCOpenSSL.sh
     swift build -c release --product Browser
     swift Tools/Bundle.swift release

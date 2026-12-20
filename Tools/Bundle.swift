@@ -53,6 +53,8 @@ func build(_ configuration: String) throws {
         "LSMinimumSystemVersion": "15.0",
         "NSPrincipalClass": "NSApplication",
         "CFBundleIconFile": "AppIcon",
+        "NSCameraUsageDescription": "Allow camera access for websites you explicitly approve.",
+        "NSMicrophoneUsageDescription": "Allow microphone access for websites you explicitly approve.",
         "NSHumanReadableCopyright": "Copyright © 2026 Helge Sverre",
         "LSApplicationCategoryType": "public.app-category.productivity",
     ]
@@ -64,6 +66,10 @@ func build(_ configuration: String) throws {
     try files.copyItem(
         at: root.appending(path: "Tools/AppIcon.icns"),
         to: staged.appending(path: "Contents/Resources/AppIcon.icns")
+    )
+    try files.copyItem(
+        at: root.appending(path: ".build/webrtc-openssl/openssl-4.1.1/LICENSE.txt"),
+        to: staged.appending(path: "Contents/Resources/OpenSSL-LICENSE.txt")
     )
     let encoder = PropertyListEncoder()
     encoder.outputFormat = .xml

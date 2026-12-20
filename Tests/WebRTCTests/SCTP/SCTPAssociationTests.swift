@@ -1,0 +1,297 @@
+import Foundation
+import Testing
+
+@testable import WebRTC
+
+@Suite("SCTP association")
+struct SCTPAssociationTests {
+    @Test("encodes and decodes a known DATA packet shape")
+    func codecPreservesDataChunkFields() throws {
+        let packet = SCTPPacket(
+            sourcePort: 5_000,
+            destinationPort: 5_001,
+            verificationTag: 0x1122_3344,
+            chunks: [
+                .data(
+                    SCTPData(
+                        tsn: 0x0102_0304,
+                        streamID: 7,
+                        sequenceNumber: 9,
+                        ppid: 51,
+                        payload: Data("hello".utf8),
+                        beginning: true,
+                        ending: true,
+                        unordered: false
+                    )
+                )
+            ]
+        )
+
+        let encoded = try SCTPCodec.encode(packet)
+        // Common header, DATA type, B/E flags, and encoded chunk length are
+        // fixed by RFC 9260 regardless of the computed CRC-32C field.
+        #expect(
+            Array(encoded.prefix(16)) == [
+                0x13, 0x88, 0x13, 0x89, 0x11, 0x22, 0x33, 0x44, encoded[8], encoded[9], encoded[10],
+                encoded[11], 0, 3, 0, 21,
+            ]
+        )
+        #expect(try SCTPCodec.decode(encoded) == packet)
+    }
+
+    @Test("performs a cookie handshake and transfers a reliable message")
+    func handshakeAndReliableTransfer() async throws {
+        let (initiator, responder) = makePeers()
+        try await establish(initiator, responder)
+
+        let sent = try await initiator.send(
+            streamID: 0,
+            ppid: 51,
+            payload: Data("neutral message".utf8),
+            at: 10
+        )
+        let delivery = await responder.receive(try datagram(from: sent), at: 11)
+        #expect(
+            delivery.contains {
+                $0
+                    == .event(
+                        .message(
+                            streamID: 0,
+                            ppid: 51,
+                            payload: Data("neutral message".utf8),
+                            unordered: false
+                        )
+                    )
+            }
+        )
+
+        let acknowledgement = try datagram(from: delivery)
+        _ = await initiator.receive(acknowledgement, at: 12)
+        let afterAcknowledgement = await initiator.advance(to: 3_012)
+        #expect(afterAcknowledgement.isEmpty)
+    }
+
+    @Test("reassembles a fragmented unordered message")
+    func fragmentedMessageIsDeliveredOnce() async throws {
+        let first = SCTPAssociation(
+            configuration: SCTPConfiguration(
+                sourcePort: 5_010,
+                destinationPort: 5_011,
+                initiateTag: 10,
+                initialTSN: 100,
+                maximumDatagramPayload: 40
+            )
+        )
+        let second = SCTPAssociation(
+            configuration: SCTPConfiguration(
+                sourcePort: 5_011,
+                destinationPort: 5_010,
+                initiateTag: 20,
+                initialTSN: 200,
+                maximumDatagramPayload: 40
+            )
+        )
+        try await establish(first, second)
+        let payload = Data(repeating: 0xAB, count: 40)
+        let output = try await first.send(streamID: 2, ppid: 53, payload: payload, ordered: false, at: 0)
+        var events: [SCTPEvent] = []
+        for packet in output {
+            let received = await second.receive(try datagram(from: [packet]), at: 1)
+            events += received.compactMap {
+                if case .event(let event) = $0 { return event }
+                return nil
+            }
+        }
+        #expect(events == [.message(streamID: 2, ppid: 53, payload: payload, unordered: true)])
+    }
+
+    @Test("retransmits a reliable unacknowledged chunk and abandons a partial one")
+    func retransmissionAndPartialReliability() async throws {
+        let (initiator, responder) = makePeers()
+        try await establish(initiator, responder)
+
+        let reliable = try await initiator.send(streamID: 0, ppid: 51, payload: Data("r".utf8), at: 0)
+        let repeated = await initiator.advance(to: 3_000)
+        let initialReliablePacket = try datagram(from: reliable)
+        let repeatedReliablePacket = try datagram(from: repeated)
+        #expect(initialReliablePacket == repeatedReliablePacket)
+
+        _ = try await responder.send(
+            streamID: 1,
+            ppid: 53,
+            payload: Data("p".utf8),
+            reliability: .maxRetransmits(0),
+            at: 0
+        )
+        let abandoned = await responder.advance(to: 3_000)
+        let decoded = try SCTPCodec.decode(try datagram(from: abandoned))
+        #expect(
+            decoded.chunks.contains {
+                if case .forwardTSN = $0 { return true }
+                return false
+            }
+        )
+    }
+
+    @Test("holds data at zero peer window and flushes it when SACK reopens the window")
+    func peerWindowBlocksThenReopensQueuedData() async throws {
+        let initiator = SCTPAssociation(
+            configuration: SCTPConfiguration(
+                sourcePort: 5_020,
+                destinationPort: 5_021,
+                initiateTag: 101,
+                initialTSN: 100
+            )
+        )
+        let responder = SCTPAssociation(
+            configuration: SCTPConfiguration(
+                sourcePort: 5_021,
+                destinationPort: 5_020,
+                initiateTag: 202,
+                initialTSN: 200
+            )
+        )
+        try await establish(initiator, responder)
+
+        let zeroWindow = try SCTPCodec.encode(
+            SCTPPacket(
+                sourcePort: 5_021,
+                destinationPort: 5_020,
+                verificationTag: 101,
+                chunks: [.sack(SCTPSack(cumulativeTSNAck: 99, advertisedReceiverWindow: 0))]
+            )
+        )
+        _ = await initiator.receive(zeroWindow, at: 10)
+        let blocked = try await initiator.send(streamID: 0, ppid: 51, payload: Data("queued".utf8), at: 10)
+        #expect(blocked.isEmpty)
+
+        let windowUpdate = try SCTPCodec.encode(
+            SCTPPacket(
+                sourcePort: 5_021,
+                destinationPort: 5_020,
+                verificationTag: 101,
+                chunks: [.sack(SCTPSack(cumulativeTSNAck: 99, advertisedReceiverWindow: 64))]
+            )
+        )
+        let flushed = await initiator.receive(windowUpdate, at: 11)
+        let delivery = await responder.receive(try datagram(from: flushed), at: 12)
+        #expect(
+            delivery.contains {
+                $0 == .event(.message(streamID: 0, ppid: 51, payload: Data("queued".utf8), unordered: false))
+            }
+        )
+    }
+
+    @Test("advertises only remaining receive capacity while an out-of-order TSN is pending")
+    func pendingOutOfOrderDataConsumesReceiveWindow() async throws {
+        let first = SCTPAssociation(
+            configuration: SCTPConfiguration(
+                sourcePort: 5_030,
+                destinationPort: 5_031,
+                initiateTag: 301,
+                initialTSN: 100,
+                maximumDatagramPayload: 29
+            )
+        )
+        let second = SCTPAssociation(
+            configuration: SCTPConfiguration(
+                sourcePort: 5_031,
+                destinationPort: 5_030,
+                initiateTag: 302,
+                initialTSN: 200,
+                advertisedReceiverWindow: 4,
+                maximumDatagramPayload: 29
+            )
+        )
+        try await establish(first, second)
+        let packets = try await first.send(streamID: 0, ppid: 51, payload: Data("ab".utf8), at: 0)
+        #expect(packets.count == 2)
+
+        let pending = await second.receive(try datagram(from: [packets[1]]), at: 1)
+        let pendingSack = try SCTPCodec.decode(try datagram(from: pending))
+        #expect(sack(in: pendingSack)?.advertisedReceiverWindow == 3)
+        #expect(
+            !pending.contains {
+                if case .event(.message) = $0 { return true }
+                return false
+            }
+        )
+
+        let delivered = await second.receive(try datagram(from: [packets[0]]), at: 2)
+        let deliveredSack = try SCTPCodec.decode(try datagram(from: delivered))
+        #expect(sack(in: deliveredSack)?.advertisedReceiverWindow == 4)
+        #expect(
+            delivered.contains {
+                $0 == .event(.message(streamID: 0, ppid: 51, payload: Data("ab".utf8), unordered: false))
+            }
+        )
+    }
+
+    @Test("uses negotiated reconfiguration sequence and last assigned TSN")
+    func resetCarriesNegotiatedReconfigurationFields() async throws {
+        let (first, second) = makePeers()
+        try await establish(first, second)
+
+        let peerRequest = try await second.reset(streams: [7], at: 1)
+        _ = await first.receive(try datagram(from: peerRequest), at: 2)
+        let localRequest = try await first.reset(streams: [8], at: 3)
+        let packet = try SCTPCodec.decode(try datagram(from: localRequest))
+        guard case .reconfig(let request)? = packet.chunks.first else {
+            Issue.record("Expected an RFC 6525 RE-CONFIG chunk")
+            return
+        }
+        #expect(request.requestSequenceNumber == 1)
+        #expect(request.requestResponseSequenceNumber == 1)
+        #expect(request.senderLastAssignedTSN == 99)
+    }
+
+    private func makePeers() -> (SCTPAssociation, SCTPAssociation) {
+        (
+            SCTPAssociation(
+                configuration: SCTPConfiguration(
+                    sourcePort: 5_000,
+                    destinationPort: 5_001,
+                    initiateTag: 0x1111_1111,
+                    initialTSN: 100
+                )
+            ),
+            SCTPAssociation(
+                configuration: SCTPConfiguration(
+                    sourcePort: 5_001,
+                    destinationPort: 5_000,
+                    initiateTag: 0x2222_2222,
+                    initialTSN: 200
+                )
+            )
+        )
+    }
+
+    private func establish(_ initiator: SCTPAssociation, _ responder: SCTPAssociation) async throws {
+        let initial = await initiator.start(at: 0)
+        let initialAcknowledgement = await responder.receive(try datagram(from: initial), at: 1)
+        let cookieEcho = await initiator.receive(try datagram(from: initialAcknowledgement), at: 2)
+        let cookieAcknowledgement = await responder.receive(try datagram(from: cookieEcho), at: 3)
+        let final = await initiator.receive(try datagram(from: cookieAcknowledgement), at: 4)
+        #expect(cookieAcknowledgement.contains { $0 == .event(.established) })
+        #expect(final == [.event(.established)])
+    }
+
+    private func datagram(from output: [SCTPOutput]) throws -> Data {
+        guard
+            let datagram = output.compactMap({
+                if case .datagram(let data) = $0 { return data }
+                return nil
+            }).first
+        else {
+            throw SCTPFailure.protocolViolation("expected SCTP datagram")
+        }
+        return datagram
+    }
+
+    private func sack(in packet: SCTPPacket) -> SCTPSack? {
+        for chunk in packet.chunks {
+            if case .sack(let acknowledgement) = chunk { return acknowledgement }
+        }
+        return nil
+    }
+}
