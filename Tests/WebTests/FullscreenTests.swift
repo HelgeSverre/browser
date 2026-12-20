@@ -307,20 +307,33 @@ import Testing
         #expect(child.title == "false/2")
     }
 
-    @Test func documentElementFullscreenTracksEachViewport() async throws {
+    @Test(arguments: [false, true])
+    func documentElementFullscreenTracksEachViewport(queuesResizeBeforeFullscreen: Bool) async throws {
+        let primingResizeListener =
+            queuesResizeBeforeFullscreen
+            ? "addEventListener('resize', () => {}, { once: true });"
+            : ""
         let page = Page(
             html: """
                 <style>html,body,video { width:100%; height:100%; margin:0 }</style>
                 <video id=video></video><button id=activate>Start</button>
                 <script>
-                const widths = [];
+                const events = [];
+                const updateTitle = () => document.title = events.join('/');
+                \(primingResizeListener)
                 document.addEventListener('fullscreenchange', () => {
-                    widths.push(innerWidth);
-                    document.title = widths.join('/');
+                    events.push(`change:${innerWidth}`);
+                    updateTitle();
                 });
                 document.getElementById('activate').addEventListener('mousedown', () =>
-                    document.documentElement.requestFullscreen().then(() =>
-                        widths.push(innerWidth)));
+                    document.documentElement.requestFullscreen().then(() => {
+                        events.push(`resolved:${innerWidth}`);
+                        addEventListener('resize', () => {
+                            events.push(`resize:${innerWidth}`);
+                            updateTitle();
+                        }, { once: true });
+                        updateTitle();
+                    }));
                 </script>
                 """,
             url: origin
@@ -333,6 +346,9 @@ import Testing
         let button = try #require(page.document.descendants.first { $0["id"] == "activate" })
 
         _ = page.layout(viewport: CGSize(width: 240, height: 160))
+        if queuesResizeBeforeFullscreen {
+            _ = page.layout(viewport: CGSize(width: 260, height: 160))
+        }
         page.fullscreenViewportDidSettle(false)
         try await requestFullscreen(using: button, in: page.document, page: page, session: session)
         #expect(page.document.fullscreenElement === html)
@@ -344,7 +360,7 @@ import Testing
         }
         page.fullscreenViewportDidSettle(true)
         while try await page.runDueTask(session: session) != nil {}
-        #expect(page.title == "640/640")
+        #expect(page.title == "resolved:640/resize:640/change:640")
     }
 
     @Test func nonRootFullscreenOverridesSizingTransformsAndFrameChrome() async throws {

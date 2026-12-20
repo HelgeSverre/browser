@@ -803,9 +803,13 @@ extension ViewportTests {
         console.log(.info, "ready")
         console.answer("1 + 1", with: ConsoleMessage.Preview(kind: .number, text: "2"))
         tab.console = console.feed()
-        window.toggleConsole(nil)
         let panel = window.developer.view
         let view = panel.console
+        // Keep the toolbar counts live without constructing the hidden console rows.
+        #expect(window.developer.errors == 1 && window.developer.warnings == 1)
+        #expect(view.log.entries.isEmpty)
+        window.toggleConsole(nil)
+        #expect(view.log.entries.map(\.text) == ["Request failed", "slow request", "ready"])
         // Opening the panel puts the keyboard in the prompt.
         #expect(window.window?.firstResponder === view.prompt.editor.currentEditor())
 

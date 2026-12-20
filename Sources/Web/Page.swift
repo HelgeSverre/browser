@@ -1727,11 +1727,22 @@ public final class Page {
         if let scripts {
             scripts.mediaEnvironmentDidChange(
                 resizedFrom: previous,
-                preferences: preferencesChanged ? mediaPreferences : nil
+                preferences: preferencesChanged ? mediaPreferences : nil,
+                pendingFullscreen: fullscreenViewportTransition
             )
         } else if imageUpdate == nil, loader.images.hasResponsiveImages {
             imageUpdate = frameClock()
         }
+    }
+
+    /// A native fullscreen presentation resizes the root viewport and any
+    /// laid-out descendant documents as one transition.
+    var fullscreenViewportTransition: DocumentFullscreen? {
+        var root = self
+        while let frame = root.embeddingFrame, let parent = frame.parent {
+            root = parent
+        }
+        return root.fullscreen.waitsForViewport ? root.fullscreen : nil
     }
 
     private func updateMediaLinks() {

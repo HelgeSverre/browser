@@ -728,9 +728,15 @@ extension ViewportTests {
         #expect(panel.tool == .console && !one.isRecording && !controller.isShowing)
         panel.tools.select(DeveloperPanelView.Tool.network.rawValue)
         #expect(panel.tool == .network && one.isRecording && controller.isShowing)
+        let console = FakeConsole()
+        first.console = console.feed()
+        console.log(.error, "failed")
+        await eventually { window.developer.errors == 1 }
+        #expect(window.developer.errors == 1 && panel.console.log.entries.isEmpty)
         // Back on the Console the tab keeps recording, so nothing is lost while looking at an error.
         panel.tools.select(DeveloperPanelView.Tool.console.rawValue)
         #expect(one.isRecording && !controller.isShowing)
+        #expect(panel.console.log.entries.map(\.text) == ["failed"])
         // Closing the panel stops it; opening it on the tool chosen last starts it again.
         window.toggleConsole(nil)
         #expect(!window.developer.isOpen && !one.isRecording)

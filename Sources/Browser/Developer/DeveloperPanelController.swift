@@ -12,6 +12,7 @@ final class DeveloperPanelController {
     let view: DeveloperPanelView
     /// The tool the user chose. The Console shows in its place while a page makes no requests.
     private var chosenTool = DeveloperPanelView.Tool.console
+    private var needsConsoleReload = false
     /// The window's content, which gives the panel its place beside the page.
     weak var chrome: ChromeView? {
         didSet { apply(profile.settings.value) }
@@ -67,6 +68,7 @@ final class DeveloperPanelController {
         view.networkIsAvailable = network.isAvailable
         view.tool = chosenTool == .network && !network.isAvailable ? .console : chosenTool
         network.isChosen = isOpen && chosenTool == .network
+        reloadConsoleIfVisible()
     }
 
     /// Stop listening to the feed and the profile. The window calls this as it closes.
@@ -101,10 +103,19 @@ final class DeveloperPanelController {
     }
 
     private func rowsChanged() {
-        view.console.reload()
+        view.console.resetIfDocumentChanged()
+        needsConsoleReload = true
+        reloadConsoleIfVisible()
         refreshPrompt()
         let counts = ConsoleModel.counts(of: model.rows)
         (errors, warnings) = (counts.errors, counts.warnings)
+    }
+
+    /// Keep counting while hidden. Build the AppKit rows from the latest snapshot on reveal.
+    private func reloadConsoleIfVisible() {
+        guard needsConsoleReload, isOpen, view.tool == .console else { return }
+        needsConsoleReload = false
+        view.console.reload()
     }
 
     /// A provisional load suspends the visible page without replacing its console.
