@@ -2540,7 +2540,7 @@ private actor HeadlessTarget {
             var tracked: [UInt64: Progress] = [:]
             for await _ in networkLog.updates() {
                 if Task.isCancelled { break }
-                for record in networkLog.snapshot {
+                for record in networkLog.snapshot where record.isReadyForRequestEvent {
                     var state = tracked[record.id] ?? Progress()
                     let timestamp = Date().timeIntervalSince1970
                     let requestId = String(record.id)
@@ -2559,10 +2559,7 @@ private actor HeadlessTarget {
                         encodedDataLength: record.transferredSize,
                         errorText: Self.errorText(for: record.state)
                     )
-                    // A log entry exists before BrowserSession has applied the
-                    // complete request. Hold the CDP event until that snapshot,
-                    // while still representing requests rejected before setup.
-                    if !state.sentRequest, record.isReadyForRequestEvent {
+                    if !state.sentRequest {
                         state.sentRequest = true
                         eventBus.emit(.networkRequestWillBeSent(targetId: targetId, record: autoRecord))
                     }
