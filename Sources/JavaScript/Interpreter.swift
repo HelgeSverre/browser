@@ -2252,6 +2252,7 @@ final class JSInterpreter {
     }
 
     /// Returns the cached static resolution when its layout and slot are still valid.
+    @inline(__always)
     func fastCachedStaticResolution(
         _ identifier: JSIdentifier,
         in scope: JSScope
@@ -2285,6 +2286,7 @@ final class JSInterpreter {
     /// The cache remembers a binding's location, never the property's value.
     /// Recheck global data properties on each read. Getters, deletions and
     /// inherited names continue through the full environment lookup.
+    @inline(__always)
     private func fastStaticBindingValue(_ identifier: JSIdentifier, in scope: JSScope) -> JSValue? {
         guard let resolved = fastCachedStaticResolution(identifier, in: scope) else { return nil }
         let target = Unmanaged<JSScope>.fromOpaque(resolved.raw).takeUnretainedValue()

@@ -142,6 +142,7 @@ extension JSInterpreter {
     }
 
     private func executeStatements(_ statements: [JSStatement], in scope: JSScope) throws -> JSCompletion {
+        if statements.count == 1 { return try execute(statements[0], in: scope) }
         var value: JSValue?
         for statement in statements {
             switch try execute(statement, in: scope) {

@@ -1071,9 +1071,12 @@ extension ScriptBridge: JSHostObjectCache {
         // accessible through traversal, including shadow and template contents.
         var representatives: [ObjectIdentifier: JSObject] = [:]
         var roots: [ObjectIdentifier: Node] = [:]
+        var path: [ObjectIdentifier] = []
         func treeRoot(of node: Node) -> Node {
-            var root = node
-            var path: [ObjectIdentifier] = []
+            // Only cache ancestors. A leaf cannot occur on another node's
+            // path, and its immediate parent may already be the root.
+            guard var root = node.parent ?? node.documentFragmentHost else { return node }
+            path.removeAll(keepingCapacity: true)
             while let parent = root.parent ?? root.documentFragmentHost {
                 let id = ObjectIdentifier(root)
                 if let known = roots[id] {
@@ -1086,16 +1089,24 @@ extension ScriptBridge: JSHostObjectCache {
             for id in path { roots[id] = root }
             return root
         }
+        // Prefer the existing root wrapper. Only trees whose root has
+        // never been wrapped need a separately recorded representative.
+        func representative(for root: Node) -> JSObject? {
+            cachedWrapper(for: root) ?? representatives[ObjectIdentifier(root)]
+        }
+        var hasDetachedTrees = false
         for object in objects.values {
             guard let node = object.hostState as? Node else { continue }
             let root = treeRoot(of: node)
             guard root !== document else { continue }
-            let id = ObjectIdentifier(root)
-            if let representative = representatives[id] {
+            hasDetachedTrees = true
+            if root === node {
+                graph.visitCached(object)
+            } else if let representative = representative(for: root) {
                 graph.visitCached(object, alongside: representative)
             } else {
                 graph.visitCached(object)
-                representatives[id] = object
+                representatives[ObjectIdentifier(root)] = object
             }
             attributeInterfaces.visitCachedObjects(for: node, alongside: object, in: &graph)
             canvases.visitCachedContext(for: node, alongside: object, in: &graph)
@@ -1109,9 +1120,10 @@ extension ScriptBridge: JSHostObjectCache {
 
         // Native queues can expose a node again before any script holds its
         // wrapper. Keep the tree live until the operation or registration ends.
-        guard !representatives.isEmpty else { return }
+        guard hasDetachedTrees else { return }
         func retainTree(_ node: Node) {
-            if let object = representatives[ObjectIdentifier(treeRoot(of: node))] {
+            let root = treeRoot(of: node)
+            if root !== document, let object = representative(for: root) {
                 graph.link(window, to: object)
             }
         }

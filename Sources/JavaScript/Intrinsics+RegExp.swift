@@ -134,7 +134,7 @@ extension JSInterpreter {
         let isSticky = flags.contains(.sticky)
         if !isGlobal, !isSticky { index = 0 }
         let units = text.utf16
-        let captures = try program.firstMatch(in: units, from: index) { [unowned self] in try step() }
+        let captures = try program.firstMatch(in: units, from: index) { try self.step() }
         guard let captures else {
             if isGlobal || isSticky { try setOrThrow(object, "lastIndex", .number(0)) }
             return .null

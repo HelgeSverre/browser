@@ -975,7 +975,16 @@ import Testing
         context.collectCycles()
         try autoreleasepool {
             #expect(try context.evaluate("snapshot[0].value").description == "1")
-            try bridge.evaluate("snapshot = null")
+            try bridge.evaluate("let descendant = snapshot[0].firstChild; snapshot = null")
+        }
+        context.collectCycles()
+        try autoreleasepool {
+            if case .object(let parent) = try context.evaluate("descendant.parentNode") {
+                #expect(parent === wrapper)
+            } else {
+                Issue.record("A detached child's parent must remain accessible")
+            }
+            try bridge.evaluate("descendant = null")
         }
         context.collectCycles()
         #expect(wrapper == nil)
