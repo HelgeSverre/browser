@@ -581,6 +581,16 @@ public struct StyleSheet: Sendable {
         package var isEmpty: Bool {
             rules.isEmpty && scopedRules.isEmpty && inline.isEmpty && presentation.isEmpty
         }
+
+        /// Source order uniquely identifies a selector within one indexed sheet.
+        /// Element-specific declarations and additional scopes need their own cascade.
+        package func matchesSameRules(as other: MatchedRules) -> Bool {
+            scope == other.scope && scopedRules.isEmpty && other.scopedRules.isEmpty
+                && inline.isEmpty && other.inline.isEmpty
+                && presentation.isEmpty && other.presentation.isEmpty
+                && rules.count == other.rules.count
+                && rules.elementsEqual(other.rules) { $0.sourceOrder == $1.sourceOrder }
+        }
     }
 
     /// Matches ordinary element rules or the generated pseudo-element attached

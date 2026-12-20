@@ -1507,7 +1507,11 @@ final class Engine {
         return box
     }
 
-    func build(_ node: Node, parent: Box? = nil) -> Box {
+    final class SiblingStyles {
+        var previous: (rules: StyleSheet.MatchedRules, values: [String: String])?
+    }
+
+    func build(_ node: Node, parent: Box? = nil, siblings: SiblingStyles? = nil) -> Box {
         if parent == nil {
             inlineOutlines.removeAll(keepingCapacity: true)
             generatedAttributes.removeAll(keepingCapacity: true)
@@ -1517,7 +1521,7 @@ final class Engine {
             hasAbsoluteBoxes = false
             hasPositionedBoxes = false
         }
-        let cascaded = cascadedStyle(for: node, parent: parent)
+        let cascaded = cascadedStyle(for: node, parent: parent, siblings: siblings)
         let responsiveFont = hasViewportTypography(cascaded)
         let style = resolvedFontSize(in: cascaded, parent: parent)
         let box = Box(node: node, style: style, parent: parent, engine: self)
@@ -1574,11 +1578,14 @@ final class Engine {
             } else {
                 contentChildren = node.flatTreeChildren
             }
+            // Siblings share the same inherited values, containers and root font.
+            // Keep reuse local to this parent and this pass through its children.
+            let siblings = contentChildren.count > 1 ? SiblingStyles() : nil
             for child in contentChildren
             where !["#comment", "head", "meta", "link", "style", "script", "template", "title", "base"]
                 .contains(child.tag) && child["hidden"] == nil
             {
-                let item = build(child, parent: box)
+                let item = build(child, parent: box, siblings: siblings)
                 if item.display == "none" {
                     box.hiddenChildren.append(child)
                 } else {
@@ -1714,7 +1721,8 @@ final class Engine {
     func cascadedStyle(
         for node: Node,
         parent: Box?,
-        pseudoElement: String? = nil
+        pseudoElement: String? = nil,
+        siblings: SiblingStyles? = nil
     ) -> [String: String] {
         if node.tag == "#text" {
             let inherited = parent?.unanimatedStyle ?? [:]
@@ -1734,18 +1742,28 @@ final class Engine {
             rules = matched[id] ?? sheet.match(source)
             matched[id] = rules
         }
-        return cascadedStyle(for: source, parent: parent, rules: rules)
+        return cascadedStyle(for: source, parent: parent, rules: rules, siblings: siblings)
     }
 
-    private func cascadedStyle(for source: Node, parent: Box?, rules: StyleSheet.MatchedRules)
-        -> [String: String]
-    {
-        var style = sheet.style(
-            for: rules,
-            inheriting: parent?.unanimatedStyle ?? [:],
-            containers: parent?.childContainers ?? [],
-            rootFontSize: parent?.rootFontSize ?? 16
-        )
+    private func cascadedStyle(
+        for source: Node,
+        parent: Box?,
+        rules: StyleSheet.MatchedRules,
+        siblings: SiblingStyles? = nil
+    ) -> [String: String] {
+        var style: [String: String]
+        if let previous = siblings?.previous, rules.matchesSameRules(as: previous.rules) {
+            style = previous.values
+        } else {
+            style = sheet.style(
+                for: rules,
+                inheriting: parent?.unanimatedStyle ?? [:],
+                containers: parent?.childContainers ?? [],
+                rootFontSize: parent?.rootFontSize ?? 16
+            )
+            siblings?.previous = (rules, style)
+        }
+        // HTML presentational hints still depend on the individual element.
         if source.isListBox {
             style["overflow-x"] = "hidden"
             style["overflow-y"] = "auto"

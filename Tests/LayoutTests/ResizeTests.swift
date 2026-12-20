@@ -6,6 +6,35 @@ import Layout
 import Testing
 
 @Suite struct ResizeTests {
+    @Test func siblingsResolveTheirOwnRulesAndInheritFromTheCurrentParent() {
+        let document = HTMLParser.parse(
+            """
+            <section><div></div><div></div><div style="--size:7px"></div></section>
+            <aside><div></div><div class="large"></div></aside>
+            """
+        )
+        let rows = document.descendants.filter { $0.tag == "div" }.map(ObjectIdentifier.init)
+        let engine = LayoutEngine(
+            document,
+            css: """
+                section { --size: 2px }
+                aside { --size: 3px }
+                :where(section > div, aside > div) { height: var(--size) }
+                :is(.unused, .large) { --size: 5px }
+                @media (min-width: 150px) { section { --size: 4px } }
+                """,
+            viewport: CGSize(width: 100, height: 80),
+            images: [:],
+            fonts: [:]
+        )
+        for width: CGFloat in [100, 200] {
+            engine.resize(to: CGSize(width: width, height: 80))
+            let frames = engine.paint(scroll: 0).frames
+            let size: CGFloat = width < 150 ? 2 : 4
+            #expect(rows.compactMap { frames[$0]?.height } == [size, size, 7, 3, 5])
+        }
+    }
+
     @Test(arguments: ["flex", "grid"])
     func stretchResolvesPercentagesEvenWhenTheItemKeepsItsMeasuredHeight(display: String) throws {
         let document = HTMLParser.parse("<main><section><div></div><aside></aside></section></main>")
