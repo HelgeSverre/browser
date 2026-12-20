@@ -1197,6 +1197,7 @@ public final class Page {
         guard documentFonts === fonts else { throw CancellationError() }
         if fetched.count != addresses.count { record(.resourceLoadFailure) }
         let bridge = needsScripts ? try installScripts(policy: policy, session: session) : nil
+        if bridge != nil { inlineFrameContext.acceptMessages(in: windowDocument) }
         if let bridge, !automationOptions.preloadScripts.isEmpty {
             for source in automationOptions.preloadScripts {
                 try await runTask(using: bridge, session: session) {
@@ -2737,6 +2738,34 @@ public final class Page {
         return replies
     }
 
+    /// A blocking script pauses the parser, but its owning task can still
+    /// deliver posts to the frame. No other task touches the script realm.
+    private func loadFrameScript(
+        _ path: String,
+        script: DocumentScript,
+        policy: ScriptPolicy,
+        resources: Resources,
+        bridge: ScriptBridge
+    ) async throws -> Response {
+        let inbox = windowDocument.inbox
+        let (signals, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        inbox.observe { wake.yield() }
+        defer { inbox.observe(nil) }
+        if inbox.nextDeadline != nil { wake.yield() }
+        async let response = {
+            defer { wake.finish() }
+            return try await resources.script(path, script: script, policy: policy)
+        }()
+        for await _ in signals {
+            try await runTask(using: bridge, session: resources.session) {
+                try bridge.deliverMessage()
+            }
+            if inbox.nextDeadline != nil { wake.yield() }
+        }
+        try Task.checkCancellation()
+        return try await response
+    }
+
     private func execute(
         _ script: DocumentScript,
         at node: Node,
@@ -2769,6 +2798,14 @@ public final class Page {
                 let response: Response
                 if let prefetched {
                     response = try prefetched.get()
+                } else if insertion != nil, !inlineFrameContext.ancestorURLs.isEmpty {
+                    response = try await loadFrameScript(
+                        path,
+                        script: script,
+                        policy: policy,
+                        resources: resources,
+                        bridge: bridge
+                    )
                 } else {
                     response = try await resources.script(path, script: script, policy: policy)
                 }

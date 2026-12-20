@@ -432,6 +432,59 @@ struct FramePolicyTests {
         #expect(!page.observeTasks(wake).fetching)
     }
 
+    @Test(arguments: [false, true])
+    func messagesReachTheParsingFrame(_ preparingParent: Bool) async throws {
+        var context = InlineFrameContext.root
+        if preparingParent { context.window = WindowIdentity() }
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <body><script>
+                const child = document.createElement('iframe');
+                setTimeout(() => {
+                  child.src = 'https://child.example.test/parsing';
+                  child.onload = () => child.contentWindow.postMessage('late', '*');
+                  document.body.append(child);
+                  child.contentWindow.postMessage('stale', '*');
+                }, 0);
+                </script>
+                """,
+            url: embedder,
+            scripting: true,
+            navigationContext: .sameSite,
+            inlineFrameContext: context
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        _ = try await page.runDueTask(session: session)
+        let frame = try #require(page.inlineFrames.values.first)
+        let deadline = ContinuousClock.now + .seconds(4)
+        while FramePolicyProtocol.paused.withLock({ $0 == nil }), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let releaseScript = try #require(FramePolicyProtocol.paused.withLock { $0 })
+        // Acknowledge delivery from the listener before unblocking the parser.
+        _ = try await page.evaluateConsole(
+            """
+            child.contentWindow.postMessage('wrong', 'https://other.example.test');
+            child.contentWindow.postMessage('early', 'https://child.example.test');
+            """,
+            in: page.console,
+            session: session
+        )
+        while !FramePolicyProtocol.requests.withLock({ $0.contains("child.example.test/received") }),
+            ContinuousClock.now < deadline
+        {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        releaseScript()
+        try await drainImports(on: page, session: session)
+        if preparingParent { page.activateWindow() }
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(frame.page.title == "early-loading:script:late-complete:")
+    }
+
     @Test(arguments: ["", "sandbox='allow-scripts'"])
     func windowMessagesRespectOriginsAndTransferPorts(_ sandbox: String) async throws {
         FramePolicyProtocol.reset()
@@ -1445,6 +1498,13 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
     static let cookies = Mutex<[String?]>([])
     static let headers = Mutex<[String: String]>([:])
     static let cancelled = Mutex(false)
+    static let paused = Mutex<(@Sendable () -> Void)?>(nil)
+
+    func finishScript() {
+        Self.paused.withLock { $0 = nil }
+        client?.urlProtocol(self, didLoad: Data("document.title += 'script:'".utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
 
     static func configuration() -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.ephemeral
@@ -1465,6 +1525,7 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {
         if request.url?.path == "/held" { Self.cancelled.withLock { $0 = true } }
+        if request.url?.path == "/pause.js" { Self.paused.withLock { $0 = nil } }
     }
 
     override func startLoading() {
@@ -1568,6 +1629,22 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
             response = makeResponse(url, 200)
         }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        if url.path == "/parsing" {
+            let html = """
+                <script>
+                onmessage = e => {
+                  if (e.source !== parent || e.origin !== 'https://embedder.example.test') return;
+                  document.title += e.data + '-' + document.readyState + ':';
+                  if (e.data === 'early') fetch('/received', {mode:'no-cors'});
+                };
+                </script><script src="/pause.js"></script>
+                """
+            client?.urlProtocol(self, didLoad: Data(html.utf8))
+        }
+        if url.path == "/pause.js" {
+            Self.paused.withLock { $0 = { [self] in finishScript() } }
+            return
+        }
         if url.path == "/document/allow" || url.path == "/document/deny" {
             let allow = url.lastPathComponent == "allow" ? "allow=ch-ua-arch" : ""
             let html = """
