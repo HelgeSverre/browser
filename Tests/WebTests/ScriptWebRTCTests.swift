@@ -409,6 +409,14 @@ struct ScriptWebRTCTests {
                     candidate: "not-a-candidate",
                     sdpMid: "0"
                   }));
+                  const candidateErrors = [];
+                  pc1.onicecandidateerror = event => candidateErrors.push(event.errorCode);
+                  const addUnsupported = await rejectName(pc1.addIceCandidate({
+                    candidate: "candidate:1 1 tcp 2113937151 192.0.2.1 5000 typ host tcptype passive",
+                    sdpMid: "0"
+                  }));
+                  await new Promise(resolve => setTimeout(resolve, 0));
+                  await new Promise(resolve => setTimeout(resolve, 0));
 
                   // Implicit setLocalDescription and rollback
                   await pc1.setLocalDescription();
@@ -442,6 +450,7 @@ struct ScriptWebRTCTests {
                     trickle,
                     stablePromoted,
                     addNull, addEmpty, addValid, addMissingMid, addMalformed,
+                    addUnsupported, candidateErrors.length === 0,
                     implicitState, afterRollback,
                     legacyOffer.type === "offer",
                     Boolean(oldUfrag && newUfrag && oldUfrag !== newUfrag)
@@ -459,7 +468,7 @@ struct ScriptWebRTCTests {
             page.title
                 == "true|true|true|have-local-offer>stable>have-local-offer>stable|gathering>complete|true|"
                 + "InvalidStateError|InvalidStateError|true|true|"
-                + "ok|ok|ok|TypeError|OperationError|"
+                + "ok|ok|ok|TypeError|OperationError|ok|true|"
                 + "have-local-offer|stable|true|true"
         )
     }
