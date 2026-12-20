@@ -559,4 +559,28 @@ struct IndexedDBPersistenceTests {
             #expect(page2.title == "reloaded-ok")
         }
     }
+
+    @Test func rejectsSymlinkedIndexedDBDirectories() throws {
+        try withTempDirectory { profileDir in
+            try withTempDirectory { outsideDir in
+                let rootLink = IndexedDBPersistence.rootDirectory(in: profileDir)
+                try FileManager.default.createSymbolicLink(at: rootLink, withDestinationURL: outsideDir)
+
+                let session = makeStorageKey(origin: "https://symlink.example", directory: profileDir)
+                let registry = IDBStorageRegistry()
+                #expect(throws: (any Error).self) {
+                    try registry.commitSnapshot(
+                        IDBDatabaseSnapshot(name: "escape", version: 1),
+                        for: session.key
+                    )
+                }
+                let outsideEntries = try FileManager.default.contentsOfDirectory(
+                    atPath: outsideDir.path(percentEncoded: false)
+                )
+                #expect(outsideEntries.isEmpty)
+                #expect(try registry.listDatabases(for: session.key).isEmpty)
+                _ = session
+            }
+        }
+    }
 }

@@ -40,6 +40,10 @@ final class EventInterfaces {
         keyOptions: [.weakMemory, .objectPointerPersonality],
         valueOptions: .weakMemory
     )
+    private let targetWrappers = NSMapTable<DOMEventTarget, JSObject>(
+        keyOptions: [.weakMemory, .objectPointerPersonality],
+        valueOptions: .weakMemory
+    )
     var wrapNode: (DOMEventTarget?) -> JSValue = { _ in .null }
     var scrollOffset: () -> CGPoint = { .zero }
     var targetOrigin: (Node) -> CGPoint? = { _ in nil }
@@ -155,10 +159,17 @@ final class EventInterfaces {
         }
     }
 
+    func registerTarget(_ object: JSObject, for endpoint: DOMEventTarget) {
+        targetWrappers.setObject(object, forKey: endpoint)
+    }
+
     private func wrapTarget(_ endpoint: DOMEventTarget?, of object: JSObject) -> JSValue {
         guard let endpoint else { return .null }
         if case .object(let source)? = target[object], source.eventTarget === endpoint {
             return .object(source)
+        }
+        if let registered = targetWrappers.object(forKey: endpoint) {
+            return .object(registered)
         }
         return wrapNode(endpoint)
     }

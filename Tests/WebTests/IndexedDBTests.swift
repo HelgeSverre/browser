@@ -277,4 +277,136 @@ struct IndexedDBTests {
         #expect(ran == nil)
         #expect(page.title == "pending")
     }
+
+    @Test(
+        "Out-of-line autoIncrement indexes, pipelined transactions, fire-and-forget, bubbling, and continuePrimaryKey"
+    )
+    func edgeCasesAndTransactionSerialization() async throws {
+        let session = BrowserSession()
+        let origin = uniqueOrigin(prefix: "edges")
+        let result = try await runPage(
+            """
+            const dbName = "edge-db";
+            const db = await new Promise((resolve, reject) => {
+              const req = indexedDB.open(dbName, 1);
+              req.onupgradeneeded = () => {
+                const autoStore = req.result.createObjectStore("auto", { autoIncrement: true });
+                autoStore.createIndex("byEmail", "email", { unique: true });
+                const kv = req.result.createObjectStore("kv");
+                kv.createIndex("byGroup", "g");
+              };
+              req.onsuccess = () => resolve(req.result);
+              req.onerror = () => reject(req.error);
+            });
+
+            // 1. Out-of-line autoIncrement must populate unique indexes and reject duplicates.
+            await new Promise((resolve, reject) => {
+              const tx = db.transaction("auto", "readwrite");
+              tx.objectStore("auto").add({ email: "a@example.test" });
+              tx.oncomplete = resolve;
+              tx.onerror = () => reject(tx.error);
+            });
+            const foundByEmail = await new Promise((resolve, reject) => {
+              const tx = db.transaction("auto", "readonly");
+              const req = tx.objectStore("auto").index("byEmail").get("a@example.test");
+              req.onsuccess = () => resolve(req.result);
+              req.onerror = () => reject(req.error);
+            });
+            if (!foundByEmail || foundByEmail.email !== "a@example.test") {
+              throw new Error("out-of-line autoIncrement index entry missing");
+            }
+
+            // 2. Single-DOMEvent bubbling: capture phase, event.target === req, defaultPrevented preserved.
+            const bubbleLog = [];
+            const dbCapture = (e) => { bubbleLog.push("db-cap:" + e.eventPhase + ":" + (e.currentTarget === db)); };
+            const dbBubble = (e) => { bubbleLog.push("db-bub:" + e.eventPhase + ":" + e.defaultPrevented); };
+            db.addEventListener("error", dbCapture, true);
+            db.addEventListener("error", dbBubble, false);
+            await new Promise((resolve, reject) => {
+              const tx = db.transaction("auto", "readwrite");
+              const req = tx.objectStore("auto").add({ email: "a@example.test" });
+              req.onerror = (e) => {
+                bubbleLog.push("req:" + (e.target === req) + ":" + (e.currentTarget === req));
+                e.preventDefault();
+              };
+              tx.onerror = (e) => {
+                bubbleLog.push("tx:" + (e.target === req) + ":" + (e.currentTarget === tx) + ":" + e.defaultPrevented);
+              };
+              tx.oncomplete = resolve;
+              tx.onabort = () => reject(new Error("preventDefault should keep tx alive"));
+            });
+            db.removeEventListener("error", dbCapture, true);
+            db.removeEventListener("error", dbBubble, false);
+            const expectedBubble = "db-cap:1:true|req:true:true|tx:true:true:true|db-bub:3:true";
+            if (bubbleLog.join("|") !== expectedBubble) {
+              throw new Error("bubbling mismatch: " + bubbleLog.join("|"));
+            }
+
+            // 3. Pipelined readwrite transactions must serialize without overwriting each other,
+            //    and a pipelined readonly transaction must observe both prior commits.
+            const txA = db.transaction("kv", "readwrite");
+            txA.objectStore("kv").put({ g: "x", v: 1 }, "k1");
+            const txB = db.transaction("kv", "readwrite");
+            txB.objectStore("kv").put({ g: "x", v: 2 }, "k2");
+            const txC = db.transaction("kv", "readonly");
+            const readAll = await new Promise((resolve, reject) => {
+              const r = txC.objectStore("kv").getAll();
+              r.onsuccess = () => resolve(r.result);
+              r.onerror = () => reject(r.error);
+            });
+            if (readAll.length !== 2) {
+              throw new Error("pipelined tx lost writes: " + JSON.stringify(readAll));
+            }
+
+            // 4. Fire-and-forget transaction without keeping a JS reference still commits.
+            db.transaction("kv", "readwrite").objectStore("kv").put({ g: "x", v: 3 }, "k3");
+            const afterFireAndForget = await new Promise((resolve, reject) => {
+              const r = db.transaction("kv", "readonly").objectStore("kv").get("k3");
+              r.onsuccess = () => resolve(r.result);
+              r.onerror = () => reject(r.error);
+            });
+            if (!afterFireAndForget || afterFireAndForget.v !== 3) {
+              throw new Error("fire-and-forget write lost");
+            }
+
+            // 5. IDBCursor.continuePrimaryKey validates direction synchronously with DataError.
+            const syncErr = await new Promise((resolve, reject) => {
+              const tx = db.transaction("kv", "readonly");
+              const req = tx.objectStore("kv").index("byGroup").openCursor();
+              let seen = 0;
+              req.onsuccess = () => {
+                const c = req.result;
+                if (!c) return;
+                seen++;
+                if (seen === 1) {
+                  c.continue();
+                } else {
+                  try {
+                    c.continuePrimaryKey("x", "k1");
+                    resolve("no-throw");
+                  } catch (e) {
+                    resolve(e.name);
+                  }
+                }
+              };
+              req.onerror = () => reject(req.error);
+            });
+            if (syncErr !== "DataError") {
+              throw new Error("expected synchronous DataError from continuePrimaryKey, got " + syncErr);
+            }
+
+            db.close();
+            // 6. Fire-and-forget deleteDatabase runs without holding request reference.
+            indexedDB.deleteDatabase(dbName);
+            const dbs = await new Promise((resolve) => setTimeout(() => indexedDB.databases().then(resolve), 10));
+            if (dbs.some((d) => d.name === dbName)) {
+              throw new Error("fire-and-forget deleteDatabase did not delete db");
+            }
+            """,
+            url: origin,
+            session: session,
+            maxTicks: 400
+        )
+        #expect(result == "ok")
+    }
 }

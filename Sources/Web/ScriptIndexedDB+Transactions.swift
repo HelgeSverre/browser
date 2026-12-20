@@ -11,6 +11,7 @@ extension ScriptIndexedDB {
         let request = IDBRequestState(isOpenRequest: true, source: .null, transaction: nil, events: events!)
         let requestObject = makeRequestObject(request, isOpen: true, in: context)
         request.jsObject = requestObject
+        retainActive(requestObject)
 
         let startOpen: () -> Void = { [weak self, weak context, weak request] in
             guard let self, let context, let request else { return }
@@ -34,6 +35,7 @@ extension ScriptIndexedDB {
         let request = IDBRequestState(isOpenRequest: true, source: .null, transaction: nil, events: events!)
         let requestObject = makeRequestObject(request, isOpen: true, in: context)
         request.jsObject = requestObject
+        retainActive(requestObject)
 
         timers?.queueTask(for: self) { [weak self, weak context, weak request] _ in
             guard let self, let context, let request else { return }
@@ -142,7 +144,9 @@ extension ScriptIndexedDB {
             )
             let txObject = makeTransactionObject(tx, in: context)
             tx.jsObject = txObject
+            retainActive(txObject)
             connection.versionchangeTransaction = tx
+            connection.enqueueTransaction(tx)
 
             request.result = .object(dbObject)
             request.error = .null
@@ -180,7 +184,9 @@ extension ScriptIndexedDB {
         request.result = .object(dbObject)
         request.error = .null
         request.transaction = nil
-        if let reqObj = request.jsObject, let events {
+        let reqObj = request.jsObject
+        defer { releaseActive(reqObj) }
+        if let reqObj, let events {
             try? events.dispatch(DOMEvent(type: "success"), on: reqObj)
         }
     }
@@ -203,7 +209,9 @@ extension ScriptIndexedDB {
             request.readyState = "done"
             request.result = .undefined
             request.error = .null
-            if let reqObj = request.jsObject {
+            let reqObj = request.jsObject
+            defer { releaseActive(reqObj) }
+            if let reqObj {
                 dispatchVersionChangeEvent("success", on: reqObj, oldVersion: 0, newVersion: nil)
             }
             return
@@ -243,7 +251,9 @@ extension ScriptIndexedDB {
         request.readyState = "done"
         request.result = .undefined
         request.error = .null
-        if let reqObj = request.jsObject {
+        let reqObj = request.jsObject
+        defer { releaseActive(reqObj) }
+        if let reqObj {
             dispatchVersionChangeEvent("success", on: reqObj, oldVersion: oldVersion, newVersion: nil)
         }
     }
@@ -253,7 +263,9 @@ extension ScriptIndexedDB {
         request.result = .undefined
         request.transaction = nil
         request.error = (try? domExceptionValue(for: error, in: context)) ?? .null
-        if let reqObj = request.jsObject, let events {
+        let reqObj = request.jsObject
+        defer { releaseActive(reqObj) }
+        if let reqObj, let events {
             let event = DOMEvent(type: "error", bubbles: true, cancelable: true)
             try? events.dispatch(event, on: reqObj)
         }
@@ -301,6 +313,8 @@ final class IDBDatabaseConnection: ScriptEventTarget {
     var isClosed = false
     var closePending = false
     weak var versionchangeTransaction: IDBTransactionState?
+    private weak var runningTransaction: IDBTransactionState?
+    private var queuedTransactions: [IDBTransactionState] = []
 
     init(
         manager: ScriptIndexedDB,
@@ -322,17 +336,56 @@ final class IDBDatabaseConnection: ScriptEventTarget {
         listeners.visitReferences(&graph)
     }
 
+    func enqueueTransaction(_ tx: IDBTransactionState) {
+        if runningTransaction == nil {
+            runningTransaction = tx
+            tx.isReadyToRun = true
+        } else {
+            tx.isReadyToRun = false
+            queuedTransactions.append(tx)
+        }
+    }
+
+    func transactionDidFinish(_ tx: IDBTransactionState) {
+        if runningTransaction === tx {
+            runningTransaction = nil
+            while !queuedTransactions.isEmpty {
+                let next = queuedTransactions.removeFirst()
+                if next.finished { continue }
+                runningTransaction = next
+                if next.mode != .versionchange {
+                    refreshSnapshotFromRegistry()
+                    next.originalSnapshot = snapshot
+                    next.workingSnapshot = snapshot
+                }
+                next.isReadyToRun = true
+                next.resumeExecution()
+                return
+            }
+        } else {
+            queuedTransactions.removeAll { $0 === tx }
+        }
+        if runningTransaction == nil && queuedTransactions.isEmpty && closePending && !isClosed {
+            isClosed = true
+            manager?.notifyConnectionClosed(name: name)
+        }
+    }
+
     func requestClose() {
         guard !closePending && !isClosed else { return }
         closePending = true
-        isClosed = true
-        manager?.notifyConnectionClosed(name: name)
+        if runningTransaction == nil && queuedTransactions.isEmpty {
+            isClosed = true
+            manager?.notifyConnectionClosed(name: name)
+        }
     }
 
     func teardown() {
         closePending = true
         isClosed = true
         versionchangeTransaction = nil
+        runningTransaction = nil
+        queuedTransactions.removeAll()
     }
 
     func refreshSnapshotFromRegistry() {
@@ -364,17 +417,17 @@ final class IDBTransactionState: ScriptEventTarget {
     let mode: IDBTransactionMode
     let durability: String
     var scope: [String]
-    let originalSnapshot: IDBDatabaseSnapshot
+    var originalSnapshot: IDBDatabaseSnapshot
     var workingSnapshot: IDBDatabaseSnapshot
     let hadExistingDatabase: Bool
     weak var openRequest: IDBRequestState?
 
     var error: JSValue = .null
     var active = true
+    var isReadyToRun = true
     var finished = false
     var aborted = false
     var committing = false
-    private var abortErrorValue: JSValue?
     private var queue: [QueuedOp] = []
     private var pumpScheduled = false
     private var deactivateGeneration: UInt64 = 0
@@ -406,12 +459,12 @@ final class IDBTransactionState: ScriptEventTarget {
         self.hadExistingDatabase = hadExistingDatabase
         self.openRequest = openRequest
         self.listeners = events.listeners.forSingleTarget()
+        self.target.parentEventTarget = connection.target
     }
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
         listeners.visitReferences(&graph)
         graph.visit(error)
-        if let abortErrorValue { graph.visit(abortErrorValue) }
     }
 
     func requireActive() throws {
@@ -451,8 +504,23 @@ final class IDBTransactionState: ScriptEventTarget {
         }
     }
 
+    func resumeExecution() {
+        guard isReadyToRun, !finished else { return }
+        if aborted {
+            if let context = manager?.context {
+                finishAbort(in: context)
+            }
+            return
+        }
+        if !queue.isEmpty {
+            schedulePump()
+        } else {
+            maybeFinish()
+        }
+    }
+
     private func schedulePump() {
-        guard !pumpScheduled, !finished, let timers = manager?.timers else { return }
+        guard isReadyToRun, !pumpScheduled, !finished, let timers = manager?.timers else { return }
         pumpScheduled = true
         timers.queueTask(for: self) { [weak self] context in
             guard let self else { return }
@@ -462,7 +530,7 @@ final class IDBTransactionState: ScriptEventTarget {
     }
 
     private func runNext(in context: JSContext) {
-        guard !finished else { return }
+        guard isReadyToRun, !finished else { return }
         if aborted {
             finishAbort(in: context)
             return
@@ -487,7 +555,7 @@ final class IDBTransactionState: ScriptEventTarget {
     }
 
     func maybeFinish() {
-        guard !finished, !executingCallback, queue.isEmpty else { return }
+        guard isReadyToRun, !finished, !executingCallback, queue.isEmpty else { return }
         if aborted {
             if let context = manager?.context {
                 finishAbort(in: context)
@@ -507,6 +575,7 @@ final class IDBTransactionState: ScriptEventTarget {
         }
         active = false
         committing = true
+        guard isReadyToRun else { return }
         if queue.isEmpty {
             manager?.timers?.queueTask(for: self) { [weak self] _ in
                 self?.maybeFinish()
@@ -518,7 +587,6 @@ final class IDBTransactionState: ScriptEventTarget {
 
     private func commitNow() {
         guard !finished else { return }
-        finished = true
         active = false
 
         if mode == .readwrite || mode == .versionchange {
@@ -537,6 +605,8 @@ final class IDBTransactionState: ScriptEventTarget {
             }
         }
 
+        finished = true
+
         if mode == .versionchange {
             connection.versionchangeTransaction = nil
             if let req = openRequest {
@@ -544,7 +614,15 @@ final class IDBTransactionState: ScriptEventTarget {
             }
         }
 
-        if let txObj = jsObject, let events = manager?.events {
+        let txObj = jsObject
+        let openReqObj = mode == .versionchange ? openRequest?.jsObject : nil
+        defer {
+            manager?.releaseActive(txObj)
+            if let openReqObj { manager?.releaseActive(openReqObj) }
+            connection.transactionDidFinish(self)
+        }
+
+        if let txObj, let events = manager?.events {
             try? events.dispatch(DOMEvent(type: "complete"), on: txObj)
         }
 
@@ -567,10 +645,6 @@ final class IDBTransactionState: ScriptEventTarget {
         active = false
         // Per W3C IndexedDB 3.0 §2.7, explicit abort leaves tx.error === null.
         error = .null
-        abortErrorValue =
-            try? context.rejectionValue(
-                for: JSHostException("AbortError", "The transaction was aborted.")
-            )
         manager?.timers?.queueTask(for: self) { [weak self] ctx in
             self?.finishAbort(in: ctx)
         }
@@ -581,7 +655,6 @@ final class IDBTransactionState: ScriptEventTarget {
         aborted = true
         active = false
         error = jsError
-        abortErrorValue = jsError
         manager?.timers?.queueTask(for: self) { [weak self] ctx in
             self?.finishAbort(in: ctx)
         }
@@ -591,6 +664,14 @@ final class IDBTransactionState: ScriptEventTarget {
         guard !finished else { return }
         finished = true
         active = false
+
+        let txObj = jsObject
+        let openReqObj = mode == .versionchange ? openRequest?.jsObject : nil
+        defer {
+            manager?.releaseActive(txObj)
+            if let openReqObj { manager?.releaseActive(openReqObj) }
+            connection.transactionDidFinish(self)
+        }
 
         let pending = queue
         queue.removeAll()
@@ -617,19 +698,14 @@ final class IDBTransactionState: ScriptEventTarget {
             connection.snapshot = originalSnapshot
             connection.version = originalSnapshot.version
             connection.versionchangeTransaction = nil
+            connection.closePending = true
             connection.isClosed = true
             manager?.notifyConnectionClosed(name: connection.name)
         }
 
-        if let txObj = jsObject {
+        if let txObj, let events = manager?.events {
             let ev = DOMEvent(type: "abort", bubbles: true, cancelable: false)
-            try? manager?.events?.dispatch(ev, on: txObj)
-            if !ev.propagationStopped, let dbObj = connection.jsObject {
-                try? manager?.events?.dispatch(
-                    DOMEvent(type: "abort", bubbles: true, cancelable: false),
-                    on: dbObj
-                )
-            }
+            try? events.dispatch(ev, on: txObj)
         }
 
         if mode == .versionchange, let req = openRequest, let reqObj = req.jsObject {
@@ -657,20 +733,9 @@ final class IDBTransactionState: ScriptEventTarget {
         from reqObj: JSObject
     ) -> Bool {
         guard let events = manager?.events else { return false }
-        let reqEvent = DOMEvent(type: type, bubbles: bubbles, cancelable: cancelable)
-        try? events.dispatch(reqEvent, on: reqObj)
-        var prevented = reqEvent.defaultPrevented
-        if bubbles && !reqEvent.propagationStopped, let txObj = jsObject {
-            let txEvent = DOMEvent(type: type, bubbles: bubbles, cancelable: cancelable)
-            try? events.dispatch(txEvent, on: txObj)
-            if txEvent.defaultPrevented { prevented = true }
-            if !txEvent.propagationStopped, let dbObj = connection.jsObject {
-                let dbEvent = DOMEvent(type: type, bubbles: bubbles, cancelable: cancelable)
-                try? events.dispatch(dbEvent, on: dbObj)
-                if dbEvent.defaultPrevented { prevented = true }
-            }
-        }
-        return prevented
+        let event = DOMEvent(type: type, bubbles: bubbles, cancelable: cancelable)
+        try? events.dispatch(event, on: reqObj)
+        return event.defaultPrevented
     }
 
     func succeedRequest(_ request: IDBRequestState, with value: JSValue) {
@@ -808,18 +873,21 @@ extension ScriptIndexedDB {
     func makeRequestObject(_ state: IDBRequestState, isOpen: Bool, in context: JSContext) -> JSObject {
         let object = context.makeHostObject(prototype: isOpen ? openDBRequestPrototype : requestPrototype)
         object.hostState = state
+        events?.registerTarget(object, for: state.target)
         return object
     }
 
     func makeDatabaseObject(_ conn: IDBDatabaseConnection, in context: JSContext) -> JSObject {
         let object = context.makeHostObject(prototype: databasePrototype)
         object.hostState = conn
+        events?.registerTarget(object, for: conn.target)
         return object
     }
 
     func makeTransactionObject(_ tx: IDBTransactionState, in context: JSContext) -> JSObject {
         let object = context.makeHostObject(prototype: transactionPrototype)
         object.hostState = tx
+        events?.registerTarget(object, for: tx.target)
         return object
     }
 
@@ -1105,6 +1173,8 @@ extension ScriptIndexedDB {
                 )
                 let txObj = self.makeTransactionObject(tx, in: context)
                 tx.jsObject = txObj
+                self.retainActive(txObj)
+                db.enqueueTransaction(tx)
                 tx.scheduleDeactivate()
                 return .object(txObj)
             }
@@ -1275,22 +1345,19 @@ extension ScriptIndexedDB {
                 guard let range = try self.idbKeyRange(from: arg, in: context) else {
                     throw JSHostException("DataError", "Invalid key or key range.")
                 }
-                let req = IDBRequestState(
-                    isOpenRequest: false,
+                let (req, reqObj) = self.makeQueryRequest(
                     source: .object(storeObj),
-                    transaction: tx.jsObject.map(JSValue.object),
-                    events: self.events!
+                    tx: tx,
+                    in: context
                 )
-                let reqObj = self.makeRequestObject(req, isOpen: false, in: context)
-                req.jsObject = reqObj
                 let storeName = meta.name
-                tx.enqueue(request: req, requestObject: reqObj) { [weak tx, weak req] _ in
+                tx.enqueue(request: req, requestObject: reqObj) { [weak tx, weak req] ctx in
                     guard let tx, let req else { return }
                     do {
                         try tx.workingSnapshot.deleteRecords(storeName: storeName, range: range)
                         tx.succeedRequest(req, with: .undefined)
                     } catch {
-                        tx.failRequest(req, with: error, in: context)
+                        tx.failRequest(req, with: error, in: ctx)
                     }
                 }
                 return .object(reqObj)
@@ -1303,22 +1370,19 @@ extension ScriptIndexedDB {
                 let meta = try handle.requireMetadata()
                 try tx.requireActive()
                 try tx.requireWritable()
-                let req = IDBRequestState(
-                    isOpenRequest: false,
+                let (req, reqObj) = self.makeQueryRequest(
                     source: .object(storeObj),
-                    transaction: tx.jsObject.map(JSValue.object),
-                    events: self.events!
+                    tx: tx,
+                    in: context
                 )
-                let reqObj = self.makeRequestObject(req, isOpen: false, in: context)
-                req.jsObject = reqObj
                 let storeName = meta.name
-                tx.enqueue(request: req, requestObject: reqObj) { [weak tx, weak req] _ in
+                tx.enqueue(request: req, requestObject: reqObj) { [weak tx, weak req] ctx in
                     guard let tx, let req else { return }
                     do {
                         try tx.workingSnapshot.clearStore(storeName: storeName)
                         tx.succeedRequest(req, with: .undefined)
                     } catch {
-                        tx.failRequest(req, with: error, in: context)
+                        tx.failRequest(req, with: error, in: ctx)
                     }
                 }
                 return .object(reqObj)
@@ -2013,6 +2077,24 @@ extension ScriptIndexedDB {
                 }
                 let targetKey = try self.idbKey(from: arguments[0], in: context)
                 let targetPK = try self.idbKey(from: arguments[1], in: context)
+                if let pos = cursor.position, let objPos = cursor.objectStorePosition {
+                    let keyCmp = IDBKey.compare(targetKey, pos)
+                    if cursor.direction == .next {
+                        if keyCmp < 0 || (keyCmp == 0 && IDBKey.compare(targetPK, objPos) <= 0) {
+                            throw JSHostException(
+                                "DataError",
+                                "The parameter is less than or equal to this cursor's position."
+                            )
+                        }
+                    } else if cursor.direction == .prev {
+                        if keyCmp > 0 || (keyCmp == 0 && IDBKey.compare(targetPK, objPos) >= 0) {
+                            throw JSHostException(
+                                "DataError",
+                                "The parameter is greater than or equal to this cursor's position."
+                            )
+                        }
+                    }
+                }
                 cursor.gotValue = false
                 guard let req = cursor.request, let reqObj = req.jsObject else { return .undefined }
                 let cursorObj = cursor.jsObject
@@ -2158,6 +2240,7 @@ extension ScriptIndexedDB {
         )
         let reqObj = makeRequestObject(req, isOpen: false, in: context)
         req.jsObject = reqObj
+        req.target.parentEventTarget = tx.target
         return (req, reqObj)
     }
 
@@ -2269,7 +2352,7 @@ extension ScriptIndexedDB {
         }
 
         let precomputedIndexKeys: [String: [IDBKey]]? =
-            needsKeyGeneration
+            (needsKeyGeneration && meta.keyPath != nil)
             ? nil
             : extractAllIndexKeys(
                 snapshot: tx.workingSnapshot,

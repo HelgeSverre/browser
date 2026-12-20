@@ -65,7 +65,6 @@ extension ScriptIndexedDB {
                 let rawLength = try context.property("length", of: value)
                 let length = Int(try Self.toUnsignedLongLong(rawLength, in: context))
                 var elements: [IDBKey] = []
-                elements.reserveCapacity(length)
                 for index in 0..<length {
                     let keyString = String(index)
                     guard hasOwnProperty(keyString, on: value, in: context) else {

@@ -274,8 +274,9 @@ enum IndexedDBPersistence {
     /// Loads all readable, version-compatible databases for `(storageDirectory, origin)`.
     /// Missing directories, symlinks, corrupt files, and files from newer formats are skipped gracefully.
     static func loadOrigin(storageDirectory: URL, origin: String) -> [IDBExactName: IDBDatabaseSnapshot] {
+        let root = rootDirectory(in: storageDirectory)
         let dir = originDirectory(in: storageDirectory, origin: origin)
-        guard isRegularDirectory(dir) else { return [:] }
+        guard isRegularDirectory(root), isRegularDirectory(dir) else { return [:] }
         guard
             let entries = try? FileManager.default.contentsOfDirectory(
                 at: dir,
@@ -331,13 +332,15 @@ enum IndexedDBPersistence {
         storageDirectory: URL,
         origin: String
     ) throws {
+        let root = rootDirectory(in: storageDirectory)
+        let dir = originDirectory(in: storageDirectory, origin: origin)
+        guard isRegularDirectory(root), isRegularDirectory(dir) else { return }
         let target = databaseFileURL(in: storageDirectory, origin: origin, databaseName: databaseName)
-        let path = target.path(percentEncoded: false)
+        let path = posixPath(target)
         if unlink(path) != 0 && errno != ENOENT {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
-        let dir = originDirectory(in: storageDirectory, origin: origin)
-        _ = rmdir(dir.path(percentEncoded: false))
+        _ = rmdir(posixPath(dir))
     }
 
     // MARK: - Helpers
@@ -360,14 +363,30 @@ enum IndexedDBPersistence {
         return Character(Unicode.Scalar(scalar)!)
     }
 
+    private static func posixPath(_ url: URL) -> String {
+        var path = url.path(percentEncoded: false)
+        while path.count > 1 && path.hasSuffix("/") {
+            path.removeLast()
+        }
+        return path
+    }
+
     private static func ensurePrivateDirectory(_ url: URL) throws {
-        let path = url.path(percentEncoded: false)
-        if !isRegularDirectory(url) {
-            try FileManager.default.createDirectory(
-                at: url,
-                withIntermediateDirectories: true,
-                attributes: [.posixPermissions: 0o700]
-            )
+        let path = posixPath(url)
+        var info = stat()
+        if lstat(path, &info) == 0 {
+            guard info.st_mode & S_IFMT == S_IFDIR else {
+                throw CocoaError(.fileWriteNoPermission)
+            }
+        } else if errno == ENOENT {
+            guard mkdir(path, 0o700) == 0 || errno == EEXIST else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            guard isRegularDirectory(url) else {
+                throw CocoaError(.fileWriteNoPermission)
+            }
+        } else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
         if chmod(path, 0o700) != 0 {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
@@ -376,13 +395,13 @@ enum IndexedDBPersistence {
 
     private static func isRegularDirectory(_ url: URL) -> Bool {
         var info = stat()
-        guard lstat(url.path(percentEncoded: false), &info) == 0 else { return false }
+        guard lstat(posixPath(url), &info) == 0 else { return false }
         return info.st_mode & S_IFMT == S_IFDIR
     }
 
     private static func regularFileExists(at url: URL) throws -> Bool {
         var info = stat()
-        guard lstat(url.path(percentEncoded: false), &info) == 0 else {
+        guard lstat(posixPath(url), &info) == 0 else {
             if errno == ENOENT { return false }
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
@@ -393,7 +412,7 @@ enum IndexedDBPersistence {
     }
 
     private static func writeDurably(_ data: Data, to file: URL, in directory: URL) throws {
-        let staged = directory.appending(path: ".\(UUID().uuidString).tmp").path(percentEncoded: false)
+        let staged = posixPath(directory.appending(path: ".\(UUID().uuidString).tmp"))
         let descriptor = open(staged, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
         guard descriptor >= 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
@@ -404,7 +423,7 @@ enum IndexedDBPersistence {
         try handle.synchronize()
         try handle.close()
         _ = try regularFileExists(at: file)
-        guard rename(staged, file.path(percentEncoded: false)) == 0 else {
+        guard rename(staged, posixPath(file)) == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
     }

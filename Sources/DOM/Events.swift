@@ -368,7 +368,9 @@ public class DOMEventTarget {
         type == "wheel" || type == "mousewheel"
     }
 
-    func eventParent(for event: DOMEvent, originRoot: Node?) -> DOMEventTarget? { nil }
+    package weak var parentEventTarget: DOMEventTarget?
+
+    func eventParent(for event: DOMEvent, originRoot: Node?) -> DOMEventTarget? { parentEventTarget }
 
     private func eventPath(_ event: DOMEvent, overriding targetOverride: DOMEventTarget?) -> [EventPathItem] {
         let origin = self as? Node

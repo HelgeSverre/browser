@@ -51,6 +51,8 @@ final class ScriptIndexedDB: JSReferenceHolder {
     // Weakly tracked open connections in this realm for versionchange/blocked delivery.
     var openConnections: [IDBExactName: [WeakConnection]] = [:]
     var blockedOperations: [IDBExactName: [BlockedOperation]] = [:]
+    // Active in-flight open/delete requests and unfinished transactions retained until settlement.
+    private var activeObjects: [JSObject] = []
 
     struct WeakConnection {
         weak var connection: IDBDatabaseConnection?
@@ -158,7 +160,24 @@ final class ScriptIndexedDB: JSReferenceHolder {
         return try? context.callback(from: getter)
     }
 
-    func visitReferences(_ graph: inout JSReferenceGraph) {}
+    func retainActive(_ object: JSObject?) {
+        guard let object else { return }
+        if !activeObjects.contains(where: { $0 === object }) {
+            activeObjects.append(object)
+        }
+    }
+
+    func releaseActive(_ object: JSObject?) {
+        guard let object else { return }
+        activeObjects.removeAll { $0 === object }
+    }
+
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        activeObjects.claimStorage()
+        for object in activeObjects {
+            graph.visit(.object(object))
+        }
+    }
 
     var storageKey: LocalStorage.Key? {
         events?.ports.storageKey
@@ -193,6 +212,7 @@ final class ScriptIndexedDB: JSReferenceHolder {
         }
         openConnections.removeAll()
         blockedOperations.removeAll()
+        activeObjects.removeAll()
     }
 
     // MARK: - Realm Installation
