@@ -1,6 +1,6 @@
 import Testing
 
-@testable import WebRTC
+@testable import VP8
 
 @Suite("VP8 reconstruction")
 struct VP8ReconstructionTests {

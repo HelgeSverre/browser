@@ -1,6 +1,6 @@
 import Testing
 
-@testable import WebRTC
+@testable import VP8
 
 @Suite("VP8 loop filter")
 struct VP8LoopFilterTests {

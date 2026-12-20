@@ -1,5 +1,6 @@
 import CoreVideo
 import Foundation
+import VP8
 
 /// Queue-confined decoder for complete VP8 frames from the RTP layer.
 public final class RTCVP8Decoder {

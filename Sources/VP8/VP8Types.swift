@@ -84,10 +84,10 @@ struct VP8FrameHeader {
     var refreshLast = true
 }
 
-final class VP8Plane {
-    let width: Int
-    let height: Int
-    var pixels: [UInt8]
+package final class VP8Plane {
+    package let width: Int
+    package let height: Int
+    package internal(set) var pixels: [UInt8]
 
     init(width: Int, height: Int) {
         self.width = width
@@ -96,10 +96,10 @@ final class VP8Plane {
     }
 }
 
-final class VP8Picture {
-    let y: VP8Plane
-    let u: VP8Plane
-    let v: VP8Plane
+package final class VP8Picture {
+    package let y: VP8Plane
+    package let u: VP8Plane
+    package let v: VP8Plane
 
     init(columns: Int, rows: Int) {
         y = VP8Plane(width: columns * 16, height: rows * 16)

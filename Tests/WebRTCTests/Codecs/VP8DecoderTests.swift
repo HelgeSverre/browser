@@ -2,6 +2,7 @@ import CoreVideo
 import Foundation
 import Testing
 
+@testable import VP8
 @testable import WebRTC
 
 struct VP8DecoderTests {

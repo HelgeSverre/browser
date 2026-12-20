@@ -1,6 +1,6 @@
 /// One VP8 bitstream. Entropy updates and references become visible to
 /// subsequent pictures only after all partitions decode successfully.
-struct VP8Decoder {
+package struct VP8Decoder {
     private var previous: VP8FrameHeader?
     private var coefficients = VP8CoefficientDecoder()
     private var modes = VP8ModeDecoder()
@@ -9,7 +9,9 @@ struct VP8Decoder {
     private var golden: VP8Picture?
     private var alternate: VP8Picture?
 
-    mutating func decode(_ bytes: [UInt8]) throws -> (picture: VP8Picture, width: Int, height: Int)? {
+    package init() {}
+
+    package mutating func decode(_ bytes: [UInt8]) throws -> (picture: VP8Picture, width: Int, height: Int)? {
         let parsed = try VP8FrameHeader.parse(bytes, previous: previous)
         let header = parsed.header
         guard header.keyFrame || last != nil else { throw VP8Error.missingReference }
