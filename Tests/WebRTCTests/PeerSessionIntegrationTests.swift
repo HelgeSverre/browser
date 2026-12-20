@@ -155,6 +155,23 @@ struct PeerSessionIntegrationTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
+    func rolledBackGenerationDoesNotReportFailureFromSuspendedDTLSStart() async throws {
+        let gate = PeerSessionGate()
+        let peers = try await startLoopbackPeers(
+            offerMedia: [.dataChannel(mid: "data")],
+            answerMedia: [.dataChannel(mid: "data")],
+            offererInterposition: .init(beforeDTLSStart: { await gate.hold() })
+        )
+        defer { peers.close() }
+
+        await gate.waitForEntry()
+        peers.offerer.submit(.rollback(local: true))
+        try await waitForConnectionState(.new, from: .offerer, events: peers.events)
+        await gate.release()
+        try await requireNoTerminalOffererEvent(events: peers.events)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
     func independentPeersDeliverAuthenticatedRTPAndRTCPOverLoopback() async throws {
         let offererSSRC: UInt32 = 0x1000_0001
         let answererSSRC: UInt32 = 0x2000_0001
@@ -198,11 +215,17 @@ struct PeerSessionIntegrationTests {
     private func startLoopbackPeers(
         offerMedia: [RTCJSEPMedia],
         answerMedia: [RTCJSEPMedia],
-        forwardTrickleBeforeLocalDescription: Bool = false
+        forwardTrickleBeforeLocalDescription: Bool = false,
+        offererInterposition: PeerSessionInterposition = .none
     ) async throws -> LoopbackPeers {
         let offererIdentity = try RTCDTLSIdentity.makeEphemeral(validFor: .seconds(60))
         let answererIdentity = try RTCDTLSIdentity.makeEphemeral(validFor: .seconds(60))
-        let offerer = PeerTransport(identity: offererIdentity, interfacePolicy: .loopbackOnly)
+        let offerer = PeerTransport(
+            identity: offererIdentity,
+            interfacePolicy: .loopbackOnly,
+            consentTiming: .standard,
+            interposition: offererInterposition
+        )
         let answerer = PeerTransport(identity: answererIdentity, interfacePolicy: .loopbackOnly)
         let relay = CandidateRelay()
         let (events, eventOutput) = AsyncStream<ObservedEvent>.makeStream()
@@ -381,6 +404,48 @@ struct PeerSessionIntegrationTests {
         }
     }
 
+    private func waitForConnectionState(
+        _ expected: PeerTransport.State,
+        from side: PeerSide,
+        events: AsyncStream<ObservedEvent>
+    ) async throws {
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                for await observed in events {
+                    if case .connectionState(expected) = observed.event, observed.side == side { return }
+                }
+                throw LoopbackFailure.eventStreamEnded
+            }
+            group.addTask {
+                try await Task.sleep(for: .seconds(2))
+                throw LoopbackFailure.timedOut
+            }
+            _ = try await group.next()
+            group.cancelAll()
+        }
+    }
+
+    private func requireNoTerminalOffererEvent(events: AsyncStream<ObservedEvent>) async throws {
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                for await observed in events where observed.side == .offerer {
+                    switch observed.event {
+                    case .connectionState(.failed), .error:
+                        throw LoopbackFailure.transportFailure
+                    default:
+                        continue
+                    }
+                }
+                throw LoopbackFailure.eventStreamEnded
+            }
+            group.addTask {
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            _ = try await group.next()
+            group.cancelAll()
+        }
+    }
+
     private func waitForLoopbackExchange(
         events: AsyncStream<ObservedEvent>,
         offerer: PeerTransport,
@@ -391,12 +456,14 @@ struct PeerSessionIntegrationTests {
             group.addTask {
                 var offererConnected = false
                 var answererConnected = false
+                var sctpConnected = Set<PeerSide>()
                 var channelCreated = false
                 var sentMessages = false
                 var textDelivered = false
                 var binaryDelivered = false
                 var offererClosed = false
                 var answererClosed = false
+                var sctpClosed = Set<PeerSide>()
 
                 for await observed in events {
                     switch observed.event {
@@ -406,10 +473,29 @@ struct PeerSessionIntegrationTests {
                         } else {
                             answererConnected = true
                         }
-                        if offererConnected && answererConnected && !channelCreated {
+                        if offererConnected,
+                            answererConnected,
+                            sctpConnected == Set([.offerer, .answerer]),
+                            !channelCreated
+                        {
                             channelCreated = true
                             offerer.submit(.createChannel(channel, .init(label: "loopback")))
                         }
+
+                    case .sctpState(.connected(let maxChannels)):
+                        #expect(maxChannels == UInt16.max)
+                        sctpConnected.insert(observed.side)
+                        if offererConnected,
+                            answererConnected,
+                            sctpConnected == Set([.offerer, .answerer]),
+                            !channelCreated
+                        {
+                            channelCreated = true
+                            offerer.submit(.createChannel(channel, .init(label: "loopback")))
+                        }
+
+                    case .sctpState(.closed):
+                        sctpClosed.insert(observed.side)
 
                     case .channelOpen(let identifier, _)
                     where observed.side == .offerer && identifier == channel:
@@ -441,7 +527,14 @@ struct PeerSessionIntegrationTests {
                         } else {
                             answererClosed = true
                         }
-                        if textDelivered && binaryDelivered && offererClosed && answererClosed { return }
+                        if textDelivered,
+                            binaryDelivered,
+                            offererClosed,
+                            answererClosed,
+                            sctpClosed == Set([.offerer, .answerer])
+                        {
+                            return
+                        }
 
                     case .connectionState(.failed), .error, .channelError:
                         throw LoopbackFailure.transportFailure
@@ -736,6 +829,33 @@ private enum PeerSide: Sendable, Hashable {
 private struct ObservedEvent: Sendable {
     let side: PeerSide
     let event: PeerTransport.Event
+}
+
+private actor PeerSessionGate {
+    private let entries: AsyncStream<Void>
+    private let entryOutput: AsyncStream<Void>.Continuation
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    init() {
+        let stream = AsyncStream<Void>.makeStream()
+        entries = stream.stream
+        entryOutput = stream.continuation
+    }
+
+    func hold() async {
+        entryOutput.yield()
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func waitForEntry() async {
+        for await _ in entries { return }
+    }
+
+    func release() {
+        let pending = waiters
+        waiters.removeAll()
+        for waiter in pending { waiter.resume() }
+    }
 }
 
 private actor CandidateRelay {

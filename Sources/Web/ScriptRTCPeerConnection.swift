@@ -981,6 +981,12 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             connectionState = next
             try events.dispatch(DOMEvent(type: "connectionstatechange"), on: peerObject)
 
+        case .sctpState:
+            // The typed SCTP state is intentionally independent from the
+            // aggregate peer-connection state. Its binding is installed by
+            // the SCTP transport bridge.
+            break
+
         case .selectedPair(let pair):
             selectedCandidatePair = pair
 

@@ -22,6 +22,30 @@ public enum ICEEvent: Sendable {
     case error(ICEAgentError)
 }
 
+/// Consent scheduling defaults required by RFC 7675. Package-scoped callers
+/// can supply an explicit schedule when exercising an otherwise real network
+/// path in an integration test; browser connections always use `.standard`.
+package struct ICEConsentTiming: Sendable {
+    package let interval: Duration
+    package let retransmissionInterval: Duration?
+    package let maximumRetransmissions: Int
+
+    package init(
+        interval: Duration,
+        retransmissionInterval: Duration? = nil,
+        maximumRetransmissions: Int
+    ) {
+        self.interval = interval
+        self.retransmissionInterval = retransmissionInterval
+        self.maximumRetransmissions = maximumRetransmissions
+    }
+
+    package static let standard = ICEConsentTiming(
+        interval: .seconds(30),
+        maximumRetransmissions: 7
+    )
+}
+
 /// RFC 8445 ICE agent. The agent owns UDP bindings and candidate-pair state;
 /// it does not know about JavaScript, SDP or DTLS.
 public actor ICEAgent {
@@ -55,6 +79,7 @@ public actor ICEAgent {
     private var turnGatheringPending = false
     private var permittedRelayPeers: [ICECandidate: Set<ICEEndpoint>] = [:]
     private let turnState = TURNRoutingState()
+    private let consentTiming: ICEConsentTiming
     private var isClosed = false
 
     public init(
@@ -62,9 +87,24 @@ public actor ICEAgent {
         role: ICEAgentRole,
         tieBreaker: UInt64? = nil
     ) {
+        self.init(
+            localCredentials: localCredentials,
+            role: role,
+            tieBreaker: tieBreaker,
+            consentTiming: .standard
+        )
+    }
+
+    package init(
+        localCredentials: ICECredentials,
+        role: ICEAgentRole,
+        tieBreaker: UInt64? = nil,
+        consentTiming: ICEConsentTiming
+    ) {
         self.localCredentials = localCredentials
         self.role = role
         self.tieBreaker = tieBreaker ?? Self.randomTieBreaker()
+        self.consentTiming = consentTiming
         let stream = AsyncStream<ICEEvent>.makeStream()
         events = stream.stream
         eventContinuation = stream.continuation
@@ -514,12 +554,19 @@ public actor ICEAgent {
         attempt: Int
     ) {
         guard transactions[transactionID] != nil, !isClosed else { return }
+        let consentRetransmissionInterval = consentTiming.retransmissionInterval
         let task = Task { [weak self] in
-            // RFC 8445's initial RTO is 500 ms. The maximum of seven retries
-            // is the protocol's retransmission bound, not a product limit.
-            let shift = min(attempt, 6)
-            let milliseconds = 500 * (1 << shift)
-            try? await Task.sleep(for: .milliseconds(milliseconds))
+            let delay: Duration
+            if purpose == .consent, let interval = consentRetransmissionInterval {
+                delay = interval
+            } else {
+                // RFC 8445's initial RTO is 500 ms. The maximum of seven
+                // retries is the protocol's retransmission bound, not a
+                // product limit.
+                let shift = min(attempt, 6)
+                delay = .milliseconds(500 * (1 << shift))
+            }
+            try? await Task.sleep(for: delay)
             await self?.retransmit(
                 transactionID: transactionID,
                 pair: pair,
@@ -538,7 +585,8 @@ public actor ICEAgent {
         attempt: Int
     ) {
         guard transactions.removeValue(forKey: transactionID) != nil, !isClosed else { return }
-        guard attempt < 7 else {
+        let maximumAttempts = purpose == .consent ? consentTiming.maximumRetransmissions : 7
+        guard attempt < maximumAttempts else {
             checkDidFail(pair, purpose: purpose)
             return
         }
@@ -800,10 +848,11 @@ public actor ICEAgent {
 
     private func startConsentChecks(for pair: ICECandidatePair) {
         consentTask?.cancel()
+        let interval = consentTiming.interval
         consentTask = Task { [weak self] in
             // RFC 7675 permits a consent check at least every 30 seconds.
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(30))
+                try? await Task.sleep(for: interval)
                 await self?.startConsentCheck(for: pair)
             }
         }
