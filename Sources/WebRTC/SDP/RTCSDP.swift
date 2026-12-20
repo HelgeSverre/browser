@@ -45,7 +45,7 @@ public enum RTCSDP {
             appendTransport(section.transport, to: &lines)
             if section.rtcpMux { lines.append("a=rtcp-mux") }
             if section.rtcpReducedSize { lines.append("a=rtcp-rsize") }
-            for codec in section.codecs.sorted(by: { $0.payloadType < $1.payloadType }) {
+            for codec in section.codecs {
                 var value = "\(codec.payloadType) \(codec.name)/\(codec.clockRate)"
                 if let channels = codec.channels { value += "/\(channels)" }
                 lines.append("a=rtpmap:\(value)")
@@ -295,7 +295,18 @@ private struct Parser {
     }
 
     private mutating func appendCurrentMedia() {
-        if let currentMedia { media.append(currentMedia) }
+        if var section = currentMedia {
+            // RFC 3264 §5.1 orders formats on the m-line. The order of
+            // rtpmap attributes carries no codec preference.
+            var order: [UInt8: Int] = [:]
+            for (index, format) in section.formats.enumerated() {
+                if let payload = UInt8(format), order[payload] == nil { order[payload] = index }
+            }
+            section.codecs.sort {
+                order[$0.payloadType, default: .max] < order[$1.payloadType, default: .max]
+            }
+            media.append(section)
+        }
         currentMedia = nil
     }
 

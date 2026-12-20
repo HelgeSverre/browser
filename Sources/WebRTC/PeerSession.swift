@@ -85,6 +85,11 @@ actor PeerSession {
     private var localWasOffer = false
     private var mediaConfigurations: [String: PeerTransport.Media] = [:]
     private var mediaBindings: [String: RTPMediaBinding] = [:]
+    // The DTLS association outlives individual media bindings. Preserve
+    // per-SSRC sequence, rollover and replay state across renegotiation.
+    private var inboundMedia: SRTPContext?
+    private var outboundMedia: SRTPContext?
+    private var nextSequenceBySSRC: [UInt32: UInt16] = [:]
     /// Monotonically fences event tasks belonging to superseded ICE/DTLS/SCTP
     /// generations. A JSEP rollback must not leak queued candidates or state
     /// transitions from the abandoned generation into the document.
@@ -651,32 +656,37 @@ actor PeerSession {
         do {
             let keyingMaterial = try await dtls.exportSRTPKeyingMaterial()
             guard !closed, generation == transportGeneration else { return }
-            let maximumPacketSize =
-                budget.maximumUDPPayload - srtpAuthenticationTagLength(for: keyingMaterial.profile)
-            guard maximumPacketSize > 0 else {
+            if outboundMedia == nil {
+                outboundMedia = try SRTPContext(
+                    dtlsKeys: keyingMaterial.localKeys(for: dtlsRole),
+                    profile: keyingMaterial.profile
+                )
+            }
+            if inboundMedia == nil {
+                inboundMedia = try SRTPContext(
+                    dtlsKeys: keyingMaterial.remoteKeys(for: dtlsRole),
+                    profile: keyingMaterial.profile
+                )
+            }
+            let tagSize = srtpAuthenticationTagLength(for: keyingMaterial.profile)
+            guard budget.maximumUDPPayload > tagSize else {
                 throw PeerSessionError.insufficientMediaDatagramBudget(budget.maximumUDPPayload)
             }
             for mid in mediaConfigurations.keys.sorted() where mediaBindings[mid] == nil {
                 guard let configuration = mediaConfigurations[mid] else { continue }
                 do {
+                    let size =
+                        configuration.section.mediaType == .video
+                        ? budget.initialVideoDatagramSize : budget.maximumUDPPayload
                     var stream = try RTPMediaStream(
                         section: configuration.section,
                         codec: configuration.codec,
-                        initialSequenceNumber: configuration.initialSequenceNumber,
-                        maximumPacketSize: maximumPacketSize
+                        initialSequenceNumber: nextSequenceBySSRC[configuration.section.localSSRC]
+                            ?? configuration.initialSequenceNumber,
+                        maximumPacketSize: size - tagSize
                     )
                     stream.start()
-                    mediaBindings[mid] = RTPMediaBinding(
-                        stream: stream,
-                        outbound: try SRTPContext(
-                            dtlsKeys: keyingMaterial.localKeys(for: dtlsRole),
-                            profile: keyingMaterial.profile
-                        ),
-                        inbound: try SRTPContext(
-                            dtlsKeys: keyingMaterial.remoteKeys(for: dtlsRole),
-                            profile: keyingMaterial.profile
-                        )
-                    )
+                    mediaBindings[mid] = RTPMediaBinding(stream: stream)
                     output.yield(.mediaState(mid: mid, state: .active))
                 } catch {
                     output.yield(.mediaError(mid: mid, message: "Could not establish secure media: \(error)"))
@@ -697,7 +707,7 @@ actor PeerSession {
 
     private func sendMedia(mid: String, frame: RTPFrame) async {
         let generation = transportGeneration
-        guard var binding = mediaBindings[mid] else {
+        guard let binding = mediaBindings[mid] else {
             output.yield(.mediaError(mid: mid, message: "Secure media transport is not active"))
             return
         }
@@ -706,20 +716,22 @@ actor PeerSession {
             return
         }
         do {
-            for packet in try binding.stream.outgoingPackets(for: frame) {
-                let protected = try binding.outbound.protectRTP(packet.wireData())
+            let packets = try binding.stream.outgoingPackets(for: frame)
+            if let last = packets.last { nextSequenceBySSRC[last.ssrc] = last.sequenceNumber &+ 1 }
+            for packet in packets {
+                guard !closed, generation == transportGeneration, mediaBindings[mid] === binding else {
+                    return
+                }
+                guard let protected = try outboundMedia?.protectRTP(packet.wireData()) else { return }
                 try await ice.send(protected)
             }
-            guard !closed, generation == transportGeneration else { return }
-            mediaBindings[mid] = binding
         } catch {
             output.yield(.mediaError(mid: mid, message: "Could not send protected media: \(error)"))
         }
     }
 
     private func sendRTCP(mid: String, packet: RTCPPacket) async {
-        let generation = transportGeneration
-        guard var binding = mediaBindings[mid] else {
+        guard mediaBindings[mid] != nil else {
             output.yield(.mediaError(mid: mid, message: "Secure media transport is not active"))
             return
         }
@@ -728,9 +740,8 @@ actor PeerSession {
             return
         }
         do {
-            try await ice.send(try binding.outbound.protectRTCP(packet.wireData()))
-            guard !closed, generation == transportGeneration else { return }
-            mediaBindings[mid] = binding
+            guard let protected = try outboundMedia?.protectRTCP(packet.wireData()) else { return }
+            try await ice.send(protected)
         } catch {
             output.yield(.mediaError(mid: mid, message: "Could not send protected RTCP: \(error)"))
         }
@@ -762,32 +773,53 @@ actor PeerSession {
     private func receiveProtectedRTP(_ datagram: Data) async {
         guard let ssrc = datagram.rtcUInt32(at: 8),
             let mid = mediaBindings.first(where: { $0.value.stream.section.remoteSSRC == ssrc })?.key,
-            var binding = mediaBindings[mid]
+            let binding = mediaBindings[mid]
         else { return }
         do {
-            let packet = try RTPPacket(wireData: binding.inbound.unprotectRTP(datagram))
+            guard let data = try inboundMedia?.unprotectRTP(datagram) else { return }
+            let packet = try RTPPacket(wireData: data)
             let frames = try binding.stream.receiveAuthenticatedPacket(
                 packet,
                 arrivalTimestamp: UInt32(truncatingIfNeeded: now())
             )
-            mediaBindings[mid] = binding
             for frame in frames { output.yield(.mediaFrame(mid: mid, frame: frame)) }
         } catch {
             output.yield(.mediaError(mid: mid, message: "Discarded unauthenticated RTP: \(error)"))
         }
     }
 
+    private func remoteMids(for sources: Set<UInt32>) -> [String] {
+        mediaBindings.compactMap { mid, binding in
+            guard let source = binding.stream.section.remoteSSRC, sources.contains(source) else { return nil }
+            return mid
+        }
+    }
+
     private func receiveProtectedRTCP(_ datagram: Data) async {
-        guard let ssrc = datagram.rtcUInt32(at: 4),
-            let mid = mediaBindings.first(where: { $0.value.stream.section.remoteSSRC == ssrc })?.key,
-            var binding = mediaBindings[mid]
-        else { return }
         do {
-            let packets = try RTCPPacket.decodeCompound(binding.inbound.unprotectRTCP(datagram))
-            mediaBindings[mid] = binding
-            output.yield(.rtcp(mid: mid, packets: packets))
+            guard let data = try inboundMedia?.unprotectRTCP(datagram) else { return }
+            var routed: [String: [RTCPPacket]] = [:]
+            for packet in try RTCPPacket.decodeCompound(data) {
+                let destinations: [String]
+                switch packet {
+                case .pictureLossIndication(_, let media), .genericNack(_, let media, _):
+                    destinations = mediaBindings.compactMap {
+                        $0.value.stream.section.localSSRC == media ? $0.key : nil
+                    }
+                case .senderReport(let ssrc, _, _, _, _, _), .receiverReport(let ssrc, _):
+                    destinations = remoteMids(for: [ssrc])
+                case .sourceDescription(let chunks):
+                    destinations = remoteMids(for: Set(chunks.map(\.ssrc)))
+                case .goodbye(let sources, _):
+                    destinations = remoteMids(for: Set(sources))
+                }
+                for mid in destinations { routed[mid, default: []].append(packet) }
+            }
+            for (mid, packets) in routed {
+                output.yield(.rtcp(mid: mid, packets: packets))
+            }
         } catch {
-            output.yield(.mediaError(mid: mid, message: "Discarded unauthenticated RTCP: \(error)"))
+            output.yield(.mediaError(mid: nil, message: "Discarded invalid RTCP: \(error)"))
         }
     }
 
@@ -1279,6 +1311,9 @@ actor PeerSession {
         reportedSCTPState = nil
         dcep = nil
         mediaBindings.removeAll()
+        inboundMedia = nil
+        outboundMedia = nil
+        nextSequenceBySSRC.removeAll()
         pendingDTLSDatagrams.removeAll()
         hasReportedMissingDTLS = false
         streamByChannel.removeAll()
@@ -1302,10 +1337,14 @@ actor PeerSession {
     }
 }
 
-private struct RTPMediaBinding: Sendable {
+// Isolated to PeerSession. A send can suspend while receive advances the
+// same stream. Never write a pre-send copy over the current binding.
+private final class RTPMediaBinding {
     var stream: RTPMediaStream
-    var outbound: SRTPContext
-    var inbound: SRTPContext
+
+    init(stream: RTPMediaStream) {
+        self.stream = stream
+    }
 }
 
 private enum DatagramKind {

@@ -51,6 +51,7 @@ public enum ICEHostCandidateGatherer {
             let isLoopback = (flags & UInt32(IFF_LOOPBACK)) != 0
             guard includes(name: name, loopback: isLoopback, policy: policy) else { continue }
             guard let endpoint = endpoint(from: address) else { continue }
+            guard isEligibleHostAddress(endpoint) else { continue }
             addresses.append((name, if_nametoindex(interface.pointee.ifa_name), endpoint))
         }
 
@@ -89,6 +90,43 @@ public enum ICEHostCandidateGatherer {
             true
         case .named(let names):
             names.contains(name)
+        }
+    }
+
+    /// RFC 8445 §5.1.1.1 excludes loopback interfaces, IPv4-compatible IPv6,
+    /// and IPv6 site-local addresses from normal host gathering. Interface
+    /// policy handles the deliberate loopback exception used by local tests.
+    ///
+    /// Scoped IPv6 link-local addresses are also excluded. Our mDNS host
+    /// candidate publication carries an A or AAAA record, which has no
+    /// interface scope; signaling one would leave the remote agent unable to
+    /// reconstruct a usable scoped destination. This is also required by RFC
+    /// 8445 whenever a temporary IPv6 address is gathered on that interface.
+    static func isEligibleHostAddress(_ endpoint: ICEEndpoint) -> Bool {
+        switch endpoint.host {
+        case .ipv4(let address):
+            // An interface address must be a unicast address. `getifaddrs`
+            // does not normally report these, but never turn unspecified,
+            // multicast, or limited-broadcast addresses into candidates.
+            return address != 0 && address != UInt32.max && address >> 28 != 0xE
+
+        case .ipv6(let bytes, _):
+            guard bytes.count == 16 else { return false }
+            guard !bytes.allSatisfy({ $0 == 0 }), bytes[0] != 0xFF else { return false }
+
+            let leading96BitsAreZero = bytes.prefix(12).allSatisfy { $0 == 0 }
+            let trailingIPv4 = bytes.suffix(4)
+            let isUnspecifiedOrLoopback =
+                trailingIPv4.elementsEqual([0, 0, 0, 0]) || trailingIPv4.elementsEqual([0, 0, 0, 1])
+            let isIPv4Compatible = leading96BitsAreZero && !isUnspecifiedOrLoopback
+            let isIPv4Mapped =
+                bytes.prefix(10).allSatisfy { $0 == 0 } && bytes[10] == 0xFF && bytes[11] == 0xFF
+            let isSiteLocal = bytes[0] == 0xFE && bytes[1] & 0xC0 == 0xC0
+            let isLinkLocal = bytes[0] == 0xFE && bytes[1] & 0xC0 == 0x80
+            return !isIPv4Compatible && !isIPv4Mapped && !isSiteLocal && !isLinkLocal
+
+        case .hostname:
+            return false
         }
     }
 

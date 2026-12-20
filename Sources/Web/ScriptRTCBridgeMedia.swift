@@ -16,7 +16,6 @@ final class ScriptRTCMediaBridge {
         private var audioDecoder: RTCTrackDecoder?
         private var h264Decoder: RTCTrackDecoder?
         private var h264Assembler: RTCH264AccessUnitAssembler?
-        private var previousAudioTimestamp: UInt32?
 
         init(
             mid: String,
@@ -133,9 +132,6 @@ final class ScriptRTCMediaBridge {
         }
 
         private func audioSampleCount(for frame: RTPFrame) -> Int {
-            defer { previousAudioTimestamp = frame.timestamp }
-            if let duration = frame.duration { return Int(duration) }
-            if let previousAudioTimestamp { return Int(frame.timestamp &- previousAudioTimestamp) }
             switch codec.mimeType.lowercased() {
             case "audio/pcmu", "audio/pcma": return frame.payload.count / Int(codec.channels ?? 1)
             case "audio/opus": return Self.opusSampleCount(frame.payload)
@@ -165,9 +161,9 @@ final class ScriptRTCMediaBridge {
             -> RTCTrackEncoder
         {
             switch frame {
-            case .audio(let pcm, _):
+            case .audio:
                 guard let kind = codecKind(for: codec) else { throw WebRTCCodecError.unavailable(.opus) }
-                return try RTCTrackEncoder(audio: kind, channelCount: pcm.channelCount)
+                return try RTCTrackEncoder(audio: kind, channelCount: Int(codec.channels ?? 1))
             case .video:
                 return try RTCTrackEncoder(h264: .init())
             }
@@ -212,7 +208,10 @@ final class ScriptRTCMediaBridge {
             return
         }
         let receiverTrack = receiver.trackObject?.hostState as? ScriptMediaTrack
-        let sink = receives ? receiverTrack.map { $0.makeIncomingFrameSink() } : nil
+        receiver.setAudioSource(receives ? remoteSSRC : nil)
+        let sink =
+            receives
+            ? receiverTrack?.makeIncomingFrameSink(audioStatistics: receiver.audioStatistics?.counters) : nil
         if !receives { receiverTrack?.removeIncomingFrameSink() }
         let endpoint = Endpoint(
             mid: mid,
@@ -259,6 +258,8 @@ final class ScriptRTCMediaBridge {
 
     func receive(_ frame: RTPFrame, mid: String) { endpoints[mid]?.receive(frame) }
 
+    func requestKeyFrame(mid: String) { endpoints[mid]?.requestKeyFrame() }
+
     func remove(mid: String, sender: ScriptRTCRtpSender?, receiver: ScriptRTCRtpReceiver?) {
         activeMids.remove(mid)
         if let outgoing = outgoingTracks.removeValue(forKey: mid) {
@@ -268,6 +269,7 @@ final class ScriptRTCMediaBridge {
         {
             senderTrack.removeOutgoingFrameHandler(for: senderObject)
         }
+        receiver?.setAudioSource(nil)
         (receiver?.trackObject?.hostState as? ScriptMediaTrack)?.removeIncomingFrameSink()
         endpoints[mid] = nil
         transport.submit(.stopMedia(mid: mid))

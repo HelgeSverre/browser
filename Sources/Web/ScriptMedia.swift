@@ -507,9 +507,12 @@ final class ScriptMediaTrack: ScriptEventTarget {
 
     /// Decoder-owned frame sink. Its fan-out is presentation-only and may be
     /// called on a codec queue; neither it nor handlers may invoke JavaScript.
-    func makeIncomingFrameSink() -> ScriptMediaIncomingFrameSink {
+    func makeIncomingFrameSink(audioStatistics: ScriptRTCAudioReceptionStatistics? = nil)
+        -> ScriptMediaIncomingFrameSink
+    {
         makeIncomingFrameSink { [weak self] frame in
             guard let self else { return }
+            if case .audio(let pcm, _) = frame { audioStatistics?.record(pcm: pcm) }
             guard let frame = self.outputGate.output(frame) else { return }
             let state = self.presentationLock.withLock {
                 (self.remoteAudioOutput, Array(self.incomingFrameHandlers.values))
@@ -684,6 +687,8 @@ enum ScriptMedia {
     private static let baseTrackPrototype = JSHostSlot("mediaTrackPrototype")
     private static let baseStreamPrototype = JSHostSlot("mediaStreamPrototype")
     private static let baseDevicePrototype = JSHostSlot("mediaDevicePrototype")
+    private static let streamTrackEventPrototype = JSHostSlot("mediaStreamTrackEventPrototype")
+    private static let streamTrackEventTrack = JSHostSlot("mediaStreamTrackEventTrack")
 
     static func install(
         on navigator: Navigator.Installed,
@@ -1038,7 +1043,6 @@ enum ScriptMedia {
     }
 
     private static func installTrackEvent(in context: JSContext, events: EventInterfaces) {
-        let trackSlot = JSHostSlot("track")
         let interface = context.installHostInterface(
             "MediaStreamTrackEvent",
             length: 1,
@@ -1054,13 +1058,29 @@ enum ScriptMedia {
             }
             let track = try context.property("track", of: initObject)
             _ = try ScriptMediaTrack.require(track)
-            trackSlot[object] = track
+            streamTrackEventTrack[object] = track
         }
         interface.getter("track") { receiver in
-            guard case .object(let object) = receiver, let track = trackSlot[object] else {
+            guard case .object(let object) = receiver, let track = streamTrackEventTrack[object] else {
                 throw JSError.type("Illegal invocation: expected a MediaStreamTrackEvent receiver")
             }
             return track
+        }
+        streamTrackEventPrototype[context.globalObject] = .object(interface.prototype)
+    }
+
+    static func dispatchStreamTrackEvent(
+        _ type: String,
+        track: JSObject,
+        on stream: JSObject,
+        events: EventInterfaces,
+        in context: JSContext
+    ) throws {
+        guard case .object(let prototype)? = streamTrackEventPrototype[context.globalObject] else {
+            throw JSError.host("MediaStreamTrackEvent is unavailable")
+        }
+        try events.dispatch(DOMEvent(type: type), on: stream, prototype: prototype) { event in
+            streamTrackEventTrack[event] = .object(track)
         }
     }
 

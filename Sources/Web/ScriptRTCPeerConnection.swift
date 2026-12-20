@@ -1192,7 +1192,12 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         case .mediaState(let mid, let state):
             mediaBridge.transportStateChanged(mid: mid, state: state)
 
-        case .rtcp, .mediaError:
+        case .rtcp(let mid, let packets):
+            if packets.contains(where: { if case .pictureLossIndication = $0 { true } else { false } }) {
+                mediaBridge.requestKeyFrame(mid: mid)
+            }
+
+        case .mediaError:
             break
 
         case .error:
@@ -1260,6 +1265,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             entry["bufferedAmount"] = .number(channel.bufferedAmount)
             entries.append((identifier, .object(entry)))
         }
+        entries.append(contentsOf: try audioInboundStatistics(in: context))
         return ScriptRTCStatsReport(entries: entries)
     }
 
@@ -1457,10 +1463,14 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         local: RTCSDPMediaSection,
         remote: RTCSDPMediaSection
     ) -> RTPCodec? {
-        for codec in local.codecs {
+        let localAnswer = currentLocalDescription?.data.type == "answer"
+        let answer = localAnswer ? local : remote
+        let offer = localAnswer ? remote : local
+        for codec in answer.codecs {
             guard
-                remote.codecs.contains(where: {
-                    $0.name.caseInsensitiveCompare(codec.name) == .orderedSame
+                offer.codecs.contains(where: {
+                    $0.payloadType == codec.payloadType
+                        && $0.name.caseInsensitiveCompare(codec.name) == .orderedSame
                         && $0.clockRate == codec.clockRate
                 })
             else { continue }
@@ -1562,7 +1572,33 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         }
         // Associate every track first. The first track event must already
         // expose all tracks from this description with the same MSID.
+        typealias StreamMutation = (stream: JSObject, track: JSObject)
+        var additions: [StreamMutation] = []
+        var removals: [StreamMutation] = []
         var pending: [(receiver: JSObject, track: JSObject, streams: [JSObject], transceiver: JSObject)] = []
+
+        func updateStreams(
+            for receiver: ScriptRTCRtpReceiver,
+            track: JSObject,
+            desired: [JSObject]
+        ) {
+            let previous = receiver.streamObjects
+            for object in previous where !desired.contains(where: { $0 === object }) {
+                guard let stream = object.hostState as? ScriptMediaStream, stream.contains(track) else {
+                    continue
+                }
+                stream.remove(track)
+                removals.append((object, track))
+            }
+            for object in desired where !previous.contains(where: { $0 === object }) {
+                guard let stream = object.hostState as? ScriptMediaStream, !stream.contains(track) else {
+                    continue
+                }
+                stream.add(track)
+                additions.append((object, track))
+            }
+            receiver.setStreams(desired)
+        }
         for section in description.media {
             let kind: String
             switch section.kind {
@@ -1575,6 +1611,9 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             guard section.port != 0,
                 section.direction == .sendOnly || section.direction == .sendRecv
             else {
+                if let associated, let track = associated.receiver.trackObject {
+                    updateStreams(for: associated.receiver, track: track, desired: [])
+                }
                 associated?.receiver.receivingRemoteTrack = false
                 continue
             }
@@ -1612,19 +1651,17 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
                 transceiver = state
             }
             transceiver.updateNegotiated(mid: mid, currentDirection: transceiver.currentDirection)
-            guard !transceiver.receiver.receivingRemoteTrack else { continue }
             guard let track = transceiver.receiver.trackObject,
                 let receiver = transceiver.receiver.wrapperObject
             else { continue }
             var streams: [JSObject] = []
             for id in section.streamIDs.map(\.streamID) where id != "-" {
-                if let object = streamsByID[id], let stream = object.hostState as? ScriptMediaStream {
-                    stream.add(track)
+                if let object = streamsByID[id] {
                     if !streams.contains(where: { $0 === object }) { streams.append(object) }
                 } else {
                     let object = try ScriptMedia.makeStream(
                         id: id,
-                        tracks: [track],
+                        tracks: [],
                         in: context,
                         events: events
                     )
@@ -1632,9 +1669,25 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
                     streams.append(object)
                 }
             }
-            transceiver.receiver.setTrack(track, streams: streams)
+            let previousAdditions = additions.count
+            updateStreams(for: transceiver.receiver, track: track, desired: streams)
+            // A new stream association also fires track on an active receiver.
+            guard !transceiver.receiver.receivingRemoteTrack || additions.count > previousAdditions else {
+                continue
+            }
             transceiver.receiver.receivingRemoteTrack = true
             pending.append((receiver, track, streams, transceiverObject))
+        }
+        for (type, changes) in [("removetrack", removals), ("addtrack", additions)] {
+            for (stream, track) in changes {
+                try ScriptMedia.dispatchStreamTrackEvent(
+                    type,
+                    track: track,
+                    on: stream,
+                    events: events,
+                    in: context
+                )
+            }
         }
         for (receiver, track, streams, transceiverObject) in pending {
             try events.dispatch(

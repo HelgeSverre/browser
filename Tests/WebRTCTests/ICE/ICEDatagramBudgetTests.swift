@@ -8,6 +8,7 @@ struct ICEDatagramBudgetTests {
         let budget = try ICEMeasuredDatagramBudget(pathMTU: 1_500, addressFamily: .ipv6)
 
         #expect(budget.maximumUDPPayload == 1_452)
+        #expect(budget.initialVideoDatagramSize == 1_232)
         #expect(budget.source == .kernelPathMTU)
     }
 
@@ -19,6 +20,7 @@ struct ICEDatagramBudgetTests {
         )
 
         #expect(budget.maximumUDPPayload == 548)
+        #expect(budget.initialVideoDatagramSize == 548)
         #expect(budget.source == .rfc8085EffectiveMTU)
     }
 

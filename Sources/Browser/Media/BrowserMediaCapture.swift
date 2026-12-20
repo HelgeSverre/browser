@@ -641,7 +641,7 @@ private final class NativeCaptureSource: NSObject, ScriptMediaRawFrameSource,
         else { return }
         let timestamp = CMTimeConvertScale(
             CMSampleBufferGetPresentationTimeStamp(sampleBuffer),
-            timescale: 48_000,
+            timescale: CMTimeScale(frame.sampleRate),
             method: .default
         )
         deliver(.audio(frame, timestamp: UInt32(truncatingIfNeeded: timestamp.value)))

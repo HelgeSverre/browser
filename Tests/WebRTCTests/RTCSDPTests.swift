@@ -16,7 +16,7 @@ struct RTCSDPTests {
             t=0 0\r
             a=group:BUNDLE 0 1\r
             a=msid-semantic: WMS *\r
-            m=audio 9 UDP/TLS/RTP/SAVPF 111\r
+            m=audio 9 UDP/TLS/RTP/SAVPF 111 0\r
             c=IN IP4 0.0.0.0\r
             a=mid:0\r
             a=sendrecv\r
@@ -26,6 +26,7 @@ struct RTCSDPTests {
             a=fingerprint:sha-256 \(fingerprint)\r
             a=setup:actpass\r
             a=rtcp-mux\r
+            a=rtpmap:0 PCMU/8000\r
             a=rtpmap:111 opus/48000/2\r
             a=fmtp:111 minptime=10;useinbandfec=1\r
             a=rtcp-fb:111 transport-cc\r
@@ -48,7 +49,7 @@ struct RTCSDPTests {
         #expect(document.bundledMediaIDs == ["0", "1"])
         #expect(document.media.count == 2)
         #expect(document.media[0].connection?.address == "0.0.0.0")
-        #expect(document.media[0].codecs[0].name == "opus")
+        #expect(document.media[0].codecs.map(\.name) == ["opus", "PCMU"])
         #expect(document.media[0].codecs[0].feedback == [.init(type: "transport-cc")])
         #expect(document.media[1].sctpPort == 5000)
         #expect(document.media[1].transport.candidates[0].endpoint.port == 5000)

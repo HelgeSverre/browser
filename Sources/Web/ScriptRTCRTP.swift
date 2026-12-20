@@ -172,6 +172,13 @@ final class ScriptRTCRtpReceiver: JSReferenceHolder {
     // has not yet retained the receiver wrapper itself.
     var wrapperObject: JSObject?
 
+    private(set) var audioStatistics: (ssrc: UInt32, counters: ScriptRTCAudioReceptionStatistics)?
+
+    func setAudioSource(_ ssrc: UInt32?) {
+        guard kind == "audio", audioStatistics?.ssrc != ssrc else { return }
+        audioStatistics = ssrc.map { ($0, ScriptRTCAudioReceptionStatistics()) }
+    }
+
     init(kind: String, trackObject: JSObject?, streamObjects: [JSObject] = []) {
         self.kind = kind
         self.trackObject = trackObject
@@ -188,6 +195,8 @@ final class ScriptRTCRtpReceiver: JSReferenceHolder {
             track.attach(to: wrapperObject)
         }
     }
+
+    func setStreams(_ streams: [JSObject]) { streamObjects = streams }
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
         if let trackObject { graph.visit(.object(trackObject)) }
