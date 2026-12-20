@@ -137,10 +137,9 @@ final class Browser: NSObject, NSApplicationDelegate {
         return "https://\(trimmed)"
     }
 
-    private static func runHeadless(options: AutomationLaunchOptions, profile: UserProfile) -> Never {
-        let defaultSession = makeSession(profile: profile)
-        let storageDirectory = profile.storageDirectory
-        let isReadOnly = profile.isReadOnly
+    private nonisolated static func runHeadless(options: AutomationLaunchOptions, profile: UserProfile)
+        -> Never
+    {
         let (shutdownStream, shutdownContinuation) = AsyncStream<Bool>.makeStream()
         let signalQueue = DispatchQueue(label: "browser.headless.signals")
         signal(SIGTERM, SIG_IGN)
@@ -153,6 +152,9 @@ final class Browser: NSObject, NSApplicationDelegate {
         sigint.resume()
 
         Task.detached {
+            let (defaultSession, storageDirectory, isReadOnly) = await MainActor.run {
+                (makeSession(profile: profile), profile.storageDirectory, profile.isReadOnly)
+            }
             let viewport = options.windowSize ?? CGSize(width: 1280, height: 800)
             let host = HeadlessBrowserHost(
                 defaultViewport: viewport,
