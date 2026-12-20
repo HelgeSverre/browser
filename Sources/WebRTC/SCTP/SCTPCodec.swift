@@ -8,7 +8,7 @@ public enum SCTPCodec {
             let sourcePort = bytes16(datagram, at: 0),
             let destinationPort = bytes16(datagram, at: 2),
             let verificationTag = bytes32(datagram, at: 4),
-            let checksum = bytes32(datagram, at: 8)
+            let checksum = sctpChecksum(datagram, at: 8)
         else {
             throw SCTPFailure.malformedPacket
         }
@@ -52,8 +52,7 @@ public enum SCTPCodec {
         append(packet.verificationTag, to: &data)
         append(UInt32.zero, to: &data)
         for chunk in packet.chunks { try encode(chunk, to: &data) }
-        let checksum = crc32c(data)
-        data.replaceSubrange(8..<12, with: encoded(checksum))
+        data.replaceSubrange(8..<12, with: encodedSCTPChecksum(crc32c(data)))
         return data
     }
 
@@ -357,6 +356,16 @@ public enum SCTPCodec {
             | UInt32(data[index + 3])
     }
 
+    /// SCTP's reflected CRC-32C remainder is carried least-significant byte
+    /// first in the common header (RFC 9260, Section 6.8.1). This is the one
+    /// multi-byte SCTP header field that does not use network byte order.
+    private static func sctpChecksum(_ data: Data, at offset: Int) -> UInt32? {
+        guard offset >= 0, offset + 4 <= data.count else { return nil }
+        let index = data.startIndex + offset
+        return UInt32(data[index]) | UInt32(data[index + 1]) << 8 | UInt32(data[index + 2]) << 16
+            | UInt32(data[index + 3]) << 24
+    }
+
     private static func append<T: FixedWidthInteger>(_ value: T, to data: inout Data) {
         var bigEndian = value.bigEndian
         withUnsafeBytes(of: &bigEndian) { data.append(contentsOf: $0) }
@@ -368,8 +377,17 @@ public enum SCTPCodec {
         return result
     }
 
-    /// RFC 9260 CRC-32C uses a reflected polynomial. The resulting field is
-    /// serialized by the common-header integer encoder in network byte order.
+    private static func encodedSCTPChecksum(_ checksum: UInt32) -> Data {
+        Data([
+            UInt8(truncatingIfNeeded: checksum),
+            UInt8(truncatingIfNeeded: checksum >> 8),
+            UInt8(truncatingIfNeeded: checksum >> 16),
+            UInt8(truncatingIfNeeded: checksum >> 24),
+        ])
+    }
+
+    /// RFC 9260 CRC-32C uses a reflected polynomial. The raw remainder is
+    /// serialized by `encodedSCTPChecksum`, using SCTP's checksum byte order.
     private static func crc32c(_ data: Data) -> UInt32 {
         var crc: UInt32 = 0xFFFF_FFFF
         for byte in data {
