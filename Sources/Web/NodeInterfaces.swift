@@ -215,7 +215,7 @@ struct NodeInterfaces {
                 case .webHTMLTableRowElement: bridge.installTableRowPrototype(interface)
                 case .webHTMLTableCellElement: bridge.installTableCellPrototype(interface)
                 case .webHTMLImageElement: bridge.installImagePrototype(interface)
-                case .webHTMLMediaElement: bridge.installVideoMediaPrototype(interface)
+                case .webHTMLMediaElement: bridge.installMediaPrototype(interface)
                 case .webHTMLVideoElement: bridge.installVideoPrototype(interface)
                 case .webHTMLButtonElement: bridge.installButtonPrototype(interface)
                 case .webHTMLDetailsElement: bridge.installDetailsPrototype(interface)

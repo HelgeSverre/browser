@@ -250,7 +250,8 @@ extension MP4SegmentReader {
         let timescaleOffset = mdhdVersion == 1 ? 20 : 12
         guard mdhd.count >= timescaleOffset + 4 else { throw ReaderError.malformedBox }
         let timescale = try mdhd.u32(at: timescaleOffset)
-        guard timescale > 0 else { throw ReaderError.malformedBox }
+        // CMTimeScale is a signed 32-bit integer. Clamping would change the clock.
+        guard timescale > 0, Int32(exactly: timescale) != nil else { throw ReaderError.malformedBox }
         let handler = FourCC(try hdlr.u32(at: 8))
         guard stsd.count >= 16, try stsd.u32(at: 4) == 1 else { throw ReaderError.unsupportedTrack }
         let entryLength = try stsd.u32(at: 8)
@@ -501,6 +502,7 @@ extension MP4SegmentReader {
         for entry in try children(of: traf) where entry.box.type == .trun {
             let parsed = try parseTrun(
                 entry.payload,
+                payloadBytes: combined.count - payloadStart,
                 defaultDuration: defaultDuration,
                 defaultSize: defaultSize,
                 defaultFlags: defaultFlags
@@ -516,6 +518,9 @@ extension MP4SegmentReader {
                 else { throw ReaderError.invalidSampleData }
                 let bytes = combined.subdata(in: dataCursor..<(dataCursor + Int(sample.size)))
                 let presentation = try addSigned(decodeCursor, sample.compositionOffset)
+                // Both endpoints must fit the signed Core Media timeline.
+                guard max(decodeCursor, presentation) <= UInt64(Int64.max) - UInt64(sample.duration)
+                else { throw ReaderError.invalidSampleData }
                 samples.append(
                     try makeSample(
                         bytes: bytes,
@@ -545,6 +550,7 @@ extension MP4SegmentReader {
 
     fileprivate static func parseTrun(
         _ data: Data,
+        payloadBytes: Int,
         defaultDuration: UInt32?,
         defaultSize: UInt32?,
         defaultFlags: UInt32?
@@ -570,6 +576,11 @@ extension MP4SegmentReader {
         } else {
             firstFlags = nil
         }
+        // Each entry consumes at least one byte of mdat and exactly one
+        // word per flagged sample field in trun. Check before allocation.
+        let bytesPerEntry = (flags & 0xf00).nonzeroBitCount * 4
+        guard count <= payloadBytes, bytesPerEntry == 0 || count <= (data.count - offset) / bytesPerEntry
+        else { throw ReaderError.invalidSampleData }
         var samples: [FragmentSample] = []
         samples.reserveCapacity(count)
         for index in 0..<count {

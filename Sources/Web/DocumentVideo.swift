@@ -61,7 +61,7 @@ final class DocumentVideo {
     private final class Track {
         let element: VideoElement
         var key: VideoElement.SourceKey?
-        var candidates = ArraySlice<(url: URL, source: JSObject?)>()
+        var candidates = ArraySlice<(url: URL, source: JSObject?, blob: BlobURLStore.Blob?)>()
         weak var mediaSources: ScriptMediaSource?
         var source: JSObject?
         var generation = 0
@@ -174,7 +174,10 @@ final class DocumentVideo {
         inbox.post(message, at: bridge.timers.now())
     }
 
-    func applyVolume(_ element: VideoElement, in bridge: ScriptBridge) {
+    func applyVolume(_ element: VideoElement, in bridge: ScriptBridge) throws {
+        if !element.paused, !allowedToPlay(element, in: bridge) {
+            try pause(element, in: bridge)
+        }
         element.player?.muted = bridge.audio.muted || element.muted
         element.player?.volume = element.volume
         bridge.audio.updatePlaying()
@@ -237,6 +240,7 @@ final class DocumentVideo {
         let track = track(for: element)
         let previous = element.networkState
         track.stop()
+        track.candidates = []
         try reject(track, in: bridge.context)
         generation &+= 1
         track.generation = generation
@@ -265,7 +269,8 @@ final class DocumentVideo {
         let base = bridge.documentBaseURL.flatMap { URL(string: $0.href) } ?? bridge.location.url
         track.candidates =
             element.sources(relativeTo: base).map {
-                ($0, bridge.mediaSources.source(for: $0))
+                let blob = $0.scheme == "blob" ? bridge.policy.blobURLs.resolve($0.absoluteString) : nil
+                return ($0, bridge.mediaSources.source(for: $0), blob)
             }[...]
         if element.node["preload"]?.lowercased() == "none" && element.node["autoplay"] == nil {
             element.networkState = 1
@@ -346,7 +351,7 @@ final class DocumentVideo {
     private func openNext(_ track: Track, in bridge: ScriptBridge, session: BrowserSession) throws {
         let element = track.element
         track.stop()
-        while let (url, source) = track.candidates.popFirst() {
+        while let (url, source, blob) = track.candidates.popFirst() {
             element.currentSrc = url.absoluteString
             let id = ObjectIdentifier(element.node)
             let now = bridge.timers.now
@@ -356,7 +361,16 @@ final class DocumentVideo {
             }
             do {
                 let player: any VideoPlayback
-                if url.scheme == "blob" {
+                if let blob {
+                    guard bridge.policy.allowsMediaSource(url) else { continue }
+                    let resource = try VideoResource(
+                        url: url,
+                        session: session,
+                        policy: bridge.policy.videoPolicy,
+                        blob: blob
+                    )
+                    player = VideoOutput(resource: resource, notify: notify)
+                } else if url.scheme == "blob" {
                     guard bridge.policy.allowsMediaSource(url), let source,
                         let attached = bridge.mediaSources.attach(source, notify: notify)
                     else { continue }
@@ -440,6 +454,7 @@ final class DocumentVideo {
         switch event {
         case .ready(let duration, let size, let hasAudio):
             let initial = element.readyState == 0
+            track.candidates = []
             track.hasAudio = hasAudio
             element.networkState = 1
             if let duration, element.duration != duration {

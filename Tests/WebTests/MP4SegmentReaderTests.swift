@@ -34,9 +34,13 @@ struct MP4SegmentReaderTests {
 
     private func initialization() -> Data {
         let avcC = Data([
-            1, 66, 192, 31, 255, 225, 0, 13,
-            103, 66, 192, 31, 218, 1, 64, 22, 236, 4, 64, 0, 0,
-            1, 0, 4, 104, 206, 60, 128,
+            // SPS and PPS from an ffmpeg `testsrc2` H.264 initialization
+            // segment. The inline data is a stable neutral input, independent
+            // of either target site.
+            1, 100, 0, 10, 255, 225, 0, 24,
+            103, 100, 0, 10, 172, 217, 68, 123, 1, 16, 0, 0, 3, 0,
+            16, 0, 0, 3, 0, 64, 241, 34, 89, 96,
+            1, 0, 6, 104, 235, 227, 203, 34, 192,
         ])
         let visualEntry = box("avc1", Data(repeating: 0, count: 78) + box("avcC", avcC))
         let stsd = fullBox(0, 0, u32(1) + visualEntry)

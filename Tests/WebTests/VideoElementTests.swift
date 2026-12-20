@@ -51,6 +51,16 @@ import Testing
                 const playable = ["maybe", "probably"].includes(video.canPlayType("video/mp4"));
                 const audioType = HTMLMediaElement.prototype.canPlayType.call(
                   document.createElement("audio"), "audio/mp4");
+                const audio = document.createElement("audio");
+                let audioMediaMembers = true;
+                try {
+                  void audio.readyState; void audio.networkState; void audio.seeking;
+                  void audio.duration; void audio.buffered.length; void audio.currentSrc;
+                  audio.preload = "metadata"; audio.controls = true; audio.autoplay = true;
+                  audio.defaultMuted = true; audio.volume = 0.5; audio.playbackRate = 0;
+                  audio.currentTime = 0; HTMLMediaElement.prototype.load.call(audio);
+                  HTMLMediaElement.prototype.pause.call(audio);
+                } catch (error) { audioMediaMembers = false; }
                 video.poster = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
                 let handlerRan = false;
                 video.onplay = () => handlerRan = true;
@@ -66,7 +76,7 @@ import Testing
                     video.videoWidth === 0 && video.videoHeight === 0 &&
                     video.poster.startsWith("data:image/gif") && typeof audioType === "string" &&
                     video.playsInline && video.muted && video.volume === 0.25 && video.playbackRate === 0 &&
-                    handlerRan && rejected && unsupportedRate && invalidTime)
+                    handlerRan && rejected && unsupportedRate && invalidTime && audioMediaMembers)
                   document.title = "media-video";
                 </script>
                 """,

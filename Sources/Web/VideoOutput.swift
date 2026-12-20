@@ -48,6 +48,7 @@ protocol VideoPlayback: AnyObject {
 final class VideoOutput: NSObject, VideoPlayback, @unchecked Sendable {
     private struct State: @unchecked Sendable {
         var stopped = false
+        var requestedPlay = false
         var playbackRate = 1.0
         var lastFrameTime = CMTime.invalid
         var observations: [NSKeyValueObservation] = []
@@ -113,10 +114,11 @@ final class VideoOutput: NSObject, VideoPlayback, @unchecked Sendable {
         set {
             let rate = state.withLock { state -> Double? in
                 guard !state.stopped else { return nil }
-                state.playbackRate = newValue.isFinite ? max(0, newValue) : 1
-                return state.playbackRate
+                guard Float(newValue).isFinite, newValue >= 0 else { return nil }
+                state.playbackRate = newValue
+                return state.requestedPlay ? state.playbackRate : nil
             }
-            guard let rate, player.timeControlStatus == .playing else { return }
+            guard let rate else { return }
             player.rate = Float(rate)
         }
     }
@@ -142,6 +144,7 @@ final class VideoOutput: NSObject, VideoPlayback, @unchecked Sendable {
     func play() -> Bool {
         let rate = state.withLock { state -> Double? in
             guard !state.stopped else { return nil }
+            state.requestedPlay = true
             return state.playbackRate
         }
         guard let rate, item.status != .failed else { return false }
@@ -150,6 +153,7 @@ final class VideoOutput: NSObject, VideoPlayback, @unchecked Sendable {
     }
 
     func pause() {
+        state.withLock { $0.requestedPlay = false }
         guard !isStopped else { return }
         player.pause()
     }

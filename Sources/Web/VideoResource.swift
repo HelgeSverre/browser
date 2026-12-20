@@ -12,13 +12,26 @@ final class VideoResource {
     // AVAssetResourceLoader retains its delegate weakly.
     private let loader: Loader
 
-    init(url: URL, session: BrowserSession, policy: ResourceRequestPolicy) throws {
-        guard policy.allows(url) else { throw BrowserSessionError.policyRejected }
-        switch url.scheme?.lowercased() {
-        case "http", "https", "file", "data": break
-        default: throw BrowserSessionError.unsupportedScheme(url.scheme)
+    init(
+        url: URL,
+        session: BrowserSession,
+        policy: ResourceRequestPolicy,
+        blob: BlobURLStore.Blob? = nil
+    ) throws {
+        let response: Response?
+        if url.scheme == "blob", let blob, let local = blob.response(url: url, range: nil) {
+            // Selection already resolved the URL in the document's partition
+            // and checked media-src. Keep that snapshot if the URL is revoked.
+            response = local
+        } else {
+            guard policy.allows(url) else { throw BrowserSessionError.policyRejected }
+            switch url.scheme?.lowercased() {
+            case "http", "https", "file", "data": break
+            default: throw BrowserSessionError.unsupportedScheme(url.scheme)
+            }
+            response = nil
         }
-        let loader = Loader(url: url, session: session, policy: policy)
+        let loader = Loader(url: url, session: session, policy: policy, response: response)
         self.loader = loader
         asset = AVURLAsset(
             url: loader.assetURL,
@@ -48,10 +61,11 @@ extension VideoResource {
         private var tasks: [ObjectIdentifier: Task<Void, Never>] = [:]
         private var localResponse: Response?
 
-        init(url: URL, session: BrowserSession, policy: ResourceRequestPolicy) {
+        init(url: URL, session: BrowserSession, policy: ResourceRequestPolicy, response: Response?) {
             sourceURL = url
             self.session = session
             self.policy = policy
+            localResponse = response
             // ScriptPolicy's media boundary carries the document URL. A
             // standalone policy has no document context, so it is limited to
             // a same-URL request with no inherited cookie or file authority.

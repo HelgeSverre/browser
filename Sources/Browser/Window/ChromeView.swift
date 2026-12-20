@@ -19,6 +19,11 @@ final class ChromeView: NSView {
     var pageFullscreen = false {
         didSet {
             guard pageFullscreen != oldValue else { return }
+            if pageFullscreen {
+                addSubview(fullscreenExit, positioned: .above, relativeTo: pages)
+            } else {
+                fullscreenExit.removeFromSuperview()
+            }
             needsLayout = true
         }
     }
@@ -76,11 +81,10 @@ final class ChromeView: NSView {
         // In reading order, which is also the order assistive technology meets them.
         for view in [strip, toolbar, separator, pages] { addSubview(view) }
         fullscreenExit.bezelStyle = .rounded
+        fullscreenExit.identifier = NSUserInterfaceItemIdentifier("fullscreen-exit")
         fullscreenExit.setAccessibilityIdentifier("fullscreen-exit")
         fullscreenExit.target = self
         fullscreenExit.action = #selector(exitFullscreen)
-        fullscreenExit.isHidden = true
-        addSubview(fullscreenExit, positioned: .above, relativeTo: pages)
     }
 
     /// Keep the bar or the panel in reading order: before the page when it is above or beside it,
@@ -116,6 +120,7 @@ final class ChromeView: NSView {
 
     // Find draws above the page but stays next to the toolbar in the reading order.
     override func accessibilityChildren() -> [Any]? {
+        if pageFullscreen { return NSAccessibility.unignoredChildren(from: [fullscreenExit, pages]) }
         guard let findBar else { return super.accessibilityChildren() }
         var views = subviews.filter { $0 !== findBar }
         if let index = views.firstIndex(of: toolbar) { views.insert(findBar, at: index + 1) }
@@ -161,7 +166,6 @@ final class ChromeView: NSView {
                 width: size.width,
                 height: size.height
             )
-            fullscreenExit.isHidden = false
             return
         }
         strip.isHidden = false
@@ -171,7 +175,6 @@ final class ChromeView: NSView {
         panel?.isHidden = false
         developer?.isHidden = false
         findBar?.isHidden = false
-        fullscreenExit.isHidden = true
         let frames = ChromeLayout.frames(
             size: bounds.size,
             stripHeight: window.stripHeight,

@@ -13,6 +13,7 @@ package struct VideoControlsViewState: Sendable, Equatable {
     package var duration: Double
     package var bufferedTime: Double
     package var canEnterFullscreen: Bool
+    package var isFullscreen: Bool
 
     package init(
         paused: Bool,
@@ -20,7 +21,8 @@ package struct VideoControlsViewState: Sendable, Equatable {
         currentTime: Double,
         duration: Double,
         bufferedTime: Double = 0,
-        canEnterFullscreen: Bool = false
+        canEnterFullscreen: Bool = false,
+        isFullscreen: Bool = false
     ) {
         self.paused = paused
         self.muted = muted
@@ -28,6 +30,7 @@ package struct VideoControlsViewState: Sendable, Equatable {
         self.duration = duration
         self.bufferedTime = bufferedTime
         self.canEnterFullscreen = canEnterFullscreen
+        self.isFullscreen = isFullscreen
     }
 
     package static let unavailable = Self(
@@ -45,6 +48,19 @@ package struct VideoControlsViewState: Sendable, Equatable {
     package var bufferedFraction: Double {
         guard seekable else { return 0 }
         return min(1, max(0, bufferedTime / duration))
+    }
+
+    package func action(forKey key: String) -> VideoControlAction? {
+        switch key {
+        case " ", "Spacebar": return .togglePlayback
+        case "m", "M": return .toggleMute
+        case "f", "F": return canEnterFullscreen ? .enterFullscreen : nil
+        case "ArrowLeft" where seekable:
+            return .seek(max(0, currentTime - 5))
+        case "ArrowRight" where seekable:
+            return .seek(min(duration, currentTime + 5))
+        default: return nil
+        }
     }
 }
 
@@ -102,7 +118,7 @@ package struct VideoControlsGeometry: Sendable, Equatable {
     }
 
     package var fullscreenButton: CGRect? {
-        guard state.canEnterFullscreen else { return nil }
+        guard state.canEnterFullscreen, content.width >= 110 else { return nil }
         return CGRect(
             x: bar.maxX - Self.inset - Self.buttonSide,
             y: playButton.minY,
@@ -111,9 +127,22 @@ package struct VideoControlsGeometry: Sendable, Equatable {
         )
     }
 
+    package var timeLabel: CGRect? {
+        guard state.seekable else { return nil }
+        let timeWidth = CGFloat(timeText(current: state.currentTime, duration: state.duration).count) * 7
+        let space = (fullscreenButton?.minX ?? bar.maxX - Self.inset) - muteButton.maxX
+        guard space >= timeWidth + 44 else { return nil }
+        return CGRect(
+            x: muteButton.maxX + 4,
+            y: bar.minY,
+            width: timeWidth,
+            height: bar.height
+        )
+    }
+
     package var track: CGRect {
         let end = fullscreenButton?.minX ?? (bar.maxX - Self.inset)
-        let start = muteButton.maxX + 8
+        let start = (timeLabel?.maxX ?? muteButton.maxX) + 8
         return CGRect(x: start, y: bar.midY - 2, width: max(0, end - start - 8), height: 4)
     }
 
@@ -129,19 +158,8 @@ package struct VideoControlsGeometry: Sendable, Equatable {
         return .seek(fraction * state.duration)
     }
 
-    /// Space is the media-button activation key. Arrow keys leave custom
-    /// player shortcuts untouched and only operate on a focused native video.
     package func action(forKey key: String) -> VideoControlAction? {
-        switch key {
-        case " ", "Spacebar": return .togglePlayback
-        case "m", "M": return .toggleMute
-        case "f", "F": return state.canEnterFullscreen ? .enterFullscreen : nil
-        case "ArrowLeft" where state.seekable:
-            return .seek(max(0, state.currentTime - 5))
-        case "ArrowRight" where state.seekable:
-            return .seek(min(state.duration, state.currentTime + 5))
-        default: return nil
-        }
+        state.action(forKey: key)
     }
 
     package var accessibilityControls: [(label: String, rect: CGRect)] {
@@ -150,7 +168,9 @@ package struct VideoControlsGeometry: Sendable, Equatable {
             (state.muted ? "Unmute" : "Mute", muteButton),
         ]
         if state.seekable { controls.append(("Seek", track.insetBy(dx: 0, dy: -8))) }
-        if let fullscreenButton { controls.append(("Enter fullscreen", fullscreenButton)) }
+        if let fullscreenButton {
+            controls.append((state.isFullscreen ? "Exit fullscreen" : "Enter fullscreen", fullscreenButton))
+        }
         return controls
     }
 }
@@ -189,24 +209,114 @@ package func videoControlsCommands(
         ),
     ]
     var result = commands
-    let font = CTFontCreateWithName("Helvetica" as CFString, 15, nil)
-    let play = state.paused ? "▶" : "Ⅱ"
-    result.append(
-        .text(play, font, foreground, origin: iconOrigin(play, in: geometry.playButton), spacing: .init())
-    )
-    let mute = state.muted ? "×" : "●"
-    result.append(
-        .text(mute, font, foreground, origin: iconOrigin(mute, in: geometry.muteButton), spacing: .init())
-    )
+    appendPlaybackSymbol(to: &result, in: geometry.playButton, paused: state.paused, color: foreground)
+    appendSpeakerSymbol(to: &result, in: geometry.muteButton, muted: state.muted, color: foreground)
     if let button = geometry.fullscreenButton {
-        result.append(.text("⛶", font, foreground, origin: iconOrigin("⛶", in: button), spacing: .init()))
+        appendFullscreenSymbol(to: &result, in: button, exiting: state.isFullscreen, color: foreground)
+    }
+    if let label = geometry.timeLabel {
+        let font = CTFontCreateWithName("Helvetica" as CFString, 10, nil)
+        result.append(
+            .text(
+                timeText(current: state.currentTime, duration: state.duration),
+                font,
+                foreground,
+                origin: CGPoint(x: label.minX, y: label.midY + 3.5),
+                spacing: .init()
+            )
+        )
     }
     return result
 }
 
-private func iconOrigin(_ text: String, in rect: CGRect) -> CGPoint {
-    // These glyphs are intentionally small enough that the approximate advance
-    // stays centered across the system fonts used by the renderer.
-    let width = CGFloat(text.count) * 8
-    return CGPoint(x: rect.midX - width / 2, y: rect.midY + 5)
+private func appendPlaybackSymbol(
+    to commands: inout [DrawCommand],
+    in rect: CGRect,
+    paused: Bool,
+    color: Color
+) {
+    if paused {
+        let x = rect.midX - 5
+        let y = rect.midY - 7
+        commands.append(.fill(CGRect(x: x, y: y, width: 4, height: 14), color, radius: 0))
+        commands.append(.fill(CGRect(x: x + 4, y: y + 2, width: 3, height: 10), color, radius: 0))
+        commands.append(.fill(CGRect(x: x + 7, y: y + 5, width: 3, height: 4), color, radius: 0))
+    } else {
+        commands.append(
+            .fill(CGRect(x: rect.midX - 6, y: rect.midY - 7, width: 4, height: 14), color, radius: 1)
+        )
+        commands.append(
+            .fill(CGRect(x: rect.midX + 2, y: rect.midY - 7, width: 4, height: 14), color, radius: 1)
+        )
+    }
+}
+
+private func appendSpeakerSymbol(
+    to commands: inout [DrawCommand],
+    in rect: CGRect,
+    muted: Bool,
+    color: Color
+) {
+    let x = rect.midX - 9
+    let y = rect.midY
+    commands.append(.fill(CGRect(x: x, y: y - 4, width: 4, height: 8), color, radius: 1))
+    commands.append(.fill(CGRect(x: x + 4, y: y - 7, width: 3, height: 14), color, radius: 0))
+    commands.append(.fill(CGRect(x: x + 7, y: y - 10, width: 3, height: 20), color, radius: 0))
+    if muted {
+        let slash = Color(0.96, 0.25, 0.25, 1)
+        for step in 0..<6 {
+            commands.append(
+                .fill(
+                    CGRect(x: x + 3 + CGFloat(step) * 2, y: y - 10 + CGFloat(step) * 3, width: 4, height: 3),
+                    slash,
+                    radius: 0
+                )
+            )
+        }
+    } else {
+        commands.append(
+            .stroke(CGRect(x: x + 10, y: y - 7, width: 5, height: 14), color, width: 1.5, radius: 4)
+        )
+    }
+}
+
+private func appendFullscreenSymbol(
+    to commands: inout [DrawCommand],
+    in rect: CGRect,
+    exiting: Bool,
+    color: Color
+) {
+    let inset: CGFloat = exiting ? 8 : 6
+    let length: CGFloat = exiting ? 6 : 8
+    let thickness: CGFloat = 2
+    let left = rect.minX + inset
+    let right = rect.maxX - inset
+    let top = rect.minY + inset
+    let bottom = rect.maxY - inset
+    for (x, y, horizontal, vertical) in [
+        (left, top, 1.0, 1.0), (right, top, -1.0, 1.0),
+        (left, bottom, 1.0, -1.0), (right, bottom, -1.0, -1.0),
+    ] {
+        let horizontalX = horizontal > 0 ? x : x - length
+        let verticalY = vertical > 0 ? y : y - length
+        commands.append(
+            .fill(CGRect(x: horizontalX, y: y, width: length, height: thickness), color, radius: 0)
+        )
+        commands.append(.fill(CGRect(x: x, y: verticalY, width: thickness, height: length), color, radius: 0))
+    }
+}
+
+private func timeText(current: Double, duration: Double) -> String {
+    "\(clockText(current)) / \(clockText(duration))"
+}
+
+private func clockText(_ seconds: Double) -> String {
+    guard seconds >= 0, let value = Int(exactly: seconds.rounded(.down)) else { return "--:--" }
+    let hours = value / 3_600
+    let minutes = value / 60 % 60
+    let remainder = value % 60
+    if hours > 0 {
+        return "\(hours):\(String(format: "%02d", minutes)):\(String(format: "%02d", remainder))"
+    }
+    return "\(value / 60):\(String(format: "%02d", remainder))"
 }

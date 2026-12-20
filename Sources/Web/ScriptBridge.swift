@@ -996,7 +996,7 @@ final class ScriptBridge {
             installStyleSheet(on: object, node: node)
         }
         if node.namespace == .html, node.tag == "audio" { installAudio(on: object, node: node) }
-        if node.namespace == .html, node.tag == "video" { installVideo(on: object, node: node) }
+        if node.namespace == .html, node.tag == "video" { _ = video.element(for: node) }
         if node.htmlInterface == .webHTMLIFrameElement {
             for attribute in ["src", "srcdoc", "sandbox", "name"] {
                 if attribute == "srcdoc" {

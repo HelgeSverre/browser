@@ -12,7 +12,6 @@ extension DocumentVideo {
             bridge.map {
                 node.root(composed: true) === $0.document
                     && $0.windowDocument.window.parent == nil
-                    && $0.document.fullscreenElement == nil
             } ?? true
         return VideoControlsViewState(
             paused: element.paused,
@@ -20,7 +19,8 @@ extension DocumentVideo {
             currentTime: element.currentTime,
             duration: element.duration,
             bufferedTime: element.buffered.last?.upperBound ?? 0,
-            canEnterFullscreen: fullscreenAvailable
+            canEnterFullscreen: fullscreenAvailable,
+            isFullscreen: bridge?.document.fullscreenElement === node
         )
     }
 
@@ -33,10 +33,7 @@ extension DocumentVideo {
             case "KeyF": "f"
             default: key
             }
-        return VideoControlsGeometry(
-            content: CGRect(x: 0, y: 0, width: 84, height: 36),
-            state: state
-        )?.action(forKey: translated)
+        return state.action(forKey: translated)
     }
 
     /// Native media controls invoke the same HTML media operations as the
@@ -58,13 +55,17 @@ extension DocumentVideo {
             try seek(element, to: seconds, in: bridge)
         case .toggleMute:
             element.muted.toggle()
-            applyVolume(element, in: bridge)
+            try applyVolume(element, in: bridge)
         case .enterFullscreen:
             guard node.root(composed: true) === bridge.document,
-                bridge.windowDocument.window.parent == nil,
-                bridge.document.fullscreenElement == nil
+                bridge.windowDocument.window.parent == nil
             else { return false }
-            _ = try bridge.fullscreen.request(node, in: bridge)
+            if bridge.document.fullscreenElement === node {
+                _ = try bridge.fullscreen.exit(in: bridge)
+            } else {
+                guard bridge.document.fullscreenElement == nil else { return false }
+                _ = try bridge.fullscreen.request(node, in: bridge)
+            }
         }
         return true
     }

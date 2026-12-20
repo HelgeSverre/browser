@@ -28,11 +28,51 @@ import Testing
             url: try #require(URL(string: "https://example.test/"))
         )
         let session = BrowserSession()
+        defer { page.close() }
         try await page.prepare(session: session)
-        while page.title.isEmpty, let deadline = page.nextTaskDeadline, deadline <= .now {
+        while let deadline = page.nextTaskDeadline, deadline <= .now {
             _ = try await page.runDueTask(session: session)
         }
         #expect(page.title == "true/open,updatestart:true,update:false,updateend:false")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func revocationKeepsOnlySelectedAttachmentsAndRemovalInvalidatesBuffers() async throws {
+        let page = Page(
+            html: """
+                <video></video>
+                <script>
+                const v = document.querySelector("video"), m = new MediaSource();
+                const url = URL.createObjectURL(m), another = URL.createObjectURL(m), marks = [];
+                marks.push(url !== another, !MediaSource.isTypeSupported('video/mp4; codecs="vp09.00.10.08"'));
+                m.onsourceopen = () => {
+                  const list = m.sourceBuffers;
+                  const a = m.addSourceBuffer('audio/mp4; codecs="mp4a.40.2"');
+                  const b = m.addSourceBuffer("video/mp4");
+                  marks.push(list.length, list[0] === a);
+                  m.removeSourceBuffer(a);
+                  marks.push(list.length, list[0] === b, list[1] === undefined);
+                  try { a.appendBuffer(new Uint8Array()); } catch (e) { marks.push(e.name); }
+                  b.onupdate = () => marks.push("unexpected");
+                  b.onabort = () => marks.push("abort");
+                  b.onupdateend = () => { v.removeAttribute("src"); v.load(); };
+                  b.appendBuffer(new Uint8Array()); b.abort();
+                };
+                m.onsourceclose = () => document.title = marks.concat(m.readyState, m.sourceBuffers.length).join("/");
+                v.src = url;
+                URL.revokeObjectURL(url);
+                URL.revokeObjectURL(another);
+                </script>
+                """,
+            url: try #require(URL(string: "https://example.test/"))
+        )
+        let session = BrowserSession()
+        defer { page.close() }
+        try await page.prepare(session: session)
+        while let deadline = page.nextTaskDeadline, deadline <= .now {
+            _ = try await page.runDueTask(session: session)
+        }
+        #expect(page.title == "true/true/2/true/1/true/true/InvalidStateError/abort/closed/0")
         #expect(page.diagnostics.isEmpty)
     }
 }

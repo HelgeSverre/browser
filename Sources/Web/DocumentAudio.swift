@@ -53,6 +53,10 @@ final class DocumentAudio {
 
     private var inbox = DocumentInbox<(id: Int, event: Event)>()
     private var tracks: [Int: Track] = [:]
+    private let elements = NSMapTable<Node, AudioElement>(
+        keyOptions: [.weakMemory, .objectPointerPersonality],
+        valueOptions: .weakMemory
+    )
     private var nextID = 0
     private var observer: (@Sendable (Bool, Bool) -> Void)?
     /// The embedding document retains each attached child page. Keep the same
@@ -67,6 +71,14 @@ final class DocumentAudio {
     var activated = false
     var makeOutput: OutputFactory = SystemAudioOutput.init
     var nextDeadline: ContinuousClock.Instant? { inbox.nextDeadline }
+
+    /// The wrapper and a borrowed HTMLMediaElement method share one player.
+    func element(for node: Node) -> AudioElement {
+        if let existing = elements.object(forKey: node) { return existing }
+        let element = AudioElement(node)
+        elements.setObject(element, forKey: node)
+        return element
+    }
 
     func visitActiveNodes(_ visit: (Node) -> Void) {
         for track in tracks.values { visit(track.element.node) }
