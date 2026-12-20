@@ -1,0 +1,104 @@
+import DOM
+import Layout
+
+extension ScriptBridge {
+    func innerText(of element: Node) -> DOMString {
+        guard element.root(composed: true) === document else { return element.domTextContent }
+        if element.flatTreeElementAncestors.contains(where: { computedStyle($0, nil)["display"] == "none" }) {
+            return element.domTextContent
+        }
+        let style = computedStyle(element, nil)
+
+        // Required block boundaries collapse to their maximum count. Explicit
+        // breaks, including leading and trailing br elements, always survive.
+        enum Work {
+            case visit(Node, [String: String])
+            case boundary(Int)
+        }
+        var text = InnerTextBuffer()
+        var work = element.children.reversed().map { Work.visit($0, style) }
+        while let item = work.popLast() {
+            switch item {
+            case .boundary(let count):
+                text.boundary(count)
+            case .visit(let node, let parentStyle):
+                if node.isText {
+                    if (parentStyle["visibility"] ?? "visible") == "visible" {
+                        text.append(node.data, style: parentStyle)
+                    }
+                    continue
+                }
+                guard node.isElement else { continue }
+                let childStyle = computedStyle(node, nil)
+                let display = childStyle["display"] ?? "inline"
+                guard display != "none" else { continue }
+                let visible = (childStyle["visibility"] ?? "visible") == "visible"
+                if node.tag == "br" {
+                    if visible { text.newline() }
+                    continue
+                }
+                if visible {
+                    let lines: Int
+                    switch display {
+                    case "block", "flow-root", "list-item", "flex", "grid", "table", "table-caption",
+                        "table-row", "table-row-group", "table-header-group", "table-footer-group":
+                        lines = node.tag == "p" ? 2 : 1
+                    default: lines = node.tag == "p" ? 2 : 0
+                    }
+                    if lines > 0 {
+                        text.boundary(lines)
+                        work.append(.boundary(lines))
+                    }
+                }
+                for child in node.children.reversed() { work.append(.visit(child, childStyle)) }
+            }
+        }
+        return .unicode(text.value)
+    }
+}
+
+private struct InnerTextBuffer {
+    var value = ""
+    var breaks = 0
+    var space = false
+
+    mutating func boundary(_ count: Int) {
+        space = false
+        if !value.isEmpty { breaks = max(breaks, count) }
+    }
+
+    mutating func newline() {
+        space = false
+        flush()
+        value.append("\n")
+    }
+
+    mutating func flush() {
+        if breaks > 0 {
+            value += String(repeating: "\n", count: breaks)
+            breaks = 0
+        } else if space {
+            value.append(" ")
+        }
+        space = false
+    }
+
+    mutating func append(_ source: String, style: [String: String]) {
+        let mode = style["white-space-collapse"] ?? "collapse"
+        let preserve = mode == "preserve" || mode == "break-spaces"
+        let text = textTransform(source, style: style["text-transform"] ?? "")
+        for character in text {
+            let lineBreak = character == "\r" || character == "\n" || character == "\r\n"
+            if lineBreak && (preserve || mode == "preserve-breaks") {
+                newline()
+            } else if !preserve
+                && (lineBreak || character == " " || character == "\t" || character == "\u{c}")
+            {
+                space = breaks == 0 && !value.isEmpty && value.last != "\n"
+            } else {
+                flush()
+                value.append(character)
+            }
+        }
+    }
+}

@@ -133,6 +133,24 @@ extension ScriptBridge {
         }
     }
 
+    func setInnerText(_ value: JSValue, on node: Node) throws {
+        let text: DOMString
+        if node.tag == "script" {
+            text = try trustedTypes.enforceDOMString(
+                .script,
+                sink: "HTMLScriptElement innerText",
+                value: value,
+                nullToEmpty: true
+            )
+        } else if case .null = value {
+            text = ""
+        } else {
+            text = try context.domString(value)
+        }
+        if node.tag == "style" { resetStyleElementRules(for: node) }
+        try insertChildren(Node.renderedTextFragment(text), into: node, at: .replaceAll)
+    }
+
     func setTextContent(_ text: DOMString, on node: Node) {
         if node.tag == "style" {
             resetStyleElementRules(for: node)
