@@ -1,6 +1,18 @@
 import Darwin
 import Foundation
 
+/// Package-scoped scheduling interposition for deterministic transport
+/// lifecycle tests. Browser-created peers always use `.none`.
+package struct PeerSessionInterposition: Sendable {
+    package let beforeDTLSStart: (@Sendable () async -> Void)?
+
+    package init(beforeDTLSStart: (@Sendable () async -> Void)? = nil) {
+        self.beforeDTLSStart = beforeDTLSStart
+    }
+
+    package static let none = PeerSessionInterposition()
+}
+
 /// Serial coordinator for a single browser-facing peer connection.
 ///
 /// It owns no JavaScript objects. `PeerTransport` exposes its event stream to
@@ -14,6 +26,8 @@ actor PeerSession {
 
     private let identity: RTCDTLSIdentity
     private let interfacePolicy: ICEInterfacePolicy
+    private let consentTiming: ICEConsentTiming
+    private let interposition: PeerSessionInterposition
     private let isClosing: @Sendable () -> Bool
     private let input: AsyncStream<Input>.Continuation
     private let output: AsyncStream<PeerTransport.Event>.Continuation
@@ -31,6 +45,7 @@ actor PeerSession {
     private var dtlsRole: RTCDTLSRole?
     private var dtlsIsConnected = false
     private var sctp: SCTPAssociation?
+    private var reportedSCTPState: PeerTransport.SCTPState?
     private var dcep: DCEPChannelManager?
     private var sctpTimer: Task<Void, Never>?
     private var closed = false
@@ -73,12 +88,16 @@ actor PeerSession {
     init(
         identity: RTCDTLSIdentity,
         interfacePolicy: ICEInterfacePolicy,
+        consentTiming: ICEConsentTiming,
+        interposition: PeerSessionInterposition,
         isClosing: @escaping @Sendable () -> Bool,
         input: AsyncStream<Input>.Continuation,
         output: AsyncStream<PeerTransport.Event>.Continuation
     ) {
         self.identity = identity
         self.interfacePolicy = interfacePolicy
+        self.consentTiming = consentTiming
+        self.interposition = interposition
         self.isClosing = isClosing
         self.input = input
         self.output = output
@@ -204,7 +223,8 @@ actor PeerSession {
             installLocalDescription(document, isOffer: isOffer, credentials: credentials)
             let agent = ICEAgent(
                 localCredentials: credentials,
-                role: isOffer ? .controlling : .controlled
+                role: isOffer ? .controlling : .controlled,
+                consentTiming: consentTiming
             )
             ice = agent
             listen(to: agent)
@@ -354,6 +374,11 @@ actor PeerSession {
                 output.yield(.connectionState(.failed))
             case .disconnected:
                 output.yield(.connectionState(.disconnected))
+            case .connected where dtlsIsConnected:
+                // Consent freshness can recover the nominated ICE route
+                // without selecting it again. DTLS remains authenticated, so
+                // restore the aggregate peer-connection state as well.
+                output.yield(.connectionState(.connected))
             default:
                 break
             }
@@ -425,6 +450,8 @@ actor PeerSession {
 
     private func startDTLS(afterSelecting _: ICECandidatePair) async {
         guard dtls == nil, let ice, let remoteDescription else { return }
+        let generation = transportGeneration
+        var association: OpenSSLDTLSAssociation?
         do {
             let remoteTransport = try primaryTransport(in: remoteDescription)
             guard let fingerprint = remoteTransport.fingerprints.first(where: { $0.algorithm == "sha-256" })
@@ -432,28 +459,48 @@ actor PeerSession {
                 throw PeerSessionError.missingRemoteFingerprint
             }
             let role = dtlsRole(for: remoteTransport.setupRole)
-            let association = try OpenSSLDTLSAssociation(
+            let createdAssociation = try OpenSSLDTLSAssociation(
                 identity: identity,
                 role: role,
                 remoteFingerprint: try decodeFingerprint(fingerprint.value),
                 sendDatagram: { datagram in try await ice.send(datagram) }
             )
-            dtls = association
+            association = createdAssociation
+            dtls = createdAssociation
             dtlsRole = role
             authenticatedRemoteFingerprint = fingerprint
-            listen(to: association)
-            try await association.start()
+            listen(to: createdAssociation)
+            if let beforeDTLSStart = interposition.beforeDTLSStart {
+                await beforeDTLSStart()
+            }
+            guard isCurrentTransportGeneration(generation, association: createdAssociation) else { return }
+            try await createdAssociation.start()
+            guard isCurrentTransportGeneration(generation, association: createdAssociation) else { return }
             let pendingDatagrams = pendingDTLSDatagrams
             pendingDTLSDatagrams.removeAll()
             for datagram in pendingDatagrams {
-                try await association.receiveDatagram(datagram)
+                try await createdAssociation.receiveDatagram(datagram)
+                guard isCurrentTransportGeneration(generation, association: createdAssociation) else {
+                    return
+                }
             }
         } catch {
+            guard isCurrentTransportGeneration(generation, association: association) else { return }
             // No later generation may inherit packets that were received for
             // an association which could not be started.
             pendingDTLSDatagrams.removeAll()
             reportDTLSFailure(error)
         }
+    }
+
+    private func isCurrentTransportGeneration(
+        _ generation: UInt64,
+        association: OpenSSLDTLSAssociation? = nil
+    ) -> Bool {
+        guard !closed, generation == transportGeneration else { return false }
+        guard let association else { return true }
+        guard let dtls else { return false }
+        return dtls === association
     }
 
     private func listen(to association: OpenSSLDTLSAssociation) {
@@ -477,7 +524,8 @@ actor PeerSession {
             // ICE and DTLS. SCTP is optional and a media-only description has
             // no SCTP association to establish.
             output.yield(.connectionState(.connected))
-            await activateMedia()
+            await activateMedia(generation: generation)
+            guard !closed, generation == transportGeneration, dtlsIsConnected else { return }
             await startSCTP()
         case .stateChanged(.failed), .failed:
             await closeDataChannelsAfterTerminalTransport()
@@ -498,10 +546,17 @@ actor PeerSession {
         guard sctp == nil, negotiatesDataChannels else { return }
         let association = SCTPAssociation()
         sctp = association
+        emitSCTPState(.connecting)
         let remoteSetup = (try? primaryTransport(in: remoteDescription ?? emptyDescription()))?.setupRole
         dcep = DCEPChannelManager(role: dtlsRole(for: remoteSetup) == .client ? .client : .server)
         await process(await association.start(at: now()))
         scheduleSCTPTimer(generation: transportGeneration)
+    }
+
+    private func emitSCTPState(_ state: PeerTransport.SCTPState) {
+        guard reportedSCTPState != state else { return }
+        reportedSCTPState = state
+        output.yield(.sctpState(state))
     }
 
     private var negotiatesDataChannels: Bool {
@@ -746,6 +801,11 @@ actor PeerSession {
     private func process(_ event: SCTPEvent) async {
         switch event {
         case .established:
+            guard let sctp, let maxChannels = await sctp.negotiatedMaximumChannels else {
+                output.yield(.error("SCTP established without negotiated stream capacity"))
+                return
+            }
+            emitSCTPState(.connected(maxChannels: maxChannels))
             guard var dcep else { return }
             do {
                 let actions = try dcep.associationEstablished()
@@ -779,8 +839,10 @@ actor PeerSession {
         case .closed:
             // SCTP is optional for a peer connection. Its terminal state
             // closes data channels without changing the ICE/DTLS aggregate.
+            emitSCTPState(.closed)
             await closeDataChannelsAfterTerminalTransport()
         case .failed(let failure):
+            emitSCTPState(.closed)
             await closeDataChannelsAfterTerminalTransport()
             output.yield(.error("SCTP failed: \(failure)"))
         }
@@ -792,6 +854,7 @@ actor PeerSession {
     /// streams with an assigned SCTP identifier; pending handles without one
     /// are also observable to callers and must close exactly once.
     private func closeDataChannelsAfterTerminalTransport() async {
+        if sctp != nil { emitSCTPState(.closed) }
         let unassigned = pendingChannels.keys.filter { streamByChannel[$0] == nil }
         if var dcep {
             let actions = dcep.associationDidClose()
@@ -807,6 +870,7 @@ actor PeerSession {
         sctpTimer?.cancel()
         sctpTimer = nil
         sctp = nil
+        reportedSCTPState = nil
         dcep = nil
     }
 
@@ -1178,7 +1242,9 @@ actor PeerSession {
         appliedRemoteCredentials = nil
         gatheringServers = []
         gatheringRelayOnly = false
+        if sctp != nil { emitSCTPState(.closed) }
         sctp = nil
+        reportedSCTPState = nil
         dcep = nil
         mediaBindings.removeAll()
         pendingDTLSDatagrams.removeAll()

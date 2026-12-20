@@ -72,6 +72,8 @@ public actor SCTPAssociation {
     private var queued: [QueuedMessage] = []
     private var outboundDispositions: [UInt32: OutboundDisposition] = [:]
     private var peerReceiverWindow: UInt32 = 0
+    private var peerOutboundStreams: UInt16?
+    private var peerInboundStreams: UInt16?
     private var congestionWindow: UInt64
     private var slowStartThreshold: UInt64 = .max
     private var partialBytesAcknowledged: UInt64 = 0
@@ -96,6 +98,16 @@ public actor SCTPAssociation {
         congestionWindow = min(quadrupled, max(doubled, 4_380))
     }
 
+    /// The data-channel stream capacity agreed by the SCTP INIT exchange.
+    /// It is unavailable until the peer's stream counts have arrived in a
+    /// validated INIT or INIT_ACK.
+    public var negotiatedMaximumChannels: UInt16? {
+        guard let peerOutboundStreams, let peerInboundStreams else { return nil }
+        let outbound = min(configuration.outboundStreams, peerInboundStreams)
+        let inbound = min(configuration.inboundStreams, peerOutboundStreams)
+        return min(outbound, inbound)
+    }
+
     /// Begins association setup by emitting an INIT packet. Repeated calls while
     /// setup is in progress do not alter state or allocate a new verification tag.
     public func start(at time: SCTPInstant) -> [SCTPOutput] {
@@ -110,6 +122,8 @@ public actor SCTPAssociation {
                         SCTPInit(
                             initiateTag: configuration.initiateTag,
                             advertisedReceiverWindow: configuration.advertisedReceiverWindow,
+                            outboundStreams: configuration.outboundStreams,
+                            inboundStreams: configuration.inboundStreams,
                             initialTSN: configuration.initialTSN
                         )
                     )
@@ -347,11 +361,15 @@ public actor SCTPAssociation {
         peerInitialTSN = initial.initialTSN
         lastPeerReconfigurationSequence = initial.initialTSN &- 1
         peerReceiverWindow = initial.advertisedReceiverWindow
+        peerOutboundStreams = initial.outboundStreams
+        peerInboundStreams = initial.inboundStreams
         if cumulativeInboundTSN == nil { cumulativeInboundTSN = initial.initialTSN &- 1 }
         issuedCookie = makeCookie(for: initial)
         let acknowledgement = SCTPInit(
             initiateTag: configuration.initiateTag,
             advertisedReceiverWindow: configuration.advertisedReceiverWindow,
+            outboundStreams: configuration.outboundStreams,
+            inboundStreams: configuration.inboundStreams,
             initialTSN: configuration.initialTSN,
             stateCookie: issuedCookie
         )
@@ -366,6 +384,8 @@ public actor SCTPAssociation {
         peerInitialTSN = initial.initialTSN
         lastPeerReconfigurationSequence = initial.initialTSN &- 1
         peerReceiverWindow = initial.advertisedReceiverWindow
+        peerOutboundStreams = initial.outboundStreams
+        peerInboundStreams = initial.inboundStreams
         if cumulativeInboundTSN == nil { cumulativeInboundTSN = initial.initialTSN &- 1 }
         peerCookie = cookie
         state = .cookieEchoed

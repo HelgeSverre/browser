@@ -110,6 +110,35 @@ struct SCTPAssociationTests {
         #expect(afterAcknowledgement.isEmpty)
     }
 
+    @Test("negotiates data-channel capacity from both INIT stream counts")
+    func handshakeNegotiatesMaximumChannels() async throws {
+        let initiator = SCTPAssociation(
+            configuration: SCTPConfiguration(
+                sourcePort: 5_000,
+                destinationPort: 5_001,
+                initiateTag: 10,
+                initialTSN: 100,
+                outboundStreams: 4,
+                inboundStreams: 7
+            )
+        )
+        let responder = SCTPAssociation(
+            configuration: SCTPConfiguration(
+                sourcePort: 5_001,
+                destinationPort: 5_000,
+                initiateTag: 20,
+                initialTSN: 200,
+                outboundStreams: 5,
+                inboundStreams: 9
+            )
+        )
+
+        try await establish(initiator, responder)
+
+        #expect(await initiator.negotiatedMaximumChannels == 4)
+        #expect(await responder.negotiatedMaximumChannels == 4)
+    }
+
     @Test("reassembles a fragmented unordered message")
     func fragmentedMessageIsDeliveredOnce() async throws {
         let first = SCTPAssociation(

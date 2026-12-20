@@ -32,6 +32,12 @@ public struct SCTPConfiguration: Sendable, Equatable {
     /// than an implementation limit. Incoming valid DATA is still retained so
     /// that a peer which races a window update cannot cause silent loss.
     public var advertisedReceiverWindow: UInt32
+    /// Maximum outbound SCTP streams this endpoint supports in INIT and
+    /// INIT_ACK.
+    public var outboundStreams: UInt16
+    /// Maximum inbound SCTP streams this endpoint supports in INIT and
+    /// INIT_ACK.
+    public var inboundStreams: UInt16
     public var initialRTO: SCTPInstant
     public var maximumDatagramPayload: Int?
 
@@ -41,6 +47,8 @@ public struct SCTPConfiguration: Sendable, Equatable {
         initiateTag: UInt32? = nil,
         initialTSN: UInt32? = nil,
         advertisedReceiverWindow: UInt32 = UInt32.max,
+        outboundStreams: UInt16 = UInt16.max,
+        inboundStreams: UInt16 = UInt16.max,
         initialRTO: SCTPInstant = 3_000,
         maximumDatagramPayload: Int? = nil
     ) {
@@ -49,6 +57,8 @@ public struct SCTPConfiguration: Sendable, Equatable {
         self.initiateTag = initiateTag ?? Self.randomNonZeroUInt32()
         self.initialTSN = initialTSN ?? Self.randomNonZeroUInt32()
         self.advertisedReceiverWindow = advertisedReceiverWindow
+        self.outboundStreams = outboundStreams
+        self.inboundStreams = inboundStreams
         self.initialRTO = initialRTO
         self.maximumDatagramPayload = maximumDatagramPayload
     }

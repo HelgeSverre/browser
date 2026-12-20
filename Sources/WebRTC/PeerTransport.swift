@@ -84,6 +84,15 @@ public final class PeerTransport: Sendable {
         case stopped
     }
 
+    /// SCTP's lifecycle is independent of the aggregate ICE/DTLS connection
+    /// state. The established value contains the stream capacity negotiated
+    /// by SCTP INIT and INIT_ACK.
+    public enum SCTPState: Sendable, Equatable {
+        case connecting
+        case connected(maxChannels: UInt16)
+        case closed
+    }
+
     public enum Command: Sendable {
         case localDescription(sdp: String, isOffer: Bool, servers: [Server], relayOnly: Bool)
         case remoteDescription(sdp: String, isOffer: Bool)
@@ -109,6 +118,7 @@ public final class PeerTransport: Sendable {
         case candidateError(url: String, code: Int, message: String)
         case iceState(ICEConnectionState)
         case connectionState(State)
+        case sctpState(SCTPState)
         case selectedPair(ICECandidatePair)
         case incomingChannel(UUID, Channel)
         case channelOpen(UUID, id: Int)
@@ -131,9 +141,23 @@ public final class PeerTransport: Sendable {
     /// `interfacePolicy` defaults to the browser-safe non-loopback policy.
     /// Paired local transports can opt into loopback explicitly for diagnostics
     /// and integration testing without changing the default publication policy.
-    public init(
+    public convenience init(
         identity: RTCDTLSIdentity,
         interfacePolicy: ICEInterfacePolicy = .nonLoopback
+    ) {
+        self.init(
+            identity: identity,
+            interfacePolicy: interfacePolicy,
+            consentTiming: .standard,
+            interposition: .none
+        )
+    }
+
+    package init(
+        identity: RTCDTLSIdentity,
+        interfacePolicy: ICEInterfacePolicy,
+        consentTiming: ICEConsentTiming,
+        interposition: PeerSessionInterposition = .none
     ) {
         let (commands, input) = AsyncStream<PeerSession.Input>.makeStream()
         let (events, output) = AsyncStream<Event>.makeStream()
@@ -145,6 +169,8 @@ public final class PeerTransport: Sendable {
             let session = PeerSession(
                 identity: identity,
                 interfacePolicy: interfacePolicy,
+                consentTiming: consentTiming,
+                interposition: interposition,
                 isClosing: { lifetime.closing },
                 input: input,
                 output: output
