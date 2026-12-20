@@ -45,6 +45,14 @@ struct FrameAccess {
         return frame.page.windowDocument.window
     }
 
+    // Only an asynchronous post can reach the parser task. Keep synchronous
+    // realm access and the outgoing document's queued messages on their owner.
+    func parsingChild(_ window: WindowIdentity) -> WindowDocument? {
+        guard let page, window.parent === page.windowDocument.window else { return nil }
+        let frame = page.inlineFrames.values.first { $0.page.windowDocument.window === window }
+        return frame?.navigation?.messageDestination
+    }
+
     func owner(of node: Node) -> Page? {
         guard let document = node.nodeDocument else { return nil }
         return find { $0.document === document }

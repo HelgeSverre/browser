@@ -267,7 +267,9 @@ final class WindowDocument: Sendable {
 
     func send(_ message: WindowMessage, to target: WindowDocument, at time: ContinuousClock.Instant) {
         guard target.listening.load(ordering: .acquiring) else { return }
-        if let pending = pendingSource(to: target) {
+        // A child belongs to this particular document, even before the
+        // embedder commits. Only posts leaving that subtree need staging.
+        if target.window.embedder !== self, let pending = pendingSource(to: target) {
             pending.outbox.withLock { $0.messages.append((target, message)) }
         } else {
             target.inbox.post(.message(message), at: time)

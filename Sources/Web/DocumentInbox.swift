@@ -16,7 +16,7 @@ final class DocumentInbox<Message: Sendable>: Sendable {
         state.withLock { $0.replies.first?.ready }
     }
 
-    func observe(_ wake: @escaping @Sendable () -> Void) {
+    func observe(_ wake: (@Sendable () -> Void)?) {
         state.withLock { $0.wake = wake }
     }
 
