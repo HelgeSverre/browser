@@ -1267,6 +1267,14 @@ import Testing
             "<span> a   b </span><span hidden>hide</span><div>c</div><div>d<br>e</div>",
             """
             check(root.innerText === "a b\\nc\\nd\\ne", "rendered");
+            const label = root.firstChild;
+            root.style.cssText = "--case: uppercase; text-transform: var(--case)";
+            check(label.innerText === "A B", "inherited transform");
+            root.hidden = true;
+            check(label.innerText === " a   b ", "hidden ancestor");
+            root.hidden = false;
+            root.style.setProperty("--case", "lowercase");
+            check(label.innerText === "a b", "updated inherited transform");
             root.remove();
             check(root.innerText === " a   b hidecde", "detached");
             """

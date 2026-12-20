@@ -3,11 +3,13 @@ import Layout
 
 extension ScriptBridge {
     func innerText(of element: Node) -> DOMString {
+        guard !element.children.isEmpty else { return "" }
         guard element.root(composed: true) === document else { return element.domTextContent }
-        if element.flatTreeElementAncestors.contains(where: { computedStyle($0, nil)["display"] == "none" }) {
-            return element.domTextContent
+        var style: [String: String] = [:]
+        for ancestor in element.flatTreeElementAncestors.reversed() {
+            style = computedStyle(ancestor, nil)
+            if style["display"] == "none" { return element.domTextContent }
         }
-        let style = computedStyle(element, nil)
 
         // Required block boundaries collapse to their maximum count. Explicit
         // breaks, including leading and trailing br elements, always survive.

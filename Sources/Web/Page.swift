@@ -315,7 +315,11 @@ public final class Page {
         } else {
             for ancestor in node.flatTreeElementAncestors.reversed() {
                 parentStyle = inherited
-                inherited = sheet.style(for: ancestor, inheriting: inherited)
+                // Reuse the base cascade of connected ancestors already read
+                // under these inputs. Animation overlays belong to the target.
+                inherited =
+                    computedStyles[.init(ancestor, pseudo: nil)]
+                    ?? sheet.style(for: ancestor, inheriting: inherited)
                 if hiddenRoot == nil, inherited["display"] == "none" {
                     hiddenRoot = ancestor
                 }
