@@ -80,6 +80,43 @@ struct ScriptRTCRTPTests {
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test func codecCapabilitiesValidatePreferencesAndOrderTheGeneratedOffer() async throws {
+        let page = Page(
+            html: """
+                <script>
+                (async () => {
+                  const errorName = callback => {
+                    try { callback(); return "ok"; } catch (error) { return error.name; }
+                  };
+                  const send = RTCRtpSender.getCapabilities("audio");
+                  const receive = RTCRtpReceiver.getCapabilities("audio");
+                  const pc = new RTCPeerConnection();
+                  const transceiver = pc.addTransceiver("audio");
+                  const preferences = send.codecs.map(codec => ({...codec}));
+                  transceiver.setCodecPreferences([preferences[1], preferences[0], preferences[1]]);
+                  const offer = await pc.createOffer();
+                  const ordered = offer.sdp.split("\\r\\n").find(line => line.startsWith("m=audio"));
+                  transceiver.setCodecPreferences([]);
+                  const reset = await pc.createOffer();
+                  const defaultOrder = reset.sdp.split("\\r\\n").find(line => line.startsWith("m=audio"));
+                  document.title = [
+                    send.codecs.length === 2 && send.codecs[0].mimeType === "audio/opus" && send.codecs[1].mimeType === "audio/PCMU",
+                    receive.codecs.length === 2 && RTCRtpSender.getCapabilities("application") === null,
+                    ordered.endsWith(" 0 111"),
+                    defaultOrder.endsWith(" 111 0"),
+                    errorName(() => transceiver.setCodecPreferences([{ mimeType: "audio/opus", clockRate: 8_000, channels: 2 }])) === "InvalidModificationError"
+                  ].join(",");
+                })();
+                </script>
+                """,
+            url: URL(string: "https://rtp.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "true,true,true,true,true")
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func remoteOfferCreatesStableReceiverAndTrackEventForEachReceivingSection() async throws {
         let page = Page(
             html: """
@@ -165,10 +202,17 @@ struct ScriptRTCRTPTests {
 
         try transceiver.setDirection("recvonly")
         try transceiver.setDirection("recvonly")
+        let codec = try #require(ScriptRTCRtpCodecCapability.capabilities(for: "audio")?.first)
+        try transceiver.setCodecPreferences([codec])
         transceiver.stop()
         transceiver.stop()
+        try transceiver.setCodecPreferences([codec])
 
+        // WebRTC's setCodecPreferences algorithm changes its own preferred
+        // codec slot; it does not update the negotiation-needed flag. It also
+        // has no stopped-transceiver exception.
         #expect(mutations == 2)
+        #expect(transceiver.preferredCodecs == [codec])
     }
 
     @Test func replacingASenderTrackImmediatelyNotifiesTheOwningPeer() throws {

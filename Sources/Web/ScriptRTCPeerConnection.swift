@@ -1132,7 +1132,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
                     kind: kind,
                     mid: transceiver.mid ?? String(index),
                     direction: direction,
-                    codecs: rtpCodecs(for: kind),
+                    codecs: rtpCodecs(for: kind, preferences: transceiver.preferredCodecs),
                     streamIDs: streamIDs,
                     localSSRC: transceiver.localSSRC == 0 ? nil : transceiver.localSSRC,
                     cname: cname
@@ -1151,12 +1151,36 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         )
     }
 
-    private func rtpCodecs(for kind: RTCSDPMediaKind) -> [RTCSDPCodec] {
-        let source: [RTPCodec]
+    private func rtpCodecs(
+        for kind: RTCSDPMediaKind,
+        preferences: [ScriptRTCRtpCodecCapability]?
+    ) -> [RTCSDPCodec] {
+        let implemented: [RTPCodec]
         switch kind {
-        case .audio: source = [.opus, .pcmu]
-        case .video: source = [.h264]
+        case .audio: implemented = [.opus, .pcmu]
+        case .video: implemented = [.h264]
         case .application, .unknown: return []
+        }
+        let source: [RTPCodec]
+        if let preferences {
+            source = preferences.compactMap { preference in
+                implemented.first { codec in
+                    let parameters =
+                        codec.formatParameters.isEmpty
+                        ? nil
+                        : codec.formatParameters.sorted { $0.key < $1.key }
+                            .map { "\($0.key)=\($0.value)" }
+                            .joined(separator: ";")
+                    return preference.matches(
+                        mimeType: codec.mimeType,
+                        clockRate: codec.clockRate,
+                        channels: codec.channels,
+                        sdpFmtpLine: parameters
+                    )
+                }
+            }
+        } else {
+            source = implemented
         }
         return source.map { codec in
             let name =
