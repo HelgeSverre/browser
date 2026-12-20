@@ -1651,8 +1651,11 @@ final class Viewport: NSView, NSMenuItemValidation {
             let clipped = target.scrollClip?.intersection(cssRect) ?? cssRect
             guard !clipped.isNull else { continue }
             let rect = frame.request.zoom.viewRect(for: clipped)
-            guard rect.intersects(bounds) else { continue }
-            path.addRoundedRect(in: rect, cornerWidth: 3, cornerHeight: 3)
+            guard !rect.isEmpty, rect.intersects(bounds) else { continue }
+            // Core Graphics requires the corner diameter to fit even the
+            // visible sliver of a clipped or zoomed focus target.
+            let radius = min(3, rect.width / 2, rect.height / 2)
+            path.addRoundedRect(in: rect, cornerWidth: radius, cornerHeight: radius)
         }
         focusOverlay.path = path
         focusOverlay.frame = bounds
