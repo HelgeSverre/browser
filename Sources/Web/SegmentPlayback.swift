@@ -291,7 +291,13 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
     }
 
     private func holdClock(at seconds: Double) {
-        synchronizer.setRate(0, time: CMTime(seconds: seconds, preferredTimescale: 1_000_000_000))
+        // A sample can start between clock ticks. Rounding down puts the
+        // first clock reading outside the range we just started playing.
+        var time = CMTime(seconds: seconds, preferredTimescale: 1_000_000_000)
+        if time.seconds < seconds {
+            time = time + CMTime(value: 1, timescale: time.timescale)
+        }
+        synchronizer.setRate(0, time: time)
     }
 
     func stop() {

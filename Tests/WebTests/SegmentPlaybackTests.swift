@@ -22,15 +22,16 @@ import Testing
         #expect(!playback.playing)
     }
 
-    @Test(arguments: [4_000, 4_001])
-    func seekingToTheBufferEndWaitsUntilMoreSamplesArrive(sampleCount: Int) throws {
-        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 8_000, channels: 1))
-        func silence(at start: Int64) throws -> CMSampleBuffer {
+    @Test(arguments: [(8_000, 0), (44_100, 19)])
+    func playbackStartsAtTheFirstSampleAndWaitsAtTheBufferEnd(rate: Int, offset: Int) throws {
+        let sampleCount = 4_000
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: 1))
+        func silence(at start: Int) throws -> CMSampleBuffer {
             let bytes = try CMBlockBuffer(length: sampleCount * MemoryLayout<Float>.size)
             try bytes.fillDataBytes(with: 0)
             let timing = CMSampleTimingInfo(
-                duration: CMTime(value: 1, timescale: 8_000),
-                presentationTimeStamp: CMTime(value: start, timescale: 8_000),
+                duration: CMTime(value: 1, timescale: Int32(rate)),
+                presentationTimeStamp: CMTime(value: Int64(start), timescale: Int32(rate)),
                 decodeTimeStamp: .invalid
             )
             return try CMSampleBuffer(
@@ -45,13 +46,16 @@ import Testing
         defer { playback.stop() }
         // Hold the clock still so the assertions test availability at an exact sample boundary.
         playback.playbackRate = 0
-        try playback.append([silence(at: 0)])
-        let end = Double(sampleCount) / 8_000
-        playback.seek(to: end)
+        try playback.append([silence(at: offset)])
         #expect(playback.play())
-        #expect(!playback.playing)
-        try playback.append([silence(at: Int64(sampleCount))])
+        try playback.append([silence(at: offset + sampleCount)])
         #expect(playback.playing)
-        #expect(abs(playback.currentTime - end) < 1 / 8_000)
+        let next = offset + 2 * sampleCount
+        let end = Double(next) / Double(rate)
+        playback.seek(to: end)
+        #expect(!playback.playing)
+        try playback.append([silence(at: next)])
+        #expect(playback.playing)
+        #expect(abs(playback.currentTime - end) < 1 / Double(rate))
     }
 }
