@@ -1,6 +1,81 @@
 import Foundation
 import JavaScript
 
+/// Immutable capability advertised by the browser for an RTP media type.
+/// These values are also the only values accepted by
+/// `RTCRtpTransceiver.setCodecPreferences`.
+struct ScriptRTCRtpCodecCapability: Equatable {
+    let mimeType: String
+    let clockRate: UInt32
+    let channels: UInt16?
+    let sdpFmtpLine: String?
+
+    static func capabilities(for kind: String) -> [Self]? {
+        switch kind {
+        case "audio":
+            [
+                .init(mimeType: "audio/opus", clockRate: 48_000, channels: 2, sdpFmtpLine: nil),
+                .init(mimeType: "audio/PCMU", clockRate: 8_000, channels: 1, sdpFmtpLine: nil),
+            ]
+        case "video":
+            [
+                .init(
+                    mimeType: "video/H264",
+                    clockRate: 90_000,
+                    channels: nil,
+                    sdpFmtpLine: "packetization-mode=1;profile-level-id=42e01f"
+                )
+            ]
+        default:
+            nil
+        }
+    }
+
+    func matches(
+        mimeType: String,
+        clockRate: UInt32,
+        channels: UInt16?,
+        sdpFmtpLine: String?
+    ) -> Bool {
+        self.mimeType.caseInsensitiveCompare(mimeType) == .orderedSame
+            && self.clockRate == clockRate
+            && self.channels == channels
+            && formatParametersMatch(self.sdpFmtpLine, sdpFmtpLine)
+    }
+
+    /// Applies the WebRTC codec dictionary matching rule for `sdpFmtpLine`.
+    /// Key-value FMTP parameters are a map, so their source order is not
+    /// significant. Other format strings retain their literal comparison.
+    private func formatParametersMatch(_ first: String?, _ second: String?) -> Bool {
+        switch (first, second) {
+        case (.none, .none):
+            return true
+        case (.some(let first), .some(let second)):
+            guard let firstParameters = formatParameters(first),
+                let secondParameters = formatParameters(second)
+            else {
+                return first == second
+            }
+            return firstParameters == secondParameters
+        default:
+            return false
+        }
+    }
+
+    private func formatParameters(_ value: String) -> [String: String]? {
+        var result: [String: String] = [:]
+        for pair in value.split(separator: ";", omittingEmptySubsequences: false) {
+            let components = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            guard components.count == 2 else { return nil }
+            let key = components[0].trimmingCharacters(in: .whitespaces)
+            let parameter = components[1].trimmingCharacters(in: .whitespaces)
+            guard !key.isEmpty, result[key] == nil else { return nil }
+            result[key] = parameter
+        }
+        return result
+    }
+}
+
 /// Browser-facing state for a single RTP encoding. Transport code receives a
 /// value model instead of JavaScript objects, while this type preserves Web IDL
 /// object identity and lifetime in the document realm.
@@ -141,6 +216,7 @@ final class ScriptRTCRtpTransceiver: JSReferenceHolder {
     private(set) var direction: String
     private(set) var currentDirection: String?
     private(set) var stopped = false
+    private(set) var preferredCodecs: [ScriptRTCRtpCodecCapability]?
     // `getTransceivers()` must return the same wrapper for the connection's
     // entire lifetime, independently of temporary JavaScript references.
     var wrapperObject: JSObject?
@@ -183,6 +259,33 @@ final class ScriptRTCRtpTransceiver: JSReferenceHolder {
         direction = "inactive"
         currentDirection = "inactive"
         peerState?.didMutate()
+    }
+
+    func setCodecPreferences(_ codecs: [ScriptRTCRtpCodecCapability]) throws {
+        guard let supported = ScriptRTCRtpCodecCapability.capabilities(for: kind) else {
+            throw JSError.type("RTCRtpTransceiver kind is invalid")
+        }
+        var unique: [ScriptRTCRtpCodecCapability] = []
+        for codec in codecs where !unique.contains(codec) { unique.append(codec) }
+        guard
+            unique.allSatisfy({ candidate in
+                supported.contains {
+                    $0.matches(
+                        mimeType: candidate.mimeType,
+                        clockRate: candidate.clockRate,
+                        channels: candidate.channels,
+                        sdpFmtpLine: candidate.sdpFmtpLine
+                    )
+                }
+            })
+        else {
+            throw JSHostException(
+                "InvalidModificationError",
+                "Codec preferences must be implemented codecs for this transceiver kind"
+            )
+        }
+        // An empty list restores the user agent's default ordering.
+        preferredCodecs = unique.isEmpty ? nil : unique
     }
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
@@ -445,9 +548,13 @@ enum ScriptRTCRtpBindings {
                 state.stop()
                 return .undefined
             }
-            interface.method("setCodecPreferences", length: 1) { _, _ in
-                // Validation and transport codec installation are performed by the SDP coordinator.
-                .undefined
+            interface.method("setCodecPreferences", length: 1) { receiver, arguments in
+                let state: ScriptRTCRtpTransceiver = try require(receiver, expected: "RTCRtpTransceiver")
+                guard let value = arguments.first else {
+                    throw JSError.type("RTCRtpTransceiver.setCodecPreferences requires codecs")
+                }
+                try state.setCodecPreferences(try parseCodecPreferences(value, in: context))
+                return .undefined
             }
         }
     }
@@ -482,9 +589,19 @@ enum ScriptRTCRtpBindings {
         return .object(result)
     }
 
-    private static func emptyCapabilitiesObject(in context: JSContext) throws -> JSValue {
+    private static func capabilitiesObject(
+        for kind: String,
+        in context: JSContext
+    ) throws -> JSValue {
+        guard let capabilities = ScriptRTCRtpCodecCapability.capabilities(for: kind) else {
+            return .null
+        }
         let result = try context.makeObject()
-        result["codecs"] = try context.makeArray([])
+        result["codecs"] = try context.makeArray(
+            capabilities.map { capability in
+                .object(try codecObject(for: capability, in: context))
+            }
+        )
         result["headerExtensions"] = try context.makeArray([])
         return .object(result)
     }
@@ -495,12 +612,73 @@ enum ScriptRTCRtpBindings {
             context.makeHostFunction("getCapabilities", length: 1) { arguments in
                 guard let value = arguments.first else { throw JSError.type("kind is required") }
                 let kind = try context.string(value)
-                guard kind == "audio" || kind == "video" else {
-                    throw JSError.type("Invalid media kind")
-                }
-                return try emptyCapabilitiesObject(in: context)
+                return try capabilitiesObject(for: kind, in: context)
             }
         )
+    }
+
+    private static func codecObject(
+        for capability: ScriptRTCRtpCodecCapability,
+        in context: JSContext
+    ) throws -> JSObject {
+        let codec = try context.makeObject()
+        codec["mimeType"] = .string(capability.mimeType)
+        codec["clockRate"] = .number(Double(capability.clockRate))
+        if let channels = capability.channels { codec["channels"] = .number(Double(channels)) }
+        if let sdpFmtpLine = capability.sdpFmtpLine { codec["sdpFmtpLine"] = .string(sdpFmtpLine) }
+        return codec
+    }
+
+    private static func parseCodecPreferences(
+        _ value: JSValue,
+        in context: JSContext
+    ) throws -> [ScriptRTCRtpCodecCapability] {
+        try context.iterate(value).map { value in
+            guard case .object = value else {
+                throw JSError.type("RTCRtpCodecCapability must be a dictionary")
+            }
+            let mimeType = try context.string(try context.property("mimeType", of: value))
+            let clockRate = try unsignedInteger("clockRate", in: value, context: context, maximum: UInt32.max)
+            let channelsValue = try context.property("channels", of: value)
+            let channels: UInt16?
+            switch channelsValue {
+            case .undefined: channels = nil
+            default:
+                channels = UInt16(
+                    try unsignedInteger(
+                        "channels",
+                        in: value,
+                        context: context,
+                        maximum: UInt32(UInt16.max)
+                    )
+                )
+            }
+            let formatValue = try context.property("sdpFmtpLine", of: value)
+            let sdpFmtpLine: String?
+            switch formatValue {
+            case .undefined: sdpFmtpLine = nil
+            default: sdpFmtpLine = try context.string(formatValue)
+            }
+            return .init(
+                mimeType: mimeType,
+                clockRate: UInt32(clockRate),
+                channels: channels,
+                sdpFmtpLine: sdpFmtpLine
+            )
+        }
+    }
+
+    private static func unsignedInteger(
+        _ key: String,
+        in value: JSValue,
+        context: JSContext,
+        maximum: UInt32
+    ) throws -> UInt32 {
+        let number = try context.number(try context.property(key, of: value))
+        guard number.isFinite, number >= 0, number.rounded(.towardZero) == number,
+            number <= Double(maximum)
+        else { throw JSError.type("\(key) must be an unsigned integer") }
+        return UInt32(number)
     }
 
     private static func parseEncodings(
