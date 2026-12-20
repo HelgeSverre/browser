@@ -45,6 +45,11 @@ public actor ICEAgent {
     private var serverTransactions: [STUNTransactionID: ServerReflexiveTransaction] = [:]
     private var serverTasks: [STUNTransactionID: Task<Void, Never>] = [:]
     private var checks: [ICECandidatePair: ICECheck] = [:]
+    /// A controlling agent nominates one succeeded pair at a time. A
+    /// controlled agent selects the first valid USE-CANDIDATE request it
+    /// receives, so concurrent regular nominations could otherwise make the
+    /// agents select different pairs.
+    private var nominatingPair: ICECandidatePair?
     private var consentTask: Task<Void, Never>?
     private var remoteGatheringComplete = false
     private var turnGatheringPending = false
@@ -405,6 +410,9 @@ public actor ICEAgent {
 
     private func scheduleNextCheck() {
         guard selectedPair == nil, !isClosed else { return }
+
+        if startNextNomination() { return }
+
         guard
             let pair = checks.values
                 .filter({ $0.state == .waiting })
@@ -415,6 +423,26 @@ public actor ICEAgent {
             return
         }
         startCheck(for: pair, purpose: .connectivity, attempt: 0)
+    }
+
+    /// Starts the next regular nomination, if one is not already in flight.
+    /// RFC 8445 regular nomination requires the controlling agent to select a
+    /// valid pair with USE-CANDIDATE; keeping this single-flight makes that
+    /// selection agree with the controlled peer's first accepted request.
+    @discardableResult
+    private func startNextNomination() -> Bool {
+        guard role == .controlling, selectedPair == nil, nominatingPair == nil,
+            let pair = checks.values
+                .filter({ $0.state == .succeeded && !$0.nominated })
+                .sorted(by: { pairPriority($0.pair) > pairPriority($1.pair) })
+                .first?.pair
+        else { return false }
+
+        // Set this before writing the STUN request. The controlled peer can
+        // process USE-CANDIDATE before the response returns to this agent.
+        nominatingPair = pair
+        startCheck(for: pair, purpose: .nomination, attempt: 0)
+        return true
     }
 
     private func startCheck(for pair: ICECandidatePair, purpose: CheckPurpose, attempt: Int) {
@@ -438,6 +466,7 @@ public actor ICEAgent {
                 includeFingerprint: true
             )
         else {
+            if purpose == .nomination, nominatingPair == pair { nominatingPair = nil }
             checks[pair]?.state = .failed
             scheduleNextCheck()
             return
@@ -510,6 +539,7 @@ public actor ICEAgent {
         if purpose == .consent {
             transitionConnection(to: .disconnected)
         } else {
+            if purpose == .nomination, nominatingPair == pair { nominatingPair = nil }
             checks[pair]?.state = .failed
             scheduleNextCheck()
         }
@@ -583,12 +613,10 @@ public actor ICEAgent {
         switch transaction.purpose {
         case .connectivity:
             checks[transaction.pair]?.state = .succeeded
-            if role == .controlling {
-                startCheck(for: transaction.pair, purpose: .nomination, attempt: 0)
-            } else {
-                scheduleNextCheck()
-            }
+            scheduleNextCheck()
         case .nomination:
+            guard nominatingPair == transaction.pair else { return }
+            nominatingPair = nil
             checks[transaction.pair]?.state = .succeeded
             checks[transaction.pair]?.nominated = true
             select(transaction.pair)
@@ -776,6 +804,7 @@ public actor ICEAgent {
         checkTasks.removeAll()
         transactions.removeAll()
         checks.removeAll()
+        nominatingPair = nil
     }
 
     private func cancelServerGathering() {

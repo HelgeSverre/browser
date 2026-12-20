@@ -90,12 +90,14 @@ struct PeerSessionIntegrationTests {
             relay: relay,
             output: eventOutput
         )
+        let offererCredentials = uniqueCredentials(prefix: "offer")
+        let answererCredentials = uniqueCredentials(prefix: "answer")
 
         let offerConfiguration = try configuration(
             identity: offererIdentity,
             sessionID: 1,
-            usernameFragment: "offer",
-            password: "offerpassword0123456789AB",
+            usernameFragment: offererCredentials.usernameFragment,
+            password: offererCredentials.password,
             media: offerMedia
         )
         let offer = try RTCJSEPNegotiator.makeOffer(configuration: offerConfiguration)
@@ -104,8 +106,8 @@ struct PeerSessionIntegrationTests {
         let answerConfiguration = try configuration(
             identity: answererIdentity,
             sessionID: 2,
-            usernameFragment: "answer",
-            password: "answerpassword0123456789AB",
+            usernameFragment: answererCredentials.usernameFragment,
+            password: answererCredentials.password,
             media: answerMedia
         )
         let answer = try RTCJSEPNegotiator.makeAnswer(to: offer, configuration: answerConfiguration)
@@ -129,6 +131,14 @@ struct PeerSessionIntegrationTests {
             events: events,
             output: eventOutput,
             observers: [offererObserver, answererObserver]
+        )
+    }
+
+    private func uniqueCredentials(prefix: String) -> ICECredentials {
+        let nonce = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        return .init(
+            usernameFragment: "\(prefix)\(nonce.prefix(12))",
+            password: "\(prefix)\(nonce)\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
         )
     }
 

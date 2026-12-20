@@ -3,6 +3,21 @@ import Foundation
 /// Ordered handoff between a document's event loop and a single peer connection.
 /// Neither the transport task nor its event stream has a reference to the document.
 public final class PeerTransport: Sendable {
+    private final class Lifetime: @unchecked Sendable {
+        private let lock = NSLock()
+        private var isClosing = false
+
+        func beginClosing() -> Bool {
+            lock.withLock {
+                guard !isClosing else { return false }
+                isClosing = true
+                return true
+            }
+        }
+
+        var closing: Bool { lock.withLock { isClosing } }
+    }
+
     public struct Server: Sendable, Equatable {
         public let urls: [String]
         public let username: String?
@@ -111,6 +126,7 @@ public final class PeerTransport: Sendable {
     public let events: AsyncStream<Event>
     private let input: AsyncStream<PeerSession.Input>.Continuation
     private let task: Task<Void, Never>
+    private let lifetime: Lifetime
 
     /// `interfacePolicy` defaults to the browser-safe non-loopback policy.
     /// Paired local transports can opt into loopback explicitly for diagnostics
@@ -121,12 +137,15 @@ public final class PeerTransport: Sendable {
     ) {
         let (commands, input) = AsyncStream<PeerSession.Input>.makeStream()
         let (events, output) = AsyncStream<Event>.makeStream()
+        let lifetime = Lifetime()
         self.events = events
         self.input = input
+        self.lifetime = lifetime
         task = Task {
             let session = PeerSession(
                 identity: identity,
                 interfacePolicy: interfacePolicy,
+                isClosing: { lifetime.closing },
                 input: input,
                 output: output
             )
@@ -139,6 +158,7 @@ public final class PeerTransport: Sendable {
     }
 
     public func close() {
+        guard lifetime.beginClosing() else { return }
         input.finish()
         task.cancel()
     }

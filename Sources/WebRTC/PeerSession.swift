@@ -14,6 +14,7 @@ actor PeerSession {
 
     private let identity: RTCDTLSIdentity
     private let interfacePolicy: ICEInterfacePolicy
+    private let isClosing: @Sendable () -> Bool
     private let input: AsyncStream<Input>.Continuation
     private let output: AsyncStream<PeerTransport.Event>.Continuation
     private var ice: ICEAgent?
@@ -47,11 +48,13 @@ actor PeerSession {
     init(
         identity: RTCDTLSIdentity,
         interfacePolicy: ICEInterfacePolicy,
+        isClosing: @escaping @Sendable () -> Bool,
         input: AsyncStream<Input>.Continuation,
         output: AsyncStream<PeerTransport.Event>.Continuation
     ) {
         self.identity = identity
         self.interfacePolicy = interfacePolicy
+        self.isClosing = isClosing
         self.input = input
         self.output = output
     }
@@ -866,6 +869,11 @@ actor PeerSession {
     }
 
     private func reportDTLSFailure(_ error: Error) {
+        // Closing the association invalidates a racing SCTP acknowledgement.
+        // Local shutdown emits `.closed` itself, so it must not become a
+        // spurious DTLS failure. A peer that closes DTLS while this session is
+        // active still remains observable as a transport failure.
+        guard !closed, !isClosing() else { return }
         output.yield(.error("DTLS failed: \(error)"))
         output.yield(.connectionState(.failed))
     }

@@ -88,6 +88,83 @@ import Testing
         #expect(second?.remote == controllingCandidate)
     }
 
+    @Test func pairedAgentsWithSeveralValidRoutesAgreeOnTheNominatedTuple() async throws {
+        let loopback = ICEEndpoint(host: .ipv4(0x7F00_0001), port: 0)
+        let controllingSockets = try [
+            UDPDatagramSocket(bind: loopback),
+            UDPDatagramSocket(bind: loopback),
+        ]
+        let controlledSockets = try [
+            UDPDatagramSocket(bind: loopback),
+            UDPDatagramSocket(bind: loopback),
+        ]
+        let controllingCandidates = try await candidates(
+            for: controllingSockets,
+            prefix: "controlling"
+        )
+        let controlledCandidates = try await candidates(for: controlledSockets, prefix: "controlled")
+        let controlling = ICEAgent(
+            localCredentials: ICECredentials(
+                usernameFragment: "controlling-multi",
+                password: "controlling-multi-password"
+            ),
+            role: .controlling,
+            tieBreaker: 10
+        )
+        let controlled = ICEAgent(
+            localCredentials: ICECredentials(
+                usernameFragment: "controlled-multi",
+                password: "controlled-multi-password"
+            ),
+            role: .controlled,
+            tieBreaker: 1
+        )
+        defer {
+            Task {
+                await controlling.close()
+                await controlled.close()
+            }
+        }
+
+        async let controllingSelection = selectedPair(from: controlling.events)
+        async let controlledSelection = selectedPair(from: controlled.events)
+
+        for (socket, candidate) in zip(controllingSockets, controllingCandidates) {
+            try await controlling.addLocalTransport(socket, candidate: candidate)
+        }
+        for (socket, candidate) in zip(controlledSockets, controlledCandidates) {
+            try await controlled.addLocalTransport(socket, candidate: candidate)
+        }
+        try await controlling.setRemoteCredentials(
+            ICECredentials(usernameFragment: "controlled-multi", password: "controlled-multi-password")
+        )
+        try await controlled.setRemoteCredentials(
+            ICECredentials(usernameFragment: "controlling-multi", password: "controlling-multi-password")
+        )
+        for candidate in controlledCandidates { try await controlling.addRemoteCandidate(candidate) }
+        for candidate in controllingCandidates { try await controlled.addRemoteCandidate(candidate) }
+
+        let controllingPair = try #require(await controllingSelection)
+        let controlledPair = try #require(await controlledSelection)
+        #expect(controllingPair.local.endpoint == controlledPair.remote.endpoint)
+        #expect(controllingPair.remote.endpoint == controlledPair.local.endpoint)
+    }
+
+    private func candidates(for sockets: [UDPDatagramSocket], prefix: String) async throws -> [ICECandidate] {
+        var candidates: [ICECandidate] = []
+        for (index, socket) in sockets.enumerated() {
+            candidates.append(
+                ICECandidate(
+                    foundation: "\(prefix)-\(index)",
+                    priority: 2_130_706_431 - UInt32(index),
+                    endpoint: try await socket.localEndpoint,
+                    type: .host
+                )
+            )
+        }
+        return candidates
+    }
+
     private func selectedPair(from events: AsyncStream<ICEEvent>) async -> ICECandidatePair? {
         for await event in events {
             if case .selectedPair(let pair) = event { return pair }
