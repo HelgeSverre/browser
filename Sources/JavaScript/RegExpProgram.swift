@@ -10,7 +10,7 @@ package struct JSWholePattern: Sendable {
     }
 
     package func matches(_ input: JSString) throws -> Bool {
-        try program.firstMatch(in: input.utf16, from: 0, tick: Task.checkCancellation) != nil
+        try program.firstMatch(in: .utf16(input.utf16), from: 0, tick: Task.checkCancellation) != nil
     }
 }
 
@@ -351,10 +351,38 @@ struct JSRegExpProgram: Sendable {
         case mark(Int, Int)
     }
 
+    /// ASCII byte offsets are also UTF-16 offsets. The caller keeps the
+    /// contiguous bytes alive for the synchronous search and capture copies.
+    enum Input {
+        case ascii(UnsafeBufferPointer<UInt8>)
+        case utf16([UInt16])
+
+        var count: Int {
+            switch self {
+            case .ascii(let bytes): bytes.count
+            case .utf16(let units): units.count
+            }
+        }
+
+        subscript(_ index: Int) -> UInt16 {
+            switch self {
+            case .ascii(let bytes): UInt16(bytes[index])
+            case .utf16(let units): units[index]
+            }
+        }
+
+        func substring(_ range: Range<Int>) -> JSString {
+            switch self {
+            case .ascii(let bytes): JSString(String(decoding: bytes[range], as: UTF8.self))
+            case .utf16(let units): JSString(utf16: units[range])
+            }
+        }
+    }
+
     /// The working storage for one search. Failed attempts unwind to the initial state.
     private struct Machine {
         let program: JSRegExpProgram
-        let input: [UInt16]
+        let input: Input
         let unicode: Bool
         var captures: [Int]
         var counters: [Int]
@@ -637,7 +665,7 @@ struct JSRegExpProgram: Sendable {
 
     /// Each failed attempt has already popped its undo records. Reuse the working
     /// storage without clearing every capture for each possible start position.
-    func firstMatch(in input: [UInt16], from start: Int, tick: @escaping () throws -> Void) throws -> [Int]? {
+    func firstMatch(in input: Input, from start: Int, tick: @escaping () throws -> Void) throws -> [Int]? {
         guard start <= input.count else { return nil }
         var machine = Machine(
             program: self,

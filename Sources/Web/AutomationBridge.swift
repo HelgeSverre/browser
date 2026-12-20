@@ -291,7 +291,6 @@ final class AutomationScriptSession {
     private var objectsByID: [String: JSObject] = [:]
     private var groupsByID: [String: String] = [:]
     private var idsByGroup: [String: Set<String>] = [:]
-    var emulatedMediaLists: [(list: ScriptMediaQueryList, rawQuery: String)] = []
 
     func retain(_ object: JSObject, group: String?) -> String {
         let id = "obj-\(nextHandleID)"
@@ -334,7 +333,6 @@ final class AutomationScriptSession {
         objectsByID.removeAll()
         groupsByID.removeAll()
         idsByGroup.removeAll()
-        emulatedMediaLists.removeAll()
     }
 }
 
@@ -412,60 +410,6 @@ extension ScriptBridge {
                 return .null
             }
             return .string(response.promptText ?? defaultPrompt)
-        }
-    }
-
-    func installEmulatedMatchMedia() {
-        guard case .object(let ctor) = window["MediaQueryList"],
-            case .object(let prototype) = ctor["prototype"]
-        else { return }
-        window.defineHostFunction("matchMedia") { [weak self] arguments in
-            guard let self else { return .undefined }
-            let rawSource = try context.string(arguments.first ?? .undefined)
-            let normalized = Self.normalizeMediaQuery(rawSource, emulatedType: emulatedMediaType?())
-            let viewport = clientGeometry?.viewport?.size ?? CGSize(width: viewportWidth, height: 0)
-            let list = ScriptMediaQueryList(
-                source: normalized,
-                viewport: viewport,
-                preferences: policy.mediaPreferences,
-                object: context.makeHostObject(prototype: prototype),
-                viewportProvider: { [weak self] in self?.clientGeometry?.viewport?.size }
-            )
-            appendMediaQueryList(list)
-            automation.emulatedMediaLists.append((list: list, rawQuery: rawSource))
-            register(list.object, for: list.target)
-            list.object.hostState = list.target
-            eventListeners.installHandler("change", on: list.object, target: list.target)
-            let displayMedia = rawSource.trimmingCharacters(in: .whitespacesAndNewlines)
-            list.object.defineAccessor("media", getter: { .string(displayMedia) })
-            list.object.defineAccessor("matches", getter: { [weak list] in .boolean(list?.matches ?? false) })
-            for (name, adding) in [("addListener", true), ("removeListener", false)] {
-                list.object.defineHostFunction(name) { [weak self, weak list] arguments in
-                    guard let self, let list, let value = arguments.first, case .object = value else {
-                        return .undefined
-                    }
-                    try eventListeners.update(value, for: "change", on: list.target, adding: adding)
-                    return .undefined
-                }
-            }
-            return .object(list.object)
-        }
-    }
-
-    func refreshEmulatedMediaLists() {
-        let emulated = emulatedMediaType?()
-        let viewport = clientGeometry?.viewport?.size ?? CGSize(width: viewportWidth, height: 0)
-        let preferences = policy.mediaPreferences
-        for entry in automation.emulatedMediaLists {
-            let normalized = Self.normalizeMediaQuery(entry.rawQuery, emulatedType: emulated)
-            if normalized != entry.list.media {
-                // Rebuild with updated media type emulation by recreating query evaluation.
-                let query = MediaQuery(normalized, preferences: preferences)
-                let matches = query.matches(viewport: viewport)
-                entry.list.object.defineAccessor("matches", getter: { .boolean(matches) })
-            } else {
-                entry.list.update(viewport: viewport, preferences: preferences)
-            }
         }
     }
 
@@ -913,8 +857,7 @@ extension Page {
                     exceptionDetails = bridge.context.takeExceptionDetails()
                 }
             }
-            try await commit(writes, using: bridge, session: session, isolation: isolation)
-            guard scripts === bridge else { throw CancellationError() }
+            try await commitAutomationTask(writes, using: bridge, session: session, isolation: isolation)
 
             if let error = syntaxOrHostError {
                 let details = bridge.automationExceptionDetails(
@@ -1012,8 +955,7 @@ extension Page {
                     exceptionDetails = bridge.context.takeExceptionDetails()
                 }
             }
-            try await commit(writes, using: bridge, session: session, isolation: isolation)
-            guard scripts === bridge else { throw CancellationError() }
+            try await commitAutomationTask(writes, using: bridge, session: session, isolation: isolation)
 
             if thrownValue != nil || callError != nil {
                 let details = bridge.automationExceptionDetails(
@@ -1034,6 +976,22 @@ extension Page {
                 timeout: timeout,
                 isolation: isolation
             )
+        }
+    }
+
+    /// Automation evaluation can mutate the live tree just like a timer or
+    /// input event. Begin any newly created frame navigations before handing
+    /// control back to the host event loop.
+    private func commitAutomationTask(
+        _ writes: [ScriptCookieWrite],
+        using bridge: ScriptBridge,
+        session: BrowserSession,
+        isolation: isolated (any Actor)?
+    ) async throws {
+        try await commit(writes, using: bridge, session: session, isolation: isolation)
+        guard scripts === bridge else { throw CancellationError() }
+        if bridge.needsLayout || !plannedSubmissions.isEmpty {
+            startFrameNavigations(using: session)
         }
     }
 
@@ -1581,7 +1539,9 @@ extension Page {
         if let preferences {
             _ = updatePreferences(preferences)
         }
-        scripts?.refreshEmulatedMediaLists()
+        if let scripts {
+            scripts.mediaEnvironmentDidChange(resizedFrom: nil, preferences: scripts.currentMediaPreferences)
+        }
         for child in inlineFrames.values {
             child.page.automationSetEmulatedMedia(media: media, preferences: preferences)
         }

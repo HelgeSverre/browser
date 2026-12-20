@@ -5,7 +5,8 @@ import AppKit
 @MainActor
 enum MenuCommands {
     private static let shared =
-        about + Browser.commands + BrowserWindow.commands + BrowserWindow.developerCommands
+        about + Browser.commands + BrowserWindow.commands + BrowserWindow.videoCommands
+        + BrowserWindow.developerCommands
         + BrowserWindow.bookmarkCommands
         + BrowserWindow.favoriteCommands
         + BrowserWindow.tabCommands

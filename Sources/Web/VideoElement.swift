@@ -1,0 +1,121 @@
+import AVFoundation
+import CoreGraphics
+import DOM
+import Foundation
+
+/// Script-visible state for one HTML video element. The document media
+/// coordinator owns the player and moves this state as loading progresses.
+final class VideoElement {
+    let node: Node
+    var paused = true
+    var ended = false
+    var seeking = false
+    var muted: Bool
+    var volume = 1.0
+    var playbackRate = 1.0
+    var defaultPlaybackRate = 1.0
+    var preservesPitch = true
+    var duration = Double.nan
+    var currentSrc = ""
+    var naturalSize = CGSize.zero
+    var readyState = 0
+    var networkState = 0
+    var errorCode: Int?
+    var pendingSeek: Double?
+    var player: (any VideoPlayback)?
+
+    init(_ node: Node) {
+        self.node = node
+        muted = node["muted"] != nil
+    }
+
+    struct SourceKey: Equatable {
+        struct Child: Equatable {
+            let source: String?
+            let type: String?
+        }
+
+        let ownSource: String?
+        let childSources: [Child]
+    }
+
+    /// The source list is the part of the DOM that changes a selected resource.
+    /// It intentionally retains raw attributes, so a relative spelling change
+    /// triggers selection before the value is resolved against the document URL.
+    var sourceKey: SourceKey {
+        SourceKey(
+            ownSource: node["src"],
+            childSources: node.children.compactMap { child in
+                guard child.namespace == .html, child.tag == "source" else { return nil }
+                return SourceKey.Child(source: child["src"], type: child["type"])
+            }
+        )
+    }
+
+    struct Source: Sendable, Equatable {
+        let url: URL
+        let type: String?
+    }
+
+    func sourceCandidates(relativeTo base: URL) -> [Source] {
+        if let source = node["src"] {
+            guard !source.isEmpty, let url = Resources.resolve(source, relativeTo: base), Self.supports(url)
+            else {
+                return []
+            }
+            return [Source(url: url, type: nil)]
+        }
+        return node.children.compactMap { child in
+            guard child.namespace == .html, child.tag == "source",
+                let source = child["src"], !source.isEmpty,
+                let url = Resources.resolve(source, relativeTo: base),
+                Self.supports(url)
+            else { return nil }
+            let type = child["type"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard type?.isEmpty != false || Self.canPlayType(type ?? "") != "" else { return nil }
+            return Source(url: url, type: type?.isEmpty == true ? nil : type)
+        }
+    }
+
+    func sources(relativeTo base: URL) -> [URL] {
+        sourceCandidates(relativeTo: base).map(\.url)
+    }
+
+    static func canPlayType(_ type: String) -> String {
+        let normalized = type.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pieces = normalized.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: true)
+        guard
+            let container = pieces.first?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            !container.isEmpty,
+            container.hasPrefix("video/") || container.hasPrefix("audio/"),
+            ![
+                "application/vnd.apple.mpegurl", "application/x-mpegurl",
+                "application/vnd.apple.mpegurl.audio",
+            ]
+            .contains(container),
+            AVURLAsset.isPlayableExtendedMIMEType(normalized)
+        else { return "" }
+        let hasCodecs = pieces.dropFirst().contains { parameter in
+            let normalizedParameter = String(parameter)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            let hasCodecKey =
+                normalizedParameter
+                .split(separator: "=", maxSplits: 1)
+                .first.map(String.init)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) == "codecs"
+            return hasCodecKey
+        }
+        return hasCodecs ? "probably" : "maybe"
+    }
+
+    private static func supports(_ url: URL) -> Bool {
+        guard ["http", "https", "file", "data", "blob"].contains(url.scheme?.lowercased() ?? "") else {
+            return false
+        }
+        return !["m3u8", "m3u"].contains(url.pathExtension.lowercased())
+    }
+
+    var currentTime: Double { pendingSeek ?? player?.currentTime ?? 0 }
+    var buffered: [ClosedRange<Double>] { player?.buffered ?? [] }
+}

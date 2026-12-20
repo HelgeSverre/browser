@@ -2901,7 +2901,7 @@ extension Content {
             var tracked: [UInt64: Progress] = [:]
             for await _ in networkLog.updates() {
                 if Task.isCancelled { break }
-                for record in networkLog.snapshot {
+                for record in networkLog.snapshot where record.isReadyForRequestEvent {
                     var state = tracked[record.id] ?? Progress()
                     let timestamp = Date().timeIntervalSince1970
                     let requestId = String(record.id)

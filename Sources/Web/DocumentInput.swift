@@ -43,6 +43,9 @@ package struct DocumentInput: Sendable {
         case edit(EditingCommand, target: ObjectIdentifier)
         case copySelection(fallbackText: String)
         case pasteClipboard([DataTransfer.Entry])
+        /// A browser-owned menu command for the exact video it identified.
+        /// The document revalidates this identity before performing it.
+        case fullscreenVideo(ObjectIdentifier)
         case key(KeyboardEventDetails, down: Bool)
     }
 
@@ -84,6 +87,9 @@ package struct DocumentHitRegion: Sendable {
 
     package var cursor: String { boundary?.region.cursor ?? "auto" }
     package var hasWheelTarget: Bool { boundary?.region.hasWheelTarget == true }
+    /// Whether this painted region belongs directly to an HTML video. A later
+    /// author overlay can cover it without changing that identity.
+    package var isVideo: Bool { boundary?.region.isVideo == true }
 
     /// Root scrolling translates the boundary of the element, including its
     /// curved clips. The event's client coordinates stay relative to the window.
@@ -137,6 +143,14 @@ final class DocumentInteraction {
     let focus: DocumentFocus
     var notifyActivation: ((DocumentInput.Action) -> Void)?
     var requestCloseDialog: ((Node) throws -> Void)?
+    /// The page supplies native video-control behavior. Keeping this as a
+    /// callback means input dispatch stays independent from media decoding and
+    /// still sends the normal composed pointer and click events first.
+    var videoControlAction: ((Node, CGPoint) throws -> Bool)?
+    var videoControlKey: ((Node, KeyboardEventDetails) throws -> Bool)?
+    /// Browser chrome can offer fullscreen for a directly identified video
+    /// without requiring the page to opt into the native `controls` surface.
+    var videoFullscreenAction: ((Node) throws -> Bool)?
     let rangeInteraction = RangeInteraction()
     private var elements: [ObjectIdentifier: Node]?
     private var hovered: [Node] = []
@@ -209,6 +223,15 @@ final class DocumentInteraction {
     ) throws -> Result {
         var result = Result()
         switch action {
+        case .fullscreenVideo(let id):
+            guard let target = element(id), target.namespace == .html, target.tag == "video",
+                target.root(composed: true) === document
+            else { break }
+            // Selecting a browser menu item is trusted user input. The action
+            // below still consumes this transient activation through the
+            // standard fullscreen request algorithm.
+            notifyActivation?(action)
+            _ = try videoFullscreenAction?(target)
         case .edit(let command, let id):
             guard let field = focus.focused, ObjectIdentifier(field) == id else { break }
             if case .selectAll = command, field.isListBox {
@@ -307,6 +330,12 @@ final class DocumentInteraction {
                 break
             }
             if down, let focused, try handleControlKey(details, on: focused) {
+                result.handledKeyboardActivation = true
+                break
+            }
+            if down, let focused, focused.tag == "video", focused["controls"] != nil,
+                try videoControlKey?(focused, details) == true
+            {
                 result.handledKeyboardActivation = true
                 break
             }
@@ -441,7 +470,14 @@ final class DocumentInteraction {
                             )
                         }
                     } else {
-                        result.link = try activate(common, mouse: mouse)
+                        let activation = try click(common, mouse: mouse)
+                        if activation.allowed, common.tag == "video",
+                            try videoControlAction?(common, CGPoint(x: mouse.clientX, y: mouse.clientY))
+                                == true
+                        {
+                            break
+                        }
+                        result.link = activation.link
                     }
                 }
             case .cancel:
@@ -514,19 +550,27 @@ final class DocumentInteraction {
         return pendingChanges
     }
 
-    private func activate(_ node: Node, mouse: MouseEventDetails) throws
-        -> (href: String, target: String?, opener: Bool)?
-    {
+    private func click(_ node: Node, mouse: MouseEventDetails) throws -> (
+        allowed: Bool, link: (href: String, target: String?, opener: Bool)?
+    ) {
         let link = node.flatTreeElementAncestors.first { $0.tag == "a" && $0["href"] != nil }
-        guard try send(mouse.button == 0 ? "click" : "auxclick", to: node, mouse: mouse),
-            let link, let href = link["href"], !link.excludedFromInteraction,
+        guard try send(mouse.button == 0 ? "click" : "auxclick", to: node, mouse: mouse) else {
+            return (false, nil)
+        }
+        guard let link, let href = link["href"], !link.excludedFromInteraction,
             link.flatTreeElementAncestors.last?.parent === document
-        else { return nil }
+        else { return (true, nil) }
         let relations = (link["rel"] ?? "").asciiLowercased.asciiWhitespaceCollapsed.split(separator: " ")
         let opener =
             relations.contains("opener") && !relations.contains("noopener")
             && !relations.contains("noreferrer")
-        return (href, link["target"], opener)
+        return (true, (href, link["target"], opener))
+    }
+
+    private func activate(_ node: Node, mouse: MouseEventDetails) throws
+        -> (href: String, target: String?, opener: Bool)?
+    {
+        try click(node, mouse: mouse).link
     }
 
     private func releasePress(cancelRange: Bool = true) {
@@ -731,6 +775,7 @@ extension DocumentInput.Action {
         case .key(let key, down: true): key.key != "Escape"
         // DocumentInput currently delivers mouse pointers only.
         case .pointer(.down, _, _, _): true
+        case .fullscreenVideo: true
         default: false
         }
     }

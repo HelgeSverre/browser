@@ -367,7 +367,7 @@ extension ScriptBridge {
             for node in removed { mediaPresentation.detach(in: node) }
             reconnectMediaPresentation(in: inserted)
             if changed {
-                prepareConnectedScripts(inserted, in: parent)
+                prepareConnectedContent(inserted, in: parent)
             }
         } catch {
             throw error.exception

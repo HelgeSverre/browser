@@ -79,6 +79,51 @@ import Testing
         #expect(page.console.snapshot.last?.text == "0/0")
     }
 
+    @Test func legacyWindowTimingHasStableEpochValues() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [TimingProtocol.self]
+        let session = BrowserSession(configuration: configuration)
+        let page = try await Page.load(origin, session: session)
+        defer { page.close() }
+        try await drainImports(on: page, session: session)
+        _ = try await page.evaluateConsole(
+            """
+            const timing = performance.timing;
+            const snapshot = timing.toJSON();
+            let timingBrand = false;
+            try { PerformanceTiming.prototype.toJSON.call({}); } catch (error) {
+              timingBrand = error.name === "TypeError";
+            }
+            const epoch = value => Math.trunc(performance.timeOrigin + value);
+            const fields = [
+              "unloadEventStart", "unloadEventEnd", "redirectStart", "redirectEnd",
+              "fetchStart", "domainLookupStart", "domainLookupEnd", "connectStart", "connectEnd",
+              "secureConnectionStart", "requestStart", "responseStart", "responseEnd",
+              "domInteractive", "domContentLoadedEventStart", "domContentLoadedEventEnd",
+              "domComplete", "loadEventStart", "loadEventEnd"
+            ];
+            if (typeof PerformanceTiming === "function" && timing instanceof PerformanceTiming &&
+                timing === performance.timing && timing.navigationStart === performance.timeOrigin &&
+                timing.domLoading === 0 && timing.fetchStart >= performance.timeOrigin &&
+                fields.every(name => Number.isInteger(timing[name]) &&
+                  ((nav[name] === 0 && timing[name] === 0) || timing[name] === epoch(nav[name]))) &&
+                fields.every(name => snapshot[name] === timing[name]) &&
+                snapshot.navigationStart === timing.navigationStart && timingBrand)
+              document.title = "legacy-timing";
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.title == "legacy-timing")
+
+        let worker = DedicatedWorkerRuntime()
+        defer { worker.terminate() }
+        #expect(
+            await worker.run("typeof performance.timing + '/' + typeof PerformanceTiming")
+                == .value("undefined/undefined")
+        )
+    }
+
     @Test func bufferedEntriesPreserveIdentityAndSortByTime() async throws {
         let page = Page(
             html: """

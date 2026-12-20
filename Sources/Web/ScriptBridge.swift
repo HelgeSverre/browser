@@ -1,3 +1,4 @@
+import CSS
 import DOM
 import Foundation
 import HTML
@@ -32,12 +33,16 @@ final class ScriptBridge {
     /// Set by the browser shell after it has recorded a per-origin media grant.
     /// It remains nil for every document until that explicit decision is made.
     var mediaCapture: (any ScriptMediaCaptureProvider)?
+    let video = DocumentVideo()
+    let mediaSources = ScriptMediaSource()
+    let fullscreen: DocumentFullscreen
     let animationFrames: ScriptAnimationFrames
     let idleCallbacks: ScriptIdleCallback
     private(set) var isClosed = false
     let performance: PerformanceTimeline
     let trustedTypes: ScriptTrustedTypes
-    private var preferDueTimer = false
+    private var lastTaskWasMedia = false
+    private var preferDueTask = false
     let windowDocument: WindowDocument
     let windowProxies = NSMapTable<WindowIdentity, JSObject>(
         keyOptions: [.weakMemory, .objectPointerPersonality],
@@ -60,6 +65,7 @@ final class ScriptBridge {
     let fetches = ScriptFetches()
     var workers: WorkerHost?
     var policy: ScriptPolicy
+    var currentMediaPreferences: MediaPreferences
     var constructingForms = Set<ObjectIdentifier>()
     private final class PendingRejection {
         let promise: JSObject
@@ -211,11 +217,13 @@ final class ScriptBridge {
         location: DocumentLocation? = nil,
         referrer: String = "",
         policy: ScriptPolicy,
+        mediaPreferences: MediaPreferences? = nil,
         now: @escaping @Sendable () -> ContinuousClock.Instant,
         timeOrigin: ContinuousClock.Instant? = nil,
         focus: DocumentFocus,
         clipboard: ClipboardBackend = ClipboardBackend(),
         audio: DocumentAudio = DocumentAudio(),
+        fullscreen: DocumentFullscreen = DocumentFullscreen(),
         clientGeometry: ClientGeometry? = nil,
         screen: ScreenMetrics = ScreenMetrics(size: .zero),
         timeline: DocumentTimeline? = nil,
@@ -227,6 +235,7 @@ final class ScriptBridge {
         self.loader = loader
         modules = DocumentModules(context: context)
         self.policy = policy
+        currentMediaPreferences = mediaPreferences ?? policy.mediaPreferences
         self.windowTarget = windowTarget
         timers = ScriptTimers(now: now)
         mediaPresentation = ScriptMediaPresentation(now: now)
@@ -239,6 +248,8 @@ final class ScriptBridge {
         self.focus = focus
         self.clipboard = clipboard
         self.audio = audio
+        self.fullscreen = fullscreen
+        audio.video = video
         self.clientGeometry = clientGeometry
         self.screen = ScriptScreen(screen)
         self.computedStyle = computedStyle
@@ -276,6 +287,7 @@ final class ScriptBridge {
             fetches: fetches,
             timers: timers,
             isWindow: true,
+            mediaSources: mediaSources,
             activation: self.windowDocument.activation,
             isSecureContext: policy.isSecureContext,
             allowsHighEntropyValues: clientHintPolicy?.allowsHighEntropyValues ?? true,
@@ -329,6 +341,7 @@ final class ScriptBridge {
         _ = customElements
         _ = ranges
         selection.install(in: self)
+        mediaSources.install(in: self)
         ScriptBeacon.install(on: shared.navigator, in: self)
         if policy.isSecureContext {
             ScriptMedia.install(on: shared.navigator, in: self, domException: shared.domException)
@@ -379,7 +392,6 @@ final class ScriptBridge {
         installViewportMetrics()
         self.screen.install(in: self)
         installMediaQueries()
-        installEmulatedMatchMedia()
         installWindowDialogs()
         installComputedStyle()
         animationFrames.install(in: context)
@@ -522,7 +534,8 @@ final class ScriptBridge {
 
     private func nextNonRenderingDeadline(
         now: ContinuousClock.Instant,
-        animationsDeadline: ContinuousClock.Instant?
+        animationsDeadline: ContinuousClock.Instant?,
+        includingVideo: Bool = true
     ) -> ContinuousClock.Instant? {
         var deadline = timers.nextDeadline
         if readyLoad != nil || screen.hasChanges { return now }
@@ -534,6 +547,10 @@ final class ScriptBridge {
         if let reply = mediaCapturePermissions.nextDeadline { deadline = min(deadline ?? reply, reply) }
         if let frame = mediaPresentation.nextDeadline { deadline = min(deadline ?? frame, frame) }
         if let event = audio.nextDeadline { deadline = min(deadline ?? event, event) }
+        if includingVideo {
+            if let event = video.nextDeadline { deadline = min(deadline ?? event, event) }
+            if let event = mediaSources.nextDeadline { deadline = min(deadline ?? event, event) }
+        }
         if let ready = history.nextDeadline { deadline = min(deadline ?? ready, ready) }
         if let ready = storageEvents.nextDeadline { deadline = min(deadline ?? ready, ready) }
         if let ready = clipboardChanges.nextDeadline { deadline = min(deadline ?? ready, ready) }
@@ -555,6 +572,8 @@ final class ScriptBridge {
 
     func runNextTask(session: BrowserSession, execute: (Node, Result<Response, Error>) throws -> Void) throws
     {
+        let giveOthersTurn = lastTaskWasMedia
+        lastTaskWasMedia = false
         if let load = readyLoad {
             pendingLoad = nil
             try load()
@@ -569,7 +588,26 @@ final class ScriptBridge {
         // in the same opportunity, so another scroll can't postpone those callbacks.
         let now = timers.now()
         let animDeadline = animations.nextDeadline
-        let next = nextNonRenderingDeadline(now: now, animationsDeadline: animDeadline)
+        let next = nextNonRenderingDeadline(now: now, animationsDeadline: animDeadline, includingVideo: false)
+        // A stream of posted messages or expired timers must not hold an
+        // append, updateend or playback notification behind the entire queue.
+        // Alternate task sources while both are ready, preserving the normal
+        // microtask checkpoint and rendering opportunity after each task.
+        let otherDue =
+            next.map { $0 <= now } == true || animationFrames.nextDeadline.map { $0 <= now } == true
+        if !giveOthersTurn || !otherDue {
+            let output = video.nextDeadline
+            if let append = mediaSources.nextDeadline, append <= now, append <= (output ?? append) {
+                lastTaskWasMedia = true
+                try mediaSources.deliver(in: self)
+                return
+            }
+            if let output, output <= now {
+                lastTaskWasMedia = true
+                try video.deliver(in: self, session: session)
+                return
+            }
+        }
         let frameFirst =
             animationFrames.nextDeadline.map { frame in
                 frame <= now
@@ -639,18 +677,19 @@ final class ScriptBridge {
         }
         // Alternate when both queues are ready so a stream of messages
         // cannot starve timers or native tasks, and vice versa.
-        if !preferDueTimer || !timers.isDue {
+        let replyDue = fetches.nextDeadline.map { $0 <= now } == true
+        if !preferDueTask || (!timers.isDue && !replyDue) {
             if try rtcConnections.deliver(before: next, in: context) {
-                preferDueTimer = true
+                preferDueTask = true
                 return
             }
             if windowDocument.inbox.nextDeadline != nil {
-                preferDueTimer = true
+                preferDueTask = true
                 try deliverMessage()
                 return
             }
             if try workers?.deliverNext() == true {
-                preferDueTimer = true
+                preferDueTask = true
                 return
             }
         }
@@ -661,7 +700,9 @@ final class ScriptBridge {
             event <= (timers.nextDeadline ?? event), event <= (fetches.nextDeadline ?? event)
         {
             try audio.deliver(in: self, session: session)
-        } else if try !fetches.deliver(before: timers.nextDeadline, now: timers.now(), in: context) {
+        } else if try fetches.deliver(before: timers.nextDeadline, now: timers.now(), in: context) {
+            preferDueTask = false
+        } else {
             if idleCallbacks.hasExpiredTimeout(at: timers.now()) {
                 idleCallbacks.run(
                     in: context,
@@ -670,7 +711,7 @@ final class ScriptBridge {
                     onlyExpired: true
                 )
             } else if timers.isDue {
-                preferDueTimer = false
+                preferDueTask = false
                 _ = try context.reportingExceptions(to: events.reportThrownValue) {
                     try timers.runNext(in: context)
                     return .undefined
@@ -767,12 +808,14 @@ final class ScriptBridge {
         defer { if needsLayout { reconcileStyleLinks() } }
         do {
             if needsLayout { try audio.reconcile(in: context) }
+            try video.reconcile(in: self)
             while true {
                 let result = try context.withExceptionCapture { take in
                     try context.performMicrotaskCheckpoint { error in
                         if let value = take() { reportThrownValue(value) } else { reportException(error) }
                     }
                 }
+                if needsLayout { try video.reconcile(in: self) }
                 guard result.pendingJobs == 0, !pendingRejections.isEmpty else { break }
                 notifyAboutRejectedPromises()
             }
@@ -783,6 +826,8 @@ final class ScriptBridge {
 
     func close() {
         isClosed = true
+        video.close()
+        mediaSources.close()
         pendingScrolls.removeAll()
         scrollDeadline = nil
         eventListeners.removeAll()
@@ -852,11 +897,14 @@ final class ScriptBridge {
 
     /// Coalesce changes until the document gets a turn. Even without event
     /// listeners the commit can select new images for this viewport or scale.
-    func mediaEnvironmentDidChange(resizedFrom previous: CGSize?, preferencesChanged: Bool = false) {
+    func mediaEnvironmentDidChange(resizedFrom previous: CGSize?, preferences: MediaPreferences? = nil) {
         let width = viewportWidth
-        if previous?.width != CGFloat(width) || preferencesChanged {
-            let preferences = preferencesChanged ? policy.mediaPreferences : nil
-            for list in mediaQueryLists { list.update(width: width, preferences: preferences) }
+        if previous?.width != CGFloat(width) || preferences != nil {
+            if let preferences { currentMediaPreferences = preferences }
+            let type = emulatedMediaType?()
+            for list in mediaQueryLists {
+                list.update(width: width, preferences: preferences, emulatedType: type)
+            }
         }
         if resizeFrom == nil, eventListeners.observes("resize") { resizeFrom = previous }
         guard !mediaUpdateQueued else { return }
@@ -1031,6 +1079,7 @@ final class ScriptBridge {
         }
         if node.namespace == .html, node.tag == "audio" { installAudio(on: object, node: node) }
         if node.namespace == .html, node.tag == "video" { installVideo(on: object, node: node) }
+        if htmlInterface == .webHTMLVideoElement { _ = video.element(for: node) }
         if htmlInterface == .webHTMLIFrameElement {
             for attribute in ["src", "srcdoc", "sandbox", "name"] {
                 if attribute == "srcdoc" {
@@ -1066,32 +1115,54 @@ final class ScriptBridge {
         return .object(object)
     }
 
-    /// HTML §3.2.6: `title` and `lang` reflect on `HTMLElement.prototype`.
-    func installHTMLElementReflection(on interface: JSHostInterface) {
-        func htmlElement(_ bridge: ScriptBridge, _ receiver: JSValue) throws -> Node {
-            let node = try bridge.wrappedElement(from: receiver)
-            guard node.namespace == .html else {
-                throw JSError.type("Expected an HTMLElement")
-            }
-            return node
+    private func htmlElement(_ receiver: JSValue) throws -> Node {
+        let node = try wrappedElement(from: receiver)
+        guard node.namespace == .html else {
+            throw JSError.type("Expected an HTMLElement")
         }
+        return node
+    }
+
+    /// HTML §3.2.6: global attributes exposed by `HTMLElement.prototype`.
+    func installHTMLElementReflection(on interface: JSHostInterface) {
         for name in ["title", "lang"] {
             interface.accessor(
                 name,
                 get: { [weak self] receiver in
                     guard let self else { return .undefined }
                     return .domString(
-                        try htmlElement(self, receiver).attributeList[dom: QualifiedName(name)] ?? ""
+                        try htmlElement(receiver).attributeList[dom: QualifiedName(name)] ?? ""
                     )
                 },
                 set: { [weak self] receiver, value in
                     guard let self else { return }
-                    let node = try htmlElement(self, receiver)
+                    let node = try htmlElement(receiver)
                     node.updateAttribute(QualifiedName(name), value: try context.domString(value))
                     attributeDidChange(name, on: node)
                 }
             )
         }
+        interface.accessor(
+            "hidden",
+            get: { [weak self] receiver in
+                guard let self else { return .undefined }
+                let value = try htmlElement(receiver)["hidden"]
+                if value?.asciiLowercased == "until-found" { return .string("until-found") }
+                return .boolean(value != nil)
+            },
+            set: { [weak self] receiver, value in
+                guard let self else { return }
+                let node = try htmlElement(receiver)
+                if case .string(let text) = value, text.text.asciiLowercased == "until-found" {
+                    node.setAttribute("hidden", value: "until-found")
+                } else if value.isTruthy {
+                    node.setAttribute("hidden", value: "")
+                } else {
+                    node.removeAttribute("hidden")
+                }
+                attributeDidChange("hidden", on: node)
+            }
+        )
     }
 }
 
@@ -1179,6 +1250,7 @@ extension ScriptBridge: JSHostObjectCache {
         eventListeners.visitActiveNodes(retainTree)
         animations.visitActiveNodes(retainTree)
         audio.visitActiveNodes(retainTree)
+        video.visitActiveNodes(retainTree)
         loader.visitPendingNodes(retainTree)
         imageRequests.visitPendingNodes(retainTree)
     }
@@ -1190,6 +1262,7 @@ extension ScriptBridge: JSHostObjectCache {
         objects[id] = nil
         attributeInterfaces.forget(node)
         canvases.forget(node)
+        video.forget(node, in: self)
         customElements.forget(node)
         imageRequests.forget(node)
         styleSheetObjects[id] = nil

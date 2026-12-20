@@ -531,7 +531,7 @@ indirect enum JSExpression {
     case binary(JSExpression, JSBinaryOperator, JSExpression)
     case sequence([JSExpression])
     case assignment(JSExpression, JSAssignmentOperator, JSExpression)
-    case member(JSExpression, JSExpression)
+    case member(JSExpression, JSExpression, packed: PackedASCII? = nil)
     case call(JSExpression, JSCallArguments, JSSourcePosition?)
     case new(JSExpression, [JSExpression])
     case optionalMember(JSExpression, JSExpression)
@@ -548,7 +548,7 @@ indirect enum JSExpression {
     case superCall([JSExpression])
     case newTarget
     /// A regular expression literal: its pattern and the program compiled from it.
-    case regExp(JSString, JSRegExpProgram)
+    case regExp(JSRegExpState)
     /// `object.#name`.
     case privateMember(JSExpression, String)
     case optionalPrivateMember(JSExpression, String)
@@ -727,7 +727,7 @@ extension JSExpression {
         case .sequence(let expressions): return expressions.contains(where: \.createsClosure)
         case .assignment(let target, _, let value):
             return target.createsClosure || value.createsClosure
-        case .member(let object, let key), .optionalMember(let object, let key):
+        case .member(let object, let key, _), .optionalMember(let object, let key):
             return object.createsClosure || key.createsClosure
         case .call(let callee, let arguments, _):
             return callee.createsClosure || arguments.expressions.contains(where: \.createsClosure)

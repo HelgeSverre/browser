@@ -93,7 +93,12 @@ final class JSLexer {
     private var failure: (any Error)?
 
     init(source: String, maximumTokens: Int, isModule: Bool = false) {
-        self.scalars = Array(source.unicodeScalars)
+        // Counting a Unicode scalar view traverses the source. UTF-8 length
+        // is an upper bound and is exact for ASCII.
+        var scalars: [Unicode.Scalar] = []
+        scalars.reserveCapacity(source.utf8.count)
+        for scalar in source.unicodeScalars { scalars.append(scalar) }
+        self.scalars = scalars
         self.maximumTokens = maximumTokens
         self.isModule = isModule
     }
@@ -102,7 +107,9 @@ final class JSLexer {
     /// Defer a lexical error until the parser reaches it, since lookahead can be discarded.
     subscript(position: Int) -> JSToken {
         while position >= tokens.count {
-            if let last = tokens.last, last.kind == .eof { return last }
+            if index >= scalars.count || failure != nil, let last = tokens.last, case .eof = last.kind {
+                return last
+            }
             var start: Int?
             defer { tokenRanges.append((start ?? index)..<index) }
             do {
@@ -294,9 +301,41 @@ final class JSLexer {
         return (String(pattern), String(flags))
     }
 
+    /// Most unescaped spans are ASCII. Write those bytes directly into the
+    /// result instead of appending one scalar at a time to a growing string.
+    private func text(in range: Range<Int>) -> String {
+        let span = scalars[range]
+        guard span.allSatisfy(\.isASCII) else {
+            var result = String.UnicodeScalarView()
+            for scalar in span { result.append(scalar) }
+            return String(result)
+        }
+        return String(unsafeUninitializedCapacity: span.count) { bytes in
+            for offset in 0..<span.count {
+                bytes[offset] = UInt8(span[span.startIndex + offset].value)
+            }
+            return span.count
+        }
+    }
+
     private func readIdentifier() throws -> JSToken {
-        var name = String.UnicodeScalarView()
-        var escaped = false
+        // The caller has already checked the first scalar. Most names need
+        // neither escape decoding nor a sequence of String appends.
+        let start = index
+        if scalars[index] != "\\" {
+            index += 1
+            while index < scalars.count, Self.isIdentifierPart(scalars[index]) { index += 1 }
+            if peek(0) != "\\" {
+                if index == start + 1 { return JSToken(kind: .identifier(String(scalars[start]))) }
+                let text = text(in: start..<index)
+                return JSToken(kind: Self.keywords.contains(text) ? .keyword(text) : .identifier(text))
+            }
+        }
+        return try readEscapedIdentifier(from: start)
+    }
+
+    private func readEscapedIdentifier(from start: Int) throws -> JSToken {
+        var name = text(in: start..<index).unicodeScalars
         while index < scalars.count {
             let scalar = scalars[index]
             if scalar == "\\" {
@@ -307,7 +346,6 @@ final class JSLexer {
                     name.isEmpty ? JSLexer.isIdentifierStart(decoded) : JSLexer.isIdentifierPart(decoded)
                 else { throw JSSyntaxFailure("invalid identifier escape") }
                 name.append(decoded)
-                escaped = true
             } else if name.isEmpty ? JSLexer.isIdentifierStart(scalar) : JSLexer.isIdentifierPart(scalar) {
                 name.append(scalar)
                 index += 1
@@ -315,9 +353,7 @@ final class JSLexer {
                 break
             }
         }
-        let text = String(name)
-        if !escaped, JSLexer.keywords.contains(text) { return JSToken(kind: .keyword(text)) }
-        return JSToken(kind: .identifier(text), escaped: escaped)
+        return JSToken(kind: .identifier(String(name)), escaped: true)
     }
 
     /// Reads the part of a `\u` escape after the `u` and returns its code point or UTF-16 code unit.
@@ -361,23 +397,28 @@ final class JSLexer {
     private func readString() throws -> JSToken {
         let quote = scalars[index]
         index += 1
+        var start = index
         var value = JSString.Builder()
         var legacyOctal = false
         var escaped = false
-        while true {
-            guard index < scalars.count else { throw JSSyntaxFailure("unterminated string literal") }
+        while index < scalars.count {
             let scalar = scalars[index]
             index += 1
-            if scalar == quote { break }
             if scalar == "\n" || scalar == "\r" { throw JSSyntaxFailure("unterminated string literal") }
-            guard scalar == "\\" else {
-                value.append(scalar)
-                continue
+            guard scalar == quote || scalar == "\\" else { continue }
+            let span = start..<(index - 1)
+            if scalar == quote, !escaped {
+                return JSToken(kind: .string(JSString(text(in: span))))
+            }
+            for part in scalars[span] { value.append(part) }
+            if scalar == quote {
+                return JSToken(kind: .string(value.string), legacyOctal: legacyOctal, escaped: true)
             }
             escaped = true
             if try appendEscape(to: &value, inTemplate: false) == .legacyOctal { legacyOctal = true }
+            start = index
         }
-        return JSToken(kind: .string(value.string), legacyOctal: legacyOctal, escaped: escaped)
+        throw JSSyntaxFailure("unterminated string literal")
     }
 
     /// Decodes the escape sequence after a backslash.
@@ -445,11 +486,10 @@ final class JSLexer {
             if scalar == "\\" {
                 index += 2
             } else if scalar == "`" || (scalar == "$" && peek(1) == "{") {
-                var raw = String.UnicodeScalarView()
-                raw.append(contentsOf: scalars[start..<index])
+                let raw = text(in: start..<index)
                 let tail = scalar == "`"
                 index += tail ? 1 : 2
-                return JSTemplateSegment(raw: String(raw), isTail: tail)
+                return JSTemplateSegment(raw: raw, isTail: tail)
             } else {
                 index += 1
             }
@@ -459,44 +499,34 @@ final class JSLexer {
 
     /// A tagged template tolerates invalid escapes: the cooked string of such a segment is nil.
     static func templateSegment(_ raw: String, tagged: Bool) throws -> (cooked: JSString?, raw: String) {
-        guard raw.utf8.contains(0x5C) || raw.utf8.contains(0x0D) else { return (JSString(raw), raw) }
-        let lexer = JSLexer(source: raw, maximumTokens: 0)
+        // Both raw and cooked template values normalize line endings. Do this
+        // before decoding escapes so an escaped CRLF is one line continuation.
+        let literal =
+            raw.utf8.contains(0x0D)
+            ? raw.replacingOccurrences(of: "\r\n", with: "\n", options: .literal)
+                .replacingOccurrences(of: "\r", with: "\n", options: .literal)
+            : raw
+        guard literal.utf8.contains(0x5C) else { return (JSString(literal), literal) }
+        let lexer = JSLexer(source: literal, maximumTokens: 0)
         var cooked = JSString.Builder()
-        var valid = true
-        var literal = String.UnicodeScalarView()
         while lexer.index < lexer.scalars.count {
-            let scalar = lexer.scalars[lexer.index]
-            if scalar == "\\" {
-                let start = lexer.index
-                lexer.index += 1
-                do {
-                    _ = try lexer.appendEscape(to: &cooked, inTemplate: true)
-                } catch {
-                    guard tagged else { throw error }
-                    valid = false
-                    lexer.index = min(start + 2, lexer.scalars.count)
-                }
-                for position in start..<lexer.index {
-                    let scalar = lexer.scalars[position]
-                    if scalar != "\r" {
-                        literal.append(scalar)
-                    } else if position + 1 >= lexer.index || lexer.scalars[position + 1] != "\n" {
-                        literal.append("\n")
-                    }
-                }
-            } else if scalar == "\r" {
-                // Template values normalise CRLF and CR to LF.
-                lexer.index += 1
-                if lexer.index < lexer.scalars.count, lexer.scalars[lexer.index] == "\n" { lexer.index += 1 }
-                cooked.append("\n")
-                literal.append("\n")
-            } else {
-                cooked.append(scalar)
-                literal.append(scalar)
+            let start = lexer.index
+            while lexer.index < lexer.scalars.count, lexer.scalars[lexer.index] != "\\" {
                 lexer.index += 1
             }
+            if lexer.index > start {
+                cooked.append(contentsOf: JSString(lexer.text(in: start..<lexer.index)))
+            }
+            guard lexer.index < lexer.scalars.count else { break }
+            lexer.index += 1
+            do {
+                _ = try lexer.appendEscape(to: &cooked, inTemplate: true)
+            } catch {
+                guard tagged else { throw error }
+                return (nil, literal)
+            }
         }
-        return (valid ? cooked.string : nil, String(literal))
+        return (cooked.string, literal)
     }
 
     private func readNumber() throws -> JSToken {
@@ -567,6 +597,23 @@ final class JSLexer {
     }
 
     private func readDecimal(legacyInteger: Bool = false) throws -> JSToken.Kind {
+        // Accumulate ordinary integer literals exactly. Leave decimal points,
+        // exponents, separators, BigInts and rounding to the full scanner.
+        if !legacyInteger, Self.isDecimalDigit(scalars[index]) {
+            let start = index
+            var integer: UInt64 = 0
+            while index < scalars.count, Self.isDecimalDigit(scalars[index]), integer < (1 << 53) {
+                integer = integer * 10 + UInt64(scalars[index].value - 48)
+                index += 1
+            }
+            if integer < (1 << 53) {
+                switch peek(0) {
+                case ".", "e", "E", "_", "n": break
+                default: return .number(Double(integer))
+                }
+            }
+            index = start
+        }
         var text = String.UnicodeScalarView()
         let integer = try readDigits(radix: 10, allowSeparators: !legacyInteger)
         if !legacyInteger, !integer.isEmpty, peek(0) == "n" {

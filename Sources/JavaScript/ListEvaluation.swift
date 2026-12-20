@@ -14,24 +14,38 @@ extension JSExpression {
 }
 
 extension JSInterpreter {
+    func evaluateArguments(_ operands: JSCallArguments, in scope: JSScope) throws -> [JSValue] {
+        if let literals = operands.literals {
+            for _ in literals.indices { try step() }
+            return literals
+        }
+        let arguments = operands.expressions
+        guard operands.canPassDirectly else { return try evaluateList(arguments, in: scope) }
+        // The empty list was handled with the other constant arguments.
+        let first = try evaluateArgument(arguments[0], in: scope)
+        return arguments.count == 1 ? [first] : [first, try evaluateArgument(arguments[1], in: scope)]
+    }
+
     /// Evaluate the arguments of a call or construction in order.
     func evaluateList(_ expressions: [JSExpression], in scope: JSScope) throws -> [JSValue] {
         var values: [JSValue] = []
         values.reserveCapacity(expressions.count)
         for expression in expressions {
             let (operand, spread) = expression.listOperand
-            let value: JSValue
-            // Nested calls with leaf arguments do not need a list frame.
-            // Deeper calls still use the explicit stack.
-            if case .call(_, let arguments, _) = operand, arguments.needsListFrame {
-                try step()
-                value = try evaluateListExpression(operand, in: scope)
-            } else {
-                value = try evaluate(operand, in: scope)
-            }
+            let value = try evaluateArgument(operand, in: scope)
             if spread { values.append(contentsOf: try iterate(value)) } else { values.append(value) }
         }
         return values
+    }
+
+    /// Nested calls with leaf arguments do not need a list frame.
+    /// Deeper calls still use the explicit stack.
+    private func evaluateArgument(_ operand: JSExpression, in scope: JSScope) throws -> JSValue {
+        if case .call(_, let arguments, _) = operand, arguments.needsListFrame {
+            try step()
+            return try evaluateListExpression(operand, in: scope)
+        }
+        return try evaluate(operand, in: scope)
     }
 
     /// Pending initializers and arguments form a path through the syntax tree.

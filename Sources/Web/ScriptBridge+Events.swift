@@ -5,7 +5,10 @@ extension ScriptBridge {
     func wrap(_ event: DOMEvent) -> JSObject { events.wrap(event) }
 
     static let globalEventHandlerTypes = [
-        "play", "playing", "pause", "ended", "error",
+        "play", "playing", "pause", "ended", "error", "fullscreenchange", "fullscreenerror", "abort",
+        "canplay", "canplaythrough",
+        "durationchange", "emptied", "loadeddata", "loadedmetadata", "loadstart", "progress",
+        "ratechange", "seeked", "seeking", "stalled", "suspend", "timeupdate", "volumechange", "waiting",
         "blur", "focus", "keydown", "keypress", "keyup", "load", "resize",
         "auxclick", "dblclick", "mousedown", "mouseenter", "mouseleave", "mousemove", "mouseout",
         "mouseover", "mouseup", "wheel", "mousewheel",

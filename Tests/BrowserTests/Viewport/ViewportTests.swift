@@ -1145,6 +1145,48 @@ struct ViewportTests {
         try await run(viewport, window, file)
     }
 
+    @Test nonisolated func videoFramesAdvanceWithoutDocumentPaintAndRestWhenPaused() async throws {
+        let context = try #require(
+            CGContext(
+                data: nil,
+                width: 2,
+                height: 1,
+                bitsPerComponent: 8,
+                bytesPerRow: 8,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+        )
+        let start = ContinuousClock.now
+        let first = try #require(context.makeImage())
+        context.fill(CGRect(x: 0, y: 0, width: 2, height: 1))
+        let second = try #require(context.makeImage())
+        let rect = CGRect(x: 1, y: 2, width: 8, height: 4)
+        let command = DrawCommand.image(
+            first,
+            rect,
+            sampling: .video { time in
+                (time < start + .milliseconds(30) ? first : second, time < start + .milliseconds(60))
+            }
+        )
+        let compositor = WindowCompositor()
+        let list = DisplayList(size: CGSize(width: 10, height: 10), commands: [command])
+        let result = try await compositor.render(list, scale: 1, target: nil, at: start)
+        let initial = try #require(result.animation)
+        let same = await compositor.advance(initial, at: start + .milliseconds(15))
+        #expect(same.list == nil)
+        let next = await compositor.advance(try #require(same.animation), at: start + .milliseconds(30))
+        guard case .image(let image, let bounds, _) = next.list?.commands.first else {
+            Issue.record("A new video sample should redraw the visible frame")
+            return
+        }
+        #expect(image === second && bounds == rect)
+        let paused = await compositor.advance(try #require(next.animation), at: start + .milliseconds(60))
+        #expect(paused.animation == nil && paused.list == nil)
+        let clipped = DisplayList(size: CGSize(width: 1, height: 1), commands: [command])
+        #expect(!clipped.sampled(at: start).needsFrame)
+    }
+
     @Test nonisolated func unchangedOpacityStepsNeedNoNewDrawable() async throws {
         let start = ContinuousClock.now
         let page = Page(

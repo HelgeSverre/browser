@@ -26,6 +26,8 @@ package struct ClientHintPolicy: Sendable {
             // Media Capture and Streams delegates these to Permissions Policy
             // with a default allowlist of `self`.
             "camera": false,
+            "autoplay": false,
+            "fullscreen": false,
             "clipboard-read": false,
             "clipboard-write": false,
             "microphone": false,

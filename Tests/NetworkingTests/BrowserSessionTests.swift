@@ -208,11 +208,16 @@ final class BrowserSessionTests: XCTestCase {
     func testCancellingAReadOrDroppingAnUnreadBodyStopsTheTransport() async throws {
         let session = BrowserSession(configuration: configuration())
         let url = URL(string: "https://example.test/")!
-        StubURLProtocol.stream = { transport in transport.send(200) }
-        for read in [true, false] {
+        enum Phase { case unread, waiting, receiving }
+        for phase in [Phase.unread, .waiting, .receiving] {
+            let (events, sender) = AsyncStream<Delivery>.makeStream()
+            StubURLProtocol.stream = { transport in
+                transport.send(200)
+                if phase == .receiving { sender.yield(Delivery(transport: transport)) }
+            }
             let stopped = XCTestExpectation(description: "transport canceled")
             StubURLProtocol.stopped = { stopped.fulfill() }
-            if read {
+            if phase != .unread {
                 let stream = try await session.fetchScriptStream(url, from: url)
                 let reading = XCTestExpectation(description: "waiting for first bytes")
                 let task = Task {
@@ -220,10 +225,20 @@ final class BrowserSessionTests: XCTestCase {
                     return try await stream.next()
                 }
                 await fulfillment(of: [reading], timeout: 2)
+                let chunk = Data([1, 2])
+                if phase == .receiving {
+                    var iterator = events.makeAsyncIterator()
+                    let delivery = await iterator.next()
+                    try XCTUnwrap(delivery).transport.chunk(chunk)
+                }
                 task.cancel()
                 switch await task.result {
                 case .failure(let error): XCTAssertTrue(error is CancellationError)
-                case .success: XCTFail("A canceled read must fail")
+                case .success(let bytes):
+                    // If delivery won the race, cancel the rest of the body.
+                    XCTAssertEqual(phase, .receiving)
+                    XCTAssertEqual(bytes, chunk)
+                    stream.cancel()
                 }
             } else {
                 _ = try await session.fetchScriptStream(url, from: url)
@@ -324,6 +339,52 @@ final class BrowserSessionTests: XCTestCase {
                 XCTAssertEqual(error, blocked ? .policyRejected : .corsRejected)
             }
         }
+    }
+
+    func testMediaRangeUsesSessionPolicyCookiesAndStreamsTheResponse() async throws {
+        let document = URL(string: "https://app.example.test/page")!
+        let start = URL(string: "https://media.example.test/start")!
+        let final = URL(string: "https://cdn.example.test/clip.mp4")!
+        let session = BrowserSession(configuration: configuration())
+        let requests = Mutex<[URLRequest]>([])
+        let checked = Mutex<[URL]>([])
+        StubURLProtocol.handler = { request in
+            requests.withLock { $0.append(request) }
+            if request.url == start { return response(start, 302, ["Location": final.absoluteString]) }
+            return response(
+                final,
+                206,
+                ["Content-Type": "video/mp4", "Content-Range": "bytes 2048-2051/4096"],
+                Data("clip".utf8)
+            )
+        }
+        await session.setDocumentCookie("session=value; SameSite=None; Secure", for: final)
+        let policy = ResourceRequestPolicy(
+            checkRequest: { url in
+                checked.withLock { $0.append(url) }
+                return true
+            },
+            checkResponse: { $0.status == 302 || $0.status == 206 }
+        )
+
+        let stream = try await session.fetchMediaRange(
+            start,
+            from: document,
+            requestPolicy: policy,
+            range: 2048..<4096
+        )
+        var bytes = Data()
+        while let chunk = try await stream.next() { bytes.append(chunk) }
+
+        XCTAssertEqual(stream.head.status, 206)
+        XCTAssertEqual(bytes, Data("clip".utf8))
+        XCTAssertEqual(checked.withLock(\.self), [start, final])
+        let sent = requests.withLock(\.self)
+        XCTAssertEqual(
+            sent.map { $0.value(forHTTPHeaderField: "Range") },
+            ["bytes=2048-4095", "bytes=2048-4095"]
+        )
+        XCTAssertEqual(sent.last?.value(forHTTPHeaderField: "Cookie"), "session=value")
     }
 
     override func tearDown() {
@@ -531,6 +592,27 @@ final class BrowserSessionTests: XCTestCase {
         log.clear()
         pending.finish(result)
         XCTAssertTrue(log.snapshot.isEmpty)
+    }
+
+    func testInspectorRequestEventReadinessWaitsForPreparationOrFailure() throws {
+        let log = NetworkLog()
+        log.isRecording = true
+        let url = URL(string: "https://example.test/neutral")!
+        let source = NetworkLog.Source(log.navigate(), kind: .fetch)
+
+        let prepared = source.begin(url, method: "POST")
+        XCTAssertFalse(try XCTUnwrap(log.snapshot.last).isReadyForRequestEvent)
+        var request = URLRequest(url: url)
+        request.setValue("value", forHTTPHeaderField: "X-Neutral")
+        prepared.prepare(&request)
+        let captured = try XCTUnwrap(log.snapshot.last)
+        XCTAssertTrue(captured.isReadyForRequestEvent)
+        XCTAssertEqual(captured.requestHeaders["x-neutral"], ["value"])
+
+        let rejected = source.begin(url)
+        XCTAssertFalse(try XCTUnwrap(log.snapshot.last).isReadyForRequestEvent)
+        rejected.fail(BrowserSessionError.policyRejected)
+        XCTAssertTrue(try XCTUnwrap(log.snapshot.last).isReadyForRequestEvent)
     }
 
     func testInspectorUsesTheSelectedContentTypesCharset() throws {

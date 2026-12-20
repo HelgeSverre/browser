@@ -1272,9 +1272,15 @@ struct JavaScriptTests {
             for batch in batches { batch.values.append(try context.makeArray([])) }
         }
         let kept = try context.evaluate("({ label: 'live' })")
+        // The last script result must be owned only by its host batch on return.
+        for batch in batches { batch.values.append(try context.evaluate("({ items: [] })")) }
+        weak var released: JSObject?
+        if case .object(let object) = batches.last?.values.last { released = object }
+        #expect(released != nil)
         DispatchQueue.concurrentPerform(iterations: batches.count) { index in
             batches[index].values.removeAll()
         }
+        #expect(released == nil)
         context.collectCycles()
         #expect(try context.property("label", of: kept).description == "live")
     }
@@ -1288,7 +1294,9 @@ struct JavaScriptTests {
             payload = object
             context.setGlobal("payload", value: .object(object))
             let callback = try context.callback(
-                from: context.evaluate("function retainPayload() { return payload; } retainPayload")
+                from: context.evaluate(
+                    "Array.prototype.extra = payload; function retainPayload() { return payload; } retainPayload"
+                )
             )
             try context.enqueueMicrotask(callback)
         }

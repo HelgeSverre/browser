@@ -1,5 +1,6 @@
 import CoreGraphics
 import DOM
+import Graphics
 import HTML
 import Layout
 import Testing
@@ -167,6 +168,46 @@ import Testing
                 CGSize(width: 60, height: 40), CGSize(width: 60, height: 24), CGSize(width: 40, height: 16),
             ]
         )
+    }
+
+    @Test func videoReservesFallbackSurfaceThenUsesFrameDimensions() throws {
+        let document = HTMLParser.parse("<video></video>")
+        let video = try #require(document.descendants.first { $0.tag == "video" })
+        let frame = try #require(
+            CGContext(
+                data: nil,
+                width: 240,
+                height: 100,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )?.makeImage()
+        )
+        let fallback = LayoutEngine.render(
+            document,
+            css: "body { margin:0 } video { display:block }",
+            viewport: CGSize(width: 400, height: 200)
+        )
+        #expect(fallback.frames[ObjectIdentifier(video)]?.size == CGSize(width: 300, height: 150))
+
+        let decoded = DecodedImage(frame)
+        let viewport = CGSize(width: 400, height: 200)
+        let rendered = LayoutEngine(
+            document,
+            sheet: LayoutEngine.styleSheet(
+                css: "body { margin:0 } video { display:block }",
+                scriptingEnabled: true,
+                viewport: viewport
+            ),
+            viewport: viewport,
+            images: [:],
+            fontSources: [],
+            scale: 1,
+            scrollbarStyle: .overlay,
+            imageProvider: { node, _ in node === video ? (decoded, nil) : (nil, nil) }
+        ).paint(scroll: 0)
+        #expect(rendered.frames[ObjectIdentifier(video)]?.size == CGSize(width: 240, height: 100))
     }
 
     @Test func iframeUsesReplacedFallbackAndContentBoxGeometry() throws {

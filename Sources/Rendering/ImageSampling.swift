@@ -38,6 +38,8 @@ enum ImageSampling {
         -> (preparation: Preparation, filter: Filter)
     {
         switch sampling {
+        case .video, .linear:
+            return (.original, .linear)
         case .auto, .cropped:
             let width = size.width.rounded()
             let height = size.height.rounded()
