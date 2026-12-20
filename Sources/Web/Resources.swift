@@ -339,6 +339,7 @@ struct Resources: Sendable {
             inspector: inspector,
             policy: boundary,
             credentials: kind.corsCredentials(for: url),
+            collectTiming: true,
             referrer: referrer,
             hints: policy.network?.clientHints
         )
@@ -350,6 +351,7 @@ struct Resources: Sendable {
         policy: ResourceRequestPolicy? = nil,
         audio: Bool = false,
         credentials: ScriptCredentials? = nil,
+        collectTiming: Bool = false,
         referrer: (source: URL, policy: ReferrerPolicy)? = nil,
         imageWidth: Int? = nil,
         hints override: ClientHintContext? = nil
@@ -384,7 +386,8 @@ struct Resources: Sendable {
                 referrer: referrer?.source,
                 referrerPolicy: referrer?.policy ?? .strictOriginWhenCrossOrigin,
                 inspector: inspector,
-                clientHints: hints
+                clientHints: hints,
+                timingForDocument: collectTiming
             )
         }
         guard (200..<300).contains(response.status) else { throw URLError(.badServerResponse) }
