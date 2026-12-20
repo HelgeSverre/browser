@@ -45,7 +45,48 @@ import Testing
         for binding in candidates {
             #expect((1...32).contains(binding.candidate.foundation.utf8.count))
             #expect(binding.candidate.foundation.utf8.allSatisfy(isICEFoundationByte))
+            #expect(ICEHostCandidateGatherer.isEligibleHostAddress(binding.candidate.endpoint))
             await binding.transport.close()
+        }
+    }
+
+    @Test func hostCandidateAddressFilterFollowsRFC8445() {
+        let ipv4 = ICEEndpoint(host: .ipv4(0xC000_0201), port: 0)
+        let globalIPv6 = ICEEndpoint(
+            host: .ipv6([0x20, 0x01, 0x0D, 0xB8] + Array(repeating: 0, count: 11) + [1], scopeID: 0),
+            port: 0
+        )
+        let loopbackIPv6 = ICEEndpoint(
+            host: .ipv6(Array(repeating: 0, count: 15) + [1], scopeID: 0),
+            port: 0
+        )
+        let prohibited = [
+            ICEEndpoint(host: .ipv4(0), port: 0),
+            ICEEndpoint(host: .ipv4(0xE000_0001), port: 0),
+            ICEEndpoint(host: .ipv4(UInt32.max), port: 0),
+            ICEEndpoint(host: .ipv6(Array(repeating: 0, count: 12) + [192, 0, 2, 1], scopeID: 0), port: 0),
+            ICEEndpoint(
+                host: .ipv6(Array(repeating: 0, count: 10) + [0xFF, 0xFF, 192, 0, 2, 1], scopeID: 0),
+                port: 0
+            ),
+            ICEEndpoint(
+                host: .ipv6([0xFE, 0xC0] + Array(repeating: 0, count: 14), scopeID: 0),
+                port: 0
+            ),
+            ICEEndpoint(
+                host: .ipv6([0xFE, 0x80] + Array(repeating: 0, count: 14), scopeID: 7),
+                port: 0
+            ),
+            ICEEndpoint(host: .hostname("host.local"), port: 0),
+        ]
+
+        #expect(ICEHostCandidateGatherer.isEligibleHostAddress(ipv4))
+        #expect(ICEHostCandidateGatherer.isEligibleHostAddress(globalIPv6))
+        // The interface policy, rather than address classification, retains
+        // explicit loopback-only test and developer configurations.
+        #expect(ICEHostCandidateGatherer.isEligibleHostAddress(loopbackIPv6))
+        for endpoint in prohibited {
+            #expect(!ICEHostCandidateGatherer.isEligibleHostAddress(endpoint))
         }
     }
 

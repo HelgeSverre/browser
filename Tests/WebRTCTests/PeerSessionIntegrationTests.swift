@@ -172,7 +172,7 @@ struct PeerSessionIntegrationTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
-    func independentPeersDeliverAuthenticatedRTPAndRTCPOverLoopback() async throws {
+    func independentPeersDeliverAuthenticatedRTPAndRTCPFeedbackOverLoopback() async throws {
         let offererSSRC: UInt32 = 0x1000_0001
         let answererSSRC: UInt32 = 0x2000_0001
         let offerMedia = mediaDescription(mid: "audio", ssrc: offererSSRC, cname: "offerer")
@@ -709,6 +709,11 @@ struct PeerSessionIntegrationTests {
         senderSSRC: UInt32
     ) async throws {
         let frame = RTPFrame(timestamp: 8_000, duration: 160, payload: Data([0xD5, 0x55]), marker: true)
+        let feedback = RTCPPacket.genericNack(senderSSRC: 0, mediaSSRC: senderSSRC, sequenceNumbers: [9])
+        let pictureLossIndication = RTCPPacket.pictureLossIndication(
+            senderSSRC: 0,
+            mediaSSRC: senderSSRC
+        )
         let report = RTCPPacket.senderReport(
             ssrc: senderSSRC,
             ntpTimestamp: 1,
@@ -726,6 +731,10 @@ struct PeerSessionIntegrationTests {
                 var sent = false
                 var frameDelivered = false
                 var reportDelivered = false
+                var feedbackDelivered = false
+                var pictureLossIndicationDelivered = false
+                var rebinding = false
+                var resumed = false
                 var offererClosed = false
                 var answererClosed = false
 
@@ -748,10 +757,14 @@ struct PeerSessionIntegrationTests {
                         } else {
                             answererMediaActive = true
                         }
-                        if offererMediaActive && answererMediaActive && !sent {
+                        if rebinding && observed.side == .offerer {
+                            offerer.submit(.sendMedia(mid: "audio", frame: frame))
+                        } else if offererMediaActive && answererMediaActive && !sent {
                             sent = true
                             offerer.submit(.sendMedia(mid: "audio", frame: frame))
                             offerer.submit(.sendRTCP(mid: "audio", packet: report))
+                            answerer.submit(.sendRTCP(mid: "audio", packet: feedback))
+                            answerer.submit(.sendRTCP(mid: "audio", packet: pictureLossIndication))
                         }
 
                     case .mediaFrame(mid: "audio", let received) where observed.side == .answerer:
@@ -763,18 +776,20 @@ struct PeerSessionIntegrationTests {
                             received.payload == frame.payload,
                             received.marker == frame.marker
                         else { throw LoopbackFailure.unexpectedMessage }
+                        if rebinding { resumed = true }
                         frameDelivered = true
-                        if frameDelivered && reportDelivered {
-                            offerer.close()
-                            answerer.close()
-                        }
 
                     case .rtcp(mid: "audio", let packets) where observed.side == .answerer:
                         guard packets == [report] else { throw LoopbackFailure.unexpectedMessage }
                         reportDelivered = true
-                        if frameDelivered && reportDelivered {
-                            offerer.close()
-                            answerer.close()
+
+                    case .rtcp(mid: "audio", let packets) where observed.side == .offerer:
+                        if packets == [feedback] {
+                            feedbackDelivered = true
+                        } else if packets == [pictureLossIndication] {
+                            pictureLossIndicationDelivered = true
+                        } else {
+                            throw LoopbackFailure.unexpectedMessage
                         }
 
                     case .connectionState(.closed):
@@ -783,13 +798,38 @@ struct PeerSessionIntegrationTests {
                         } else {
                             answererClosed = true
                         }
-                        if frameDelivered && reportDelivered && offererClosed && answererClosed { return }
+                        if frameDelivered,
+                            reportDelivered,
+                            feedbackDelivered,
+                            pictureLossIndicationDelivered,
+                            resumed,
+                            offererClosed,
+                            answererClosed
+                        {
+                            return
+                        }
 
                     case .connectionState(.failed), .error, .channelError, .mediaError:
                         throw LoopbackFailure.transportFailure
 
                     default:
                         break
+                    }
+                    if frameDelivered,
+                        reportDelivered,
+                        feedbackDelivered,
+                        pictureLossIndicationDelivered,
+                        !rebinding
+                    {
+                        // The unchanged receiver must accept the next packet
+                        // from the same SSRC after the sender is reconfigured.
+                        rebinding = true
+                        offerer.submit(.configureMedia([]))
+                        offerer.submit(.configureMedia([offerConfiguration]))
+                    }
+                    if resumed, !offererClosed, !answererClosed {
+                        offerer.close()
+                        answerer.close()
                     }
                 }
                 throw LoopbackFailure.eventStreamEnded

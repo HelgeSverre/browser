@@ -24,6 +24,15 @@ public struct ICEMeasuredDatagramBudget: Sendable, Hashable {
     public let maximumUDPPayload: Int
     public let source: ICEDatagramBudgetSource
 
+    /// A forwarder may relay a video packet on a path with a smaller MTU.
+    /// Until larger packets are confirmed end-to-end, start fragmentation
+    /// at the RFC 8899 §5.1.2 IPv4 base or the IPv6 minimum minus IP and UDP
+    /// headers (RFC 8200 §5). A smaller selected path always takes precedence.
+    var initialVideoDatagramSize: Int {
+        let base = addressFamily == .ipv4 ? 1_200 : 1_280 - 40 - 8
+        return min(maximumUDPPayload, base)
+    }
+
     public init(
         pathMTU: Int,
         addressFamily: ICEPathAddressFamily,

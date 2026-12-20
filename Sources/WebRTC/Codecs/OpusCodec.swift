@@ -2,11 +2,12 @@ import AudioToolbox
 import Foundation
 
 /// AudioToolbox-backed Opus access-unit conversion for the 48 kHz WebRTC
-/// profile. The converter is intentionally one-shot per instance rather than
-/// global, because codec configuration and packet history are stream-local.
+/// profile, using one continuous converter per stream.
 public final class RTCOpusEncoder {
     private var converter: AudioConverterRef?
     public let channelCount: Int
+    /// RFC 7587 §6.1 defaults to 20 ms at the 48 kHz RTP clock.
+    public static let framesPerPacket = 960
 
     public init(channelCount: Int, bitRate: Int = 32_000) throws {
         guard channelCount == 1 || channelCount == 2 else {
@@ -18,6 +19,7 @@ public final class RTCOpusEncoder {
         var created: AudioConverterRef?
         var input = Self.pcmDescription(channelCount: channelCount)
         var output = Self.opusDescription(channelCount: channelCount)
+        output.mFramesPerPacket = UInt32(Self.framesPerPacket)
         let status = AudioConverterNew(&input, &output, &created)
         guard status == noErr, let created else { throw WebRTCCodecError.unavailable(.opus) }
         converter = created
@@ -44,39 +46,24 @@ public final class RTCOpusEncoder {
         guard pcm.channelCount == channelCount else {
             throw WebRTCCodecError.invalidChannelCount(pcm.channelCount)
         }
-        guard pcm.frameCount > 0 else { throw WebRTCCodecError.invalidFrameSize(0) }
+        guard pcm.frameCount == Self.framesPerPacket else {
+            throw WebRTCCodecError.invalidFrameSize(pcm.frameCount)
+        }
         guard let converter else { throw WebRTCCodecError.unavailable(.opus) }
 
-        let input = AudioInput(pcm: pcm)
         let packetCapacity = try maximumPacketSize(converter)
         var output = Data(count: packetCapacity)
-        var packetCount: UInt32 = 1
-        var resultByteCount = 0
-        let status = output.withUnsafeMutableBytes { raw -> OSStatus in
-            var buffers = AudioBufferList(
-                mNumberBuffers: 1,
-                mBuffers: AudioBuffer(
-                    mNumberChannels: UInt32(channelCount),
-                    mDataByteSize: UInt32(raw.count),
-                    mData: raw.baseAddress
+        let resultByteCount = try pcm.samples.withUnsafeBytes { source in
+            try output.withUnsafeMutableBytes { destination in
+                try convert(
+                    converter,
+                    channels: channelCount,
+                    input: source,
+                    pcmFrames: pcm.frameCount,
+                    output: destination,
+                    requestedPackets: 1
                 )
-            )
-            let status = AudioConverterFillComplexBuffer(
-                converter,
-                Self.input,
-                Unmanaged.passUnretained(input).toOpaque(),
-                &packetCount,
-                &buffers,
-                nil
-            )
-            resultByteCount = Int(buffers.mBuffers.mDataByteSize)
-            return status
-        }
-        guard status == noErr else {
-            throw WebRTCCodecError.native(status: status)
-        }
-        guard packetCount == 1, resultByteCount > 0, resultByteCount <= output.count else {
-            throw WebRTCCodecError.noOutput(.opus)
+            }
         }
         output.removeSubrange(resultByteCount..<output.count)
         return RTCEncodedAudioFrame(
@@ -85,24 +72,6 @@ public final class RTCOpusEncoder {
             sampleCount: pcm.frameCount,
             data: output
         )
-    }
-
-    private static let input: AudioConverterComplexInputDataProc = { _, packetCount, buffers, _, refCon in
-        guard let refCon else { return kAudio_ParamError }
-        let input = Unmanaged<AudioInput>.fromOpaque(refCon).takeUnretainedValue()
-        guard !input.didProvide else {
-            packetCount.pointee = 0
-            return noErr
-        }
-        input.didProvide = true
-        packetCount.pointee = UInt32(input.pcm.frameCount)
-        buffers.pointee.mNumberBuffers = 1
-        return input.pcm.samples.withUnsafeBytes { raw in
-            buffers.pointee.mBuffers.mNumberChannels = UInt32(input.pcm.channelCount)
-            buffers.pointee.mBuffers.mDataByteSize = UInt32(raw.count)
-            buffers.pointee.mBuffers.mData = UnsafeMutableRawPointer(mutating: raw.baseAddress)
-            return noErr
-        }
     }
 
     fileprivate static func pcmDescription(channelCount: Int) -> AudioStreamBasicDescription {
@@ -161,93 +130,93 @@ public final class RTCOpusDecoder {
         guard !frame.data.isEmpty else { throw WebRTCCodecError.malformedAccessUnit }
         guard let converter else { throw WebRTCCodecError.unavailable(.opus) }
 
-        let input = CompressedInput(data: frame.data, channelCount: channelCount)
         // A WebRTC Opus packet encodes at most 120 ms at 48 kHz. The RFC gives
         // this semantic bound and the output allocation is based on the packet's
         // maximum decoded frame duration, rather than an implementation cap.
         let maximumSamples = 5_760 * channelCount
         var output = [Int16](repeating: 0, count: maximumSamples)
-        var packetCount = UInt32(maximumSamples / channelCount)
-        var resultByteCount = 0
-        let status = output.withUnsafeMutableBytes { raw -> OSStatus in
-            var buffers = AudioBufferList(
-                mNumberBuffers: 1,
-                mBuffers: AudioBuffer(
-                    mNumberChannels: UInt32(channelCount),
-                    mDataByteSize: UInt32(raw.count),
-                    mData: raw.baseAddress
+        let resultByteCount = try frame.data.withUnsafeBytes { source in
+            try output.withUnsafeMutableBytes { destination in
+                try convert(
+                    converter,
+                    channels: channelCount,
+                    input: source,
+                    pcmFrames: nil,
+                    output: destination,
+                    requestedPackets: UInt32(maximumSamples / channelCount)
                 )
-            )
-            let status = AudioConverterFillComplexBuffer(
-                converter,
-                Self.input,
-                Unmanaged.passUnretained(input).toOpaque(),
-                &packetCount,
-                &buffers,
-                nil
-            )
-            resultByteCount = Int(buffers.mBuffers.mDataByteSize)
-            return status
+            }
         }
-        guard status == noErr else {
-            throw WebRTCCodecError.native(status: status)
-        }
-        guard resultByteCount > 0, resultByteCount <= output.count,
-            resultByteCount.isMultiple(of: MemoryLayout<Int16>.size)
+        guard resultByteCount.isMultiple(of: channelCount * MemoryLayout<Int16>.size)
         else { throw WebRTCCodecError.noOutput(.opus) }
         output.removeSubrange((resultByteCount / MemoryLayout<Int16>.size)..<output.count)
         return try RTCPCMFrame(samples: output, sampleRate: 48_000, channelCount: channelCount)
     }
 
-    private static let input: AudioConverterComplexInputDataProc = {
-        _,
-        packetCount,
-        buffers,
-        descriptions,
-        refCon in
-        guard let refCon else { return kAudio_ParamError }
-        let input = Unmanaged<CompressedInput>.fromOpaque(refCon).takeUnretainedValue()
-        guard !input.didProvide else {
-            packetCount.pointee = 0
-            return noErr
-        }
-        input.didProvide = true
-        packetCount.pointee = 1
-        buffers.pointee.mNumberBuffers = 1
-        return input.data.withUnsafeBytes { raw in
-            buffers.pointee.mBuffers.mNumberChannels = UInt32(input.channelCount)
-            buffers.pointee.mBuffers.mDataByteSize = UInt32(raw.count)
-            buffers.pointee.mBuffers.mData = UnsafeMutableRawPointer(mutating: raw.baseAddress)
-            if let descriptions {
-                input.packetDescription.pointee = AudioStreamPacketDescription(
-                    mStartOffset: 0,
-                    mVariableFramesInPacket: 0,
-                    mDataByteSize: UInt32(raw.count)
-                )
-                descriptions.pointee = input.packetDescription
-            }
-            return noErr
-        }
-    }
 }
 
-private final class AudioInput {
-    let pcm: RTCPCMFrame
-    var didProvide = false
-    init(pcm: RTCPCMFrame) { self.pcm = pcm }
+// AudioConverter treats zero packets with noErr as permanent EOF. Use a
+// distinct, transient status when it pulls again before the next RTP packet.
+private let awaitingInput: OSStatus = 0x7761_6974  // 'wait'
+
+private struct ConverterInput {
+    let buffer: AudioBuffer
+    var packets: UInt32
+    let description: UnsafeMutablePointer<AudioStreamPacketDescription>?
 }
 
-private final class CompressedInput {
-    let data: Data
-    let channelCount: Int
-    var didProvide = false
-    let packetDescription = UnsafeMutablePointer<AudioStreamPacketDescription>.allocate(capacity: 1)
-    init(data: Data, channelCount: Int) {
-        self.data = data
-        self.channelCount = channelCount
-    }
+private let supplyInput: AudioConverterComplexInputDataProc = { _, count, buffers, descriptions, context in
+    guard let context else { return kAudio_ParamError }
+    let source = context.assumingMemoryBound(to: ConverterInput.self)
+    count.pointee = source.pointee.packets
+    guard count.pointee != 0 else { return awaitingInput }
+    source.pointee.packets = 0
+    buffers.pointee = AudioBufferList(mNumberBuffers: 1, mBuffers: source.pointee.buffer)
+    descriptions?.pointee = source.pointee.description
+    return noErr
+}
 
-    deinit { packetDescription.deallocate() }
+private func convert(
+    _ converter: AudioConverterRef,
+    channels: Int,
+    input: UnsafeRawBufferPointer,
+    pcmFrames: Int?,
+    output: UnsafeMutableRawBufferPointer,
+    requestedPackets: UInt32
+) throws -> Int {
+    let buffer = AudioBuffer(
+        mNumberChannels: UInt32(channels),
+        mDataByteSize: UInt32(input.count),
+        mData: UnsafeMutableRawPointer(mutating: input.baseAddress)
+    )
+    var description = AudioStreamPacketDescription(
+        mStartOffset: 0,
+        mVariableFramesInPacket: 0,
+        mDataByteSize: buffer.mDataByteSize
+    )
+    var buffers = AudioBufferList(
+        mNumberBuffers: 1,
+        mBuffers: AudioBuffer(
+            mNumberChannels: UInt32(channels),
+            mDataByteSize: UInt32(output.count),
+            mData: output.baseAddress
+        )
+    )
+    var packets = requestedPackets
+    let status = withUnsafeMutablePointer(to: &description) { pointer in
+        var source = ConverterInput(
+            buffer: buffer,
+            packets: UInt32(pcmFrames ?? 1),
+            description: pcmFrames == nil ? pointer : nil
+        )
+        return AudioConverterFillComplexBuffer(converter, supplyInput, &source, &packets, &buffers, nil)
+    }
+    guard status == noErr || status == awaitingInput else { throw WebRTCCodecError.native(status: status) }
+    let byteCount = Int(buffers.mBuffers.mDataByteSize)
+    guard packets > 0, byteCount > 0, byteCount <= output.count else {
+        throw WebRTCCodecError.noOutput(.opus)
+    }
+    return byteCount
 }
 
 private func maximumPacketSize(_ converter: AudioConverterRef) throws -> Int {

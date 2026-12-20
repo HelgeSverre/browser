@@ -49,6 +49,9 @@ public final class RTCTrackEncoder {
     }
 
     private var encoder: Encoder
+    private var pendingSamples: [Int16] = []
+    private var pendingTimestamp: UInt32 = 0
+    private let audioFormat: (sampleRate: Int, channelCount: Int)?
 
     public var codec: WebRTCCodec {
         switch encoder {
@@ -63,18 +66,22 @@ public final class RTCTrackEncoder {
         switch codec {
         case .opus:
             encoder = .opus(try RTCOpusEncoder(channelCount: channelCount, bitRate: opusBitRate))
+            audioFormat = (sampleRate: 48_000, channelCount: channelCount)
         case .pcmu:
             guard channelCount == 1 else { throw WebRTCCodecError.invalidChannelCount(channelCount) }
             encoder = .g711(.muLaw)
+            audioFormat = (sampleRate: 8_000, channelCount: 1)
         case .pcma:
             guard channelCount == 1 else { throw WebRTCCodecError.invalidChannelCount(channelCount) }
             encoder = .g711(.aLaw)
+            audioFormat = (sampleRate: 8_000, channelCount: 1)
         case .h264:
             throw WebRTCCodecError.incompatibleFrame(codec)
         }
     }
 
     public init(h264 configuration: RTCH264EncoderConfiguration) throws {
+        audioFormat = nil
         if configuration.width != nil {
             encoder = .h264(try RTCH264Encoder(configuration: configuration))
         } else {
@@ -89,9 +96,35 @@ public final class RTCTrackEncoder {
     ) throws {
         switch (encoder, frame) {
         case (.opus(let encoder), .audio(let pcm, let timestamp)):
-            completion(.success(.audio(try encoder.encode(pcm, timestamp: timestamp))))
+            let input = try normalizedAudio(pcm)
+            let channels = input.channelCount
+            let packetSize = RTCOpusEncoder.framesPerPacket * channels
+            if pendingSamples.isEmpty {
+                pendingTimestamp = Self.scale(timestamp, from: pcm.sampleRate, to: input.sampleRate)
+            }
+            // Capture callbacks and Opus access units have independent boundaries.
+            // Keep partial audio and the time of its first sample for the next pull.
+            var remaining = input.samples[...]
+            while !remaining.isEmpty {
+                let chunk = remaining.prefix(packetSize - pendingSamples.count)
+                pendingSamples.append(contentsOf: chunk)
+                remaining = remaining.dropFirst(chunk.count)
+                if pendingSamples.count == packetSize {
+                    let packet = try RTCPCMFrame(
+                        samples: pendingSamples,
+                        sampleRate: input.sampleRate,
+                        channelCount: channels
+                    )
+                    let start = pendingTimestamp
+                    pendingSamples.removeAll(keepingCapacity: true)
+                    pendingTimestamp &+= UInt32(packet.frameCount)
+                    completion(.success(.audio(try encoder.encode(packet, timestamp: start))))
+                }
+            }
         case (.g711(let law), .audio(let pcm, let timestamp)):
-            completion(.success(.audio(try G711Codec.encode(pcm, using: law, timestamp: timestamp))))
+            let input = try normalizedAudio(pcm)
+            let start = Self.scale(timestamp, from: pcm.sampleRate, to: input.sampleRate)
+            completion(.success(.audio(try G711Codec.encode(input, using: law, timestamp: start))))
         case (.h264, .video(let frame)), (.unconfiguredH264, .video(let frame)):
             let encoder = try h264Encoder(for: frame)
             try encoder.encode(
@@ -132,6 +165,59 @@ public final class RTCTrackEncoder {
         case .opus, .g711:
             throw WebRTCCodecError.incompatibleFrame(codec)
         }
+    }
+
+    private static func scale(_ timestamp: UInt32, from source: Int, to target: Int) -> UInt32 {
+        UInt32(truncatingIfNeeded: UInt64(timestamp) * UInt64(target) / UInt64(source))
+    }
+
+    private func normalizedAudio(_ pcm: RTCPCMFrame) throws -> RTCPCMFrame {
+        guard let audioFormat else { throw WebRTCCodecError.incompatibleFrame(codec) }
+        return try pcm.converting(
+            sampleRate: audioFormat.sampleRate,
+            channelCount: audioFormat.channelCount
+        )
+    }
+}
+
+extension RTCPCMFrame {
+    /// Converts an interleaved capture frame to a codec's required PCM format.
+    /// The timestamp remains outside this type because RTP timestamps belong to
+    /// the negotiated media clock, rather than the capture device clock.
+    func converting(sampleRate targetRate: Int, channelCount targetChannels: Int) throws -> RTCPCMFrame {
+        guard targetRate > 0 else { throw WebRTCCodecError.invalidSampleRate(targetRate) }
+        guard targetChannels > 0 else { throw WebRTCCodecError.invalidChannelCount(targetChannels) }
+        guard frameCount > 0 else { throw WebRTCCodecError.invalidFrameSize(0) }
+        if sampleRate == targetRate, channelCount == targetChannels { return self }
+
+        let targetFrames = Int(
+            (Double(frameCount) * Double(targetRate) / Double(sampleRate)).rounded(.toNearestOrAwayFromZero)
+        )
+        guard targetFrames > 0 else { throw WebRTCCodecError.invalidFrameSize(targetFrames) }
+
+        var converted = [Int16]()
+        converted.reserveCapacity(targetFrames * targetChannels)
+        for targetIndex in 0..<targetFrames {
+            let sourcePosition = Double(targetIndex) * Double(sampleRate) / Double(targetRate)
+            let lower = min(Int(sourcePosition), frameCount - 1)
+            let upper = min(lower + 1, frameCount - 1)
+            let fraction = sourcePosition - Double(lower)
+            for channel in 0..<targetChannels {
+                let before = sample(at: lower, channel: channel, mixToMono: targetChannels == 1)
+                let after = sample(at: upper, channel: channel, mixToMono: targetChannels == 1)
+                converted.append(Int16((before + (after - before) * fraction).rounded()))
+            }
+        }
+        return try RTCPCMFrame(samples: converted, sampleRate: targetRate, channelCount: targetChannels)
+    }
+
+    private func sample(at frame: Int, channel: Int, mixToMono: Bool) -> Double {
+        let offset = frame * channelCount
+        if mixToMono && channelCount > 1 {
+            return samples[offset..<(offset + channelCount)].reduce(0.0) { $0 + Double($1) }
+                / Double(channelCount)
+        }
+        return Double(samples[offset + min(channel, channelCount - 1)])
     }
 }
 

@@ -259,6 +259,78 @@ struct ScriptRTCRTPTests {
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test func renegotiationAddsTracksToExistingRemoteStreamsAndRemovesDisassociatedTracks() async throws {
+        let page = Page(
+            html: """
+                <script>
+                (async () => {
+                  const source = new RTCPeerConnection();
+                  const destination = new RTCPeerConnection();
+                  const shared = new MediaStream();
+                  const firstSender = source.addTransceiver("audio", {
+                    direction: "sendonly", streams: [shared]
+                  }).sender;
+                  const observed = [];
+                  let remoteStream;
+                  destination.ontrack = event => {
+                    remoteStream ??= event.streams[0];
+                    observed.push([event.track.kind, event.streams[0] === remoteStream].join(":"));
+                  };
+
+                  const offer = await source.createOffer();
+                  await source.setLocalDescription(offer);
+                  await destination.setRemoteDescription(offer);
+                  const answer = await destination.createAnswer();
+                  await destination.setLocalDescription(answer);
+                  await source.setRemoteDescription(answer);
+
+                  const removedTracks = [];
+                  const addedTracks = [];
+                  remoteStream.onremovetrack = event => removedTracks.push(event.track);
+                  remoteStream.onaddtrack = event => addedTracks.push(event.track);
+                  source.addTransceiver("video", { direction: "sendonly", streams: [shared] });
+                  const added = await source.createOffer();
+                  await source.setLocalDescription(added);
+                  await destination.setRemoteDescription(added);
+
+                  firstSender.setStreams();
+                  const removed = await source.createOffer();
+                  await source.setLocalDescription(removed);
+                  await destination.setRemoteDescription(removed);
+
+                  firstSender.setStreams(shared);
+                  const rejoined = await source.createOffer();
+                  await source.setLocalDescription(rejoined);
+                  await destination.setRemoteDescription(rejoined);
+
+                  const inactive = {
+                    type: "offer",
+                    sdp: rejoined.sdp.replace("m=audio 9 ", "m=audio 0 ")
+                  };
+                  await destination.setRemoteDescription(inactive);
+
+                  const receivers = destination.getReceivers();
+                  const audio = receivers.find(receiver => receiver.track.kind === "audio").track;
+                  const video = receivers.find(receiver => receiver.track.kind === "video").track;
+                  document.title = [
+                    observed.join(",") === "audio:true,video:true,audio:true",
+                    remoteStream.id === shared.id,
+                    remoteStream.getTracks().map(track => track.kind).join(",") === "video",
+                    removedTracks.length === 2 && removedTracks.every(track => track === audio),
+                    addedTracks.length === 2 && addedTracks[0] === video && addedTracks[1] === audio,
+                    receivers.length === 2
+                  ].join(",");
+                })();
+                </script>
+                """,
+            url: URL(string: "https://rtp.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "true,true,true,true,true,true")
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func senderRemovalKeepsTheSenderAndTransceiverObservable() throws {
         let sender = ScriptRTCRtpSender(kind: "audio", trackObject: nil, streamObjects: [])
         let receiver = ScriptRTCRtpReceiver(kind: "audio", trackObject: nil)

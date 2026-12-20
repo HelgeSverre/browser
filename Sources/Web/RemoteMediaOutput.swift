@@ -1,5 +1,6 @@
 import AVFAudio
 import Foundation
+import Synchronization
 import WebRTC
 
 protocol DocumentLiveAudioOutput: AnyObject {
@@ -15,7 +16,7 @@ final class RemoteAudioOutput: @unchecked Sendable, DocumentLiveAudioOutput {
     private let state = NSLock()
     private let stateChanged: @Sendable () -> Void
     private var engine: AVAudioEngine?
-    private var player: AVAudioPlayerNode?
+    private var audio: RemoteAudioBuffer?
     private var outputFormat: AVAudioFormat?
     private var isMuted = false
     private var isPlaying = false
@@ -40,11 +41,7 @@ final class RemoteAudioOutput: @unchecked Sendable, DocumentLiveAudioOutput {
             if outputRoutingID == routingID { return }
             // AVAudioEngine binds a device on start. Recreate the graph before
             // accepting another frame so output is genuinely rerouted.
-            player?.stop()
-            engine?.stop()
-            player = nil
-            engine = nil
-            outputFormat = nil
+            resetGraph()
             outputRoutingID = routingID
         }
     }
@@ -61,13 +58,14 @@ final class RemoteAudioOutput: @unchecked Sendable, DocumentLiveAudioOutput {
             return changed
         }
         if changed { stateChanged() }
-        queue.async { [weak self] in
-            self?.player?.stop()
-            self?.engine?.stop()
-            self?.player = nil
-            self?.engine = nil
-            self?.outputFormat = nil
-        }
+        queue.async { [weak self] in self?.resetGraph() }
+    }
+
+    private func resetGraph() {
+        engine?.stop()
+        engine = nil
+        audio = nil
+        outputFormat = nil
     }
 
     private func enqueueOnAudioQueue(_ frame: RTCPCMFrame) {
@@ -78,13 +76,10 @@ final class RemoteAudioOutput: @unchecked Sendable, DocumentLiveAudioOutput {
                 channels: AVAudioChannelCount(frame.channelCount)
             )
         else { return }
-        guard configure(for: format), let player, let buffer = makeBuffer(frame, format: format) else {
-            return
-        }
-        player.scheduleBuffer(buffer)
-        if !player.isPlaying { player.play() }
+        guard configure(for: format), let audio else { return }
+        audio.enqueue(frame)
         let changed = state.withLock { () -> Bool in
-            guard !isPlaying else { return false }
+            guard !isPlaying, !isStopped else { return false }
             isPlaying = true
             return true
         }
@@ -92,45 +87,90 @@ final class RemoteAudioOutput: @unchecked Sendable, DocumentLiveAudioOutput {
     }
 
     private func configure(for format: AVAudioFormat) -> Bool {
-        if let outputFormat,
+        if engine?.isRunning == true, let outputFormat,
             outputFormat.sampleRate == format.sampleRate,
             outputFormat.channelCount == format.channelCount
         {
             return true
         }
-        player?.stop()
-        engine?.stop()
+        resetGraph()
         let engine = AVAudioEngine()
-        let player = AVAudioPlayerNode()
-        engine.attach(player)
-        engine.connect(player, to: engine.mainMixerNode, format: format)
+        let audio = RemoteAudioBuffer()
+        // Let Core Audio pull as its output cycles begin. Starting a player
+        // synchronously can raise an exception if the device has no I/O cycle.
+        let source = AVAudioSourceNode(format: format) { silent, _, count, buffers in
+            let copied = audio.render(Int(count), into: UnsafeMutableAudioBufferListPointer(buffers))
+            silent.pointee = ObjCBool(copied == 0)
+            return noErr
+        }
+        engine.attach(source)
+        engine.connect(source, to: engine.mainMixerNode, format: format)
         do {
             try AudioOutputDevice.route(outputRoutingID, on: engine.outputNode)
             try engine.start()
         } catch { return false }
         self.engine = engine
-        self.player = player
+        self.audio = audio
         outputFormat = format
         applyMute()
         return true
     }
 
-    private func makeBuffer(_ frame: RTCPCMFrame, format: AVAudioFormat) -> AVAudioPCMBuffer? {
-        guard
-            let buffer = AVAudioPCMBuffer(
-                pcmFormat: format,
-                frameCapacity: AVAudioFrameCount(frame.frameCount)
-            ), let channels = buffer.floatChannelData
-        else { return nil }
-        buffer.frameLength = AVAudioFrameCount(frame.frameCount)
-        let scale = 1 / Float(Int16.max)
-        for channel in 0..<frame.channelCount {
-            for index in 0..<frame.frameCount {
-                channels[channel][index] = Float(frame.samples[index * frame.channelCount + channel]) * scale
+    private func applyMute() { engine?.mainMixerNode.outputVolume = state.withLock { isMuted } ? 0 : 1 }
+}
+
+/// Bridges packet-sized interleaved PCM to variable-length planar render requests.
+/// Only the producer allocates or releases queued frames. The render callback
+/// never waits for it, and leaves any missing samples silent.
+final class RemoteAudioBuffer: Sendable {
+    private struct Queue {
+        var frames: [RTCPCMFrame] = []
+        var index = 0
+        var offset = 0
+    }
+    private let queue = Mutex(Queue())
+
+    func enqueue(_ frame: RTCPCMFrame) {
+        guard frame.frameCount > 0 else { return }
+        queue.withLock { queue in
+            if queue.index > 0 {
+                queue.frames.removeFirst(queue.index)
+                queue.index = 0
             }
+            queue.frames.append(frame)
         }
-        return buffer
     }
 
-    private func applyMute() { player?.volume = state.withLock { isMuted } ? 0 : 1 }
+    func render(_ count: Int, into buffers: UnsafeMutableAudioBufferListPointer) -> Int {
+        for buffer in buffers {
+            guard let data = buffer.mData else { continue }
+            memset(data, 0, Int(buffer.mDataByteSize))
+        }
+        return queue.withLockIfAvailable { queue in
+            var written = 0
+            while written < count && queue.index < queue.frames.count {
+                let frame = queue.frames[queue.index]
+                let length = min(count - written, frame.frameCount - queue.offset)
+                for channel in buffers.indices {
+                    let buffer = buffers[channel]
+                    guard channel < frame.channelCount, let data = buffer.mData,
+                        Int(buffer.mDataByteSize) / MemoryLayout<Float>.stride >= written + length
+                    else { continue }
+                    let output = data.assumingMemoryBound(to: Float.self)
+                    for index in 0..<length {
+                        let sample = frame.samples[(queue.offset + index) * frame.channelCount + channel]
+                        output[written + index] = Float(sample) / 32_768
+                    }
+                }
+                written += length
+                queue.offset += length
+                if queue.offset == frame.frameCount {
+                    queue.index += 1
+                    queue.offset = 0
+                }
+            }
+            return written
+        } ?? 0
+    }
+
 }

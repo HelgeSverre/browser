@@ -82,6 +82,74 @@ struct CodecTests {
         #expect(decodedAudio.samples.count == raw.samples.count)
     }
 
+    @Test("Track adapters normalize capture PCM for negotiated Opus")
+    func trackAdapterNormalizesCapturePCMForOpus() throws {
+        let input = try RTCPCMFrame(
+            samples: (0..<480).map { Int16(($0 % 40) * 700 - 14_000) },
+            sampleRate: 48_000,
+            channelCount: 1
+        )
+        let encoder = try RTCTrackEncoder(audio: .opus, channelCount: 2)
+        let decoder = try RTCTrackDecoder(audio: .opus, channelCount: 2)
+        var packets: [RTCEncodedTrackFrame] = []
+        for block in 0..<6 {
+            try encoder.encode(.audio(input, timestamp: UInt32(4_800 + block * 480))) {
+                if let packet = try? $0.get() { packets.append(packet) }
+            }
+        }
+        try #require(packets.count == 3)
+        for (index, encodedFrame) in packets.enumerated() {
+            let start = UInt32(4_800 + index * 960)
+            guard case .audio(let audio) = encodedFrame else {
+                Issue.record("Expected encoded Opus audio")
+                return
+            }
+            #expect(audio.timestamp == start)
+            #expect(audio.sampleCount == 960)
+            var decoded: RTCTrackRawFrame?
+            try decoder.decode(encodedFrame) { decoded = try? $0.get() }
+            guard case .audio(let pcm, let timestamp)? = decoded else {
+                Issue.record("Expected decoded Opus audio")
+                return
+            }
+            #expect(timestamp == start)
+            #expect(pcm.sampleRate == 48_000)
+            #expect(pcm.channelCount == 2)
+            #expect(pcm.samples.contains { $0 != 0 })
+            if index > 0 { #expect(pcm.frameCount == 960) }
+        }
+    }
+
+    @Test("Track adapters resample capture PCM for G.711 and scale the RTP clock")
+    func trackAdapterResamplesCapturePCMForG711() throws {
+        let input = try RTCPCMFrame(
+            samples: (0..<960).map { Int16(($0 % 80) * 600 - 24_000) },
+            sampleRate: 48_000,
+            channelCount: 1
+        )
+        let encoder = try RTCTrackEncoder(audio: .pcmu)
+        var encoded: RTCEncodedTrackFrame?
+        try encoder.encode(.audio(input, timestamp: 9_600)) { encoded = try? $0.get() }
+        let encodedFrame = try #require(encoded)
+        guard case .audio(let audio) = encodedFrame else {
+            Issue.record("Expected encoded G.711 audio")
+            return
+        }
+        #expect(audio.sampleCount == 160)
+        #expect(audio.data.count == 160)
+        #expect(audio.timestamp == 1_600)
+
+        let decoder = try RTCTrackDecoder(audio: .pcmu)
+        var decoded: RTCTrackRawFrame?
+        try decoder.decode(encodedFrame) { decoded = try? $0.get() }
+        guard case .audio(let pcm, _)? = decoded else {
+            Issue.record("Expected decoded G.711 audio")
+            return
+        }
+        #expect(pcm.sampleRate == 8_000)
+        #expect(pcm.frameCount == 160)
+    }
+
     @Test("H.264 assembler emits a marked multi-NAL access unit")
     func h264AssemblerGroupsNALUnits() throws {
         var assembler = try RTCH264AccessUnitAssembler(mid: "video", ssrc: 1)
