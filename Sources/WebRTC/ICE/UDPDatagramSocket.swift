@@ -8,7 +8,7 @@ public final class UDPDatagramSocket: @unchecked Sendable, ICEDatagramTransport 
     private let descriptor: Int32
     private let stream: AsyncThrowingStream<ICEDatagram, Error>
     private let continuation: AsyncThrowingStream<ICEDatagram, Error>.Continuation
-    private let lock = NSLock()
+    private let sendQueue = DispatchQueue(label: "WebRTC.UDP.send", qos: .userInitiated)
     private let reader: DispatchSourceRead
     private let boundEndpoint: ICEEndpoint
 
@@ -86,8 +86,10 @@ public final class UDPDatagramSocket: @unchecked Sendable, ICEDatagramTransport 
             queue: .global(qos: .userInitiated)
         )
         reader.setEventHandler { [weak self] in self?.readAvailableDatagrams() }
-        // The descriptor is safe to reuse only after the last read handler has returned.
-        reader.setCancelHandler { Darwin.close(fileDescriptor) }
+        // Dispatch waits for the last read handler. Queue close behind any in-flight send too.
+        reader.setCancelHandler { [sendQueue] in
+            sendQueue.async { Darwin.close(fileDescriptor) }
+        }
         reader.activate()
     }
 
@@ -96,15 +98,24 @@ public final class UDPDatagramSocket: @unchecked Sendable, ICEDatagramTransport 
     }
 
     public func send(_ payload: Data, to destination: ICEEndpoint) async throws {
-        try destination.withSocketAddress { address, length in
-            try lock.withLock {
-                try ensureOpen()
-                let result = payload.withUnsafeBytes { bytes in
-                    Darwin.sendto(descriptor, bytes.baseAddress, bytes.count, 0, address, length)
-                }
-                guard result >= 0 else { throw ICETransportError.socket(errno) }
-                guard result == payload.count else { throw ICETransportError.socket(EMSGSIZE) }
+        try ensureOpen()
+        // Even a datagram send can block in the kernel. Suspend the caller while it runs.
+        try await withCheckedThrowingContinuation { completion in
+            sendQueue.async { [self] in
+                completion.resume(with: Result { try sendSynchronously(payload, to: destination) })
             }
+        }
+    }
+
+    private func sendSynchronously(_ payload: Data, to destination: ICEEndpoint) throws {
+        // The socket may have closed while this send waited on the queue.
+        try ensureOpen()
+        try destination.withSocketAddress { address, length in
+            let result = payload.withUnsafeBytes { bytes in
+                Darwin.sendto(descriptor, bytes.baseAddress, bytes.count, 0, address, length)
+            }
+            guard result >= 0 else { throw ICETransportError.socket(errno) }
+            guard result == payload.count else { throw ICETransportError.socket(EMSGSIZE) }
         }
     }
 
@@ -156,7 +167,7 @@ public final class UDPDatagramSocket: @unchecked Sendable, ICEDatagramTransport 
     }
 
     private func closeSynchronously() {
-        lock.withLock { reader.cancel() }
+        reader.cancel()
         continuation.finish()
     }
 
@@ -190,7 +201,7 @@ public final class UDPDatagramSocket: @unchecked Sendable, ICEDatagramTransport 
             let error = errno
             if error == EINTR { continue }
             if error == EAGAIN || error == EWOULDBLOCK { return }
-            lock.withLock { reader.cancel() }
+            reader.cancel()
             continuation.finish(throwing: ICETransportError.socket(error))
             return
         }
