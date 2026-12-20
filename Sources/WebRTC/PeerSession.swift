@@ -46,6 +46,11 @@ actor PeerSession {
     /// old agent while the local answer is still being created.
     private var remoteDescriptionNeedsApplication = false
     private var authenticatedRemoteFingerprint: RTCDTLSFingerprint?
+    /// RFC 8842 association identifiers recorded when the current DTLS
+    /// transport authenticated. An absent identifier falls back to RFC 8842's
+    /// fingerprint and setup-role reuse rules for legacy interoperability.
+    private var activeLocalTLSID: RTCDTLSTLSID?
+    private var activeRemoteTLSID: RTCDTLSTLSID?
     /// The ICE agent owns gathering configuration. A configuration change
     /// therefore requires a new agent rather than silently retaining stale
     /// STUN/TURN policy during a restart.
@@ -424,9 +429,10 @@ actor PeerSession {
     }
 
     private func startDTLS(afterSelecting _: ICECandidatePair) async {
-        guard dtls == nil, let ice, let remoteDescription else { return }
+        guard dtls == nil, let ice, let localDescription, let remoteDescription else { return }
         do {
             let remoteTransport = try primaryTransport(in: remoteDescription)
+            let localTransport = try primaryTransport(in: localDescription)
             guard let fingerprint = remoteTransport.fingerprints.first(where: { $0.algorithm == "sha-256" })
             else {
                 throw PeerSessionError.missingRemoteFingerprint
@@ -441,6 +447,8 @@ actor PeerSession {
             dtls = association
             dtlsRole = role
             authenticatedRemoteFingerprint = fingerprint
+            activeLocalTLSID = localTransport.tlsID
+            activeRemoteTLSID = remoteTransport.tlsID
             listen(to: association)
             try await association.start()
             let pendingDatagrams = pendingDTLSDatagrams
@@ -1021,11 +1029,18 @@ actor PeerSession {
             let authenticatedRemoteFingerprint,
             let document,
             let transport = try? primaryTransport(in: document),
+            let localTransport = try? primaryTransport(in: localDescription),
             let fingerprint = transport.fingerprints.first(where: { $0.algorithm == "sha-256" })
         else {
             return false
         }
         return fingerprint == authenticatedRemoteFingerprint
+            && RTCSDP.retainsDTLSAssociation(
+                activeLocalTLSID: activeLocalTLSID,
+                activeRemoteTLSID: activeRemoteTLSID,
+                localTransport: localTransport,
+                remoteTransport: transport
+            )
             && dtlsRole
                 == dtlsRole(
                     for: transport.setupRole,
@@ -1175,6 +1190,8 @@ actor PeerSession {
         dtlsRole = nil
         dtlsIsConnected = false
         authenticatedRemoteFingerprint = nil
+        activeLocalTLSID = nil
+        activeRemoteTLSID = nil
         appliedRemoteCredentials = nil
         gatheringServers = []
         gatheringRelayOnly = false

@@ -97,12 +97,31 @@ public enum RTCSDP {
         result.iceOptions.formUnion(local.iceOptions)
         if !local.fingerprints.isEmpty { result.fingerprints = local.fingerprints }
         if let role = local.setupRole { result.setupRole = role }
+        if let tlsID = local.tlsID { result.tlsID = tlsID }
         result.candidates += local.candidates
         result.endOfCandidates = result.endOfCandidates || local.endOfCandidates
         guard result.hasCompleteICECredentials || section.isRejected else {
             throw RTCSDPError.incompleteICECredentials
         }
         return result
+    }
+
+    /// Returns whether both sides retained the identifiers of the active DTLS
+    /// association. Matching IDs prove reuse. If either side omits an ID,
+    /// RFC 8842 retains the pre-existing fingerprint and setup-role rules;
+    /// ICE credentials alone do not select a new DTLS association.
+    static func retainsDTLSAssociation(
+        activeLocalTLSID: RTCDTLSTLSID?,
+        activeRemoteTLSID: RTCDTLSTLSID?,
+        localTransport: RTCSDPTransportDescription,
+        remoteTransport: RTCSDPTransportDescription
+    ) -> Bool {
+        func matchesWhenPresent(_ active: RTCDTLSTLSID?, _ next: RTCDTLSTLSID?) -> Bool {
+            guard let active, let next else { return true }
+            return active == next
+        }
+        return matchesWhenPresent(activeLocalTLSID, localTransport.tlsID)
+            && matchesWhenPresent(activeRemoteTLSID, remoteTransport.tlsID)
     }
 
     public static func validate(_ document: RTCSDPDocument) throws {
@@ -131,6 +150,7 @@ extension RTCSDP {
             lines.append("a=fingerprint:\(fingerprint.algorithm) \(fingerprint.value)")
         }
         if let setup = transport.setupRole { lines.append("a=setup:\(setup.rawValue)") }
+        if let tlsID = transport.tlsID { lines.append("a=tls-id:\(tlsID.value)") }
         for candidate in transport.candidates { lines.append("a=candidate:\(serialize(candidate))") }
         if transport.endOfCandidates { lines.append("a=end-of-candidates") }
     }
@@ -342,7 +362,8 @@ private struct Parser {
             let fields = tokens(argument)
             guard !fields.isEmpty else { throw RTCSDPError.invalidAttribute(value) }
             msidSemantic = .init(semantic: fields[0], streamIDs: Array(fields.dropFirst()))
-        case "ice-ufrag", "ice-pwd", "ice-options", "fingerprint", "setup", "candidate", "end-of-candidates":
+        case "ice-ufrag", "ice-pwd", "ice-options", "fingerprint", "setup", "tls-id", "candidate",
+            "end-of-candidates":
             try parseTransportAttribute(name: name, argument: argument, original: value)
         case "mid":
             guard var section = currentMedia, let argument, !argument.isEmpty else {
@@ -434,6 +455,9 @@ private struct Parser {
                 throw RTCSDPError.invalidAttribute(original)
             }
             transport.setupRole = role
+        case "tls-id":
+            guard let argument else { throw RTCSDPError.invalidAttribute(original) }
+            transport.tlsID = try RTCDTLSTLSID(value: argument)
         case "candidate":
             guard let argument else { throw RTCSDPError.invalidAttribute(original) }
             transport.candidates.append(try parseCandidate(argument))
