@@ -34,7 +34,8 @@ final class ScriptBridge {
     private(set) var isClosed = false
     let performance: PerformanceTimeline
     let trustedTypes: ScriptTrustedTypes
-    private var preferDueTimer = false
+    private var lastTaskWasMedia = false
+    private var preferDueTask = false
     let windowDocument: WindowDocument
     let windowProxies = NSMapTable<WindowIdentity, JSObject>(
         keyOptions: [.weakMemory, .objectPointerPersonality],
@@ -501,7 +502,8 @@ final class ScriptBridge {
 
     private func nextNonRenderingDeadline(
         now: ContinuousClock.Instant,
-        animationsDeadline: ContinuousClock.Instant?
+        animationsDeadline: ContinuousClock.Instant?,
+        includingVideo: Bool = true
     ) -> ContinuousClock.Instant? {
         var deadline = timers.nextDeadline
         if readyLoad != nil || screen.hasChanges { return now }
@@ -510,8 +512,10 @@ final class ScriptBridge {
         if let ready = resizeObservers.deadline { deadline = min(deadline ?? ready, ready) }
         if let reply = fetches.nextDeadline { deadline = min(deadline ?? reply, reply) }
         if let event = audio.nextDeadline { deadline = min(deadline ?? event, event) }
-        if let event = video.nextDeadline { deadline = min(deadline ?? event, event) }
-        if let event = mediaSources.nextDeadline { deadline = min(deadline ?? event, event) }
+        if includingVideo {
+            if let event = video.nextDeadline { deadline = min(deadline ?? event, event) }
+            if let event = mediaSources.nextDeadline { deadline = min(deadline ?? event, event) }
+        }
         if let ready = history.nextDeadline { deadline = min(deadline ?? ready, ready) }
         if let ready = storageEvents.nextDeadline { deadline = min(deadline ?? ready, ready) }
         if let ready = clipboardChanges.nextDeadline { deadline = min(deadline ?? ready, ready) }
@@ -533,6 +537,8 @@ final class ScriptBridge {
 
     func runNextTask(session: BrowserSession, execute: (Node, Result<Response, Error>) throws -> Void) throws
     {
+        let giveOthersTurn = lastTaskWasMedia
+        lastTaskWasMedia = false
         if let load = readyLoad {
             pendingLoad = nil
             try load()
@@ -547,7 +553,26 @@ final class ScriptBridge {
         // in the same opportunity, so another scroll can't postpone those callbacks.
         let now = timers.now()
         let animDeadline = animations.nextDeadline
-        let next = nextNonRenderingDeadline(now: now, animationsDeadline: animDeadline)
+        let next = nextNonRenderingDeadline(now: now, animationsDeadline: animDeadline, includingVideo: false)
+        // A stream of posted messages or expired timers must not hold an
+        // append, updateend or playback notification behind the entire queue.
+        // Alternate task sources while both are ready, preserving the normal
+        // microtask checkpoint and rendering opportunity after each task.
+        let otherDue =
+            next.map { $0 <= now } == true || animationFrames.nextDeadline.map { $0 <= now } == true
+        if !giveOthersTurn || !otherDue {
+            let output = video.nextDeadline
+            if let append = mediaSources.nextDeadline, append <= now, append <= (output ?? append) {
+                lastTaskWasMedia = true
+                try mediaSources.deliver(in: self)
+                return
+            }
+            if let output, output <= now {
+                lastTaskWasMedia = true
+                try video.deliver(in: self, session: session)
+                return
+            }
+        }
         let frameFirst =
             animationFrames.nextDeadline.map { frame in
                 frame <= now
@@ -606,32 +631,28 @@ final class ScriptBridge {
         }
         // Alternate when both queues are ready so a stream of messages
         // cannot starve timers or native tasks, and vice versa.
-        if !preferDueTimer || !timers.isDue {
+        let replyDue = fetches.nextDeadline.map { $0 <= now } == true
+        if !preferDueTask || (!timers.isDue && !replyDue) {
             if windowDocument.inbox.nextDeadline != nil {
-                preferDueTimer = true
+                preferDueTask = true
                 try deliverMessage()
                 return
             }
             if try workers?.deliverNext() == true {
-                preferDueTimer = true
+                preferDueTask = true
                 return
             }
         }
         if try loader.deliver(before: timers.nextDeadline, now: timers.now(), execute: execute) {
             return
         }
-        if let event = mediaSources.nextDeadline, event <= timers.now(), event == next {
-            try mediaSources.deliver(in: self)
-        } else if let event = video.nextDeadline, event <= timers.now(),
-            event <= (timers.nextDeadline ?? event), event <= (fetches.nextDeadline ?? event),
-            event <= (audio.nextDeadline ?? event)
-        {
-            try video.deliver(in: self, session: session)
-        } else if let event = audio.nextDeadline, event <= timers.now(),
+        if let event = audio.nextDeadline, event <= timers.now(),
             event <= (timers.nextDeadline ?? event), event <= (fetches.nextDeadline ?? event)
         {
             try audio.deliver(in: self, session: session)
-        } else if try !fetches.deliver(before: timers.nextDeadline, now: timers.now(), in: context) {
+        } else if try fetches.deliver(before: timers.nextDeadline, now: timers.now(), in: context) {
+            preferDueTask = false
+        } else {
             if idleCallbacks.hasExpiredTimeout(at: timers.now()) {
                 idleCallbacks.run(
                     in: context,
@@ -640,7 +661,7 @@ final class ScriptBridge {
                     onlyExpired: true
                 )
             } else if timers.isDue {
-                preferDueTimer = false
+                preferDueTask = false
                 _ = try context.reportingExceptions(to: events.reportThrownValue) {
                     try timers.runNext(in: context)
                     return .undefined

@@ -75,4 +75,46 @@ import Testing
         #expect(page.title == "true/true/2/true/1/true/true/InvalidStateError/abort/closed/0")
         #expect(page.diagnostics.isEmpty)
     }
+
+    @Test func deliversEveryTerminalEventForSuccessiveSourceBufferAppends() async throws {
+        let page = Page(
+            html: """
+                <video></video>
+                <script>
+                const media = new MediaSource(), video = document.querySelector("video"), events = [];
+                let buffer, appended = 0, messages = 0;
+                addEventListener("message", () => {
+                  if (++messages < 40) postMessage(null, "*");
+                });
+                media.onsourceopen = () => {
+                  buffer = media.addSourceBuffer('video/mp4; codecs="avc1.4d401f"');
+                  buffer.onupdatestart = () => events.push("start:" + buffer.updating);
+                  buffer.onupdate = () => events.push("update:" + buffer.updating);
+                  buffer.onupdateend = () => {
+                    events.push("end:" + buffer.updating);
+                    if (appended === 0 && messages > 0 && messages < 40) events.push("interleaved");
+                    if (++appended < 3) buffer.appendBuffer(new Uint8Array([0, 0, 0, 8, 102, 114, 101, 101]));
+                    else media.endOfStream();
+                  };
+                  postMessage(null, "*");
+                  buffer.appendBuffer(new Uint8Array([0, 0, 0, 8, 102, 114, 101, 101]));
+                };
+                media.onsourceended = () => document.title = events.join(",");
+                video.src = URL.createObjectURL(media);
+                </script>
+                """,
+            url: try #require(URL(string: "https://example.test/"))
+        )
+        let session = BrowserSession()
+        defer { page.close() }
+        try await page.prepare(session: session)
+        while let deadline = page.nextTaskDeadline, deadline <= .now {
+            _ = try await page.runDueTask(session: session)
+        }
+        #expect(
+            page.title
+                == "start:true,update:false,end:false,interleaved,start:true,update:false,end:false,start:true,update:false,end:false"
+        )
+        #expect(page.diagnostics.isEmpty)
+    }
 }
