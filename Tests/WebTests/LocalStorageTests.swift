@@ -94,6 +94,52 @@ import Testing
         }
     }
 
+    @Test func profilesRestoreStorageOrderAndKeepPartitionsAndReadOnlyChangesSeparate() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let otherOrigin = try #require(URL(string: "https://b.example.test/"))
+        let embedded = [otherOrigin]
+
+        do {
+            let session = BrowserSession(storageDirectory: directory)
+            let first = try #require(session.localStorage.area(for: origin, ancestors: []))
+            #expect(first.set("é", to: "first"))
+            #expect(first.set("e\u{301}", to: "second"))
+            let frame = try #require(session.localStorage.area(for: origin, ancestors: embedded))
+            #expect(frame.set("é", to: "embedded"))
+        }
+
+        do {
+            let session = BrowserSession(storageDirectory: directory, isReadOnly: true)
+            let first = try #require(session.localStorage.area(for: origin, ancestors: []))
+            #expect(first.keys.map { Array($0.utf8) } == ["é", "e\u{301}"].map { Array($0.utf8) })
+            #expect(first.get("é") == "first")
+            #expect(first.get("e\u{301}") == "second")
+            first.clear()
+            #expect(try #require(session.localStorage.area(for: origin, ancestors: [])).count == 0)
+        }
+
+        do {
+            let session = BrowserSession(storageDirectory: directory)
+            let first = try #require(session.localStorage.area(for: origin, ancestors: []))
+            #expect(first.get("é") == "first")
+            first.remove("é")
+            let frame = try #require(session.localStorage.area(for: origin, ancestors: embedded))
+            #expect(frame.get("é") == "embedded")
+            frame.clear()
+        }
+
+        let session = BrowserSession(storageDirectory: directory)
+        let first = try #require(session.localStorage.area(for: origin, ancestors: []))
+        #expect(first.get("é") == nil)
+        #expect(first.get("e\u{301}") == "second")
+        #expect(try #require(session.localStorage.area(for: origin, ancestors: embedded)).count == 0)
+        #expect(try #require(session.localStorage.area(for: otherOrigin, ancestors: [])).count == 0)
+        let otherSession = BrowserSession(storageDirectory: directory.appending(path: "other"))
+        #expect(try #require(otherSession.localStorage.area(for: origin, ancestors: [])).count == 0)
+    }
+
     @Test(arguments: ["localStorage", "sessionStorage"])
     func opaqueOrSandboxedOriginsThrowOnAccess(_ property: String) async throws {
         for url in [origin, URL(string: "data:text/html,example")!] {

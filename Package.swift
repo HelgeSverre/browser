@@ -28,7 +28,7 @@ let package = Package(
             dependencies: ["JavaScript"],
             resources: [.copy("harness.js")]
         ),
-        .target(name: "Networking", resources: [.embedInCode("../../VERSION")]),
+        .target(name: "Networking", dependencies: ["Platform"], resources: [.embedInCode("../../VERSION")]),
         .target(
             name: "COpenGL",
             cSettings: [.define("GL_SILENCE_DEPRECATION")],

@@ -1,7 +1,9 @@
+import CryptoKit
 import Foundation
+import Platform
 import Synchronization
 
-struct StoragePartition: Hashable, Sendable {
+struct StoragePartition: Codable, Hashable, Sendable {
     let origin: String
     let topLevel: String
     let crossOriginAncestor: Bool
@@ -50,6 +52,65 @@ package final class LocalStorage: Sendable {
         var bytes = 0
     }
 
+    /// A write replaces a single partition. Ordered entries retain exact key spellings across launches.
+    private struct Disk: Sendable {
+        let directory: URL
+
+        private struct Entry: Codable {
+            let key: String
+            let value: String
+        }
+
+        private struct Snapshot: Codable {
+            var version = 1
+            let partition: StoragePartition
+            let entries: [Entry]
+        }
+
+        init(profileDirectory: URL) {
+            directory = profileDirectory.appending(path: "local-storage", directoryHint: .isDirectory)
+        }
+
+        private func file(for partition: StoragePartition) -> URL {
+            let identity = "\(partition.origin)\n\(partition.topLevel)\n\(partition.crossOriginAncestor)"
+            let name = SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
+            return directory.appending(path: name + ".json", directoryHint: .notDirectory)
+        }
+
+        func load(_ partition: StoragePartition) -> Bucket? {
+            guard (try? PrivateFile.directoryExists(at: directory)) == true,
+                let data = try? PrivateFile.read(at: file(for: partition)),
+                let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data),
+                snapshot.version == 1, snapshot.partition == partition, !snapshot.entries.isEmpty
+            else { return nil }
+
+            var bucket = Bucket()
+            for entry in snapshot.entries {
+                let name = Name(text: entry.key)
+                let size = (entry.key.utf16.count + entry.value.utf16.count) * 2
+                guard bucket.values[name] == nil, size <= bucketBytes - bucket.bytes else { return nil }
+                bucket.keys.append(name)
+                bucket.values[name] = entry.value
+                bucket.bytes += size
+            }
+            return bucket
+        }
+
+        func save(_ bucket: Bucket, for partition: StoragePartition) throws {
+            let target = file(for: partition)
+            if bucket.keys.isEmpty {
+                if try PrivateFile.directoryExists(at: directory) { try PrivateFile.remove(at: target) }
+                return
+            }
+            try PrivateFile.ensurePrivateDirectory(at: directory)
+            let entries = bucket.keys.compactMap { key in
+                bucket.values[key].map { Entry(key: key.text, value: $0) }
+            }
+            let data = try JSONEncoder().encode(Snapshot(partition: partition, entries: entries))
+            try PrivateFile.write(data, to: target)
+        }
+    }
+
     private struct State {
         var buckets: [StoragePartition: Bucket] = [:]
         var listeners: [StoragePartition: [ObjectIdentifier: @Sendable (Change) -> Void]] = [:]
@@ -57,6 +118,7 @@ package final class LocalStorage: Sendable {
 
     private let state = Mutex(State())
     private let session = UUID()
+    private let disk: Disk?
     package let storageDirectory: URL?
     package let isReadOnly: Bool
     private static let sessionCleanups = Mutex<[@Sendable (UUID) -> Void]>([])
@@ -104,12 +166,19 @@ package final class LocalStorage: Sendable {
 
     package func area(for url: URL, ancestors: [URL]) -> Area? {
         guard let partition = StoragePartition(url, ancestors: ancestors) else { return nil }
+        if let disk {
+            state.withLock { state in
+                if state.buckets[partition] == nil { state.buckets[partition] = disk.load(partition) }
+            }
+        }
         return Area(store: self, partition: partition)
     }
 
-    package init(storageDirectory: URL? = nil, isReadOnly: Bool = false) {
-        self.storageDirectory = storageDirectory?.standardizedFileURL
+    package init(storageDirectory: URL? = nil, isReadOnly: Bool = false, persists: Bool = true) {
+        let directory = storageDirectory?.standardizedFileURL
+        self.storageDirectory = directory
         self.isReadOnly = isReadOnly
+        disk = persists ? directory.map(Disk.init(profileDirectory:)) : nil
     }
 
     /// An auxiliary top-level context starts with a snapshot, without sharing
@@ -179,6 +248,16 @@ package final class LocalStorage: Sendable {
             for (id, enqueue) in sinks where id != ObjectIdentifier(self) { enqueue(change) }
         }
 
+        private func persistChange(in state: inout State) {
+            guard let bucket = state.buckets[partition] else { return }
+            if let disk = store.disk {
+                // Keep the live value if the profile cannot write. An empty bucket then also
+                // prevents a later document from reloading the old contents from disk.
+                guard !store.isReadOnly, (try? disk.save(bucket, for: partition)) != nil else { return }
+            }
+            if bucket.keys.isEmpty { state.buckets[partition] = nil }
+        }
+
         package func set(_ key: String, to value: String, from source: URL? = nil) -> Bool {
             let valueBytes = value.utf16.count * 2
             let size = key.utf16.count * 2 + valueBytes
@@ -192,6 +271,7 @@ package final class LocalStorage: Sendable {
                 if old == nil { state.buckets[partition, default: Bucket()].keys.append(name) }
                 state.buckets[partition]?.values[name] = value
                 state.buckets[partition]?.bytes += delta
+                persistChange(in: &state)
                 if let source {
                     broadcast(Change(key: key, oldValue: old, newValue: value, url: source), in: state)
                 }
@@ -207,7 +287,7 @@ package final class LocalStorage: Sendable {
                 let size = (key.utf16.count + value.utf16.count) * 2
                 state.buckets[partition]?.bytes -= size
                 state.buckets[partition]?.keys.removeAll { $0 == name }
-                if state.buckets[partition]?.keys.isEmpty == true { state.buckets[partition] = nil }
+                persistChange(in: &state)
                 if let source {
                     broadcast(Change(key: key, oldValue: value, newValue: nil, url: source), in: state)
                 }
@@ -216,8 +296,12 @@ package final class LocalStorage: Sendable {
 
         package func clear(from source: URL? = nil) {
             store.state.withLock { state in
-                guard state.buckets.removeValue(forKey: partition) != nil, let source else { return }
-                broadcast(Change(key: nil, oldValue: nil, newValue: nil, url: source), in: state)
+                guard let bucket = state.buckets[partition], !bucket.keys.isEmpty else { return }
+                state.buckets[partition] = Bucket()
+                persistChange(in: &state)
+                if let source {
+                    broadcast(Change(key: nil, oldValue: nil, newValue: nil, url: source), in: state)
+                }
             }
         }
     }
