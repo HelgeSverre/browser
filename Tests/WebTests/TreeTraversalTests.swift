@@ -362,6 +362,31 @@ import Testing
         )
     }
 
+    @Test func elementIDsUseExactCodeUnitsAndFollowSubtreesInTreeOrder() async throws {
+        try await check(
+            "<div><b></b></div><i></i>",
+            #"""
+            const group = root.firstChild, a = group.firstChild, b = root.lastChild;
+            const find = id => document.getElementById(id);
+            for (const [first, second] of [["\u00e9", "e\u0301"], ["\ud800", "\ud801"]]) {
+              a.id = first;
+              b.id = second;
+              check(find(first) === a && find(second) === b, "distinct ID strings");
+              b.setAttribute("id", first);
+              check(find(first) === a && !find(second), "duplicate");
+              root.append(group);
+              check(find(first) === b, "subtree moved");
+              b.removeAttribute("id");
+              check(find(first) === a, "first entry removed");
+              group.remove();
+              check(!find(first), "subtree detached");
+              root.prepend(group);
+              check(find(first) === a, "subtree restored");
+            }
+            """#
+        )
+    }
+
     @Test func insertBeforeMovesNodesAndRepairsTraversal() async throws {
         try await check(
             "<i></i>text<b></b>",

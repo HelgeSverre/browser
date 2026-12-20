@@ -337,27 +337,6 @@ final class InlineFrameDocument {
     deinit { close() }
 }
 
-/// Frame teardown happens at removal, including the removal step of an
-/// insertion. A later connectivity check would miss moves within one document.
-private final class FrameRemovals: DOMMutationObserver {
-    weak var page: Page?
-
-    init(page: Page) { self.page = page }
-
-    func registerTransientMutationNode(_ node: Node) {
-        node.removeTransientMutationRegistrations(for: self)
-    }
-
-    func enqueueMutation(_ mutation: DOMMutation) {
-        guard let page, !mutation.isAtomicMove, !mutation.removedNodes.isEmpty else { return }
-        for (id, frame) in page.inlineFrames
-        where mutation.removedNodes.contains(where: { $0.isHostIncludingInclusiveAncestor(of: frame.element) }
-        ) {
-            page.inlineFrames.removeValue(forKey: id)?.close()
-        }
-    }
-}
-
 extension Page {
     package var inlineFrameCount: Int { inlineFrames.count }
 
@@ -391,39 +370,21 @@ extension Page {
     }
 
     func closeInlineFrames() {
-        for registration in frameRemovalRegistrations.values {
-            registration.target?.removeMutationRegistration(registration)
-        }
-        frameRemovalRegistrations.removeAll()
+        document.didRemoveSubtree = nil
         plannedSubmissions.removeAll()
         for child in inlineFrames.values { child.close() }
         inlineFrames.removeAll()
         windowDocument.frames = []
     }
 
-    /// MutationObserver subtree registrations end at shadow boundaries. Watch
-    /// each containing root up to the document so moving a frame or any of
-    /// its hosts retires the old browsing context before reinsertion.
-    private func observeFrameRemovals(_ frames: [Node]) {
-        var roots = Set<ObjectIdentifier>()
-        for frame in frames {
-            var node: Node? = frame
-            while let root = node?.root(composed: false) {
-                let id = ObjectIdentifier(root)
-                guard roots.insert(id).inserted else { break }
-                if frameRemovalRegistrations[id]?.target !== root {
-                    frameRemovalRegistrations[id] =
-                        root.observeMutations(
-                            FrameRemovals(page: self),
-                            options: .init(childList: true, subtree: true)
-                        ).registration
-                }
-                node = root.documentFragmentHost
-            }
-        }
-        for (id, registration) in frameRemovalRegistrations where !roots.contains(id) {
-            registration.target?.removeMutationRegistration(registration)
-            frameRemovalRegistrations.removeValue(forKey: id)
+    /// Regular moves disconnect frames, even when reinserted in the same task.
+    /// Atomic moves do not run the DOM removal steps. Check shadow hosts too.
+    private func retireFrames(in subtree: Node) {
+        guard subtree.isElement else { return }
+        inlineFrames.removeValue(forKey: ObjectIdentifier(subtree))?.close()
+        guard subtree.shadowRoot != nil || subtree.children.contains(where: { $0.isElement }) else { return }
+        for (id, frame) in inlineFrames where subtree.isHostIncludingInclusiveAncestor(of: frame.element) {
+            inlineFrames.removeValue(forKey: id)?.close()
         }
     }
 
@@ -459,7 +420,11 @@ extension Page {
                 Node.forEachShadowIncluding([shadow], collect)
             }
         }
-        observeFrameRemovals(frames)
+        if frames.isEmpty {
+            document.didRemoveSubtree = nil
+        } else if document.didRemoveSubtree == nil {
+            document.didRemoveSubtree = { [weak self] in self?.retireFrames(in: $0) }
+        }
         let active = Set(frames.map(ObjectIdentifier.init))
         let stale = inlineFrames.keys.filter { !active.contains($0) }
         for id in stale {
