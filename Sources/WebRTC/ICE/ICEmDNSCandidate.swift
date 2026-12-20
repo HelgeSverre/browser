@@ -33,8 +33,9 @@ public struct ICECandidateAdvertisement: Sendable, Hashable {
     init(transportCandidate: ICECandidate, hostname: String) throws {
         guard transportCandidate.type == .host else { throw ICEMDNSError.hostCandidateRequired }
         guard Self.isNumeric(transportCandidate.endpoint) else { throw ICEMDNSError.numericEndpointRequired }
-        let normalizedHostname = hostname.lowercased()
-        guard Self.isLocalHostname(normalizedHostname) else { throw ICEMDNSError.invalidHostname }
+        guard let normalizedHostname = Self.canonicalLocalHostname(hostname) else {
+            throw ICEMDNSError.invalidHostname
+        }
         let endpoint = ICEEndpoint(
             host: .hostname(normalizedHostname),
             port: transportCandidate.endpoint.port
@@ -71,12 +72,24 @@ public struct ICECandidateAdvertisement: Sendable, Hashable {
         }
     }
 
-    static func isLocalHostname(_ hostname: String) -> Bool {
+    /// DNS presentation permits an absolute name to have a terminal dot, while
+    /// ICE peers commonly serialize the same mDNS name without one. Keep the
+    /// representation passed to DNS-SD canonical so both forms resolve as the
+    /// same local hostname.
+    static func canonicalLocalHostname(_ hostname: String) -> String? {
         let normalized = hostname.lowercased()
-        guard normalized.hasSuffix(".local."), normalized.count > ".local.".count else { return false }
-        let label = normalized.dropLast(".local.".count)
-        guard label.count <= 63, label.first != "-", label.last != "-" else { return false }
-        return label.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+        let name = normalized.hasSuffix(".") ? String(normalized.dropLast()) : normalized
+        guard name.hasSuffix(".local"), name.count > ".local".count else { return nil }
+        let label = name.dropLast(".local".count)
+        guard label.count <= 63, label.first != "-", label.last != "-" else { return nil }
+        guard label.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }) else {
+            return nil
+        }
+        return "\(label).local."
+    }
+
+    static func isLocalHostname(_ hostname: String) -> Bool {
+        canonicalLocalHostname(hostname) != nil
     }
 }
 

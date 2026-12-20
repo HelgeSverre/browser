@@ -154,7 +154,9 @@ public actor ICEMDNSPublisher {
 public enum ICEMDNSResolver {
     public static func resolve(_ candidate: ICECandidate) async throws -> [ICECandidate] {
         guard case .hostname(let hostname) = candidate.endpoint.host else { return [candidate] }
-        guard ICECandidateAdvertisement.isLocalHostname(hostname) else { throw ICEMDNSError.invalidHostname }
+        guard let hostname = ICECandidateAdvertisement.canonicalLocalHostname(hostname) else {
+            throw ICEMDNSError.invalidHostname
+        }
         try Task.checkCancellation()
         return try await Resolution(candidate: candidate, hostname: hostname).run()
     }

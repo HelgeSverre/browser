@@ -23,6 +23,23 @@ struct ICEMDNSTests {
         #expect(advertisement.localTransportCandidate == candidate)
     }
 
+    @Test func dnsPresentationFormsCanonicalizeToTheSameMDNSHostname() throws {
+        let candidate = ICECandidate(
+            foundation: "host-a",
+            priority: 1,
+            endpoint: privateEndpoint,
+            type: .host
+        )
+
+        for hostname in ["peer-id.local", "peer-id.local."] {
+            let advertisement = try ICEMDNSCandidatePolicy.advertise(candidate, hostname: hostname)
+            #expect(
+                advertisement.candidateForSignaling.endpoint
+                    == ICEEndpoint(host: .hostname("peer-id.local."), port: 50_000)
+            )
+        }
+    }
+
     @Test func resolvedCandidateRetainsSignaledPortAndMetadata() throws {
         let advertised = ICECandidate(
             foundation: "host-a",
@@ -41,8 +58,13 @@ struct ICEMDNSTests {
 
     @Test func numericAndMalformedNamesCannotBecomeAdvertisements() {
         let numeric = ICECandidate(foundation: "x", priority: 1, endpoint: privateEndpoint, type: .host)
-        #expect(throws: ICEMDNSError.invalidHostname) {
-            try ICEMDNSCandidatePolicy.advertise(numeric, hostname: "192.168.1.7")
+        for hostname in [
+            "192.168.1.7", "peer.example", "peer.other.local", "-peer.local", "peer-.local",
+            "peer.local..",
+        ] {
+            #expect(throws: ICEMDNSError.invalidHostname) {
+                try ICEMDNSCandidatePolicy.advertise(numeric, hostname: hostname)
+            }
         }
         let relay = ICECandidate(foundation: "x", priority: 1, endpoint: privateEndpoint, type: .relay)
         #expect(throws: ICEMDNSError.hostCandidateRequired) {
