@@ -48,7 +48,10 @@ public final class Page {
     let audio = DocumentAudio()
     // Native observers can subscribe before script and frame loads start dispatching events.
     private(set) lazy var windowTarget = DOMEventTarget()
-    private(set) var scripts: ScriptBridge?
+    // A same-origin embedder can observe a Window even when its document
+    // cannot run scripts. Keep that realm out of the document task loop.
+    private(set) var windowRealm: ScriptBridge?
+    var scripts: ScriptBridge? { permitsScripting ? windowRealm : nil }
     private(set) var clientGeometry: ClientGeometry?
     private var formControlsChanged = false
     private let loader = DocumentLoader()
@@ -542,10 +545,10 @@ public final class Page {
         selectedFiles.removeAll()
         console.close()
         imageUpdate = nil
-        if scripts == nil { loader.cancelAll() }
+        if windowRealm == nil { loader.cancelAll() }
         windowDocument.window.detach(windowDocument)
-        scripts?.close()
-        scripts = nil
+        windowRealm?.close()
+        windowRealm = nil
         pendingSheetTimings.removeAll()
         timeline.close()
         clientGeometry = nil
@@ -1494,6 +1497,7 @@ public final class Page {
     func installScripts(policy: ScriptPolicy, session: BrowserSession) throws -> ScriptBridge {
         let bridge = ScriptBridge(
             document: document,
+            permitsDocumentScripts: permitsScripting,
             loader: loader,
             windowTarget: windowTarget,
             windowDocument: windowDocument,
@@ -1542,7 +1546,7 @@ public final class Page {
         try console.install(in: bridge.context)
         bridge.reportHandlerDiagnostic = { [weak self] in self?.record($0) }
         bridge.reportFailure = { [weak self] in self?.recordRuntimeFailure($0, details: $1, origin: $2) }
-        scripts = bridge
+        windowRealm = bridge
         for timing in pendingSheetTimings { bridge.performance.recordResource(timing) }
         pendingSheetTimings.removeAll()
         return bridge
@@ -1559,8 +1563,14 @@ public final class Page {
     }
 
     func scriptRealm(using session: BrowserSession) throws -> ScriptBridge? {
-        if let scripts { return scripts }
-        guard permitsScripting, let framePolicy else { return nil }
+        guard permitsScripting else { return nil }
+        return try ensureWindowRealm(using: session)
+    }
+
+    /// FrameAccess has already checked same-origin access and the active document.
+    func ensureWindowRealm(using session: BrowserSession) throws -> ScriptBridge? {
+        if let windowRealm { return windowRealm }
+        guard let framePolicy else { return nil }
         let bridge = try installScripts(policy: framePolicy, session: session)
         bridge.readyState = .complete
         if imageUpdate != nil {

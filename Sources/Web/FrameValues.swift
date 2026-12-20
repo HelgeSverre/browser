@@ -14,7 +14,7 @@ private final class FrameObject {
     }
 
     func realms() throws -> (local: ScriptBridge, owner: ScriptBridge) {
-        guard let local, let owner, local.frames?.resolve(owner.windowDocument)?.scripts === owner
+        guard let local, let owner, local.frames?.resolve(owner.windowDocument)?.windowRealm === owner
         else { throw JSHostException("SecurityError", "Inactive frame document") }
         return (local, owner)
     }
@@ -54,7 +54,7 @@ extension ScriptBridge {
     /// wrappers, and forward ordinary objects without copying or moving them.
     private func importValue(_ value: JSValue, from source: ScriptBridge) throws -> JSValue {
         guard case .object(let object) = value, source !== self else { return value }
-        guard frames?.resolve(source.windowDocument)?.scripts === source else {
+        guard frames?.resolve(source.windowDocument)?.windowRealm === source else {
             throw JSHostException("SecurityError", "Inactive frame document")
         }
         if object === source.window { return try proxy(for: source.windowDocument.window) }

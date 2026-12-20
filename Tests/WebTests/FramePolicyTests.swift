@@ -676,6 +676,43 @@ struct FramePolicyTests {
         }
     }
 
+    @Test func sandboxedDocumentHasWindowGlobalsButDoesNotRunAuthorScripts() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <title>start</title><body>
+                <iframe sandbox="allow-same-origin" srcdoc="
+                  <button onclick='parent.document.title += 1'>test</button>
+                  <script>parent.document.title += 2</script>"></iframe>
+                <iframe sandbox></iframe>
+                <script>
+                  const [local, opaque] = document.querySelectorAll('iframe');
+                  function inspect() {
+                    const w = local.contentWindow;
+                    return [w.document === local.contentDocument, typeof w.Array, typeof w.eval].join('/');
+                  }
+                  document.title = inspect();
+                  local.onload = () => {
+                    document.title += '|' + inspect();
+                    const doc = local.contentDocument;
+                    doc.querySelector('button').click();
+                    const script = doc.createElement('script');
+                    script.textContent = 'parent.document.title += 3';
+                    doc.body.appendChild(script);
+                    try { opaque.contentWindow.Array; }
+                    catch (e) { document.title += '|' + e.name; }
+                  };
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "true/function/function|true/function/function|SecurityError")
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func scriptlessSrcdocExposesLayoutMetricsToItsEmbedder() async throws {
         let session = BrowserSession()
         let page = Page(
@@ -802,22 +839,26 @@ struct FramePolicyTests {
         #expect(FramePolicyProtocol.requests.withLock { $0 } == ["embedder.example.test/initial/result"])
     }
 
-    @Test func savedFetchCannotFollowAWindowAcrossDocuments() async throws {
+    @Test(arguments: ["", "sandbox='allow-same-origin'"])
+    func savedFrameGlobalsCannotFollowAWindowAcrossDocuments(sandbox: String) async throws {
         FramePolicyProtocol.reset()
         let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
         let page = Page(
             html: """
-                <title>start</title><iframe src=/one></iframe><script>
+                <title>start</title><iframe \(sandbox) src=/one></iframe><script>
                 const frame = document.querySelector("iframe");
-                let saved;
+                let saved, originalArray;
                 frame.onload = async () => {
                   if (!saved) {
                     saved = frame.contentWindow.fetch;
+                    originalArray = frame.contentWindow.Array;
                     frame.src = "/two";
                     return;
                   }
                   if (frame.getAttribute("src") === "/two") {
                     if (saved === frame.contentWindow.fetch) return;
+                    try { originalArray.isArray([]); }
+                    catch (e) { document.title += ':' + e.name; }
                     try { await saved("/stale"); }
                     catch { document.title += ":stale"; }
                     frame.src = "https://child.example.test/next";
@@ -833,7 +874,7 @@ struct FramePolicyTests {
         defer { page.close() }
         try await page.prepare(session: session)
         try await drainImports(on: page, session: session)
-        #expect(page.title == "start:stale:SecurityError")
+        #expect(page.title == "start:SecurityError:stale:SecurityError")
         #expect(
             FramePolicyProtocol.requests.withLock { $0 } == [
                 "embedder.example.test/one", "embedder.example.test/two", "child.example.test/next",
