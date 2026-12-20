@@ -7,11 +7,13 @@ import Graphics
 private typealias InlineText = (text: String, box: Box, baselineRoot: Box?)
 
 /// A boundary inside a word with unchanged shaping and ink must not
-/// accumulate a layout unit of rounding per DOM text node.
+/// accumulate a layout unit of rounding per DOM text node. Explicit
+/// letter spacing adds a trailing advance to each separately tracked run.
 private func startsTextFragment(_ left: InlineText?, _ right: InlineText?) -> Bool {
     guard left?.box !== right?.box else { return false }
     guard let left, let right, left.text != " ", right.text != " ",
         left.baselineRoot === right.baselineRoot, left.box.spacing == right.box.spacing,
+        left.box.spacing.letter == 0,
         left.box.fontCascade.spaceKerning === right.box.fontCascade.spaceKerning,
         left.box.color == right.box.color
     else { return true }

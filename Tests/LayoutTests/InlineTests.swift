@@ -277,6 +277,15 @@ struct InlineTests {
         func roundedAdvance(_ run: Run) -> Double { (advance(run) * 64).rounded(.up) / 64 }
 
         let space: Run = (" ", runs[0].font, .zero, runs[0].spacing)
+        if tracking != 0 {
+            let adjacent = render(
+                "<span>AZ</span><span>CDEMXYZ</span>",
+                style: "font:18.4px/24px Menlo; letter-spacing:\(tracking)px",
+                scale: scale
+            )
+            let next = try #require(adjacent.runs.last)
+            #expect(abs(next.origin.x - roundedAdvance(runs[0])) < 0.000_001)
+        }
         let container = try #require(document.descendants.first { $0.tag == "div" })
         let intrinsic = try #require(result.frames[ObjectIdentifier(container)]).width
         let units = 64 * scale
