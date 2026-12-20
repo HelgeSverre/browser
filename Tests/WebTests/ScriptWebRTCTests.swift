@@ -141,6 +141,53 @@ struct ScriptWebRTCTests {
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test func transportDiagnosticsDoNotRewriteTypedConnectionStates() throws {
+        let context = JSContext()
+        let events = EventInterfaces(context: context)
+        let timers = ScriptTimers(now: { .now })
+        DOMException.install(in: context)
+        let connections = installWebRTC(in: context, events: events, timers: timers)
+        defer {
+            connections.discard()
+            withExtendedLifetime(events) { context.invalidate() }
+        }
+
+        guard case .object(let object) = try context.evaluate("new RTCPeerConnection()"),
+            let connection = object.hostState as? ScriptRTCPeerConnection,
+            let artifacts = connections.artifacts
+        else {
+            Issue.record("Expected an RTCPeerConnection host object")
+            return
+        }
+
+        try connection.deliverTransportEvent(
+            .error("DTLS authentication failed"),
+            on: object,
+            in: context,
+            events: events,
+            artifacts: artifacts
+        )
+        #expect(connection.iceConnectionState == .new)
+        #expect(connection.connectionState == .new)
+
+        try connection.deliverTransportEvent(
+            .iceState(.connected),
+            on: object,
+            in: context,
+            events: events,
+            artifacts: artifacts
+        )
+        try connection.deliverTransportEvent(
+            .connectionState(.failed),
+            on: object,
+            in: context,
+            events: events,
+            artifacts: artifacts
+        )
+        #expect(connection.iceConnectionState == .connected)
+        #expect(connection.connectionState == .failed)
+    }
+
     @Test func peerConnectionValidatesConfigurationAndUpdatesMutableFields() async throws {
         let page = Page(
             html: """
@@ -605,12 +652,16 @@ struct ScriptWebRTCTests {
 
                   pc.close();
                   pc.close(); // idempotent
+                  const closing = new RTCPeerConnection();
+                  const transceiver = closing.addTransceiver("audio", { direction: "sendonly" });
+                  closing.close();
 
                   const postClose = [
                     pc.signalingState,
                     pc.iceConnectionState,
                     pc.connectionState,
                     pc.iceGatheringState,
+                    transceiver.stopped && transceiver.direction === "inactive" && transceiver.currentDirection === "inactive",
                     await rejectName(pc.createOffer()),
                     await rejectName(pc.createAnswer()),
                     await rejectName(pc.setLocalDescription()),
@@ -630,7 +681,7 @@ struct ScriptWebRTCTests {
         #expect(
             page.title
                 == "true|true|true|true|true|true|NotSupportedError|TypeError|TypeError|"
-                + "closed|closed|closed|new|"
+                + "closed|closed|closed|new|true|"
                 + "InvalidStateError|InvalidStateError|InvalidStateError|InvalidStateError|InvalidStateError"
         )
     }
