@@ -185,6 +185,20 @@ struct InlineTests {
     }
 
     @Test func shapedTextAdvancesByItsMeasuredWidth() throws {
+        // An unstyled boundary inside a word must preserve the same glyph
+        // positions as a single shaped run, even after many short fragments.
+        for word in ["millimeter", "subdivision"] {
+            let fragments = word.map { "<span>\($0)</span>" }.joined()
+            let runs = render(fragments, style: "font:19px Menlo").runs
+            let font = try #require(runs.first?.font)
+            let full = CTLineCreateWithAttributedString(
+                attributedText(word, font: font, spacing: TextSpacing())
+            )
+            let last = try #require(runs.last)
+            #expect(
+                abs(last.origin.x - CTLineGetOffsetForStringIndex(full, word.utf16.count - 1, nil)) < 0.000001
+            )
+        }
         let line = render("<span>Wide</span><span>next</span>")
         let first = try #require(line.runs.first)
         let next = try #require(line.runs.last)
@@ -263,6 +277,15 @@ struct InlineTests {
         func roundedAdvance(_ run: Run) -> Double { (advance(run) * 64).rounded(.up) / 64 }
 
         let space: Run = (" ", runs[0].font, .zero, runs[0].spacing)
+        if tracking != 0 {
+            let adjacent = render(
+                "<span>AZ</span><span>CDEMXYZ</span>",
+                style: "font:18.4px/24px Menlo; letter-spacing:\(tracking)px",
+                scale: scale
+            )
+            let next = try #require(adjacent.runs.last)
+            #expect(abs(next.origin.x - roundedAdvance(runs[0])) < 0.000_001)
+        }
         let container = try #require(document.descendants.first { $0.tag == "div" })
         let intrinsic = try #require(result.frames[ObjectIdentifier(container)]).width
         let units = 64 * scale

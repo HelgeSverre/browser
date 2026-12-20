@@ -47,6 +47,7 @@ struct FramePolicy: Sendable {
         ancestorURLs: [URL] = [],
         policy: ScriptPolicy? = nil,
         sandbox: String? = nil,
+        isObject: Bool = false,
         topLevelURL: URL? = nil,
         referrerPolicy: ReferrerPolicy? = nil,
         submission: FormNavigation? = nil,
@@ -67,7 +68,7 @@ struct FramePolicy: Sendable {
             .referrerPolicy
             ?? .strictOriginWhenCrossOrigin
         network = policy?.network
-        sourceLists = policy?.frameSources ?? []
+        sourceLists = (isObject ? policy?.objectSources : policy?.frameSources) ?? []
     }
 
     func load(_ url: URL, using session: BrowserSession) async throws -> Response {

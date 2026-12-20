@@ -51,16 +51,13 @@ struct AcidTests {
         #expect(progress.state == .complete)
         #expect(progress.outcomes.map(\.test) == Array(0..<100))
         #expect(progress.score == progress.outcomes.count(where: \.passed))
-        if strict {
-            #expect(progress.score == 100)
-            #expect(progress.diagnostics.isEmpty)
-        }
+        #expect(progress.score == 100)
+        if strict { #expect(progress.diagnostics.isEmpty) }
 
         // Separate regression limits from the zero-pixel conformance check.
         #expect(acid1.difference.count < 25_000)
         #expect(acid2.difference.count <= 16)
-        #expect((progress.score ?? 0) >= 29)
-        #expect(acid3.difference.count < 120_000)
+        #expect(acid3.difference.count == 0)
     }
 
     private func compareAcid1() async throws -> AcidComparison {

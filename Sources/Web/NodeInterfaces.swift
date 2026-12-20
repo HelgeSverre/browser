@@ -203,7 +203,7 @@ struct NodeInterfaces {
                 switch kind {
                 case .webHTMLAnchorElement: bridge.installAnchorPrototype(interface)
                 case .webHTMLIFrameElement:
-                    bridge.installFramePrototype(interface)
+                    bridge.installFramePrototype(interface, kind: kind)
                     bridge.installSVGDocumentAccess(on: interface, kind: kind)
                     permissions.install(on: interface, in: bridge, frame: true)
                 case .webHTMLObjectElement: bridge.installObjectPrototype(interface)
@@ -373,6 +373,7 @@ extension ScriptBridge {
         for property in ["type", "useMap", "width", "height"] {
             reflectString(property, on: prototype, kind: kind)
         }
+        installFramePrototype(prototype, kind: kind)
         installSVGDocumentAccess(on: prototype, kind: kind)
     }
 

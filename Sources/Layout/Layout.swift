@@ -122,7 +122,7 @@ public final class LayoutEngine {
         var viewports: [ObjectIdentifier: LayoutViewport] = [:]
         var pending = [root]
         while let box = pending.popLast() {
-            if box.node.tag == "iframe", !box.isGenerated {
+            if box.embedsDocument, !box.isGenerated {
                 viewports[ObjectIdentifier(box.node)] = LayoutViewport(
                     size: box.contentBox(in: box.frame).size,
                     scale: engine.scale,
@@ -324,11 +324,16 @@ public final class LayoutEngine {
         return paintFrame(scroll: scroll, selection: highlights, palette: palette)
     }
 
+    package func paintEmbedded(scroll: Double) -> LayoutResult {
+        paintFrame(scroll: scroll, transparent: true)
+    }
+
     private func paintFrame(
         scroll: Double,
         canvasHeight: Double? = nil,
         selection: SelectionPaint? = nil,
         palette: SelectionPalette = .fallback,
+        transparent: Bool = false,
         publishesGeometry: Bool = true
     ) -> LayoutResult {
         expireEffects()
@@ -342,6 +347,7 @@ public final class LayoutEngine {
             embeddedContentProvider: publishesGeometry ? embeddedContentProvider : nil,
             selection: selection,
             controlSelectionPalette: palette,
+            transparent: transparent,
             observesGeometry: observer != nil
         )
         if publishesGeometry {
@@ -755,6 +761,7 @@ final class Box {
     var lineHeight: Double { specifiedLineHeight ?? fontMetrics.normalHeight }
     private(set) var spacing: TextSpacing
     var color: Color
+    private(set) var visitedInk: Color?
     var image: DecodedImage?
     // A flex automatic minimum can depend on image content even when
     // both of the element's dimensions are definite.
@@ -762,11 +769,14 @@ final class Box {
     var select: SelectControl?
     private(set) var canvasSize: CGSize?
     private let autoSizes: Bool
-    var isReplaced: Bool {
-        image != nil || canvasSize != nil || autoSizes || node.tag == "svg" || node.tag == "iframe"
+    var embedsDocument: Bool {
+        node.tag == "iframe" || node.objectRepresentation == .document
     }
-    var iframeViewportSize: CGSize? {
-        node.tag == "iframe" ? CGSize(width: 300, height: 150) : nil
+    var isReplaced: Bool {
+        image != nil || canvasSize != nil || autoSizes || node.tag == "svg" || embedsDocument
+    }
+    var embeddedViewportSize: CGSize? {
+        embedsDocument ? CGSize(width: 300, height: 150) : nil
     }
     private let aspectRatio: CSSAspectRatio
     var naturalDimensions: (size: CGSize, ratio: Double?)? {
@@ -947,7 +957,8 @@ final class Box {
             return borderBoxLength(size, extra: extra)
         }
         guard self[axis].isEmpty, ["width", "height"].contains(axis),
-            let hint = node[axis], ["img", "table", "td", "th", "iframe", "video"].contains(node.tag)
+            let hint = node[axis],
+            ["img", "table", "td", "th", "iframe", "object", "video"].contains(node.tag)
         else { return nil }
         guard
             let size = DimensionHint(html: hint)?.resolved(
@@ -955,7 +966,7 @@ final class Box {
                 percentagesAreAuto: percentagesAreAuto
             )
         else { return nil }
-        guard node.tag == "img" || node.tag == "iframe" else { return size }
+        guard node.tag == "img" || embedsDocument || node.tag == "object" else { return size }
         return borderBoxLength(size, extra: extra)
     }
 
@@ -1063,7 +1074,9 @@ final class Box {
             letter: resolvedSpacing("letter-spacing"),
             word: resolvedSpacing("word-spacing")
         )
-        let source = node.tag == "img" ? engine.imageProvider?(node, engine.viewport) : nil
+        let source =
+            node.tag == "img" || node.objectRepresentation == .image
+            ? engine.imageProvider?(node, engine.viewport) : nil
         // A selected source with either dimension replaces both img hints.
         // Author declarations still win independently on each axis.
         if let dimensions = source?.dimensions {
@@ -1079,6 +1092,20 @@ final class Box {
         self.style = computed
         overflow = Overflow(style: computed, node: node)
         color = parseColor(style["color"] ?? "") ?? parent?.color ?? Color(0, 0, 0, 1)
+        if node.tag == "a", let href = node["href"], engine.visitedLink?(href) == true,
+            let value = engine.sheet.visitedTextColor(
+                for: node,
+                inheriting: parent?.style ?? [:],
+                containers: parent?.childContainers ?? []
+            ),
+            var ink = parseColor(value), ink.w > 0
+        {
+            // History cannot change alpha, visibility, or geometric properties.
+            ink.w = color.w
+            visitedInk = ink
+        } else if let parent, let ink = parent.visitedInk, color == parent.color {
+            visitedInk = ink
+        }
         autoSizes = node.allowsAutoSizes
         image = source?.image ?? node.imageSource.flatMap { engine.images[$0] }
         if node.tag == "canvas", node.namespace == .html, let canvas = engine.canvasProvider?(node) {
@@ -1356,6 +1383,7 @@ final class Engine {
     var sheet: StyleSheet
     var timeline: DocumentTimeline?
     var images: [String: DecodedImage]
+    var visitedLink: ((String) -> Bool)?
     var imageProvider: LayoutEngine.ImageProvider?
     var canvasProvider: LayoutEngine.CanvasProvider?
     let scrollOffsets: ElementScrollOffsets
@@ -2097,8 +2125,8 @@ final class Engine {
             preferred = size.width
         } else if let size = box.naturalDimensions?.size {
             preferred = size.width
-        } else if let iframeViewportSize = box.iframeViewportSize {
-            preferred = iframeViewportSize.width
+        } else if let embeddedViewportSize = box.embeddedViewportSize {
+            preferred = embeddedViewportSize.width
         } else if box.isTable {
             preferred = tableWidth(box, width: avail)
         } else if box.isGrid {
@@ -2348,7 +2376,7 @@ final class Engine {
         if box.node.tag == "#text" {
             natural = inline([.box(box, nil)], in: box, y: 0, width: w)
         } else if box.isReplaced {
-            natural = h ?? box.iframeViewportSize?.height ?? box.naturalDimensions?.size.height ?? 0
+            natural = h ?? box.embeddedViewportSize?.height ?? box.naturalDimensions?.size.height ?? 0
         } else if let size = box.nativeControlSize {
             natural = size.height
         } else if box.usesTextControl {

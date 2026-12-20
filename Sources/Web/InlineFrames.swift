@@ -10,7 +10,9 @@ enum InlineFrameSource: Equatable {
     case external(String)
 
     init(_ element: Node) {
-        if let srcdoc = element["srcdoc"] {
+        if element.tag == "object", let data = element["data"] {
+            self = .external(data)
+        } else if let srcdoc = element["srcdoc"] {
             self = .srcdoc(srcdoc)
         } else if let src = element["src"], !src.isEmpty, src.lowercased() != "about:blank" {
             self = .external(src)
@@ -39,7 +41,8 @@ struct FrameAccess {
         }
         let key = ObjectIdentifier(element)
         if page.inlineFrames[key] == nil { page.synchronizeDocument() }
-        return page.inlineFrames[key]?.page.windowDocument.window
+        guard let frame = page.inlineFrames[key], frame.hasWindow else { return nil }
+        return frame.page.windowDocument.window
     }
 
     func owner(of node: Node) -> Page? {
@@ -87,6 +90,8 @@ final class InlineFrameDocument {
     private(set) weak var parent: Page?
     private(set) var page: Page
     private var closed = false
+    private(set) var image: DecodedImage?
+    var hasWindow: Bool { element.tag != "object" || element.objectRepresentation == .document }
     fileprivate var layout: LayoutEngine?
     private var painted: LayoutResult?
     private var viewport: LayoutViewport?
@@ -207,6 +212,7 @@ final class InlineFrameDocument {
             ancestorURLs: parent.inlineFrameContext.ancestorURLs,
             policy: parent.framePolicy,
             sandbox: element["sandbox"],
+            isObject: element.tag == "object",
             referrerPolicy: referrer,
             submission: submission,
             initiator: location == nil ? nil : page
@@ -214,6 +220,7 @@ final class InlineFrameDocument {
         navigation = FrameNavigation(
             source: destinationSource,
             declaredSource: declared,
+            isObject: element.tag == "object",
             allow: element["allow"],
             policy: policy,
             context: Self.context(for: element, parent: parent, window: page.windowDocument.window),
@@ -226,19 +233,29 @@ final class InlineFrameDocument {
         )
     }
 
-    /// Rejected navigations retain their empty document. Either outcome
-    /// dispatches load without exposing a cross-origin response to the parent.
     func finishNavigation(parent: Page, session: BrowserSession) throws {
         guard !closed, ready != nil else { return }
         let prepared = navigation?.takeResult()
         navigation = nil
         inlineLoad = nil
+        if element.tag == "object", element.objectRepresentation == .pending {
+            image = prepared?.image.flatMap { parent.decodedImage($0, width: nil, crop: true) }
+            if image != nil {
+                element.objectRepresentation = .image
+            } else if prepared?.image != nil || prepared == nil {
+                element.objectRepresentation = .fallback
+            } else {
+                element.objectRepresentation = .document
+            }
+            parent.startFrameNavigations(using: session)
+        }
         if let prepared, let child = prepared.takePage() {
             page.close()
             page = child
             page.embeddingFrame = self
             page.clipboard = parent.clipboard
             page.activateWindow()
+            if case .external = source { parent.recordFrameVisit(child.url) }
             page.updateScreen(parent.screenMetrics)
             page.updatePreferences(parent.displayPreferences)
             page.updateVisibility(hidden: parent.visibility.hidden)
@@ -253,7 +270,8 @@ final class InlineFrameDocument {
                 return
             }
         }
-        try element.dispatchEvent(DOMEvent(type: "load"))
+        let failed = element.tag == "object" && element.objectRepresentation == .fallback
+        try element.dispatchEvent(DOMEvent(type: failed ? "error" : "load"))
     }
 
     func updateAfterTask(_ update: Page.TaskUpdate) -> Bool {
@@ -292,7 +310,7 @@ final class InlineFrameDocument {
             max(0, page.takeRequestedScroll(in: layout) ?? scroll),
             max(0, contentHeight - viewport.height)
         )
-        let result = layout.paint(scroll: scroll)
+        let result = layout.paintEmbedded(scroll: scroll)
         painted = result
         return result
     }
@@ -410,7 +428,28 @@ extension Page {
     func synchronizeInlineFrames(in elements: [Node]) {
         var frames: [Node] = []
         func collect(_ node: Node) {
-            if node.namespace == .html && node.tag == "iframe" { frames.append(node) }
+            guard node.namespace == .html, node.tag == "iframe" || node.tag == "object" else { return }
+            var ancestor = node.parent
+            while let current = ancestor {
+                if current.tag == "object", current.objectRepresentation != .fallback,
+                    current.objectRepresentation != .local
+                {
+                    return
+                }
+                ancestor = current.parent
+            }
+            if node.tag == "object" {
+                guard let data = node["data"], !data.isEmpty,
+                    let url = URL(string: data, relativeTo: linkBaseURL), url.isWebAddress
+                else {
+                    node.objectRepresentation = .local
+                    return
+                }
+                if inlineFrames[ObjectIdentifier(node)]?.source != InlineFrameSource(node) {
+                    node.objectRepresentation = .pending
+                }
+            }
+            frames.append(node)
         }
         for element in elements {
             collect(element)
@@ -440,7 +479,8 @@ extension Page {
             )
         }
         windowDocument.frames = frames.compactMap {
-            inlineFrames[ObjectIdentifier($0)]?.page.windowDocument.window
+            guard let frame = inlineFrames[ObjectIdentifier($0)], frame.hasWindow else { return nil }
+            return frame.page.windowDocument.window
         }
     }
 

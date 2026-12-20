@@ -587,6 +587,21 @@ public struct StyleSheet: Sendable {
     /// to this element. Generated boxes are layout artifacts, so selectors
     /// continue to match the originating DOM node.
     public func match(_ node: Node, pseudoElement: String? = nil) -> MatchedRules {
+        match(node, pseudoElement: pseudoElement, visited: false)
+    }
+
+    /// Keep history-dependent selector matches out of style queries, layout,
+    /// resource discovery and the ordinary matched-rule cache.
+    package func visitedTextColor(
+        for node: Node,
+        inheriting parent: [String: String],
+        containers: [ContainerSnapshot]
+    ) -> String? {
+        let rules = match(node, pseudoElement: nil, visited: true)
+        return style(for: rules, inheriting: parent, containers: containers)["color"]
+    }
+
+    private func match(_ node: Node, pseudoElement: String?, visited: Bool) -> MatchedRules {
         let root = node.root(composed: false)
         let inShadow = root.shadowOptions != nil
         let scope = inShadow ? ObjectIdentifier(root) : nil
@@ -597,10 +612,11 @@ public struct StyleSheet: Sendable {
                 local?.matchedRules(
                     for: node,
                     pseudoElement: pseudoElement,
-                    host: root.documentFragmentHost
+                    host: root.documentFragmentHost,
+                    visited: visited
                 ) ?? []
         } else {
-            ownRules = matchedRules(for: node, pseudoElement: pseudoElement, host: nil)
+            ownRules = matchedRules(for: node, pseudoElement: pseudoElement, host: nil, visited: visited)
         }
         var result = MatchedRules(
             scope: local == nil ? nil : scope,
@@ -677,7 +693,9 @@ public struct StyleSheet: Sendable {
         return result
     }
 
-    private func matchedRules(for node: Node, pseudoElement: String?, host: Node?) -> [SelectorRule] {
+    private func matchedRules(for node: Node, pseudoElement: String?, host: Node?, visited: Bool = false)
+        -> [SelectorRule]
+    {
         let buckets: RuleBuckets
         if let pseudoElement {
             guard node.isElement, let pseudoBuckets = pseudoElementRules[pseudoElement] else { return [] }
@@ -688,7 +706,7 @@ public struct StyleSheet: Sendable {
         guard !buckets.isEmpty else { return [] }
         var matches: [SelectorRule] = []
         buckets.forEachCandidate(for: node) { rule in
-            if rule.selector.matchesOriginating(node, shadowHost: host) {
+            if rule.selector.matchesOriginating(node, shadowHost: host, visited: visited) {
                 matches.append(rule)
             }
         }

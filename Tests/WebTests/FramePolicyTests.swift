@@ -31,6 +31,15 @@ struct FramePolicyTests {
         let requests = FramePolicyProtocol.requests.withLock { $0 }
         #expect(requests == ["child.example.test/allowed", "child.example.test/redirect"])
 
+        let object = FramePolicy(
+            embedderURL: embedder,
+            policy: ScriptPolicy(documentURL: embedder, headerValues: ["frame-src *; object-src 'none'"]),
+            isObject: true
+        )
+        await #expect(throws: BrowserSessionError.policyRejected) {
+            try await object.load(loaded.url, using: session)
+        }
+
         let unrestricted = FramePolicy(embedderURL: embedder)
         await #expect(throws: BrowserSessionError.mixedContent) {
             try await unrestricted.load(URL(string: "http://child.example.test/insecure")!, using: session)
@@ -916,6 +925,81 @@ struct FramePolicyTests {
         #expect(page.diagnostics.isEmpty, "\(page.detailedDiagnosticSummary ?? "") ")
     }
 
+    @Test func visitedLinkColorIsPaintOnlyAfterFrameNavigation() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <style>
+                a:link {color:blue} a:visited {color:red; display:none}
+                </style>
+                <iframe src="/one?x"></iframe>
+                <a href="./one?x#part">seen</a> <a href="/one?y">new</a>
+                <script>onload = () => {
+                    const a = document.querySelector('a');
+                    document.title = [a.matches(':visited'), a.matches(':link'), getComputedStyle(a).color].join('|')
+                }</script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        #expect(page.title == "false|true|rgb(0, 0, 255)")
+        let layout = page.layout(viewport: CGSize(width: 640, height: 320))
+        var colors = [String: Color]()
+        for case .text(let text, _, let color, _, _) in layout.displayList.commands {
+            colors[text] = color
+        }
+        #expect(colors["seen"] == Color(1, 0, 0, 1))
+        #expect(colors["new"] == Color(0, 0, 1, 1))
+    }
+
+    @Test func embeddedDocumentsAndImageFallback() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <object data="/vector.svg" onload="document.title = this.getSVGDocument() === this.contentDocument &amp;&amp; this.contentDocument.documentElement.localName">missing</object>
+                <object data="/tile.gif?absent"><object data="/tile.gif"><span>alternative</span></object></object>
+                <object data="/pixel.png"><span>invalid</span></object>
+                <object data="https://child.example.test/allowed"></object>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        #expect(page.title == "svg")
+        let layout = page.layout(viewport: CGSize(width: 640, height: 320))
+        let objects = page.document.descendants.filter { $0.tag == "object" }
+        let spans = page.document.descendants.filter { $0.tag == "span" }
+        #expect(layout.frames[ObjectIdentifier(objects[2])]?.size == CGSize(width: 2, height: 1))
+        #expect(layout.frames[ObjectIdentifier(spans[0])] == nil)
+        #expect(layout.frames[ObjectIdentifier(spans[1])] != nil)
+        _ = try await page.evaluateConsole(
+            "document.title = Array.from(document.querySelectorAll('object'), o => o.contentDocument === null).join()",
+            in: page.console,
+            session: session
+        )
+        #expect(page.title == "false,true,true,true,true")
+    }
+
+    @Test func onlyWellFormedXHTMLScriptsCanCallTheParent() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <title>log</title><script>function record(value) { document.title += value }</script>
+                <iframe src="/markup.xml"></iframe><iframe src="/markup.xml?other"></iframe>
+                <iframe src="/markup.xml?broken"></iframe>
+                <iframe sandbox="allow-same-origin" src="/markup.xml?disabled"></iframe>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        #expect(page.title == "log:ok:loading:ready:loaded")
+    }
+
     @Test func sameOriginShadowFrameExposesEvalAndContentDocument() async throws {
         let page = Page(
             html: """
@@ -1418,6 +1502,10 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
             response = makeResponse(url, 200, ["Content-Type": "text/plain; charset=utf-8"])
         case ("embedder.example.test", "/script.js"):
             response = makeResponse(url, 200, ["Content-Type": "text/javascript"])
+        case ("embedder.example.test", "/tile.gif"):
+            response = makeResponse(url, url.query == nil ? 200 : 404, ["Content-Type": "image/gif"])
+        case ("embedder.example.test", "/markup.xml"):
+            response = makeResponse(url, 200, ["Content-Type": "text/xml"])
         case ("embedder.example.test", "/pixel.png"):
             response = makeResponse(url, 200, ["Content-Type": "image/png"])
         case ("embedder.example.test", "/vector.svg"):
@@ -1527,6 +1615,23 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
                 "/custom.xml": "<root><item/></root>",
             ]
             var body = Data((bodies[url.path] ?? "").utf8)
+            if url.path == "/tile.gif" {
+                body = Data(base64Encoded: "R0lGODlhAgABAIAAAAAAAP///ywAAAAAAgABAAACAkwKADs=")!
+            }
+            if url.path == "/markup.xml" {
+                let namespace = url.query == "other" ? "urn:other" : "http://www.w3.org/1999/xhtml"
+                let end = url.query == "broken" ? "</bad>" : "</html>"
+                body = Data(
+                    """
+                    <html xmlns='\(namespace)'><script>
+                    parent.record(':\(url.query ?? "ok"):' + document.readyState);
+                    document.addEventListener('DOMContentLoaded', () => parent.record(':ready'));
+                    window.addEventListener('load', () => parent.record(':loaded'));
+                    </script>\(end)
+                    """
+                    .utf8
+                )
+            }
             // An unpaired continuation byte is not UTF-8, so the XML must be rejected.
             if url.path == "/broken.xml" { body = Data("<root>".utf8) + [0x80] + Data("</root>".utf8) }
             client?.urlProtocol(self, didLoad: body)

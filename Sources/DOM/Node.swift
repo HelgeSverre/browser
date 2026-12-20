@@ -306,9 +306,12 @@ public final class Node: DOMEventTarget {
         return source?.isEmpty == false ? source : nil
     }
 
-    // Non-image object handlers are unavailable. Use the object's fallback subtree.
+    // Network-backed objects resolve their representation from the response.
+    // Local images continue through the ordinary image loader.
+    package enum ObjectRepresentation { case local, pending, fallback, image, document }
+    package var objectRepresentation: ObjectRepresentation = .local
     private var objectImageSource: String? {
-        guard let data = self["data"] else { return nil }
+        guard objectRepresentation == .local, let data = self["data"] else { return nil }
         if let type = self["type"], !type.isEmpty, !type.lowercased().hasPrefix("image/") { return nil }
         let header = data.prefix(11).lowercased()
         if header.hasPrefix("data:"), !header.hasPrefix("data:image/") { return nil }

@@ -796,6 +796,29 @@ import Web
         #expect(page.title == "true,2,area,1,1,3,true,2,true")
     }
 
+    @Test func svgLengthsAndTextReflectDOMChanges() async throws {
+        let page = Page(
+            html: """
+                <svg><rect width="14" height="6px"/><text>a<tspan>bc</tspan></text></svg>
+                <script>
+                  const r = document.querySelector("rect"), t = document.querySelector("text");
+                  const w = r.width, base = w.baseVal;
+                  const values = [r instanceof SVGRectElement, w instanceof SVGAnimatedLength,
+                    base instanceof SVGLength, base.value, r.height.baseVal.value, t.getNumberOfChars()];
+                  r.setAttribute("width", "18");
+                  values.push(w === r.width, base === w.baseVal, base.value, w.animVal.value);
+                  base.value = 9;
+                  t.textContent = "  a  b ";
+                  document.title = [...values, r.getAttribute("width"), t.getNumberOfChars()].join();
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "true,true,true,14,6,3,true,true,18,18,9,3")
+    }
+
     @Test func objectDataResolvesAndSVGDocumentRequiresAnSVGRoot() async throws {
         let page = Page(
             html: """

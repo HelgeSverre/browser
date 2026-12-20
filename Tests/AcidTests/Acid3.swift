@@ -34,6 +34,19 @@ struct Acid3Progress: Codable {
 }
 
 final class Acid3Transport: OfflineFixtureTransport, @unchecked Sendable {
+    override class var origin: URL { URL(string: "http://web-platform.test")! }
+
+    // WPT's status pipe changes the response status while preserving its body.
+    override class func statusCode(for request: URLRequest) -> Int {
+        guard let url = request.url,
+            let pipe = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+                .first(where: { $0.name == "pipe" })?.value,
+            pipe.hasPrefix("status("), pipe.hasSuffix(")"),
+            let status = Int(pipe.dropFirst(7).dropLast()), (100...599).contains(status)
+        else { return 200 }
+        return status
+    }
+
     static let files = Result { () throws -> [String: Data] in
         let root = AcidTests.fixtureRoot
         let manifest = try Data(contentsOf: root.appending(path: "SHA256SUMS"))

@@ -309,17 +309,17 @@ extension ScriptBridge {
         return .object(object)
     }
 
-    func installFramePrototype(_ interface: JSHostInterface) {
-        reflectString("allow", on: interface, kind: .webHTMLIFrameElement)
+    func installFramePrototype(_ interface: JSHostInterface, kind: WebInterface) {
+        if kind == .webHTMLIFrameElement { reflectString("allow", on: interface, kind: kind) }
         interface.getter("contentWindow") { [weak self] receiver in
             guard let self else { return .null }
-            let node = try wrappedElement(receiver, as: .webHTMLIFrameElement)
+            let node = try wrappedElement(receiver, as: kind)
             guard let identity = frames?.window(of: node) else { return .null }
             return try proxy(for: identity)
         }
         interface.getter("contentDocument") { [weak self] receiver in
             guard let self else { return .null }
-            let node = try wrappedElement(receiver, as: .webHTMLIFrameElement)
+            let node = try wrappedElement(receiver, as: kind)
             guard let identity = frames?.window(of: node), let document = identity.active,
                 let page = frames?.resolve(document)
             else { return .null }

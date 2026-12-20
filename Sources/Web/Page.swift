@@ -104,6 +104,23 @@ public final class Page {
     private(set) var windowDocument: WindowDocument
     weak var embeddingFrame: InlineFrameDocument?
     var inlineFrames: [ObjectIdentifier: InlineFrameDocument] = [:]
+
+    // Scope visits to this embedding document. Do not import profile history
+    // or share URLs with unrelated top-level documents.
+    private var visitedDestinations = Set<String>()
+
+    func recordFrameVisit(_ destination: URL) {
+        guard destination.isWebAddress else { return }
+        visitedDestinations.insert(String(destination.absoluteString.prefix { $0 != "#" }))
+    }
+
+    private var visitedLink: ((String) -> Bool)? {
+        guard !visitedDestinations.isEmpty else { return nil }
+        return { [visitedDestinations, linkBaseURL] href in
+            guard let address = URLRecord.resolve(href, relativeTo: linkBaseURL) else { return false }
+            return visitedDestinations.contains(String(address.absoluteString.prefix { $0 != "#" }))
+        }
+    }
     var frameRemovalRegistrations: [ObjectIdentifier: DOMMutationRegistration] = [:]
 
     private var styleSheet: StyleSheet {
@@ -591,7 +608,10 @@ public final class Page {
     }
 
     private var imageProvider: LayoutEngine.ImageProvider {
-        { [responsiveImages, mediaPreferences] node, viewport in
+        { [weak self, responsiveImages, mediaPreferences] node, viewport in
+            if node.tag == "object" {
+                return (self?.inlineFrames[ObjectIdentifier(node)]?.image, nil)
+            }
             let image = responsiveImages[ObjectIdentifier(node)]
             guard node.parent?.tag == "picture" else { return (image, nil) }
             // Source eligibility is independent of the final density. Layout
@@ -622,6 +642,7 @@ public final class Page {
             scale: viewport.scale,
             scrollbarStyle: viewport.scrollbarStyle,
             scrollOffsets: scrollOffsets,
+            visitedLink: visitedLink,
             imageProvider: imageProvider,
             canvasProvider: canvasProvider
         )
@@ -1181,6 +1202,7 @@ public final class Page {
                 }
             }
         }
+        var pendingFrameScripts: [Node] = []
         var deferred: [(Node, DocumentScript, ScriptPolicy)] = []
         var original = elements.makeIterator()
         var inserted: [Node] = []
@@ -1206,6 +1228,14 @@ public final class Page {
                     policy.applyParserPolicy(node)
                 }
             case "script":
+                // An XML frame is parsed in isolation. Run inline XHTML scripts
+                // on the parent event loop once the frame can access its parent.
+                if bridge != nil, !document.isHTMLDocument, inlineFrameContext.window != nil,
+                    node.scriptState == .parserInserted, node["src"] == nil, case .classic = node.scriptKind
+                {
+                    pendingFrameScripts.append(node)
+                    break
+                }
                 guard let bridge, var script = node.prepareScript(in: document, parser: true) else { break }
                 if case .importMap = script.kind {
                     bridge.processImportMap(script)
@@ -1237,11 +1267,13 @@ public final class Page {
             default: break
             }
         }
-        try await runTask(using: bridge, session: session) {
+        let interactive = { [weak self, weak bridge] in
+            guard let self else { return }
             network.timing?.mark(.domInteractive, at: frameClock())
             bridge?.readyState = .interactive
             try document.dispatchEvent(DOMEvent(type: "readystatechange"))
         }
+        if pendingFrameScripts.isEmpty { try await runTask(using: bridge, session: session, interactive) }
         if !deferred.isEmpty, !fetched.isEmpty {
             let inputs = authorSheets.current.inputs.filter {
                 $0.source?.href != nil && parsedAuthorSheets[$0.identifier]?.css != $0.css
@@ -1316,12 +1348,14 @@ public final class Page {
             }
             if shouldPrefetch && prefetched == nil { _ = try await prefetchedClassic }
         }
-        try await runTask(using: bridge, session: session) {
+        let domReady = { [weak self] in
+            guard let self else { return }
             if inlineFrameContext.ancestorURLs.isEmpty { network.navigation?.markDOMContentLoaded() }
             network.timing?.mark(.domContentLoadedEventStart, at: frameClock())
             try document.dispatchEvent(DOMEvent(type: "DOMContentLoaded", bubbles: true))
             network.timing?.mark(.domContentLoadedEventEnd, at: frameClock())
         }
+        if pendingFrameScripts.isEmpty { try await runTask(using: bridge, session: session, domReady) }
         await progress(.domReady)
         // Frame load events are observable by the embedding document and must
         // precede its final load event. Meta CSP above has already updated the
@@ -1345,6 +1379,13 @@ public final class Page {
         if let bridge { updateImages(resources: resources, policy: bridge.policy) }
         let complete = { [weak self, weak bridge] in
             guard let self else { return }
+            if let bridge, !pendingFrameScripts.isEmpty {
+                for node in pendingFrameScripts where node.nodeDocument === document {
+                    _ = processWritten(node, using: bridge)
+                }
+                try interactive()
+                try domReady()
+            }
             network.timing?.mark(.domComplete, at: frameClock())
             bridge?.readyState = .complete
             try document.dispatchEvent(DOMEvent(type: "readystatechange"))
@@ -1355,7 +1396,7 @@ public final class Page {
             windowDocument.didLoad(at: frameClock())
             bridge?.performance.queueNavigationEntry()
         }
-        if let bridge, loader.delaysLoad || loader.images.hasEvents {
+        if let bridge, !pendingFrameScripts.isEmpty || loader.delaysLoad || loader.images.hasEvents {
             bridge.pendingLoad = (
                 framesReady: { [weak self] in self?.inlineFrames.values.contains(where: \.isLoading) == false
                 },
@@ -2067,6 +2108,8 @@ public final class Page {
                 defer { audio.activated = false }
                 outcome = try handleInput(input)
             } else if let arrival {
+                preparedLayout = nil
+                clientGeometry?.invalidate()
                 try arrival.finishNavigation(parent: self, session: session)
             } else if let preload {
                 try preload.node.dispatchEvent(DOMEvent(type: preload.success ? "load" : "error"))
@@ -2257,6 +2300,7 @@ public final class Page {
                 scale: target.scale,
                 scrollbarStyle: target.scrollbarStyle,
                 scrollOffsets: scrollOffsets,
+                visitedLink: visitedLink,
                 imageProvider: imageProvider,
                 canvasProvider: canvasProvider
             )
@@ -2334,7 +2378,7 @@ public final class Page {
         }
     }
 
-    private func decodedImage(_ file: Response, width: Int?, crop: Bool) -> DecodedImage? {
+    func decodedImage(_ file: Response, width: Int?, crop: Bool) -> DecodedImage? {
         let key = ImageResource(file.url, width: width)
         // Two requests for one final URL can have different redirect chains.
         // Never reuse opaque pixels in a readable response.
