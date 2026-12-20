@@ -1007,16 +1007,6 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             guard connectionState != next else { return }
             connectionState = next
             try events.dispatch(DOMEvent(type: "connectionstatechange"), on: peerObject)
-            if let sctpTransport {
-                switch next {
-                case .connected:
-                    try sctpTransport.state.connected(on: sctpTransport.object, events: events)
-                case .failed, .closed:
-                    try sctpTransport.state.closed(on: sctpTransport.object, events: events)
-                case .new, .connecting, .disconnected:
-                    break
-                }
-            }
 
         case .sctpState:
             // The typed SCTP state is intentionally independent from the
