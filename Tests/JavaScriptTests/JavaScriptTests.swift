@@ -1259,6 +1259,26 @@ struct JavaScriptTests {
         #expect(try hardFailure.evaluate("result").description == "settled")
     }
 
+    @Test func hostReleasesCanFinishOnDifferentThreads() throws {
+        // Document jobs can drain their autorelease pools on different threads.
+        // Only drop disjoint groups here. All script work stays on one thread.
+        final class Batch: @unchecked Sendable {
+            var values: [JSValue] = []
+        }
+        let context = JSContext()
+        defer { context.invalidate() }
+        let batches = (0..<4).map { _ in Batch() }
+        for _ in 0..<256 {
+            for batch in batches { batch.values.append(try context.makeArray([])) }
+        }
+        let kept = try context.evaluate("({ label: 'live' })")
+        DispatchQueue.concurrentPerform(iterations: batches.count) { index in
+            batches[index].values.removeAll()
+        }
+        context.collectCycles()
+        #expect(try context.property("label", of: kept).description == "live")
+    }
+
     @Test("invalidating a context discards queued callbacks before releasing its realm")
     func invalidatedContextDiscardsQueuedJobs() throws {
         let context = JSContext()
