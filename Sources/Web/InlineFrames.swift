@@ -148,6 +148,7 @@ final class InlineFrameDocument {
         page.embeddingFrame = self
         page.activateWindow()
         page.updatePreferences(parent.displayPreferences)
+        page.updateFullscreenDisplayMode(parent.isFullscreenDisplayMode)
         page.prepareInlineFrameDocument(inheriting: parent, element: element)
         parent.audio.attachDescendant(page.audio)
     }
@@ -262,6 +263,7 @@ final class InlineFrameDocument {
             if case .external = source { parent.recordFrameVisit(child.url) }
             page.updateScreen(parent.screenMetrics)
             page.updatePreferences(parent.displayPreferences)
+            page.updateFullscreenDisplayMode(parent.isFullscreenDisplayMode)
             page.updateVisibility(hidden: parent.visibility.hidden)
             parent.audio.attachDescendant(page.audio)
             layout = nil

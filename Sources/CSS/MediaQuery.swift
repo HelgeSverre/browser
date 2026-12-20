@@ -9,17 +9,30 @@ package struct MediaPreferences: Sendable, Hashable {
     let reducedMotion: Bool
     let reducedTransparency: Bool
     let increasedContrast: Bool
+    let fullscreen: Bool
 
     package init(
         dark: Bool = false,
         reducedMotion: Bool = false,
         reducedTransparency: Bool = false,
-        increasedContrast: Bool = false
+        increasedContrast: Bool = false,
+        fullscreen: Bool = false
     ) {
         self.dark = dark
         self.reducedMotion = reducedMotion
         self.reducedTransparency = reducedTransparency
         self.increasedContrast = increasedContrast
+        self.fullscreen = fullscreen
+    }
+
+    package func withFullscreen(_ fullscreen: Bool) -> Self {
+        .init(
+            dark: dark,
+            reducedMotion: reducedMotion,
+            reducedTransparency: reducedTransparency,
+            increasedContrast: increasedContrast,
+            fullscreen: fullscreen
+        )
     }
 }
 
@@ -400,6 +413,14 @@ private struct MediaQueryParser {
             let reduce =
                 name == "prefers-reduced-motion" ? preferences.reducedMotion : preferences.reducedTransparency
             return .constant((value == "reduce") == reduce ? .true : .false)
+        case "display-mode":
+            guard
+                ["application", "fullscreen", "standalone", "minimal-ui", "browser", "picture-in-picture"]
+                    .contains(value)
+            else { return .constant(.unknown) }
+            let matches =
+                value == "fullscreen" ? preferences.fullscreen : value == "browser" && !preferences.fullscreen
+            return .constant(matches ? .true : .false)
         default:
             return .constant(.unknown)
         }
@@ -420,6 +441,7 @@ private struct MediaQueryParser {
         case "scan": return .constant(.true)
         case "prefers-reduced-motion", "prefers-reduced-transparency":
             return feature(name: name, value: "reduce")
+        case "display-mode": return .constant(.true)
         default: return .constant(.unknown)
         }
     }

@@ -48,6 +48,7 @@ public final class Page {
     let audio = DocumentAudio()
     let fullscreen = DocumentFullscreen()
     package var isFullscreen: Bool { document.fullscreenElement != nil }
+    private var fullscreenDisplayMode = false
     // Native observers can subscribe before script and frame loads start dispatching events.
     private(set) lazy var windowTarget = DOMEventTarget()
     private(set) var scripts: ScriptBridge?
@@ -78,7 +79,10 @@ public final class Page {
     /// A scriptless document may get its first realm from a parent frame or the console.
     private var pendingSheetTimings: [PerformanceTimeline.ResourceTiming] = []
     private(set) var displayPreferences: ClientHintPreferences?
-    private var mediaPreferences: MediaPreferences { displayPreferences?.mediaPreferences ?? .init() }
+    private var mediaPreferences: MediaPreferences {
+        (displayPreferences?.mediaPreferences ?? .init()).withFullscreen(fullscreenDisplayMode)
+    }
+    package var isFullscreenDisplayMode: Bool { fullscreenDisplayMode }
     private var composedSheet: (inputs: [SheetCacheKey], sheet: StyleSheet)?
     private var shadowSheets: [[String]: StyleSheet] = [:]
     package private(set) var authorSheetParseCount = 0
@@ -442,6 +446,7 @@ public final class Page {
         }
         document.installControlValidators()
         document.selectorStateDidChange = { [weak self] requiresLayout in
+            self?.synchronizeFullscreenDisplayMode()
             self?.clientGeometry?.invalidate()
             if requiresLayout { self?.formControlsChanged = true }
         }
@@ -1519,6 +1524,7 @@ public final class Page {
             location: location,
             referrer: documentReferrer,
             policy: policy,
+            mediaPreferences: mediaPreferences,
             now: frameClock,
             timeOrigin: timeOrigin,
             focus: interaction.focus,
@@ -1708,7 +1714,10 @@ public final class Page {
 
     private func mediaEnvironmentDidChange(resizedFrom previous: CGSize?, preferencesChanged: Bool = false) {
         if let scripts {
-            scripts.mediaEnvironmentDidChange(resizedFrom: previous, preferencesChanged: preferencesChanged)
+            scripts.mediaEnvironmentDidChange(
+                resizedFrom: previous,
+                preferences: preferencesChanged ? mediaPreferences : nil
+            )
         } else if imageUpdate == nil, loader.images.hasResponsiveImages {
             imageUpdate = frameClock()
         }
@@ -1726,6 +1735,26 @@ public final class Page {
         guard let values, displayPreferences != values else { return false }
         displayPreferences = values
         documentNetwork?.clientHints.preferences = values
+        invalidateMediaPreferences(resizedFrom: previous)
+        for child in inlineFrames.values { child.updatePreferences(values) }
+        return true
+    }
+
+    package func updateFullscreenDisplayMode(_ fullscreen: Bool) {
+        guard fullscreenDisplayMode != fullscreen else { return }
+        fullscreenDisplayMode = fullscreen
+        invalidateMediaPreferences()
+        for child in inlineFrames.values { child.page.updateFullscreenDisplayMode(fullscreen) }
+    }
+
+    private func synchronizeFullscreenDisplayMode() {
+        var root = self
+        while let parent = root.embeddingFrame?.parent { root = parent }
+        guard root.fullscreenDisplayMode != root.isFullscreen else { return }
+        root.updateFullscreenDisplayMode(root.isFullscreen)
+    }
+
+    private func invalidateMediaPreferences(resizedFrom previous: CGSize? = nil) {
         linkedSheetPreparation = nil
         parsedAuthorSheets.removeAll()
         shadowSheets.removeAll()
@@ -1735,9 +1764,7 @@ public final class Page {
         preparedLayout = nil
         clientGeometry?.invalidate()
         updateMediaLinks()
-        for child in inlineFrames.values { child.updatePreferences(values) }
         mediaEnvironmentDidChange(resizedFrom: previous, preferencesChanged: true)
-        return true
     }
 
     package func takeFocusChange() -> FocusChange? {

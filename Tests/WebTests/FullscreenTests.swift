@@ -233,6 +233,74 @@ import Testing
         #expect(page.document.topLayerElements.isEmpty)
     }
 
+    @Test func displayModeFollowsRootFullscreenAcrossFramesAndDetachment() async throws {
+        let page = Page(
+            html: """
+                <style>
+                #state { width: 11px }
+                @media (display-mode: fullscreen) { #state { width: 22px } }
+                </style>
+                <div id=target></div><div id=state></div><button id=activate>Start</button>
+                <iframe srcdoc="<script>
+                const mode = matchMedia('(display-mode: fullscreen)');
+                let changes = 0;
+                mode.addEventListener('change', () => {
+                    changes += 1;
+                    document.title = [mode.matches, changes].join('/');
+                });
+                document.title = [mode.matches, changes].join('/');
+                </script>"></iframe>
+                <script>
+                const target = document.getElementById('target');
+                const mode = matchMedia('(display-mode: fullscreen)');
+                const browser = matchMedia('(display-mode: browser)');
+                const available = matchMedia('(display-mode)');
+                const unsupported = ['standalone', 'minimal-ui', 'picture-in-picture']
+                    .map(value => matchMedia(`(display-mode: ${value})`));
+                const notStandalone = matchMedia('not (display-mode: standalone)');
+                let changes = 0;
+                mode.addEventListener('change', () => {
+                    changes += 1;
+                    document.title = [
+                        mode.matches, browser.matches, available.matches,
+                        ...unsupported.map(query => query.matches),
+                        notStandalone.matches, changes,
+                    ].join('/');
+                });
+                document.title = [
+                    mode.matches, browser.matches, available.matches,
+                    ...unsupported.map(query => query.matches),
+                    notStandalone.matches, changes,
+                ].join('/');
+                document.getElementById('activate').addEventListener('mousedown', () => target.requestFullscreen());
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let target = try #require(page.document.descendants.first { $0["id"] == "target" })
+        let state = try #require(page.document.descendants.first { $0["id"] == "state" })
+        let button = try #require(page.document.descendants.first { $0["id"] == "activate" })
+        let child = try #require(page.inlineFrames.values.first?.page)
+
+        #expect(page.computedStyle(for: state)["width"] == "11px")
+        #expect(page.title == "false/true/true/false/false/false/true/0")
+        #expect(child.title == "false/0")
+        try await requestFullscreen(using: button, in: page.document, page: page, session: session)
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(page.computedStyle(for: state)["width"] == "22px")
+        #expect(page.title == "true/false/true/false/false/false/true/1")
+        #expect(child.title == "true/1")
+
+        #expect(target.parent?.remove(target) == true)
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(page.computedStyle(for: state)["width"] == "11px")
+        #expect(page.title == "false/true/true/false/false/false/true/2")
+        #expect(child.title == "false/2")
+    }
+
     @Test func documentElementFullscreenTracksEachViewport() async throws {
         let page = Page(
             html: """

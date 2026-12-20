@@ -1,3 +1,4 @@
+import CSS
 import DOM
 import Foundation
 import HTML
@@ -58,6 +59,7 @@ final class ScriptBridge {
     let fetches = ScriptFetches()
     var workers: WorkerHost?
     var policy: ScriptPolicy
+    var currentMediaPreferences: MediaPreferences
     var constructingForms = Set<ObjectIdentifier>()
     private final class PendingRejection {
         let promise: JSObject
@@ -207,6 +209,7 @@ final class ScriptBridge {
         location: DocumentLocation? = nil,
         referrer: String = "",
         policy: ScriptPolicy,
+        mediaPreferences: MediaPreferences? = nil,
         now: @escaping @Sendable () -> ContinuousClock.Instant,
         timeOrigin: ContinuousClock.Instant? = nil,
         focus: DocumentFocus,
@@ -223,6 +226,7 @@ final class ScriptBridge {
         self.loader = loader
         modules = DocumentModules(context: context)
         self.policy = policy
+        currentMediaPreferences = mediaPreferences ?? policy.mediaPreferences
         self.windowTarget = windowTarget
         timers = ScriptTimers(now: now)
         let origin = timeOrigin ?? now()
@@ -854,10 +858,10 @@ final class ScriptBridge {
 
     /// Coalesce changes until the document gets a turn. Even without event
     /// listeners the commit can select new images for this viewport or scale.
-    func mediaEnvironmentDidChange(resizedFrom previous: CGSize?, preferencesChanged: Bool = false) {
+    func mediaEnvironmentDidChange(resizedFrom previous: CGSize?, preferences: MediaPreferences? = nil) {
         let width = viewportWidth
-        if previous?.width != CGFloat(width) || preferencesChanged {
-            let preferences = preferencesChanged ? policy.mediaPreferences : nil
+        if previous?.width != CGFloat(width) || preferences != nil {
+            if let preferences { currentMediaPreferences = preferences }
             for list in mediaQueryLists { list.update(width: width, preferences: preferences) }
         }
         if resizeFrom == nil, eventListeners.observes("resize") { resizeFrom = previous }

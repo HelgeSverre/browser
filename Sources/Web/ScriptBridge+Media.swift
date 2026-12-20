@@ -10,7 +10,8 @@ extension ClientHintPreferences {
             dark: dark,
             reducedMotion: reducedMotion,
             reducedTransparency: reducedTransparency,
-            increasedContrast: increasedContrast
+            increasedContrast: increasedContrast,
+            fullscreen: false
         )
     }
 }
@@ -95,7 +96,7 @@ extension ScriptBridge {
             let list = ScriptMediaQueryList(
                 source: source,
                 viewport: viewport,
-                preferences: policy.mediaPreferences,
+                preferences: currentMediaPreferences,
                 object: context.makeHostObject(prototype: prototype),
                 viewportProvider: { [weak self] in self?.clientGeometry?.viewport?.size }
             )
