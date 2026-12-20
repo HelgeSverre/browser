@@ -696,6 +696,38 @@ struct LanguageSemanticsTests {
         #expect(result.description == "2,function")
     }
 
+    @Test func errorStackCapturesCreationAndUnwindingWithoutCallingGetters() throws {
+        let context = JSContext()
+        context.enableSourceTracking()
+        let result = try context.evaluate(
+            """
+            function create() { return new TypeError("sample"); }
+            function outer() { return create(); }
+            function fail() { return null.value; }
+            let reads = 0;
+            Object.defineProperty(TypeError.prototype, "name", {get() { reads++; }});
+            const error = outer();
+            let caught;
+            try { fail(); } catch (e) { caught = e.stack; }
+            const stack = error.stack;
+            const hidden = !Object.keys(error).includes("stack");
+            error.stack = "custom";
+            [stack?.includes("TypeError: sample"), stack?.includes("create (example.js:1:"),
+             stack?.includes("outer (example.js:2:"), caught?.includes("fail (example.js:3:"),
+             hidden, error.stack, reads].join();
+            """,
+            sourceName: "example.js"
+        )
+        #expect(result.description == "true,true,true,true,true,custom,0")
+
+        let muted = try context.evaluate(
+            "function hiddenCall() { return Error('quiet').stack; } hiddenCall()",
+            sourceName: "private.js",
+            sourceStart: .init(address: "private.js", redactErrors: true)
+        )
+        #expect(muted.description == "Error: quiet")
+    }
+
     @Test("a suspended finally reports the throw that rejected the async function")
     func asyncFinallyRejectionFrames() throws {
         let context = JSContext()
