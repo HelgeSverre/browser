@@ -9,6 +9,7 @@ enum DocumentBenchmarks {
         [
             propertyNames(),
             authorSheet(),
+            generatedContent(),
             parse("html.parse.plain", text: "North and south."),
             parse("html.parse.references", text: "North &#97;nd s&#111;uth."),
             match("css.match.class", selector: "li.marked"),
@@ -110,6 +111,42 @@ enum DocumentBenchmarks {
                 candidates.filter { selector.matches($0, scope: list) }
             } check: { matches in
                 matches.elementsEqual(expected, by: { $0 === $1 })
+            }
+        }
+    }
+
+    private static func generatedContent() -> Benchmark {
+        let rows = 256
+        return Benchmark("layout.prepare.generated-content", units: rows, unit: "elements") {
+            let items = String(repeating: "<div></div>", count: rows)
+            let document = HTMLParser.parse("<main>\(items)</main>")
+            let elements = document.descendants.filter { $0.tag == "div" }.map(ObjectIdentifier.init)
+            guard elements.count == rows else { throw BenchmarkError.invalidResult("missing rows") }
+            let viewport = CGSize(width: 320, height: 480)
+            let sheet = LayoutEngine.styleSheet(
+                css: """
+                    div { --size: 3px }
+                    ::before, ::after { display: block; height: var(--size) }
+                    div:first-child::before, div:last-child::after { content: "" }
+                    """,
+                scriptingEnabled: true,
+                viewport: viewport
+            )
+            return Trial {
+                PreparedLayout(
+                    document,
+                    sheet: sheet,
+                    viewport: viewport,
+                    fontSources: [],
+                    scale: 1,
+                    scrollbarStyle: .overlay,
+                    scrollOffsets: ElementScrollOffsets()
+                )
+            } check: { tree in
+                let frames = LayoutEngine(tree).paint(scroll: 0).frames
+                return elements.enumerated().allSatisfy { index, element in
+                    frames[element]?.height == (index == 0 || index == rows - 1 ? 3 : 0)
+                }
             }
         }
     }

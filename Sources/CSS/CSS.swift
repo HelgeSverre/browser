@@ -590,6 +590,22 @@ public struct StyleSheet: Sendable {
         match(node, pseudoElement: pseudoElement, visited: false)
     }
 
+    /// Only box construction can skip a matched pseudo-element's style. CSSOM
+    /// still needs its other properties even when no box is generated.
+    package func matchGeneratedContent(_ node: Node, pseudoElement: String) -> MatchedRules? {
+        let matched = match(node, pseudoElement: pseudoElement)
+        // Content is not inherited by default, but 'all: inherit' can set it.
+        // Inline and presentation declarations only apply to the element itself.
+        func setsContent(_ rule: SelectorRule) -> Bool {
+            rule.declarations.contains { $0.name == "content" || $0.name == "all" }
+        }
+        guard
+            matched.rules.contains(where: setsContent)
+                || matched.scopedRules.contains(where: { $0.rules.contains(where: setsContent) })
+        else { return nil }
+        return matched
+    }
+
     /// Keep history-dependent selector matches out of style queries, layout,
     /// resource discovery and the ordinary matched-rule cache.
     package func visitedTextColor(
