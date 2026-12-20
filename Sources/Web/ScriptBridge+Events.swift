@@ -63,7 +63,8 @@ extension ScriptBridge {
     }
 
     func updateContentHandler(_ name: String, on element: Node) {
-        guard element.namespace == .html || element.namespace == .svg, Self.contentHandlerNames.contains(name)
+        guard permitsDocumentScripts, element.namespace == .html || element.namespace == .svg,
+            Self.contentHandlerNames.contains(name)
         else { return }
         let type = String(name.dropFirst(2))
         guard let target = handlerTarget(type, on: element) else { return }
