@@ -104,7 +104,7 @@ public enum RTCJSEPNegotiator {
         }
         return RTCSDPDocument(
             origin: configuration.origin,
-            groups: configuration.bundle
+            groups: configuration.bundle && !configuration.media.isEmpty
                 ? [.init(semantics: "BUNDLE", identificationTags: configuration.media.map(\.mid))] : [],
             msidSemantic: .init(),
             media: sections
