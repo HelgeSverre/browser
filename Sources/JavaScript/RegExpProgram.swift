@@ -321,10 +321,17 @@ struct JSRegExpProgram: Sendable {
         -> Bool
     {
         guard ignoreCase else { return members.contains(value) }
-        if value < 128, !flags.isUnicode, case .ranges = members {
-            // Only the other case of an ASCII letter canonicalizes like it.
-            let other =
-                (65...90).contains(value) ? value + 32 : (97...122).contains(value) ? value - 32 : value
+        if value < 128, !flags.isUnicode {
+            // Non-Unicode Canonicalize never maps a non-ASCII character to
+            // ASCII. Test the complete orbit without building case mappings.
+            let other: UInt32
+            switch value {
+            case 65...90: other = value + 32
+            case 97...122: other = value - 32
+            default: return members.contains(value)
+            }
+            // Intersections and subtractions require Unicode Sets mode.
+            // In legacy mode even a complemented escape is tested per variant.
             return members.contains(value) || members.contains(other)
         }
         return isFoldedMember(
@@ -514,7 +521,14 @@ struct JSRegExpProgram: Sendable {
                     pc = first
                 case .jump(let target): pc = target
                 case .save(let slot):
-                    setCapture(slot, position)
+                    // The outer match starts before all choice points and
+                    // ends immediately before accept. No alternative can
+                    // read either slot, so neither needs an undo record.
+                    if slot < 2 {
+                        captures[slot] = position
+                    } else {
+                        setCapture(slot, position)
+                    }
                     pc += 1
                 case .clear(let groups):
                     for slot in (groups.lowerBound * 2)..<(groups.upperBound * 2) {
@@ -635,11 +649,29 @@ struct JSRegExpProgram: Sendable {
             tick: tick
         )
         var index = start
+        // Every program starts by saving capture zero. If the next instruction
+        // requires a literal, reject impossible starting positions before
+        // pushing capture undo records. Keep the same work accounting.
+        let literal: (value: UInt32, ignoreCase: Bool)?
+        if case .character(let expected, let ignoreCase, false) = instructions[1] {
+            literal = (expected, ignoreCase)
+        } else {
+            literal = nil
+        }
         while true {
             // Short attempts can finish before the first periodic budget check.
             try tick()
-            if try machine.run(from: 0, at: index) != nil { return machine.captures }
-            guard !flags.contains(.sticky), let next = machine.forward(at: index) else { return nil }
+            let next = machine.forward(at: index)
+            if let literal, let next,
+                (literal.ignoreCase ? Self.canonicalize(next.value, unicode: machine.unicode) : next.value)
+                    != literal.value
+            {
+                try machine.accountForWork()  // save
+                try machine.accountForWork()  // character
+            } else if try machine.run(from: 0, at: index) != nil {
+                return machine.captures
+            }
+            guard !flags.contains(.sticky), let next else { return nil }
             index += next.length
         }
     }

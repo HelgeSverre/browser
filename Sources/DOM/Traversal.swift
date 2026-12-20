@@ -1,3 +1,5 @@
+import Synchronization
+
 /// DOM §4.4. Position of the argument relative to the receiver.
 package struct DocumentPosition: OptionSet, Sendable {
     package let rawValue: UInt16
@@ -102,6 +104,8 @@ struct NodeIteratorRegistration {
 /// DOM §6.1. The candidate moves independently until its filter accepts a node.
 /// Removing a subtree adjusts both positions, even during a filter callback.
 package final class DOMNodeIterator {
+    private static let liveCount = Atomic<Int>(0)
+    static var hasIterators: Bool { liveCount.load(ordering: .relaxed) > 0 }
     private struct Position {
         let node: Node
         let before: Bool
@@ -133,11 +137,13 @@ package final class DOMNodeIterator {
         self.root = root
         self.filter = filter
         reference = Position(node: root, before: true)
+        Self.liveCount.add(1, ordering: .relaxed)
         root.nodeIteratorRegistrations[ObjectIdentifier(self)] = NodeIteratorRegistration(iterator: self)
     }
 
     deinit {
         root.nodeIteratorRegistrations[ObjectIdentifier(self)] = nil
+        Self.liveCount.subtract(1, ordering: .relaxed)
     }
 
     package func nextNode() throws -> Node? { try traverse(forward: true) }
@@ -382,6 +388,7 @@ extension Node {
 
     // Only iterators rooted strictly above the removed subtree can be affected.
     func prepareToRemove(_ child: Node) {
+        guard DOMNodeIterator.hasIterators else { return }
         var ancestor: Node? = self
         while let current = ancestor {
             for registration in current.nodeIteratorRegistrations.values {

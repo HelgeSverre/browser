@@ -206,6 +206,13 @@ public final class JSContext {
         interpreter.redactThrownValues = redactThrownValues
     }
 
+    /// Host receivers belong to the context that created them, even after
+    /// script changes their prototype or passes them to another context.
+    package func hostState(of object: JSObject) -> AnyObject? {
+        guard !invalidated, object.realm === interpreter.realm else { return nil }
+        return object.hostState
+    }
+
     /// Evaluates a script using the context's persistent global scope.
     @discardableResult
     public func evaluate(_ source: String) throws -> JSValue {
@@ -662,6 +669,18 @@ public final class JSContext {
         function.callable = .host(name)
         function.defineOwn("name", .hidden(.string(name)))
         interpreter.globalObject.defineOwn(name, JSProperty(slot: .data(.object(function))))
+    }
+
+    /// HostGetCodeForEval and the compilation check for direct and indirect eval.
+    /// Returning nil leaves the object untouched. The policy receives whether the
+    /// source came from a host-recognized object instead of a primitive string.
+    package func setEvalHooks(
+        codeForObject: @escaping (JSObject) -> String?,
+        allowsCompilation: @escaping (JSString, Bool) throws -> Bool
+    ) {
+        guard !invalidated else { return }
+        interpreter.getCodeForEval = codeForObject
+        interpreter.allowsEval = allowsCompilation
     }
 
     /// Installs the embedding operation used by `import()` expressions in this realm.

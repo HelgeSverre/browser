@@ -139,11 +139,11 @@ enum JSCallable {
 /// across realms.
 package final class JSLazyPropertySchema: Sendable {
     let keys: [JSString]
-    let indexByKey: [JSString: Int]
+    let indexByKey: FastStringMap<JSString, Int>
 
     package init(_ keys: [JSString]) {
         self.keys = keys
-        var index: [JSString: Int] = [:]
+        var index = FastStringMap<JSString, Int>()
         index.reserveCapacity(keys.count)
         for (position, key) in keys.enumerated() where index[key] == nil {
             index[key] = position
@@ -188,7 +188,6 @@ public final class JSObject: CustomStringConvertible {
     }
     var nativeError: NativeError?
     var realm: JSRealm?
-    var realmEntry: Int = -1
     /// Intrinsic prototypes are retained by the interpreter, so releasing a
     /// reference to one cannot trigger nested object destruction.
     var isIntrinsicPrototype = false
@@ -276,19 +275,79 @@ public final class JSObject: CustomStringConvertible {
     var privateElements: [JSPrivateName: JSProperty] = [:]
     /// The time value of a `Date`.
     var dateValue: Double?
+    /// A built-in constructor creates one of these records. Sharing a discriminated
+    /// slot avoids reserving a pointer per built-in on every plain object and closure.
+    enum BuiltinSlots {
+        case numberFormat(JSNumberFormatState)
+        case dateTimeFormat(JSDateTimeFormatState)
+        case regExpIteration(JSRegExpIteration)
+        case arrayBuffer(JSArrayBuffer)
+        case dataView(JSDataView)
+        case classElements(JSClassElements)
+        case iteration(JSIterationState)
+        case generator(JSGeneratorExecution)
+        case collection(JSCollection)
+        case weakCollection(JSWeakCollection)
+        case weakRef(JSWeakRef)
+        case finalizationRegistry(JSFinalizationRegistry)
+        case promise(JSPromise)
+    }
+
+    private(set) var builtinSlots: BuiltinSlots? {
+        willSet {
+            assert(builtinSlots == nil || newValue == nil, "a built-in record is already installed")
+        }
+    }
+
     /// The internal slots of Intl formatters.
-    var numberFormat: JSNumberFormatState?
-    var dateTimeFormat: JSDateTimeFormatState?
+    var numberFormat: JSNumberFormatState? {
+        get {
+            if case .numberFormat(let record) = builtinSlots { return record }
+            return nil
+        }
+        set { builtinSlots = newValue.map(BuiltinSlots.numberFormat) }
+    }
+    var dateTimeFormat: JSDateTimeFormatState? {
+        get {
+            if case .dateTimeFormat(let record) = builtinSlots { return record }
+            return nil
+        }
+        set { builtinSlots = newValue.map(BuiltinSlots.dateTimeFormat) }
+    }
     var regExp: JSRegExpState?
-    var regExpIteration: JSRegExpIteration?
+    var regExpIteration: JSRegExpIteration? {
+        get {
+            if case .regExpIteration(let record) = builtinSlots { return record }
+            return nil
+        }
+        set { builtinSlots = newValue.map(BuiltinSlots.regExpIteration) }
+    }
     /// Owned bytes and detachment state for an ArrayBuffer object.
-    var arrayBuffer: JSArrayBuffer?
+    var arrayBuffer: JSArrayBuffer? {
+        get {
+            if case .arrayBuffer(let record) = builtinSlots { return record }
+            return nil
+        }
+        set { builtinSlots = newValue.map(BuiltinSlots.arrayBuffer) }
+    }
     /// The backing range for an integer-indexed typed array.
     var typedArray: JSTypedArray?
     /// The backing range for a DataView.
-    var dataView: JSDataView?
+    var dataView: JSDataView? {
+        get {
+            if case .dataView(let record) = builtinSlots { return record }
+            return nil
+        }
+        set { builtinSlots = newValue.map(BuiltinSlots.dataView) }
+    }
     /// Set on a class constructor that has fields or private methods.
-    var classElements: JSClassElements?
+    var classElements: JSClassElements? {
+        get {
+            if case .classElements(let record) = builtinSlots { return record }
+            return nil
+        }
+        set { builtinSlots = newValue.map(BuiltinSlots.classElements) }
+    }
     private var nextSequence = 0
     /// The dense prefix of an array. Indexes past it live in `storage`.
     var elements: [JSValue] = []
@@ -462,10 +521,12 @@ public final class JSObject: CustomStringConvertible {
         return false
     }
 
-    private func materializeLazyProperty(_ key: JSString) -> JSProperty? {
+    private func materializeLazyProperty(_ key: JSString, packed: PackedASCII? = nil) -> JSProperty? {
         var current = hostProperties?.lazy
         while let table = current {
-            if let index = table.schema.indexByKey[key] {
+            let indices = table.schema.indexByKey
+            let match = if let packed { indices.lookupPacked(packed) } else { indices[key] }
+            if let index = match {
                 if table.isResolved(index) { return nil }
                 table.markResolved(index)
                 guard var property = table.materialize(index) else { return nil }
@@ -522,21 +583,76 @@ public final class JSObject: CustomStringConvertible {
     /// Maps an index key of a non-strict arguments object to the parameter it mirrors.
     var mappedParameters: [Int: String] = [:]
     /// The internal slots of an Array Iterator or String Iterator.
-    var iteration: JSIterationState?
+    var iteration: JSIterationState? {
+        get {
+            if case .iteration(let record) = builtinSlots { return record }
+            return nil
+        }
+        set { builtinSlots = newValue.map(BuiltinSlots.iteration) }
+    }
     /// The internal slots of a synchronous generator iterator.
-    var generator: JSGeneratorExecution?
+    var generator: JSGeneratorExecution? {
+        get {
+            if case .generator(let record) = builtinSlots { return record }
+            return nil
+        }
+        set { builtinSlots = newValue.map(BuiltinSlots.generator) }
+    }
     /// The `[[MapData]]` or `[[SetData]]` of a Map or Set.
-    var collection: JSCollection?
-    var weakCollection: JSWeakCollection?
+    var collection: JSCollection? {
+        get {
+            if case .collection(let record) = builtinSlots { return record }
+            return nil
+        }
+        set { builtinSlots = newValue.map(BuiltinSlots.collection) }
+    }
+    var weakCollection: JSWeakCollection? {
+        get {
+            if case .weakCollection(let record) = builtinSlots { return record }
+            return nil
+        }
+        set { builtinSlots = newValue.map(BuiltinSlots.weakCollection) }
+    }
     var weakCollectionIsSet = false
     /// The `[[WeakRefTarget]]` slot of a WeakRef.
-    var weakRef: JSWeakRef?
+    var weakRef: JSWeakRef? {
+        get {
+            if case .weakRef(let record) = builtinSlots { return record }
+            return nil
+        }
+        set { builtinSlots = newValue.map(BuiltinSlots.weakRef) }
+    }
     /// The `[[CleanupCallback]]` and `[[Cells]]` slots of a FinalizationRegistry.
-    var finalizationRegistry: JSFinalizationRegistry?
+    var finalizationRegistry: JSFinalizationRegistry? {
+        get {
+            if case .finalizationRegistry(let record) = builtinSlots { return record }
+            return nil
+        }
+        set { builtinSlots = newValue.map(BuiltinSlots.finalizationRegistry) }
+    }
     /// The internal slots of an ECMAScript Promise.
-    var promise: JSPromise?
+    var promise: JSPromise? {
+        get {
+            if case .promise(let record) = builtinSlots { return record }
+            return nil
+        }
+        set { builtinSlots = newValue.map(BuiltinSlots.promise) }
+    }
     /// Set for a proxy exotic object, which stores no properties of its own.
     var proxy: JSProxy?
+
+    /// Named host properties and exotic own properties need ordinary Get.
+    /// Static host descriptors can use the same packed key as their holder.
+    var supportsPackedLookup: Bool {
+        kind == .ordinary && proxy == nil && typedArray == nil && hostProperties?.value == nil
+    }
+
+    @inline(__always)
+    func packedProperty(_ key: JSString, _ packed: PackedASCII) -> JSProperty? {
+        if let stored = storage.lookupPacked(packed) { return stored }
+        guard hostProperties?.lazy != nil else { return nil }
+        return materializeLazyProperty(key, packed: packed)
+    }
 
     @inline(__always) func fastOwnDataValue(named name: String) -> JSValue? {
         guard kind == .ordinary, proxy == nil, typedArray == nil, hostOperations == nil else { return nil }
@@ -599,16 +715,6 @@ public final class JSObject: CustomStringConvertible {
         storage.containsPacked(packed)
     }
 
-    @inline(__always) func fastOwnDataValue(_ key: JSPropertyKey) -> JSValue? {
-        guard kind == .ordinary, proxy == nil, typedArray == nil, hostOperations == nil,
-            case .string(let name) = key
-        else { return nil }
-        return storage.withValueRead(name) { property -> JSValue? in
-            if case .data(let value) = property.pointee.slot { return value }
-            return nil
-        } ?? nil
-    }
-
     /// Definitive own-property existence for an ordinary object with no
     /// exotic storage. Nil when the ordinary property machinery must decide.
     @inline(__always) func fastContainsOwn(_ key: JSPropertyKey) -> Bool? {
@@ -634,37 +740,23 @@ public final class JSObject: CustomStringConvertible {
     }
 
     deinit {
-        realm?.unregister(self)
-        // Primitive arrays cannot create recursive destruction chains, so
-        // their references can be released directly without the drain queue.
-        if kind == .array, storage.isEmpty, symbolStorage.isEmpty, privateElements.isEmpty,
-            mappedParameters.isEmpty, homeObject == nil, callable == nil, parameterScope == nil,
-            hostState == nil, captures == nil, classElements == nil, iteration == nil,
-            generator == nil, regExpIteration == nil, hostProperties == nil,
-            numberFormat == nil, dateTimeFormat == nil, arrayBuffer == nil, typedArray == nil,
-            dataView == nil, collection == nil, weakCollection == nil, weakRef == nil,
-            finalizationRegistry == nil, promise == nil, proxy == nil,
-            prototype == nil || prototype!.isIntrinsicPrototype,
-            elements.allSatisfy({
-                if case .object = $0 { return false }
-                return true
-            })
-        {
-            return
+        // Most objects only hold script references in their properties
+        // and callable. Move just those fields through the constant-depth
+        // release queue. Primitive data needs no queue entry at all.
+        func holdsObject(_ value: JSValue) -> Bool {
+            if case .object = value { return true }
+            return false
         }
-        var primitiveIsObject = false
-        if let primitive, case .object = primitive { primitiveIsObject = true }
-        if kind == .ordinary, elements.isEmpty, symbolStorage.isEmpty, privateElements.isEmpty,
-            mappedParameters.isEmpty, homeObject == nil, callable == nil, parameterScope == nil,
-            hostState == nil, captures == nil, classElements == nil, iteration == nil,
-            generator == nil, regExpIteration == nil, hostProperties == nil,
-            numberFormat == nil, dateTimeFormat == nil, arrayBuffer == nil, typedArray == nil,
-            dataView == nil, collection == nil, weakCollection == nil, weakRef == nil,
-            finalizationRegistry == nil, promise == nil, proxy == nil,
-            !primitiveIsObject,
+        if symbolStorage.isEmpty, privateElements.isEmpty, mappedParameters.isEmpty,
+            homeObject == nil, parameterScope == nil, hostState == nil, captures == nil,
+            builtinSlots == nil, hostProperties == nil, typedArray == nil, proxy == nil,
             prototype == nil || prototype!.isIntrinsicPrototype,
-            storage.hasOnlyPrimitiveData()
+            lazyPrototypeBase == nil || lazyPrototypeBase!.isIntrinsicPrototype,
+            primitive.map(holdsObject) != true, !elements.contains(where: holdsObject)
         {
+            if callable != nil || !storage.hasOnlyPrimitiveData() {
+                JSRelease.discardProperties(of: self)
+            }
             return
         }
         // Releasing a long chain of objects must not recurse once per link. See `JSRelease`.
@@ -1009,6 +1101,14 @@ public final class JSObject: CustomStringConvertible {
         ownStringKeys().map(JSPropertyKey.string) + ownSymbols().map(JSPropertyKey.symbol)
     }
 
+    /// Install a fresh object's initial own properties in enumeration order.
+    /// The template contains only consecutively numbered data properties.
+    func initializeProperties(_ properties: FastStringMap<JSString, JSProperty>) {
+        precondition(nextSequence == 0 && storage.isEmpty)
+        storage = properties
+        nextSequence = properties.count
+    }
+
     /// Creates or replaces an own property without applying any validation.
     func defineOwn(_ key: String, _ property: JSProperty) {
         defineOwn(JSString(key), property)
@@ -1058,14 +1158,15 @@ public final class JSObject: CustomStringConvertible {
             arrayLength = max(arrayLength, index + 1)
         }
         var stored = property
-        if let existing = storage[key] {
+        if !storage.isEmpty, let existing = storage[key] {
             stored.sequence = existing.sequence
         } else {
             stored.sequence = nextSequence
             nextSequence += 1
         }
         storage[key] = stored
-        if let index = JSObject.arrayIndex(key), let name = mappedParameters[index] {
+        if !mappedParameters.isEmpty, let index = JSObject.arrayIndex(key), let name = mappedParameters[index]
+        {
             if case .data(let value) = property.slot {
                 _ = parameterScope?.withBinding(named: name) { $0.value = value }
             }
@@ -1196,7 +1297,6 @@ public final class JSObject: CustomStringConvertible {
         storage = FastStringMap()
         symbolStorage = [:]
         privateElements = [:]
-        classElements = nil
         elements = []
         prototype = nil
         callable = nil
@@ -1210,25 +1310,14 @@ public final class JSObject: CustomStringConvertible {
         homeObject = nil
         primitive = nil
         parameterScope = nil
-        iteration = nil
-        generator = nil
-        regExpIteration = nil
-        arrayBuffer = nil
         typedArray = nil
-        dataView = nil
         collection?.removeAll()
-        collection = nil
         weakCollection?.removeAll()
-        weakCollection = nil
         weakRef?.clear()
-        weakRef = nil
         finalizationRegistry?.releaseReferences()
-        finalizationRegistry = nil
-        numberFormat = nil
         dateTimeFormat?.releaseReferences()
-        dateTimeFormat = nil
         promise?.releaseReferences()
-        promise = nil
+        builtinSlots = nil
         proxy = nil
         mappedParameters = [:]
     }
@@ -1271,8 +1360,6 @@ final class JSScope {
     }
     var bindings = FastStringMap<JSString, Binding>()
     var registeredInRealm = false
-    var realm: JSRealm?
-    var realmEntry: Int = -1
     /// Intrinsic prototypes are retained by the interpreter, so releasing a
     /// reference to one cannot trigger nested object destruction.
     var isIntrinsicPrototype = false
@@ -1326,7 +1413,6 @@ final class JSScope {
     }
 
     deinit {
-        realm?.unregister(self)
         // A chain of closures nests scopes as deeply as objects. See `JSRelease`.
         if let remains = Remains(taking: self) { JSRelease.discard(consume remains) }
     }
@@ -1489,20 +1575,8 @@ extension JSObject {
         var parameterScope: JSScope?
         var hostState: AnyObject?
         var captures: (any JSReferenceHolder)?
-        var classElements: JSClassElements?
-        var iteration: JSIterationState?
-        var generator: JSGeneratorExecution?
-        var regExpIteration: JSRegExpIteration?
-        var numberFormat: JSNumberFormatState?
-        var dateTimeFormat: JSDateTimeFormatState?
-        var arrayBuffer: JSArrayBuffer?
+        var builtinSlots: BuiltinSlots?
         var typedArray: JSTypedArray?
-        var dataView: JSDataView?
-        var collection: JSCollection?
-        var weakCollection: JSWeakCollection?
-        var weakRef: JSWeakRef?
-        var finalizationRegistry: JSFinalizationRegistry?
-        var promise: JSPromise?
         var proxy: JSProxy?
 
         /// Takes the references out of `object`. Returns nil for an object that holds none.
@@ -1513,14 +1587,8 @@ extension JSObject {
                     || object.prototype != nil || object.homeObject != nil || object.primitive != nil
                     || object.callable != nil || object.parameterScope != nil
                     || object.hostState != nil || object.captures != nil
-                    || object.classElements != nil || object.iteration != nil
-                    || object.generator != nil || object.regExpIteration != nil
-                    || object.hostProperties != nil
-                    || object.numberFormat != nil || object.dateTimeFormat != nil
-                    || object.arrayBuffer != nil || object.typedArray != nil || object.dataView != nil
-                    || object.collection != nil || object.weakCollection != nil
-                    || object.weakRef != nil || object.finalizationRegistry != nil
-                    || object.promise != nil || object.proxy != nil
+                    || object.builtinSlots != nil || object.hostProperties != nil
+                    || object.typedArray != nil || object.proxy != nil
             else { return nil }
             swap(&storage, &object.storage)
             swap(&symbolStorage, &object.symbolStorage)
@@ -1533,21 +1601,9 @@ extension JSObject {
             swap(&parameterScope, &object.parameterScope)
             swap(&hostState, &object.hostState)
             swap(&captures, &object.captures)
-            swap(&classElements, &object.classElements)
-            swap(&iteration, &object.iteration)
-            swap(&generator, &object.generator)
-            swap(&regExpIteration, &object.regExpIteration)
             swap(&hostProperties, &object.hostProperties)
-            swap(&numberFormat, &object.numberFormat)
-            swap(&dateTimeFormat, &object.dateTimeFormat)
-            swap(&arrayBuffer, &object.arrayBuffer)
+            swap(&builtinSlots, &object.builtinSlots)
             swap(&typedArray, &object.typedArray)
-            swap(&dataView, &object.dataView)
-            swap(&collection, &object.collection)
-            swap(&weakCollection, &object.weakCollection)
-            swap(&weakRef, &object.weakRef)
-            swap(&finalizationRegistry, &object.finalizationRegistry)
-            swap(&promise, &object.promise)
             swap(&proxy, &object.proxy)
         }
     }

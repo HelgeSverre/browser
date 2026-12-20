@@ -38,7 +38,7 @@ private final class WindowProxy {
 
     private func postMessage(_ arguments: [JSValue]) throws -> JSValue {
         guard let bridge else { return .undefined }
-        let destination = self.destination
+        let destination = target.flatMap { bridge.frames?.parsingChild($0) } ?? self.destination
         let type = exceptionType(for: destination)
         do {
             try bridge.postMessage(arguments, to: destination)

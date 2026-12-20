@@ -49,24 +49,47 @@ package struct JSReferenceGraph {
     /// must be dropped when its key dies.
     private var weakEntries: [Int: [(key: Int, value: Int?)]] = [:]
 
-    private var cached = Set<Int>()
-    private var hostLinks: [Int: [Int]] = [:]
+    // The graph already gives each holder a dense index. Store host edges
+    // together instead of allocating a separate array per host wrapper.
+    private struct HostEntry {
+        var cached = false
+        var firstLink: Int?
+    }
+    private var hostEntries: [HostEntry] = []
+    private var hostLinks: [(target: Int, next: Int?)] = []
+
+    private mutating func hostIndex(_ holder: some JSReferenceHolder) -> Int? {
+        guard let index = positions[ObjectIdentifier(holder)] else { return nil }
+        // Internal records can be enrolled while visiting the graph.
+        if index >= hostEntries.count {
+            hostEntries.append(
+                contentsOf: repeatElement(HostEntry(), count: holders.count - hostEntries.count)
+            )
+        }
+        return index
+    }
 
     /// Account for one cache retain, just once even when several paths reach it.
     package mutating func visitCached(_ object: JSObject) {
-        if let index = positions[ObjectIdentifier(object)] { cached.insert(index) }
+        if let index = hostIndex(object) { hostEntries[index].cached = true }
     }
 
     /// A host may expose another object without holding a Swift reference to
     /// its wrapper. These links propagate reachability without counting retains.
     package mutating func link(_ source: some JSReferenceHolder, to target: JSObject) {
-        guard let source = positions[ObjectIdentifier(source)],
-            let destination = positions[ObjectIdentifier(target)]
+        guard let source = hostIndex(source), let destination = positions[ObjectIdentifier(target)]
         else { return }
-        hostLinks[source, default: []].append(destination)
+        hostLinks.append((destination, hostEntries[source].firstLink))
+        hostEntries[source].firstLink = hostLinks.count - 1
     }
 
-    init() {
+    init(registeredCount: Int) {
+        // The compact registries give a lower bound on the graph size.
+        // Reserve space for their entries and the calibration holder.
+        holders.reserveCapacity(registeredCount + 1)
+        positions.reserveCapacity(registeredCount + 1)
+        firstTarget.reserveCapacity(registeredCount + 2)
+        targets.reserveCapacity(registeredCount)
         // A holder nothing else references measures the retains the pass itself adds.
         enroll(JSScope(parent: nil))
     }
@@ -144,7 +167,7 @@ package struct JSReferenceGraph {
         let examined = holders.count - 1
         var incoming = [Int](repeating: 0, count: holders.count)
         for target in targets { incoming[target] += 1 }
-        for target in cached { incoming[target] += 1 }
+        for target in hostEntries.indices where hostEntries[target].cached { incoming[target] += 1 }
         for entries in weakEntries.values {
             for case (_, let value?) in entries { incoming[value] += 1 }
         }
@@ -170,8 +193,12 @@ package struct JSReferenceGraph {
         var waitingForKey: [Int: [Int]] = [:]
         while let position = pending.popLast() {
             for target in targets[firstTarget[position]..<firstTarget[position + 1]] { mark(target) }
-            if let links = hostLinks[position] {
-                for target in links { mark(target) }
+            if position < hostEntries.count {
+                var link = hostEntries[position].firstLink
+                while let index = link {
+                    mark(hostLinks[index].target)
+                    link = hostLinks[index].next
+                }
             }
             guard !weakEntries.isEmpty else { continue }
             for value in waitingForKey.removeValue(forKey: position) ?? [] { mark(value) }
@@ -185,7 +212,7 @@ package struct JSReferenceGraph {
             }
         }
 
-        for position in cached where !reachable[position] {
+        for position in hostEntries.indices where hostEntries[position].cached && !reachable[position] {
             if let object = holders[position] as? JSObject { cache?.removeCachedObject(object) }
         }
         var reclaimed = 0
@@ -220,21 +247,27 @@ extension Dictionary {
 
 extension JSObject: JSReferenceHolder {
     package func visitReferences(_ graph: inout JSReferenceGraph) {
-        elements.claimStorage()
-        storage.claimStorage()
-        symbolStorage.claimStorage()
-        privateElements.claimStorage()
-
         graph.visit(prototype)
         graph.visit(homeObject)
         graph.visit(lazyPrototypeBase)
         graph.visit(parameterScope)
         graph.visit(primitive)
-        graph.visit(numberFormat?.boundFormat)
-        for element in elements { graph.visit(element) }
-        for property in storage.values { graph.visit(property) }
-        for property in symbolStorage.values { graph.visit(property) }
-        for property in privateElements.values { graph.visit(property) }
+        if !elements.isEmpty {
+            elements.claimStorage()
+            for element in elements { graph.visit(element) }
+        }
+        if !storage.isEmpty {
+            storage.claimStorage()
+            storage.forEachValue { graph.visit($0) }
+        }
+        if !symbolStorage.isEmpty {
+            symbolStorage.claimStorage()
+            for property in symbolStorage.values { graph.visit(property) }
+        }
+        if !privateElements.isEmpty {
+            privateElements.claimStorage()
+            for property in privateElements.values { graph.visit(property) }
+        }
         switch callable {
         case .user(_, let scope): graph.visit(scope)
         case .bound(let target, let thisValue, var arguments):
@@ -249,16 +282,30 @@ extension JSObject: JSReferenceHolder {
         }
         if let hostState, let record = hostState as? any JSReferenceHolder { graph.visit(record: record) }
         if let captures { graph.visit(record: captures) }
-        graph.visit(record: classElements)
-        graph.visit(record: iteration)
-        graph.visit(record: generator)
-        graph.visit(record: regExpIteration)
-        graph.visit(record: collection)
-        graph.visit(record: weakCollection)
-        graph.visit(record: finalizationRegistry)
-        graph.visit(record: promise)
+        switch builtinSlots {
+        case .numberFormat(let state): graph.visit(state.boundFormat)
+        case .classElements(let state): graph.visit(record: state)
+        case .iteration(let state): graph.visit(record: state)
+        case .generator(let state): graph.visit(record: state)
+        case .regExpIteration(let state): graph.visit(record: state)
+        case .collection(let state): graph.visit(record: state)
+        case .weakCollection(let state): graph.visit(record: state)
+        case .finalizationRegistry(let state): graph.visit(record: state)
+        case .promise(let state): graph.visit(record: state)
+        case .dataView(let state): graph.visit(record: state)
+        case .arrayBuffer, .dateTimeFormat, .weakRef, nil: break
+        }
+        graph.visit(record: typedArray)
         graph.visit(record: proxy)
     }
+}
+
+extension JSTypedArray: JSReferenceHolder {
+    func visitReferences(_ graph: inout JSReferenceGraph) { graph.visit(bufferObject) }
+}
+
+extension JSDataView: JSReferenceHolder {
+    func visitReferences(_ graph: inout JSReferenceGraph) { graph.visit(bufferObject) }
 }
 
 extension JSScope: JSReferenceHolder {
@@ -275,7 +322,7 @@ extension JSScope: JSReferenceHolder {
         graph.visit(importMeta)
         graph.visit(function)
         graph.visit(newTarget)
-        for binding in bindings.values {
+        bindings.forEachValue { binding in
             graph.visit(binding.value)
             graph.visit(binding.imported?.scope)
         }

@@ -147,14 +147,7 @@ extension ScriptBridge {
             guard let self else { return .undefined }
             let scope = try wrappedParent(receiver, as: kind)
             guard let value = arguments.first else { throw JSError.type("Missing element ID") }
-            let id = try context.string(value)
-            guard !id.isEmpty else { return .null }
-            var pending = Array(scope.children.reversed())
-            while let node = pending.popLast() {
-                if node.isElement && node.attributeList["id"] == id { return wrap(node) }
-                if !node.children.isEmpty { pending.append(contentsOf: node.children.reversed()) }
-            }
-            return .null
+            return try wrap(scope.elementByID(context.domString(value)))
         }
         guard kind == .document else { return }
         prototype.method("getElementsByName", length: 1) { [weak self] receiver, arguments in
@@ -171,10 +164,10 @@ extension ScriptBridge {
         }
     }
 
-    func installElementCollections(on object: JSObject, scope: Node) {
-        if scope.htmlInterface == .webHTMLSelectElement {
+    func installElementCollections(on object: JSObject, scope: Node, for kind: WebInterface) {
+        if kind == .webHTMLSelectElement {
             installCollectionIndices(on: object, select: scope, nodes: { scope.options })
-        } else if scope.htmlInterface == .webHTMLFormElement {
+        } else if kind == .webHTMLFormElement {
             installCollectionIndices(on: object, nodes: { scope.formControls })
         }
     }

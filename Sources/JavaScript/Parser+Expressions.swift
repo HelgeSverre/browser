@@ -15,10 +15,7 @@ extension JSParser {
                 advance()
                 if current.newlineBefore { return .yield(nil) }
                 if consume("*") { return .yieldStar(try assignment(allowIn: allowIn)) }
-                if case .punctuator(let token) = current.kind, [";", "}", ")", "]", ",", ":"].contains(token)
-                {
-                    return .yield(nil)
-                }
+                if isExpressionDelimiter { return .yield(nil) }
                 return .yield(try assignment(allowIn: allowIn))
             }
             if let arrow = try arrowFunction(allowIn: allowIn) { return arrow }
@@ -26,9 +23,20 @@ extension JSParser {
             // Parse the first operand before entering any operator tails. Nested literals
             // and call arguments need no suspended binary or conditional parser frames.
             let first = try binaryOperand(minimumPrecedence: 1, allowIn: allowIn)
+            // A delimiter after a single operand closes all three operator tails.
+            if isExpressionDelimiter { return first }
             let condition = try binaryTail(first, from: start, minimumPrecedence: 1, allowIn: allowIn)
             let left = try conditionalTail(condition, allowIn: allowIn)
             return try assignmentTail(left, from: start, allowIn: allowIn)
+        }
+    }
+
+    private var isExpressionDelimiter: Bool {
+        switch current.kind {
+        case .punctuator(","), .punctuator(")"), .punctuator("]"), .punctuator("}"),
+            .punctuator(";"), .punctuator(":"):
+            return true
+        default: return false
         }
     }
 
@@ -92,7 +100,7 @@ extension JSParser {
 
     private func binaryOperator(allowIn: Bool) -> String? {
         switch current.kind {
-        case .punctuator(let text): return JSParser.binaryPrecedence[text] == nil ? nil : text
+        case .punctuator(let text): return text
         case .keyword("instanceof"): return "instanceof"
         case .keyword("in"): return allowIn ? "in" : nil
         default: return nil
@@ -408,7 +416,7 @@ extension JSParser {
                 try expect("]")
                 value = .member(value, key)
             } else if consume("(") {
-                value = .call(value, try arguments(), sourcePositions?[start])
+                value = .call(value, JSCallArguments(try arguments()), sourcePositions?[start])
             } else if case .template(let head) = current.kind {
                 guard !isOptionalChain else {
                     throw JSSyntaxFailure("a template cannot follow an optional chain")

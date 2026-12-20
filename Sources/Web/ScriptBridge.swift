@@ -22,6 +22,7 @@ final class ScriptBridge {
     let modules: DocumentModules
     var imageRequests: DocumentImages { loader.images }
     let document: Node
+    let permitsDocumentScripts: Bool
     let implementation = JSHostSlot("implementation")
     let authorSheets: DocumentStyleSheets
     let timers: ScriptTimers
@@ -162,7 +163,17 @@ final class ScriptBridge {
     lazy var intersectionObservers = IntersectionObservers(bridge: self)
     lazy var resizeObservers = ResizeObservers(bridge: self)
     private var objects: [ObjectIdentifier: JSObject] = [:]
-    private(set) var nodes: [ObjectIdentifier: Node] = [:]
+
+    // Wrappers already retain their native node. Only the forward map is
+    // needed for identity, including when another realm wraps the same node.
+    var wrappedNodes: some Sequence<Node> {
+        objects.values.lazy.compactMap { $0.hostState as? Node }
+    }
+
+    func nodeWrapperTarget(_ object: JSObject) -> Node? {
+        context.hostState(of: object) as? Node
+    }
+
     let datasetPrototype: JSObject
     lazy var collectionInterfaces = CollectionInterfaces(self)
     var attributeInterfaces: AttributeInterfaces { nodeInterfaces.attributes }
@@ -191,6 +202,7 @@ final class ScriptBridge {
 
     init(
         document: Node,
+        permitsDocumentScripts: Bool = true,
         loader: DocumentLoader = DocumentLoader(),
         windowTarget: DOMEventTarget = DOMEventTarget(),
         windowDocument: WindowDocument? = nil,
@@ -211,6 +223,7 @@ final class ScriptBridge {
         workerScriptLoader: WorkerScriptLoader? = nil,
         navigatorOverrides: NavigatorOverrides? = nil
     ) {
+        self.permitsDocumentScripts = permitsDocumentScripts
         self.loader = loader
         modules = DocumentModules(context: context)
         self.policy = policy
@@ -298,7 +311,9 @@ final class ScriptBridge {
             self?.trackPromiseRejection(event)
         }
         context.installGlobalInterface("Window", inheriting: events.targetPrototype)
-        let host = context.makeHostObject(prototype: nodeInterfaces.prototype(for: document))
+        let host = context.makeHostObject(
+            prototype: nodeInterfaces.prototype(for: document, htmlInterface: nil)
+        )
         document.documentWindow = windowTarget
         document.didAdoptElement = { [weak self] in self?.installContentHandlers(on: $0) }
         document.textSelectionDidChange = { [weak self] control, explicit in
@@ -815,7 +830,6 @@ final class ScriptBridge {
         cachedFileSnapshots.removeAll()
         context.invalidate()
         objects.removeAll()
-        nodes.removeAll()
         styleSheetObjects.removeAll()
     }
 
@@ -987,11 +1001,15 @@ final class ScriptBridge {
         address: String = "about:blank",
         framePage: Page? = nil
     ) -> JSValue {
-        let object = instance ?? context.makeHostObject(prototype: nodeInterfaces.prototype(for: node))
+        let htmlInterface = node.isElement ? node.htmlInterface : nil
+        let object =
+            instance
+            ?? context.makeHostObject(
+                prototype: nodeInterfaces.prototype(for: node, htmlInterface: htmlInterface)
+            )
         objects[ObjectIdentifier(node)] = object
-        nodes[ObjectIdentifier(object)] = node
         object.hostState = node
-        if node.isElement { installElementCollections(on: object, scope: node) }
+        if let htmlInterface { installElementCollections(on: object, scope: node, for: htmlInterface) }
         if node.tag == "#document" {
             node.installControlValidators()
             installDocument(on: object, for: node, origin: origin, address: address, framePage: framePage)
@@ -1013,7 +1031,7 @@ final class ScriptBridge {
         }
         if node.namespace == .html, node.tag == "audio" { installAudio(on: object, node: node) }
         if node.namespace == .html, node.tag == "video" { installVideo(on: object, node: node) }
-        if node.htmlInterface == .webHTMLIFrameElement {
+        if htmlInterface == .webHTMLIFrameElement {
             for attribute in ["src", "srcdoc", "sandbox", "name"] {
                 if attribute == "srcdoc" {
                     object.defineThrowingAccessor(
@@ -1096,9 +1114,12 @@ extension ScriptBridge: JSHostObjectCache {
         // accessible through traversal, including shadow and template contents.
         var representatives: [ObjectIdentifier: JSObject] = [:]
         var roots: [ObjectIdentifier: Node] = [:]
+        var path: [ObjectIdentifier] = []
         func treeRoot(of node: Node) -> Node {
-            var root = node
-            var path: [ObjectIdentifier] = []
+            // Only cache ancestors. A leaf cannot occur on another node's
+            // path, and its immediate parent may already be the root.
+            guard var root = node.parent ?? node.documentFragmentHost else { return node }
+            path.removeAll(keepingCapacity: true)
             while let parent = root.parent ?? root.documentFragmentHost {
                 let id = ObjectIdentifier(root)
                 if let known = roots[id] {
@@ -1111,15 +1132,24 @@ extension ScriptBridge: JSHostObjectCache {
             for id in path { roots[id] = root }
             return root
         }
-        for node in nodes.values {
+        // Prefer the existing root wrapper. Only trees whose root has
+        // never been wrapped need a separately recorded representative.
+        func representative(for root: Node) -> JSObject? {
+            cachedWrapper(for: root) ?? representatives[ObjectIdentifier(root)]
+        }
+        var hasDetachedTrees = false
+        for object in objects.values {
+            guard let node = object.hostState as? Node else { continue }
             let root = treeRoot(of: node)
-            guard root !== document, let object = cachedWrapper(for: node) else { continue }
-            let id = ObjectIdentifier(root)
-            if let representative = representatives[id] {
+            guard root !== document else { continue }
+            hasDetachedTrees = true
+            if root === node {
+                graph.visitCached(object)
+            } else if let representative = representative(for: root) {
                 graph.visitCached(object, alongside: representative)
             } else {
                 graph.visitCached(object)
-                representatives[id] = object
+                representatives[ObjectIdentifier(root)] = object
             }
             attributeInterfaces.visitCachedObjects(for: node, alongside: object, in: &graph)
             canvases.visitCachedContext(for: node, alongside: object, in: &graph)
@@ -1133,9 +1163,10 @@ extension ScriptBridge: JSHostObjectCache {
 
         // Native queues can expose a node again before any script holds its
         // wrapper. Keep the tree live until the operation or registration ends.
-        guard !representatives.isEmpty else { return }
+        guard hasDetachedTrees else { return }
         func retainTree(_ node: Node) {
-            if let object = representatives[ObjectIdentifier(treeRoot(of: node))] {
+            let root = treeRoot(of: node)
+            if root !== document, let object = representative(for: root) {
                 graph.link(window, to: object)
             }
         }
@@ -1153,8 +1184,9 @@ extension ScriptBridge: JSHostObjectCache {
     }
 
     func removeCachedObject(_ object: JSObject) {
-        guard let node = nodes.removeValue(forKey: ObjectIdentifier(object)) else { return }
+        guard let node = object.hostState as? Node else { return }
         let id = ObjectIdentifier(node)
+        guard objects[id] === object else { return }
         objects[id] = nil
         attributeInterfaces.forget(node)
         canvases.forget(node)

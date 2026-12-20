@@ -123,7 +123,8 @@ extension ScriptBridge {
         let owner = try streamDocument(receiver)
         guard let source = Self.openedBuffers.take(owner) else { return }
         let scripting =
-            owner === document ? true : (frames?.owner(of: owner)?.permitsScripting ?? false)
+            owner === document
+            ? permitsDocumentScripts : (frames?.owner(of: owner)?.permitsScripting ?? false)
         let parsed = HTMLParser.parse(source, scriptingEnabled: scripting)
         owner.quirksMode = parsed.quirksMode
         try insertChildren([], into: owner, at: .replaceAll)

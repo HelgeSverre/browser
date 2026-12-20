@@ -43,9 +43,10 @@ extension ScriptBridge {
         prototype.method("removeChild", length: 1) { [weak self] receiver, arguments in
             guard let self else { return .undefined }
             let parent = try wrappedNode(from: receiver)
-            let child = try wrappedNode(from: arguments.first)
+            guard let value = arguments.first else { throw JSError.type("value is not a Node") }
+            let child = try wrappedNode(from: value)
             try remove(child, from: parent)
-            return wrap(child)
+            return value
         }
         prototype.method("normalize", length: 0) { [weak self] receiver, _ in
             guard let self else { return .undefined }
@@ -313,7 +314,7 @@ extension ScriptBridge {
         let converted = try arguments.map { value -> Item in
             try context.hostIterationStep()
             if case .object(let object) = value,
-                nodes[ObjectIdentifier(object)] != nil || AttributeInterfaces.isAttribute(value)
+                nodeWrapperTarget(object) != nil || AttributeInterfaces.isAttribute(value)
             {
                 return .node(value)
             }
@@ -365,7 +366,7 @@ extension ScriptBridge {
             let inserted = try parent.insertChildren(children, at: position)
             for node in removed { mediaPresentation.detach(in: node) }
             reconnectMediaPresentation(in: inserted)
-            if changed && parent.root(composed: true).tag == "#document" {
+            if changed {
                 prepareConnectedScripts(inserted, in: parent)
             }
         } catch {
@@ -776,11 +777,13 @@ extension ScriptBridge {
 
     /// Validate a Node receiver or argument. Attr wrappers have no tree node.
     func treeNode(from value: JSValue) throws -> Node? {
-        AttributeInterfaces.isAttribute(value) ? nil : try wrappedNode(from: value)
+        if case .object(let object) = value, let node = nodeWrapperTarget(object) { return node }
+        if AttributeInterfaces.isAttribute(value) { return nil }
+        throw JSError.type("value is not a Node")
     }
 
     func wrappedNode(from value: JSValue?) throws -> Node {
-        guard case .object(let object) = value, let node = nodes[ObjectIdentifier(object)] else {
+        guard case .object(let object) = value, let node = nodeWrapperTarget(object) else {
             throw JSError.type("value is not a Node")
         }
         return node

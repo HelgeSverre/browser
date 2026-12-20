@@ -8,7 +8,18 @@ import Foundation
 /// per-thread queue. The first holder destroyed on a thread drains that queue, and every holder
 /// destroyed while it drains only adds its own references, so the depth stays constant.
 enum JSRelease {
+    private struct Properties {
+        var storage = FastStringMap<JSString, JSProperty>()
+        var callable: JSCallable?
+
+        init(taking object: JSObject) {
+            swap(&storage, &object.storage)
+            swap(&callable, &object.callable)
+        }
+    }
+
     private final class Queue {
+        var properties: [Properties] = []
         var draining = false
         var objects: [JSObject.Remains] = []
         var scopes: [JSScope.Remains] = []
@@ -49,6 +60,12 @@ enum JSRelease {
 
     /// Takes ownership: a copy left with the caller would release the references inside its own
     /// `deinit`, which is the recursion this type exists to avoid.
+    static func discardProperties(of object: JSObject) {
+        let queue = queue
+        queue.properties.append(Properties(taking: object))
+        drain(queue)
+    }
+
     static func discard(_ remains: consuming JSObject.Remains) {
         let queue = queue
         queue.objects.append(remains)
@@ -66,15 +83,18 @@ enum JSRelease {
         queue.draining = true
         // Reuse ordinary single-entry storage, but don't pin the expanded
         // buffers from a wide graph for the lifetime of the thread.
+        let propertyCapacity = queue.properties.capacity
         let objectCapacity = queue.objects.capacity
         let scopeCapacity = queue.scopes.capacity
         defer {
+            if queue.properties.capacity > propertyCapacity { queue.properties = [] }
             if queue.objects.capacity > objectCapacity { queue.objects = [] }
             if queue.scopes.capacity > scopeCapacity { queue.scopes = [] }
             queue.draining = false
         }
         // Releasing an entry can destroy holders that add entries of either kind.
         while true {
+            if queue.properties.popLast() != nil { continue }
             if queue.objects.popLast() != nil { continue }
             if queue.scopes.popLast() != nil { continue }
             return

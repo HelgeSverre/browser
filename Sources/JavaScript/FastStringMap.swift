@@ -138,6 +138,12 @@ extension String: FastStringKey {
     }
 }
 
+extension FastStringMap: Sendable where Key: Sendable, Value: Sendable {}
+
+extension Int: FastMapStoredValue {
+    static var fastMapEmpty: Int { 0 }
+}
+
 /// A copy-on-write string map with inline storage for short ASCII keys and a
 /// dictionary fallback for longer or non-ASCII keys.
 struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: ExpressibleByDictionaryLiteral {
@@ -232,15 +238,24 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
         }
         guard let value else { return }
         if slots.isEmpty {
-            rehash(to: 8)
-        } else if (shortCount + tombstoneCount + 1) * 10 >= slots.count * 7 {
-            if (shortCount + 1) * 2 > slots.count {
-                var capacity = slots.count << 1
-                while capacity * 7 < (shortCount + 1) * 20 { capacity <<= 1 }
-                rehash(to: capacity)
+            // A single binding or property needs only one occupied bucket
+            // and one empty bucket to terminate probes. Build both directly.
+            var stored = packed
+            stored.state = 1
+            if packed.hash & 1 == 0 {
+                slots = [stored, PackedASCII()]
+                slotValues = [value, .fastMapEmpty]
             } else {
-                rehash(to: slots.count)
+                slots = [PackedASCII(), stored]
+                slotValues = [.fastMapEmpty, value]
             }
+            shortCount = 1
+            return
+        } else if (shortCount + tombstoneCount + 1) * 10 >= slots.count * 7 {
+            // Grow once, or just clear tombstones if the live entries still fit.
+            // Doubling the current power of two restores the target load on its own.
+            let grow = (shortCount + 1) * 2 > slots.count
+            rehash(to: grow ? slots.count << 1 : slots.count)
         }
         insertShort(packed, value)
     }
@@ -347,8 +362,8 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
     }
 
     mutating func reserveCapacity(_ minimum: Int) {
-        guard minimum > 0 else { return }
-        var capacity = max(slots.count, 8)
+        guard minimum > 1 else { return }
+        var capacity = max(slots.count, 4)
         while capacity * 7 < minimum * 10 { capacity <<= 1 }
         if slots.isEmpty || capacity > slots.count {
             rehash(to: capacity)
@@ -404,6 +419,11 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
             if !withUnsafePointer(to: &copy, predicate) { return false }
         }
         return true
+    }
+
+    func forEachValue(_ body: (Value) -> Void) {
+        for index in slots.indices where slots[index].state == 1 { body(slotValues[index]) }
+        for value in long.values { body(value) }
     }
 
     func forEachEntry(_ body: (Key, Value) throws -> Void) rethrows {

@@ -4,6 +4,56 @@ import Testing
 
 @Suite("ECMAScript source validation and embedding semantics")
 struct LanguageSemanticsTests {
+    @Test("regular expression search preserves sticky positions, Unicode and overridden flags")
+    func searchAndFlagOverrides() throws {
+        let source = """
+            const re = /k./iu, sticky = /b/y;
+            const match = re.exec("😀K!");
+            const first = sticky.exec("ab");
+            sticky.lastIndex = 1;
+            const second = sticky.exec("ab");
+            const patterns = [0, 1].map(() => /a/g);
+            patterns[0].exec("a");
+            patterns[0].note = 1;
+            const keys = Object.getOwnPropertyNames(patterns[0]).join("/");
+            const before = re.flags;
+            Object.defineProperty(RegExp.prototype, "global", { get() { return this === re; } });
+            const after = re.flags;
+            Object.defineProperty(re, "unicode", { value: false });
+            [match.index, match[0], first === null, second.index, before, after, re.flags,
+             patterns[0].lastIndex, patterns[1].lastIndex, keys].join();
+            """
+        #expect(try JSContext().evaluate(source).description == "2,K!,true,1,iu,giu,gi,1,0,lastIndex/note")
+    }
+
+    @Test(
+        "constructors returning objects still observe this, new.target and prototype access",
+        arguments: [false, true]
+    )
+    func constructorReplacementObjects(trackingSource: Bool) throws {
+        let source = """
+            let events = "";
+            function Box(n) { return { read() { return n; } }; }
+            function Receiver() { return { read: () => this, target: new.target }; }
+            const other = new Proxy(function() {}, {
+              get(obj, key) { events += key; return obj[key]; }
+            });
+            const a = new Box(3), b = Reflect.construct(Box, [7], other);
+            const c = new Receiver();
+            const make = x => new (function(y, z) { return [() => x + y + z]; })(++x, ++x);
+            const left = make(1), right = make(4);
+            const named = new (function Named() { return { self: Named }; })();
+            [a.read(), b.read(), events, c.read() instanceof Receiver, c.target === Receiver,
+             left[0](), right[0](), named.self.name].join();
+            """
+        let context = JSContext()
+        if trackingSource { context.enableSourceTracking() }
+        #expect(
+            try context.evaluate(source, sourceName: "main.js").description
+                == "3,7,prototype,true,true,8,17,Named"
+        )
+    }
+
     @Test("update conversion can reenter the same lexical binding")
     func reentrantUpdateConversion() throws {
         for source in [

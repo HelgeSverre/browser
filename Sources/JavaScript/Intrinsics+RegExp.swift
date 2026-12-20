@@ -63,10 +63,7 @@ extension JSInterpreter {
     /// `RegExpAlloc`.
     private func allocateRegExp(prototype: JSObject) -> JSObject {
         let object = makeObject(prototype: prototype, kind: .regExp)
-        object.defineOwn(
-            "lastIndex",
-            JSProperty(slot: .data(.number(0)), enumerable: false, configurable: false)
-        )
+        object.initializeProperties(initialRegExpProperties)
         return object
     }
 
@@ -137,7 +134,7 @@ extension JSInterpreter {
         let isSticky = flags.contains(.sticky)
         if !isGlobal, !isSticky { index = 0 }
         let units = text.utf16
-        let captures = try program.firstMatch(in: units, from: index) { [unowned self] in try step() }
+        let captures = try program.firstMatch(in: units, from: index) { try self.step() }
         guard let captures else {
             if isGlobal || isSticky { try setOrThrow(object, "lastIndex", .number(0)) }
             return .null
@@ -149,6 +146,7 @@ extension JSInterpreter {
                 ? captures[group * 2]..<captures[group * 2 + 1] : nil
         }
         var values: [JSValue] = []
+        values.reserveCapacity(program.groupCount + 1)
         var pairs: [JSValue] = []
         for group in 0...program.groupCount {
             if let range = range(group) {
@@ -166,8 +164,9 @@ extension JSInterpreter {
             }
         }
         let result = makeArray(values)
-        try createDataProperty(result, "index", .number(Double(captures[0])))
-        try createDataProperty(result, "input", .string(text))
+        result.initializeProperties(initialMatchProperties)
+        _ = result.storage.withValue("index") { $0.slot = .data(.number(Double(captures[0]))) }
+        _ = result.storage.withValue("input") { $0.slot = .data(.string(text)) }
 
         // A name that several groups share stands for the one that took part in the match.
         func namedGroups(_ source: [JSValue]) throws -> JSValue {
@@ -183,7 +182,7 @@ extension JSInterpreter {
             }
             return groups.map(JSValue.object) ?? .undefined
         }
-        try createDataProperty(result, "groups", try namedGroups(values))
+        if program.groupCount > 0 { result.storage["groups"]?.slot = .data(try namedGroups(values)) }
         if flags.contains(.hasIndices) {
             let indices = makeArray(pairs)
             try createDataProperty(indices, "groups", try namedGroups(pairs))
@@ -379,31 +378,48 @@ extension JSInterpreter {
             return this
         }
 
-        accessor("flags") { interpreter, this, _, _ in
-            let object = try regExp(this, "flags")
-            var text = ""
-            let names: [(String, Character)] = [
-                ("hasIndices", "d"), ("global", "g"), ("ignoreCase", "i"), ("multiline", "m"),
-                ("dotAll", "s"),
-                ("unicode", "u"), ("unicodeSets", "v"), ("sticky", "y"),
-            ]
-            for (name, letter) in names where JSInterpreter.toBoolean(try interpreter.get(object, name)) {
-                text.append(letter)
-            }
-            return .string(text)
-        }
-        let flagNames: [(String, JSRegExpFlags)] = [
-            ("hasIndices", .hasIndices), ("global", .global), ("ignoreCase", .ignoreCase),
-            ("multiline", .multiline), ("dotAll", .dotAll), ("unicode", .unicode),
-            ("unicodeSets", .unicodeSets), ("sticky", .sticky),
+        let flagNames = [
+            "hasIndices", "global", "ignoreCase", "multiline", "dotAll", "unicode", "unicodeSets", "sticky",
         ]
-        for (name, flag) in flagNames {
-            accessor(name) { _, this, _, _ in
+        let getters = zip(flagNames, JSRegExpFlags.letters).map { name, entry in
+            let (letter, flag) = entry
+            let function = getter(prototype, name) { _, this, _, _ in
                 let object = try regExp(this, name)
                 if let state = object.regExp { return .boolean(state.program.flags.contains(flag)) }
                 if object === prototype { return .undefined }
                 throw JSError.type("RegExp.prototype.\(name) requires a regular expression")
             }
+            return (name: name, letter: letter, function: function, key: name.packedASCII)
+        }
+        accessor("flags") { interpreter, this, _, _ in
+            let object = try regExp(this, "flags")
+            // RegExpAlloc installs a non-configurable lastIndex. With no other
+            // own names, unchanged intrinsic getters can read the flags together.
+            if let state = object.regExp, object.prototype === prototype, object.storage.count == 1,
+                getters.allSatisfy({ entry in
+                    guard let key = entry.key,
+                        case .accessor(let getter, _) = prototype.storage.lookupPacked(key)?.slot
+                    else { return false }
+                    return getter === entry.function
+                })
+            {
+                return .string(state.program.flags.text)
+            }
+            var text = ""
+            for entry in getters where JSInterpreter.toBoolean(try interpreter.get(object, entry.name)) {
+                text.append(entry.letter)
+            }
+            return .string(text)
+        }
+        for entry in getters {
+            prototype.defineOwn(
+                entry.name,
+                JSProperty(
+                    slot: .accessor(getter: entry.function, setter: nil),
+                    writable: false,
+                    enumerable: false
+                )
+            )
         }
         accessor("source") { _, this, _, _ in
             let object = try regExp(this, "source")

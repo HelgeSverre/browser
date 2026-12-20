@@ -10,6 +10,11 @@ struct InlineFrameContext: Sendable {
     var name = ""
     var sessionStorage: LocalStorage?
     var window: WindowIdentity?
+    fileprivate weak var delivery: FrameNavigation.Delivery?
+
+    func acceptMessages(in document: WindowDocument) {
+        delivery?.state.withLock { $0.parsing = document }
+    }
 
     static let root = Self(ancestorURLs: [], sandboxedOrigin: false)
 
@@ -43,11 +48,12 @@ final class FrameNavigation {
         case inline(String, base: URL, policy: ScriptPolicy, navigation: NavigationContext)
     }
 
-    private final class Delivery: Sendable {
+    fileprivate final class Delivery: Sendable {
         struct State {
             var wake: AsyncStream<Void>.Continuation?
             var ready: ContinuousClock.Instant?
             var result: Prepared?
+            weak var parsing: WindowDocument?
         }
         let state = Mutex(State())
     }
@@ -144,12 +150,14 @@ final class FrameNavigation {
                 {
                     throw URLError(.cannotDecodeContentData)
                 }
+                var childContext = context
+                childContext.delivery = delivery
                 let child = Page(
                     html: committed == nil ? String(decoding: response.data, as: UTF8.self) : "",
                     url: response.url,
                     scripting: allowScripts,
                     navigationContext: response.navigationContext,
-                    inlineFrameContext: context,
+                    inlineFrameContext: childContext,
                     visibility: visibility,
                     inheritedBaseURL: baseURL,
                     document: committed
@@ -206,6 +214,7 @@ final class FrameNavigation {
     }
 
     var ready: ContinuousClock.Instant? { delivery.state.withLock { $0.ready } }
+    var messageDestination: WindowDocument? { delivery.state.withLock { $0.parsing } }
 
     func takeResult() -> Prepared? {
         delivery.state.withLock {

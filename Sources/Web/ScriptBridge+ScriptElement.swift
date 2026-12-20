@@ -153,12 +153,23 @@ extension ScriptBridge {
     /// Use the actual insertion list after fragment expansion and deduplication.
     /// Shadow trees participate in connection, template contents do not.
     func prepareConnectedScripts(_ inserted: [Node], in parent: Node) {
+        // Adding text to a script can execute it. Other leaf insertions
+        // need neither a connection check nor a shadow-including traversal.
+        guard
+            parent.tag == "script"
+                || inserted.contains(where: { node in
+                    node.tag == "script" || node.shadowRoot != nil
+                        || node.children.contains(where: { $0.isElement })
+                })
+        else { return }
+        guard parent.root(composed: true).tag == "#document" else { return }
         prepareInsertedScript(parent)
         Node.forEachShadowIncluding(inserted, prepareInsertedScript)
     }
 
     func prepareInsertedScript(_ node: Node) {
-        guard node.tag == "script", let script = node.prepareScript(in: document, parser: false)
+        guard permitsDocumentScripts, node.tag == "script",
+            let script = node.prepareScript(in: document, parser: false)
         else { return }
         if case .importMap = script.kind {
             processImportMap(script)

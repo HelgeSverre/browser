@@ -581,6 +581,16 @@ public struct StyleSheet: Sendable {
         package var isEmpty: Bool {
             rules.isEmpty && scopedRules.isEmpty && inline.isEmpty && presentation.isEmpty
         }
+
+        /// Source order uniquely identifies a selector within one indexed sheet.
+        /// Element-specific declarations and additional scopes need their own cascade.
+        package func matchesSameRules(as other: MatchedRules) -> Bool {
+            scope == other.scope && scopedRules.isEmpty && other.scopedRules.isEmpty
+                && inline.isEmpty && other.inline.isEmpty
+                && presentation.isEmpty && other.presentation.isEmpty
+                && rules.count == other.rules.count
+                && rules.elementsEqual(other.rules) { $0.sourceOrder == $1.sourceOrder }
+        }
     }
 
     /// Matches ordinary element rules or the generated pseudo-element attached
@@ -588,6 +598,22 @@ public struct StyleSheet: Sendable {
     /// continue to match the originating DOM node.
     public func match(_ node: Node, pseudoElement: String? = nil) -> MatchedRules {
         match(node, pseudoElement: pseudoElement, visited: false)
+    }
+
+    /// Only box construction can skip a matched pseudo-element's style. CSSOM
+    /// still needs its other properties even when no box is generated.
+    package func matchGeneratedContent(_ node: Node, pseudoElement: String) -> MatchedRules? {
+        let matched = match(node, pseudoElement: pseudoElement)
+        // Content is not inherited by default, but 'all: inherit' can set it.
+        // Inline and presentation declarations only apply to the element itself.
+        func setsContent(_ rule: SelectorRule) -> Bool {
+            rule.declarations.contains { $0.name == "content" || $0.name == "all" }
+        }
+        guard
+            matched.rules.contains(where: setsContent)
+                || matched.scopedRules.contains(where: { $0.rules.contains(where: setsContent) })
+        else { return nil }
+        return matched
     }
 
     /// Keep history-dependent selector matches out of style queries, layout,

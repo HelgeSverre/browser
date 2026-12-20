@@ -9,6 +9,9 @@ enum DocumentBenchmarks {
         [
             propertyNames(),
             authorSheet(),
+            generatedContent(),
+            resizeText("layout.resize.text-block", layout: "display:block"),
+            resizeText("layout.resize.text-grid", layout: "display:grid;grid-template-columns:1fr 1fr 1fr"),
             parse("html.parse.plain", text: "North and south."),
             parse("html.parse.references", text: "North &#97;nd s&#111;uth."),
             match("css.match.class", selector: "li.marked"),
@@ -114,6 +117,42 @@ enum DocumentBenchmarks {
         }
     }
 
+    private static func generatedContent() -> Benchmark {
+        let rows = 256
+        return Benchmark("layout.prepare.generated-content", units: rows, unit: "elements") {
+            let items = String(repeating: "<div></div>", count: rows)
+            let document = HTMLParser.parse("<main>\(items)</main>")
+            let elements = document.descendants.filter { $0.tag == "div" }.map(ObjectIdentifier.init)
+            guard elements.count == rows else { throw BenchmarkError.invalidResult("missing rows") }
+            let viewport = CGSize(width: 320, height: 480)
+            let sheet = LayoutEngine.styleSheet(
+                css: """
+                    div { --size: 3px }
+                    ::before, ::after { display: block; height: var(--size) }
+                    div:first-child::before, div:last-child::after { content: "" }
+                    """,
+                scriptingEnabled: true,
+                viewport: viewport
+            )
+            return Trial {
+                PreparedLayout(
+                    document,
+                    sheet: sheet,
+                    viewport: viewport,
+                    fontSources: [],
+                    scale: 1,
+                    scrollbarStyle: .overlay,
+                    scrollOffsets: ElementScrollOffsets()
+                )
+            } check: { tree in
+                let frames = LayoutEngine(tree).paint(scroll: 0).frames
+                return elements.enumerated().allSatisfy { index, element in
+                    frames[element]?.height == (index == 0 || index == rows - 1 ? 3 : 0)
+                }
+            }
+        }
+    }
+
     private static func resize(_ name: String, layout declarations: String) -> Benchmark {
         let branches = 8
         let depth = 5
@@ -156,6 +195,41 @@ enum DocumentBenchmarks {
                             height: CGFloat(rowHeight)
                         )
                 }
+            }
+        }
+    }
+
+    private static func resizeText(_ name: String, layout declarations: String) -> Benchmark {
+        Benchmark(name, unit: "resizes") {
+            let count = 120
+            let article =
+                "<article>Alpha beta gamma <b>AV</b> delta epsilon zeta 42 five more words, ice-cream. Zoë 山</article>"
+            let document = HTMLParser.parse("<main>\(String(repeating: article, count: count))</main>")
+            let rows = document.descendants.filter { $0.tag == "article" }.map(ObjectIdentifier.init)
+            let css = """
+                main { \(declarations) }
+                article { font-size:16px; line-height:20px; padding:3px; letter-spacing:0.15px }
+                """
+            let narrow = CGSize(width: 376, height: 800)
+            let wide = CGSize(width: 712, height: 800)
+            func frames(_ result: LayoutResult) -> [CGRect] {
+                rows.compactMap { result.frames[$0] }
+            }
+            // A resize must wrap exactly as a fresh layout at the new width.
+            let layout = LayoutEngine(document, css: css, viewport: narrow, images: [:], fonts: [:])
+            let compact = frames(layout.paint(scroll: 0))
+            let expanded = frames(LayoutEngine.render(document, css: css, viewport: wide))
+            guard compact.count == count, expanded.count == count,
+                let lastNarrow = compact.last, let lastWide = expanded.last, lastNarrow.maxY > lastWide.maxY
+            else { throw BenchmarkError.invalidResult(name) }
+            var nextSize = wide
+            return Trial {
+                let size = nextSize
+                nextSize = size == wide ? narrow : wide
+                layout.resize(to: size)
+                return size
+            } check: { size in
+                frames(layout.paint(scroll: 0)) == (size == wide ? expanded : compact)
             }
         }
     }

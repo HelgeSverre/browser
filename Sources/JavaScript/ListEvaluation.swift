@@ -1,4 +1,11 @@
 extension JSExpression {
+    var isLeafArgument: Bool {
+        switch self {
+        case .literal, .identifier, .function, .this, .regExp: true
+        default: false
+        }
+    }
+
     /// Spread is evaluated by the surrounding list, never as a standalone expression.
     var listOperand: (expression: JSExpression, spread: Bool) {
         if case .spread(let iterable) = self { return (iterable, true) }
@@ -14,7 +21,9 @@ extension JSInterpreter {
         for expression in expressions {
             let (operand, spread) = expression.listOperand
             let value: JSValue
-            if case .call = operand {
+            // Nested calls with leaf arguments do not need a list frame.
+            // Deeper calls still use the explicit stack.
+            if case .call(_, let arguments, _) = operand, arguments.needsListFrame {
                 try step()
                 value = try evaluateListExpression(operand, in: scope)
             } else {
@@ -57,10 +66,10 @@ extension JSInterpreter {
         case .call(let callee, let arguments, let position):
             let (function, receiver) = try at(position) { try evaluateCallee(callee, in: scope) }
             var frame = ListFrame(
-                target: .call(callee, function, receiver, arguments),
+                target: .call(callee, function, receiver, arguments.expressions),
                 position: position ?? site
             )
-            frame.arguments.reserveCapacity(arguments.count)
+            frame.arguments.reserveCapacity(arguments.expressions.count)
             return frame
         default: preconditionFailure("expected an array, object or call")
         }

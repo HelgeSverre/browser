@@ -56,9 +56,45 @@ public final class Node: DOMEventTarget {
     package var prefix: String?
     package var qualifiedName: String { prefix.map { $0 + ":" + tag } ?? tag }
     package let isElement: Bool
+    private var storedAttributes: AttributeList
     package var attributeList: AttributeList {
-        didSet { nodeDocument?.selectorRevision &+= 1 }
+        get { storedAttributes }
+        _modify {
+            defer { markChanged(affectingIDs: true) }
+            yield &storedAttributes
+        }
     }
+
+    // Only documents keep an index. Arbitrary edits invalidate it, whereas a
+    // known change to an unrelated attribute or an ID-free leaf can retain it.
+    private var elementsByID: [DOMString: Node]?
+
+    private func markChanged(affectingIDs: Bool) {
+        guard let document = nodeDocument else { return }
+        document.selectorRevision &+= 1
+        if affectingIDs { document.elementsByID = nil }
+    }
+
+    package func elementByID(_ id: DOMString) -> Node? {
+        guard id != "" else { return nil }
+        if let elementsByID { return elementsByID[id] }
+        let name = QualifiedName("id")
+        var index: [DOMString: Node] = [:]
+        var pending = Array(children.reversed())
+        while let node = pending.popLast() {
+            if node.isElement, let key = node.attributeList[dom: name], key != "" {
+                if tag != "#document" {
+                    if key == id { return node }
+                } else if index[key] == nil {
+                    index[key] = node
+                }
+            }
+            if !node.children.isEmpty { pending.append(contentsOf: node.children.reversed()) }
+        }
+        if tag == "#document" { elementsByID = index }
+        return index[id]
+    }
+
     public var attributes: [String: String] {
         get { attributeList.values }
         set { attributeList.replace(with: newValue) }
@@ -83,18 +119,30 @@ public final class Node: DOMEventTarget {
     var selectionState: TextControlSelection?
     var dialogState: DialogState?
     var modalDialogs: [WeakNode] = []
+    private var storedChildren: [Node] = []
     public var children: [Node] {
-        didSet {
-            if siblingCache != nil { siblingCache = nil }
-            nodeDocument?.selectorRevision &+= 1
+        get { storedChildren }
+        _modify {
+            defer {
+                siblingCache = nil
+                markChanged(affectingIDs: true)
+            }
+            yield &storedChildren
         }
     }
+    private var mayContainID: Bool {
+        isElement && (storedAttributes["id"] != nil || storedChildren.contains { $0.isElement })
+    }
+
     private var siblingCache: SiblingCache?
     fileprivate var cachedElementIndex = -1
     fileprivate var cachedSameTypeIndex = -1
     public weak var parent: Node? {
         didSet {
-            if let parent { ownerDocument = parent.nodeDocument }
+            if let parent {
+                let document = parent.nodeDocument
+                if ownerDocument !== document { ownerDocument = document }
+            }
         }
     }
     /// A parsed document's mode is fixed even if script removes or replaces its doctype.
@@ -111,7 +159,7 @@ public final class Node: DOMEventTarget {
             if oldValue?.modalDialogs.isEmpty == false {
                 oldValue?.reconcileModalDialogs()
             }
-            if isElement && !attributeList.names.isEmpty {
+            if isElement && !storedAttributes.entries.isEmpty {
                 ownerDocument?.didAdoptElement?(self)
             }
             shadowRoot?.ownerDocument = ownerDocument
@@ -136,6 +184,7 @@ public final class Node: DOMEventTarget {
     /// Document-wide because a change can affect ancestors and siblings as well as descendants.
     package internal(set) var selectorRevision: UInt64 = 0
     package var selectorStateDidChange: ((_ requiresLayout: Bool) -> Void)?
+    package var didRemoveSubtree: ((Node) -> Void)?
     package var didAdoptElement: ((Node) -> Void)?
     package var textSelectionDidChange: ((_ control: Node, _ explicit: Bool) -> Void)?
     package var queueDetailsToggle: ((Node) -> Void)?
@@ -246,8 +295,7 @@ public final class Node: DOMEventTarget {
         self.tag = tag
         self.namespace = namespace
         self.isElement = !tag.hasPrefix("#")
-        self.attributeList = attributes
-        self.children = []
+        self.storedAttributes = attributes
         self.domData = domData
         super.init()
         checkedState.checked = namespace == .html && tag == "input" && attributes["checked"] != nil
@@ -443,7 +491,9 @@ public final class Node: DOMEventTarget {
 
     /// Include hosts of both shadow roots and template contents in cycle checks.
     package func isHostIncludingInclusiveAncestor(of node: Node) -> Bool {
-        var ancestor: Node? = node
+        if self === node { return true }
+        if storedChildren.isEmpty, shadowRoot == nil, templateContents == nil { return false }
+        var ancestor = node.parent ?? node.documentFragmentHost
         while let current = ancestor {
             if current === self { return true }
             ancestor = current.parent ?? current.documentFragmentHost
@@ -457,6 +507,10 @@ public final class Node: DOMEventTarget {
             throw .hierarchyRequest
         }
         if let child, child.parent !== self { throw .notFound }
+        if tag != "#document", !node.isDocumentFragment {
+            guard node.tag != "#document", node.tag != "#doctype" else { throw .hierarchyRequest }
+            return
+        }
         let additions = Self.insertionNodes([node])
         let acceptsDoctype = tag == "#document"
         guard
@@ -492,6 +546,16 @@ public final class Node: DOMEventTarget {
     package func insertChildren(_ nodes: [Node], at position: ChildInsertion = .before(nil))
         throws(InsertionError) -> [Node]
     {
+        // A direct insertion does not need to plan a temporary fragment
+        // or collect the replaced children. Keep document projection and
+        // adoption of an existing child on the general path below.
+        if case .before(let sibling) = position, tag != "#document", nodes.count == 1,
+            let child = nodes.first, !child.isDocumentFragment, child.parent == nil
+        {
+            try validatePreInsertion(child, before: sibling)
+            updateChildren(adding: nodes, before: sibling)
+            return nodes
+        }
         // DOM §4.2.3 checks cycles before the reference child's parentage.
         guard isParentNode, !nodes.contains(where: { $0.isHostIncludingInclusiveAncestor(of: self) })
         else { throw .hierarchyRequest }
@@ -599,15 +663,25 @@ public final class Node: DOMEventTarget {
         let appendCache = (removed.isEmpty && next == nil) ? siblingCache : nil
         let baseIndex = children.count
         for child in added { child.parent = self }
-        children.insert(contentsOf: added, at: index)
+        if added.count == 1 {
+            storedChildren.insert(added[0], at: index)
+        } else if !added.isEmpty {
+            storedChildren.insert(contentsOf: added, at: index)
+        }
+        siblingCache = nil
+        markChanged(affectingIDs: added.contains { $0.mayContainID })
         if let cache = appendCache {
             cache.appendElements(added, baseIndex: baseIndex)
             siblingCache = cache
         }
         notifyRangesDidInsert(at: index, count: added.count)
         slotChildrenChanged()
-        updateOptions(adding: added, removing: removed)
-        updateRadioGroups(adding: added, removing: removed)
+        if added.contains(where: { $0.mayAffectControls })
+            || removed.contains(where: { $0.mayAffectControls })
+        {
+            updateOptions(adding: added, removing: removed)
+            updateRadioGroups(adding: added, removing: removed)
+        }
         queueMutation(
             DOMMutation(
                 type: .childList,
@@ -628,13 +702,22 @@ public final class Node: DOMEventTarget {
         }
     }
 
+    // Options and radio inputs can change selection. An element with an
+    // ID can also change which form owns a radio elsewhere in the document.
+    private var mayAffectControls: Bool {
+        isElement && (tag == "option" || tag == "input" || mayContainID)
+    }
+
     private func detachChild(at index: Int) {
         let child = children[index]
         child.installTransientMutationRegistrations(from: self)
         prepareToRemove(child)
         notifyRangesWillRemove(child, at: index)
-        children.remove(at: index)
+        storedChildren.remove(at: index)
+        siblingCache = nil
+        markChanged(affectingIDs: child.mayContainID)
         child.parent = nil
+        nodeDocument?.didRemoveSubtree?(child)
         if let document = nodeDocument, !document.modalDialogs.isEmpty {
             document.reconcileModalDialogs()
         }
@@ -650,8 +733,11 @@ public final class Node: DOMEventTarget {
         let next = children.indices.contains(index + 1) ? children[index + 1] : nil
         detachChild(at: index)
         slotChildrenChanged()
-        updateOptions(adding: [], removing: [child])
-        updateRadioGroups(adding: [], removing: [child])
+        if child.mayAffectControls {
+            let removed = [child]
+            updateOptions(adding: [], removing: removed)
+            updateRadioGroups(adding: [], removing: removed)
+        }
         queueMutation(
             DOMMutation(
                 type: .childList,
@@ -780,7 +866,8 @@ public final class Node: DOMEventTarget {
     package func updateAttribute(_ name: QualifiedName, value: DOMString?) -> Bool {
         let oldValue = attributeList[dom: name]
         guard value != nil || oldValue != nil else { return false }
-        attributeList[dom: name] = value
+        storedAttributes[dom: name] = value
+        markChanged(affectingIDs: name.localName == "id" && name.namespace == nil)
         if name.namespace == nil {
             let key = name.localName
             if key == "slot" { parent?.shadowRoot?.assignSlots() }
@@ -827,6 +914,7 @@ public final class Node: DOMEventTarget {
             if isCharacterData {
                 return domData
             }
+            if children.count == 1, let child = children.first, child.isText { return child.domData }
             var result = DOMString.Builder()
             var pending = Array(children.reversed())
             while let node = pending.popLast() {
@@ -858,10 +946,14 @@ public final class Node: DOMEventTarget {
     /// Visit the roots and their shadow-including subtrees in tree order.
     /// A host's shadow tree precedes its light children, regardless of slot assignment.
     package static func forEachShadowIncluding(_ roots: [Node], _ visit: (Node) -> Void) {
+        if roots.count == 1, let root = roots.first, root.children.isEmpty, root.shadowRoot == nil {
+            visit(root)
+            return
+        }
         var pending = Array(roots.reversed())
         while let node = pending.popLast() {
             visit(node)
-            pending.append(contentsOf: node.children.reversed())
+            if !node.children.isEmpty { pending.append(contentsOf: node.children.reversed()) }
             if let shadow = node.shadowRoot { pending.append(shadow) }
         }
     }

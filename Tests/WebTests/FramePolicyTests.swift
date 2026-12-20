@@ -432,6 +432,59 @@ struct FramePolicyTests {
         #expect(!page.observeTasks(wake).fetching)
     }
 
+    @Test(arguments: [false, true])
+    func messagesReachTheParsingFrame(_ preparingParent: Bool) async throws {
+        var context = InlineFrameContext.root
+        if preparingParent { context.window = WindowIdentity() }
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <body><script>
+                const child = document.createElement('iframe');
+                setTimeout(() => {
+                  child.src = 'https://child.example.test/parsing';
+                  child.onload = () => child.contentWindow.postMessage('late', '*');
+                  document.body.append(child);
+                  child.contentWindow.postMessage('stale', '*');
+                }, 0);
+                </script>
+                """,
+            url: embedder,
+            scripting: true,
+            navigationContext: .sameSite,
+            inlineFrameContext: context
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        _ = try await page.runDueTask(session: session)
+        let frame = try #require(page.inlineFrames.values.first)
+        let deadline = ContinuousClock.now + .seconds(4)
+        while FramePolicyProtocol.paused.withLock({ $0 == nil }), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let releaseScript = try #require(FramePolicyProtocol.paused.withLock { $0 })
+        // Acknowledge delivery from the listener before unblocking the parser.
+        _ = try await page.evaluateConsole(
+            """
+            child.contentWindow.postMessage('wrong', 'https://other.example.test');
+            child.contentWindow.postMessage('early', 'https://child.example.test');
+            """,
+            in: page.console,
+            session: session
+        )
+        while !FramePolicyProtocol.requests.withLock({ $0.contains("child.example.test/received") }),
+            ContinuousClock.now < deadline
+        {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        releaseScript()
+        try await drainImports(on: page, session: session)
+        if preparingParent { page.activateWindow() }
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(frame.page.title == "early-loading:script:late-complete:")
+    }
+
     @Test(arguments: ["", "sandbox='allow-scripts'"])
     func windowMessagesRespectOriginsAndTransferPorts(_ sandbox: String) async throws {
         FramePolicyProtocol.reset()
@@ -676,6 +729,43 @@ struct FramePolicyTests {
         }
     }
 
+    @Test func sandboxedDocumentHasWindowGlobalsButDoesNotRunAuthorScripts() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <title>start</title><body>
+                <iframe sandbox="allow-same-origin" srcdoc="
+                  <button onclick='parent.document.title += 1'>test</button>
+                  <script>parent.document.title += 2</script>"></iframe>
+                <iframe sandbox></iframe>
+                <script>
+                  const [local, opaque] = document.querySelectorAll('iframe');
+                  function inspect() {
+                    const w = local.contentWindow;
+                    return [w.document === local.contentDocument, typeof w.Array, typeof w.eval].join('/');
+                  }
+                  document.title = inspect();
+                  local.onload = () => {
+                    document.title += '|' + inspect();
+                    const doc = local.contentDocument;
+                    doc.querySelector('button').click();
+                    const script = doc.createElement('script');
+                    script.textContent = 'parent.document.title += 3';
+                    doc.body.appendChild(script);
+                    try { opaque.contentWindow.Array; }
+                    catch (e) { document.title += '|' + e.name; }
+                  };
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "true/function/function|true/function/function|SecurityError")
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func scriptlessSrcdocExposesLayoutMetricsToItsEmbedder() async throws {
         let session = BrowserSession()
         let page = Page(
@@ -802,22 +892,26 @@ struct FramePolicyTests {
         #expect(FramePolicyProtocol.requests.withLock { $0 } == ["embedder.example.test/initial/result"])
     }
 
-    @Test func savedFetchCannotFollowAWindowAcrossDocuments() async throws {
+    @Test(arguments: ["", "sandbox='allow-same-origin'"])
+    func savedFrameGlobalsCannotFollowAWindowAcrossDocuments(sandbox: String) async throws {
         FramePolicyProtocol.reset()
         let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
         let page = Page(
             html: """
-                <title>start</title><iframe src=/one></iframe><script>
+                <title>start</title><iframe \(sandbox) src=/one></iframe><script>
                 const frame = document.querySelector("iframe");
-                let saved;
+                let saved, originalArray;
                 frame.onload = async () => {
                   if (!saved) {
                     saved = frame.contentWindow.fetch;
+                    originalArray = frame.contentWindow.Array;
                     frame.src = "/two";
                     return;
                   }
                   if (frame.getAttribute("src") === "/two") {
                     if (saved === frame.contentWindow.fetch) return;
+                    try { originalArray.isArray([]); }
+                    catch (e) { document.title += ':' + e.name; }
                     try { await saved("/stale"); }
                     catch { document.title += ":stale"; }
                     frame.src = "https://child.example.test/next";
@@ -833,7 +927,7 @@ struct FramePolicyTests {
         defer { page.close() }
         try await page.prepare(session: session)
         try await drainImports(on: page, session: session)
-        #expect(page.title == "start:stale:SecurityError")
+        #expect(page.title == "start:SecurityError:stale:SecurityError")
         #expect(
             FramePolicyProtocol.requests.withLock { $0 } == [
                 "embedder.example.test/one", "embedder.example.test/two", "child.example.test/next",
@@ -1445,6 +1539,13 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
     static let cookies = Mutex<[String?]>([])
     static let headers = Mutex<[String: String]>([:])
     static let cancelled = Mutex(false)
+    static let paused = Mutex<(@Sendable () -> Void)?>(nil)
+
+    func finishScript() {
+        Self.paused.withLock { $0 = nil }
+        client?.urlProtocol(self, didLoad: Data("document.title += 'script:'".utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
 
     static func configuration() -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.ephemeral
@@ -1465,6 +1566,7 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {
         if request.url?.path == "/held" { Self.cancelled.withLock { $0 = true } }
+        if request.url?.path == "/pause.js" { Self.paused.withLock { $0 = nil } }
     }
 
     override func startLoading() {
@@ -1568,6 +1670,22 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
             response = makeResponse(url, 200)
         }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        if url.path == "/parsing" {
+            let html = """
+                <script>
+                onmessage = e => {
+                  if (e.source !== parent || e.origin !== 'https://embedder.example.test') return;
+                  document.title += e.data + '-' + document.readyState + ':';
+                  if (e.data === 'early') fetch('/received', {mode:'no-cors'});
+                };
+                </script><script src="/pause.js"></script>
+                """
+            client?.urlProtocol(self, didLoad: Data(html.utf8))
+        }
+        if url.path == "/pause.js" {
+            Self.paused.withLock { $0 = { [self] in finishScript() } }
+            return
+        }
         if url.path == "/document/allow" || url.path == "/document/deny" {
             let allow = url.lastPathComponent == "allow" ? "allow=ch-ua-arch" : ""
             let html = """

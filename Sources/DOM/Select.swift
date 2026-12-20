@@ -154,7 +154,7 @@ extension Node {
     /// common and should not require walking the entire select again.
     func updateOptions(adding added: [Node], removing removed: [Node]) {
         func mayContainOption(_ node: Node) -> Bool {
-            node.tag == "option" || !node.children.isEmpty
+            node.tag == "option" || node.children.contains { $0.isElement }
         }
         guard added.contains(where: mayContainOption) || removed.contains(where: mayContainOption),
             let (select, group) = optionScope

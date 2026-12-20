@@ -59,7 +59,6 @@ final class ScriptFontFace: JSReferenceHolder {
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
         graph.visit(loadedPromise)
-        if let object { graph.visit(.object(object)) }
     }
 
     func registerObserver(_ set: ScriptFontFaceSet) {
@@ -532,7 +531,12 @@ final class ScriptFontFaceSet: ScriptEventTarget {
     let listeners: ScriptEventListeners
     private weak var bridge: ScriptBridge?
     weak var object: JSObject?
-    private(set) var faces: [ScriptFontFace] = []
+    // The set owns the wrappers that script can retrieve. Each wrapper
+    // owns its face state, which points back to the wrapper weakly.
+    private var members: [JSObject] = []
+    private var faces: some Sequence<ScriptFontFace> {
+        members.lazy.compactMap { $0.hostState as? ScriptFontFace }
+    }
     private var readyPromise: JSHostPromise?
     private var readyIsPending = false
     private var loadingBatch: [ScriptFontFace] = []
@@ -548,7 +552,8 @@ final class ScriptFontFaceSet: ScriptEventTarget {
     func visitReferences(_ graph: inout JSReferenceGraph) {
         listeners.visitReferences(&graph)
         graph.visit(readyPromise)
-        for face in faces { face.visitReferences(&graph) }
+        members.claimStorage()
+        for object in members { graph.visit(.object(object)) }
     }
 
     var status: String {
@@ -558,7 +563,7 @@ final class ScriptFontFaceSet: ScriptEventTarget {
 
     var size: Int {
         syncStyleSheetFaces()
-        return faces.count
+        return members.count
     }
 
     func ready(in context: JSContext) throws -> JSValue {
@@ -575,8 +580,8 @@ final class ScriptFontFaceSet: ScriptEventTarget {
     }
 
     func add(_ face: ScriptFontFace) {
-        if faces.contains(where: { $0 === face }) { return }
-        faces.append(face)
+        guard let object = face.object, !has(face) else { return }
+        members.append(object)
         face.registerObserver(self)
         if face.status == .loading, !readyIsPending, let context = bridge?.context {
             readyPromise = try? context.makePromise(handled: true)
@@ -585,8 +590,8 @@ final class ScriptFontFaceSet: ScriptEventTarget {
     }
 
     func delete(_ face: ScriptFontFace) -> Bool {
-        guard let index = faces.firstIndex(where: { $0 === face }) else { return false }
-        faces.remove(at: index)
+        guard let index = members.firstIndex(where: { $0 === face.object }) else { return false }
+        members.remove(at: index)
         face.unregisterObserver(self)
         checkBatchCompletion()
         return true
@@ -595,7 +600,7 @@ final class ScriptFontFaceSet: ScriptEventTarget {
     func clear() {
         syncStyleSheetFaces()
         for face in faces { face.unregisterObserver(self) }
-        faces.removeAll()
+        members.removeAll()
         loadingBatch.removeAll()
         finishedInBatch.removeAll()
         failedInBatch.removeAll()
@@ -606,12 +611,12 @@ final class ScriptFontFaceSet: ScriptEventTarget {
     }
 
     func has(_ face: ScriptFontFace) -> Bool {
-        faces.contains { $0 === face }
+        members.contains { $0 === face.object }
     }
 
-    func snapshotFaces() -> [ScriptFontFace] {
+    func snapshotFaces() -> [JSObject] {
         syncStyleSheetFaces()
-        return faces
+        return members
     }
 
     func matching(spec: ParsedFontSpec, text: String?) -> [ScriptFontFace] {
@@ -721,19 +726,18 @@ final class ScriptFontFaceSet: ScriptEventTarget {
 }
 
 private final class FontFaceSetCursor: JSReferenceHolder {
-    weak var set: ScriptFontFaceSet?
-    let snapshot: [ScriptFontFace]
+    private(set) var snapshot: [JSObject]
     let method: String
     var index = 0
 
-    init(set: ScriptFontFaceSet, snapshot: [ScriptFontFace], method: String) {
-        self.set = set
+    init(snapshot: [JSObject], method: String) {
         self.snapshot = snapshot
         self.method = method
     }
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
-        for face in snapshot { face.visitReferences(&graph) }
+        snapshot.claimStorage()
+        for object in snapshot { graph.visit(.object(object)) }
     }
 }
 
@@ -895,11 +899,9 @@ extension ScriptBridge {
                 throw JSError.type("Expected a FontFaceSet iterator")
             }
             let result = try context.makeObject()
-            while cursor.index < cursor.snapshot.count {
-                let face = cursor.snapshot[cursor.index]
+            if cursor.index < cursor.snapshot.count {
+                let value = JSValue.object(cursor.snapshot[cursor.index])
                 cursor.index += 1
-                guard let faceObject = face.object else { continue }
-                let value = JSValue.object(faceObject)
                 result["done"] = .boolean(false)
                 if cursor.method == "entries" {
                     result["value"] = try context.makeArray([value, value])
@@ -955,8 +957,7 @@ extension ScriptBridge {
                 let thisArg = arguments.dropFirst().first ?? .undefined
                 for face in set.snapshotFaces() {
                     try context.hostIterationStep()
-                    guard let faceObject = face.object else { continue }
-                    let value = JSValue.object(faceObject)
+                    let value = JSValue.object(face)
                     _ = try context.invokeCallback(
                         callback,
                         this: thisArg,
@@ -970,11 +971,7 @@ extension ScriptBridge {
                     guard let self else { return .undefined }
                     let set = try requireFontFaceSet(receiver)
                     let iterator = context.makeHostObject(prototype: iteratorPrototype)
-                    iterator.hostState = FontFaceSetCursor(
-                        set: set,
-                        snapshot: set.snapshotFaces(),
-                        method: method
-                    )
+                    iterator.hostState = FontFaceSetCursor(snapshot: set.snapshotFaces(), method: method)
                     return .object(iterator)
                 }
             }
@@ -1069,11 +1066,11 @@ extension ScriptBridge {
             _ = try wrappedParent(receiver, as: .document)
             if let existing = fontFaceSetSlot[docObject] { return existing }
             let setObject = context.makeHostObject(prototype: setPrototype)
-            let state = ScriptFontFaceSet(bridge: self, listeners: eventListeners)
+            let state = ScriptFontFaceSet(bridge: self, listeners: eventListeners.forSingleTarget())
             state.object = setObject
             setObject.hostState = state
             for type in ["loading", "loadingdone", "loadingerror"] {
-                eventListeners.installHandler(type, on: setObject, target: state.target)
+                state.listeners.installHandler(type, on: setObject, target: state.target)
             }
             fontFaceSetSlot[docObject] = .object(setObject)
             return .object(setObject)

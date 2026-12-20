@@ -231,7 +231,7 @@ final class DocumentImages {
             elements = document.descendants.filter { $0.tag == "img" }
             if let bridge {
                 elements.append(
-                    contentsOf: bridge.nodes.values.lazy.filter {
+                    contentsOf: bridge.wrappedNodes.lazy.filter {
                         $0.tag == "img" && $0.ownerDocument === document
                     }
                 )
