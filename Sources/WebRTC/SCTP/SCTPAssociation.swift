@@ -127,6 +127,10 @@ public actor SCTPAssociation {
 
     /// Feeds a complete decrypted SCTP datagram into the association.
     public func receive(_ datagram: Data, at time: SCTPInstant) -> [SCTPOutput] {
+        // RFC 9260 state transitions are terminal after ABORT or a completed
+        // shutdown. Late UDP datagrams cannot resurrect the association or
+        // emit a second failure into the browser lifecycle.
+        guard state != .closed else { return [] }
         let decoded: SCTPPacket
         do {
             decoded = try SCTPCodec.decode(datagram)

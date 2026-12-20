@@ -774,11 +774,37 @@ actor PeerSession {
             }
             self.dcep = dcep
         case .closed:
+            await closeDataChannelsAfterTerminalSCTP()
             output.yield(.connectionState(.closed))
         case .failed(let failure):
+            await closeDataChannelsAfterTerminalSCTP()
             output.yield(.error("SCTP failed: \(failure)"))
             output.yield(.connectionState(.failed))
         }
+    }
+
+    /// A terminal SCTP event has no per-stream reset exchange. Release every
+    /// DCEP channel explicitly so the browser can deliver its `close` event
+    /// before the terminal transport state. The DCEP manager handles streams
+    /// with an assigned SCTP identifier; pending handles without one are also
+    /// observable to callers and must close exactly once.
+    private func closeDataChannelsAfterTerminalSCTP() async {
+        let unassigned = pendingChannels.keys.filter { streamByChannel[$0] == nil }
+        if var dcep {
+            let actions = dcep.associationDidClose()
+            self.dcep = dcep
+            await processDCEP(actions, opening: nil)
+        }
+        for identifier in unassigned.sorted(by: { $0.uuidString < $1.uuidString }) {
+            guard pendingChannels.removeValue(forKey: identifier) != nil else { continue }
+            output.yield(.channelClosed(identifier))
+        }
+        streamByChannel.removeAll()
+        channelByStream.removeAll()
+        sctpTimer?.cancel()
+        sctpTimer = nil
+        sctp = nil
+        dcep = nil
     }
 
     private func openChannel(_ identifier: UUID) async {

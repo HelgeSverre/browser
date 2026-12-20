@@ -141,6 +141,19 @@ struct PeerSessionIntegrationTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
+    func closingATransportClosesItsOpenDataChannelBeforeItsTerminalState() async throws {
+        let media: [RTCJSEPMedia] = [.dataChannel(mid: "data")]
+        let peers = try await startLoopbackPeers(offerMedia: media, answerMedia: media)
+        defer { peers.close() }
+
+        try await waitForLocalChannelClose(
+            events: peers.events,
+            offerer: peers.offerer,
+            channel: UUID()
+        )
+    }
+
+    @Test(.timeLimit(.minutes(1)))
     func independentPeersDeliverAuthenticatedRTPAndRTCPOverLoopback() async throws {
         let offererSSRC: UInt32 = 0x1000_0001
         let answererSSRC: UInt32 = 0x2000_0001
@@ -428,6 +441,58 @@ struct PeerSessionIntegrationTests {
                             answererClosed = true
                         }
                         if textDelivered && binaryDelivered && offererClosed && answererClosed { return }
+
+                    case .connectionState(.failed), .error, .channelError:
+                        throw LoopbackFailure.transportFailure
+
+                    default:
+                        break
+                    }
+                }
+                throw LoopbackFailure.eventStreamEnded
+            }
+            group.addTask {
+                try await Task.sleep(for: .seconds(12))
+                throw LoopbackFailure.timedOut
+            }
+            _ = try await group.next()
+            group.cancelAll()
+        }
+    }
+
+    private func waitForLocalChannelClose(
+        events: AsyncStream<ObservedEvent>,
+        offerer: PeerTransport,
+        channel: UUID
+    ) async throws {
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                var connected = Set<PeerSide>()
+                var opened = false
+                var closedChannel = false
+
+                for await observed in events {
+                    switch observed.event {
+                    case .connectionState(.connected):
+                        connected.insert(observed.side)
+                        if connected == Set([.offerer, .answerer]) && !opened {
+                            offerer.submit(.createChannel(channel, .init(label: "terminal")))
+                        }
+
+                    case .channelOpen(let identifier, _)
+                    where observed.side == .offerer && identifier == channel:
+                        guard !opened else { continue }
+                        opened = true
+                        offerer.close()
+
+                    case .channelClosed(let identifier)
+                    where observed.side == .offerer && identifier == channel:
+                        guard opened, !closedChannel else { throw LoopbackFailure.transportFailure }
+                        closedChannel = true
+
+                    case .connectionState(.closed) where observed.side == .offerer:
+                        guard closedChannel else { throw LoopbackFailure.transportFailure }
+                        return
 
                     case .connectionState(.failed), .error, .channelError:
                         throw LoopbackFailure.transportFailure
