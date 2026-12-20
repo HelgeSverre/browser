@@ -123,7 +123,6 @@ public final class Page {
             return visitedDestinations.contains(String(address.absoluteString.prefix { $0 != "#" }))
         }
     }
-    var frameRemovalRegistrations: [ObjectIdentifier: DOMMutationRegistration] = [:]
 
     private var styleSheet: StyleSheet {
         let snapshot = authorSheets.current

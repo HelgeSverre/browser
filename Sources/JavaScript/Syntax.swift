@@ -115,6 +115,14 @@ final class JSFunctionNode {
     /// Cached call-shape flags computed when parsing finishes.
     var isDirectCallable = false
     var isReceiverIndependent = false
+
+    var returnsObjectWithoutReceiver: Bool {
+        guard isReceiverIndependent, case .return(let expression?) = body.first else { return false }
+        switch expression {
+        case .object, .array, .function, .class, .regExp, .new: return true
+        default: return false
+        }
+    }
     /// A direct `eval` reference in the body can add bindings to this function's variable scope.
     var usesDirectEval = false
     private var parameterScopeLayoutStorage: JSLayoutToken?

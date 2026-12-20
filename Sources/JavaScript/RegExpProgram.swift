@@ -635,11 +635,29 @@ struct JSRegExpProgram: Sendable {
             tick: tick
         )
         var index = start
+        // Every program starts by saving capture zero. If the next instruction
+        // requires a literal, reject impossible starting positions before
+        // pushing capture undo records. Keep the same work accounting.
+        let literal: (value: UInt32, ignoreCase: Bool)?
+        if case .character(let expected, let ignoreCase, false) = instructions[1] {
+            literal = (expected, ignoreCase)
+        } else {
+            literal = nil
+        }
         while true {
             // Short attempts can finish before the first periodic budget check.
             try tick()
-            if try machine.run(from: 0, at: index) != nil { return machine.captures }
-            guard !flags.contains(.sticky), let next = machine.forward(at: index) else { return nil }
+            let next = machine.forward(at: index)
+            if let literal, let next,
+                (literal.ignoreCase ? Self.canonicalize(next.value, unicode: machine.unicode) : next.value)
+                    != literal.value
+            {
+                try machine.accountForWork()  // save
+                try machine.accountForWork()  // character
+            } else if try machine.run(from: 0, at: index) != nil {
+                return machine.captures
+            }
+            guard !flags.contains(.sticky), let next else { return nil }
             index += next.length
         }
     }

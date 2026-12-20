@@ -571,28 +571,41 @@ final class JSInterpreter {
     }
 
     func get(_ object: JSObject, _ key: JSPropertyKey, receiver: JSValue) throws -> JSValue {
-        if let value = object.fastOwnDataValue(key) { return value }
+        var current: JSObject? = object
+        // Pack a short name once for the whole chain. Leave proxies, lazy
+        // descriptors and other exotic objects to their normal lookup.
+        if object.hasOrdinaryStorage, case .string(let name) = key, let packed = name.packedASCII {
+            while let holder = current, holder.hasOrdinaryStorage {
+                if let property = holder.storage.lookupPacked(packed) {
+                    return try read(property.slot, receiver: receiver)
+                }
+                current = prototype(of: holder)
+            }
+            if current == nil { return .undefined }
+        }
         if let integerIndex = integerIndexedProperty(object, key) {
             guard case .index(let index) = integerIndex else { return .undefined }
             return try typedArrayGet(object, index: index)
         }
-        var current: JSObject? = object
         while let holder = current {
-            // The receiver's data fast path already ran. A single descriptor
-            // lookup per prototype also handles misses and accessors.
             if let proxy = holder.proxy { return try get(proxy: proxy, key, receiver: receiver) }
             if let property = holder.ownProperty(key) {
-                switch property.slot {
-                case .data(let value): return value
-                case .accessor(let getter, _):
-                    guard let getter else { return .undefined }
-                    return try call(.object(getter), this: receiver, [])
-                case .host(let accessor): return realm.adopt(accessor.getter())
-                }
+                return try read(property.slot, receiver: receiver)
             }
             current = prototype(of: holder)
         }
         return .undefined
+    }
+
+    @inline(__always)
+    private func read(_ slot: JSProperty.Slot, receiver: JSValue) throws -> JSValue {
+        switch slot {
+        case .data(let value): return value
+        case .accessor(let getter, _):
+            guard let getter else { return .undefined }
+            return try call(.object(getter), this: receiver, [])
+        case .host(let accessor): return realm.adopt(accessor.getter())
+        }
     }
 
     /// `GetV`: reads a property of any value that is not `undefined` or `null`.
@@ -1512,6 +1525,20 @@ final class JSInterpreter {
                 }
                 return this
             }
+            // An ordinary constructor has a non-configurable data prototype.
+            // When it always replaces its unused receiver, neither the receiver
+            // nor a still-lazy prototype needs to be materialized. Reflect can
+            // supply an alternate newTarget whose prototype read is observable.
+            if target === constructor, constructor.classElements == nil, node.returnsObjectWithoutReceiver {
+                return try runUser(
+                    node,
+                    closure: closure,
+                    function: constructor,
+                    this: .undefined,
+                    arguments,
+                    newTarget: target
+                )
+            }
             let object = makeObject(prototype: try self.prototype(forNew: target, default: objectPrototype))
             try initializeInstance(object, of: constructor)
             let result = try runUser(
@@ -2158,6 +2185,8 @@ final class JSInterpreter {
         for name in program.varNames where globalObject.ownProperty(name) == nil && !globalObject.extensible {
             throw JSError.type("cannot declare global variable '\(name)'")
         }
+        // A later script may shadow a previously resolved global property.
+        if !program.declarations.lexicals.isEmpty { bindingEpoch &+= 1 }
         for lexical in program.declarations.lexicals {
             globalScope.bindings[lexical.name] = JSScope.Binding(
                 value: .undefined,
@@ -2233,12 +2262,16 @@ final class JSInterpreter {
         return (raw, slot)
     }
 
-    /// Fast path for reading a declarative binding through the static layout cache.
-    func fastStaticBindingValue(_ identifier: JSIdentifier, in scope: JSScope) -> JSValue? {
-        guard let resolved = fastCachedStaticResolution(identifier, in: scope), resolved.slot >= 0 else {
-            return nil
-        }
+    /// The cache remembers a binding's location, never the property's value.
+    /// Recheck global data properties on each read. Getters, deletions and
+    /// inherited names continue through the full environment lookup.
+    private func fastStaticBindingValue(_ identifier: JSIdentifier, in scope: JSScope) -> JSValue? {
+        guard let resolved = fastCachedStaticResolution(identifier, in: scope) else { return nil }
         let target = Unmanaged<JSScope>.fromOpaque(resolved.raw).takeUnretainedValue()
+        if resolved.slot < 0 {
+            guard let raw = target.objectRaw else { return nil }
+            return Unmanaged<JSObject>.fromOpaque(raw).takeUnretainedValue().fastOwnDataValue(identifier)
+        }
         return target.cachedBindingValue(slot: resolved.slot, identifier: identifier)
     }
 
