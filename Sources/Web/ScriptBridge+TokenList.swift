@@ -32,8 +32,9 @@ extension ScriptBridge {
             return classTokens(node[attribute] ?? "").filter { seen.insert($0).inserted }
         }
         let write: (String) -> Void = { [weak self] value in
+            let changesGeometry = node[attribute] != value
             node.setAttribute(attribute, value: value)
-            self?.invalidateLayout(rendering: node)
+            if changesGeometry { self?.invalidateLayout(rendering: node) }
         }
         func update(_ values: [String]) {
             guard !values.isEmpty || node[attribute] != nil else { return }
