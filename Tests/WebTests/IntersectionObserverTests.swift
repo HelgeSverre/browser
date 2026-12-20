@@ -412,6 +412,39 @@ import Web
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test func clientRectsIncludeConnectedShadowTreeElements() async throws {
+        let page = Page(
+            html: """
+                <!doctype html><body style="margin:0"><div id="host"></div><script>
+                  const host = document.getElementById("host");
+                  host.style.cssText = "display:block;position:relative;width:100px;height:80px";
+                  const root = host.attachShadow({mode:"open"});
+                  const item = document.createElement("div");
+                  item.style.cssText = "display:block;position:absolute;left:7px;top:11px;width:30px;height:12px;border:2px solid;transform:translate(5px,3px)";
+                  root.appendChild(item);
+                  const read = () => {
+                    const rect = item.getBoundingClientRect();
+                    return [item.offsetParent === host, item.offsetWidth, item.offsetHeight,
+                      item.getClientRects().length, rect.x, rect.y, rect.width, rect.height].join("/");
+                  };
+                  const before = read();
+                  item.style.width = "40px";
+                  const after = read();
+                  item.remove();
+                  const detached = read();
+                  document.title = [before, after, detached].join(",");
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: session, viewport: .init(size: viewport))
+        #expect(
+            page.title
+                == "true/34/16/1/12/14/34/16,true/44/16/1/12/14/44/16,false/0/0/0/0/0/0/0"
+        )
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test(arguments: [false, true])
     func elementDimensionsDistinguishViewportPaddingAndBorderBoxes(quirks: Bool) async throws {
         let page = Page(
