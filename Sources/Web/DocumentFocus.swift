@@ -1,6 +1,32 @@
 import DOM
 import Foundation
 import JavaScript
+import Layout
+
+package enum FocusTraversal: Sendable {
+    case forward, backward
+
+    package func nextTarget(
+        after current: ObjectIdentifier?,
+        in targets: [FocusTarget],
+        tree: [FocusTarget]
+    ) -> FocusTarget? {
+        guard let current, let index = targets.firstIndex(where: { $0.id == current }) else {
+            // A script or pointer can focus a negative tabindex. Resume in
+            // tree order from that point without making it a Tab stop.
+            if let current, let start = tree.firstIndex(where: { $0.id == current }) {
+                let eligible = Set(targets.map(\.id))
+                if self == .forward {
+                    return tree[(start + 1)...].first { eligible.contains($0.id) }
+                }
+                return tree[..<start].last { eligible.contains($0.id) }
+            }
+            return self == .forward ? targets.first : targets.last
+        }
+        let next = index + (self == .forward ? 1 : -1)
+        return targets.indices.contains(next) ? targets[next] : nil
+    }
+}
 
 package struct FocusChange: Sendable {
     package let id: ObjectIdentifier?

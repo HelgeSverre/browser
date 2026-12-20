@@ -146,10 +146,9 @@ struct Frame: Sendable {
         after current: ObjectIdentifier?,
         direction: KeyboardNavigation.FocusDirection
     ) -> FocusTarget? {
-        KeyboardNavigation.nextTarget(
+        direction.nextTarget(
             after: current,
             in: storedFocusTargets,
-            direction: direction,
             tree: storedProgrammaticFocusTargets
         )
     }
