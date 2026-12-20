@@ -1,13 +1,60 @@
 import Foundation
 
-/// The internal slots of a regular expression object.
+/// Literals reuse their immutable pattern. Each evaluation still creates
+/// a distinct object with its own lastIndex. compile replaces the pattern.
 final class JSRegExpState {
-    var source: JSString
-    var program: JSRegExpProgram
+    let source: JSString
+    let program: JSRegExpProgram
+    let flagText: JSString
 
     init(source: JSString, program: JSRegExpProgram) {
         self.source = source
         self.program = program
+        self.flagText = JSString(program.flags.text)
+    }
+}
+
+/// A call can omit a temporary literal only while the entire lookup
+/// path is intrinsic. Weak identities must not keep replaced methods alive.
+final class JSRegExpIntrinsics {
+    /// The flags accessor owns this table. Share it while the accessor
+    /// is live instead of loading a separate weak reference for each flag.
+    final class FlagGetters {
+        struct Entry {
+            let name: String
+            let key: PackedASCII?
+            let letter: Character
+            let function: JSObject
+        }
+
+        let entries: [Entry]
+
+        init(_ entries: [Entry]) {
+            self.entries = entries
+        }
+
+        func unchanged(on prototype: JSObject) -> Bool {
+            entries.allSatisfy { entry in
+                guard let key = entry.key,
+                    case .accessor(let getter, _) = prototype.storage.lookupPacked(key)?.slot
+                else { return false }
+                return getter === entry.function
+            }
+        }
+    }
+
+    weak var stringMatch: JSObject?
+    weak var match: JSObject?
+    weak var exec: JSObject?
+    weak var flags: JSObject?
+    weak var flagGetters: FlagGetters?
+
+    func canMatch(_ prototype: JSObject, symbol: JSSymbol) -> Bool {
+        guard case .data(.object(let method)) = prototype.symbolStorage[symbol]?.slot, method === match,
+            case .data(.object(let function)) = prototype.storage["exec"]?.slot, function === exec,
+            case .accessor(let getter?, _) = prototype.storage["flags"]?.slot, getter === flags
+        else { return false }
+        return flagGetters?.unchanged(on: prototype) == true
     }
 }
 
@@ -74,9 +121,9 @@ extension JSInterpreter {
         return object
     }
 
-    func makeRegExp(source: JSString, program: JSRegExpProgram) -> JSObject {
+    func makeRegExp(_ pattern: JSRegExpState) -> JSObject {
         let object = allocateRegExp(prototype: regExpPrototype)
-        object.regExp = JSRegExpState(source: source, program: program)
+        object.regExp = pattern
         return object
     }
 
@@ -127,19 +174,55 @@ extension JSInterpreter {
 
     /// `RegExpBuiltinExec`.
     private func builtinExec(_ object: JSObject, _ state: JSRegExpState, _ text: JSString) throws -> JSValue {
-        var index = try lastIndex(of: object)
-        let program = state.program
+        try search(state.program, text, from: lastIndex(of: object), updating: object)
+    }
+
+    /// The receiver is already a primitive and the literal cannot escape
+    /// through any user code. Its initial lastIndex is zero.
+    func matchLiteral(_ function: JSValue, _ receiver: JSValue, _ argument: JSExpression) throws -> JSValue? {
+        guard case .regExp(let pattern) = argument, case .string(let text) = receiver,
+            case .object(let method) = function, method === regExpIntrinsics.stringMatch,
+            !pattern.program.flags.contains(.global),
+            regExpIntrinsics.canMatch(regExpPrototype, symbol: symbols.match)
+        else { return nil }
+        try step()  // evaluation of the literal
+        try checkStack()
+        return try search(pattern.program, text, from: 0, updating: nil)
+    }
+
+    private func search(
+        _ program: JSRegExpProgram,
+        _ text: JSString,
+        from index: Int,
+        updating object: JSObject?
+    ) throws -> JSValue {
+        if var ascii = text.asciiText {
+            return try ascii.withUTF8 { bytes in
+                try executePattern(object, program, text, .ascii(bytes), index)
+            }
+        }
+        return try executePattern(object, program, text, .utf16(text.utf16), index)
+    }
+
+    private func executePattern(
+        _ object: JSObject?,
+        _ program: JSRegExpProgram,
+        _ text: JSString,
+        _ units: JSRegExpProgram.Input,
+        _ lastIndex: Int
+    ) throws -> JSValue {
         let flags = program.flags
         let isGlobal = flags.contains(.global)
         let isSticky = flags.contains(.sticky)
-        if !isGlobal, !isSticky { index = 0 }
-        let units = text.utf16
+        let index = isGlobal || isSticky ? lastIndex : 0
         let captures = try program.firstMatch(in: units, from: index) { try self.step() }
         guard let captures else {
-            if isGlobal || isSticky { try setOrThrow(object, "lastIndex", .number(0)) }
+            if let object, isGlobal || isSticky { try setOrThrow(object, "lastIndex", .number(0)) }
             return .null
         }
-        if isGlobal || isSticky { try setOrThrow(object, "lastIndex", .number(Double(captures[1]))) }
+        if let object, isGlobal || isSticky {
+            try setOrThrow(object, "lastIndex", .number(Double(captures[1])))
+        }
 
         func range(_ group: Int) -> Range<Int>? {
             captures[group * 2] >= 0 && captures[group * 2 + 1] >= 0
@@ -150,7 +233,7 @@ extension JSInterpreter {
         var pairs: [JSValue] = []
         for group in 0...program.groupCount {
             if let range = range(group) {
-                values.append(.string(JSString(utf16: units[range])))
+                values.append(.string(units.substring(range)))
                 if flags.contains(.hasIndices) {
                     pairs.append(
                         .object(
@@ -194,6 +277,10 @@ extension JSInterpreter {
     /// `RegExpExec`.
     func regExpExec(_ object: JSObject, _ text: JSString) throws -> JSValue {
         let exec = try get(object, "exec")
+        if case .object(let function) = exec, function === regExpIntrinsics.exec, let state = object.regExp {
+            try checkStack()
+            return try builtinExec(object, state, text)
+        }
         if JSInterpreter.isCallable(exec) {
             let result = try call(exec, this: .object(object), [.string(text)])
             switch result {
@@ -298,7 +385,7 @@ extension JSInterpreter {
             var flagValue = flags
             if case .object(let object) = pattern, let state = object.regExp {
                 source = .string(state.source)
-                if case .undefined = flags { flagValue = .string(state.program.flags.text) }
+                if case .undefined = flags { flagValue = .string(state.flagText) }
             } else if patternIsRegExp, case .object(let object) = pattern {
                 source = try interpreter.get(object, "source")
                 if case .undefined = flags { flagValue = try interpreter.get(object, "flags") }
@@ -325,30 +412,36 @@ extension JSInterpreter {
             }
             return object
         }
-        func accessor(_ name: String, _ body: @escaping JSBuiltinBody) {
+        @discardableResult
+        func accessor(_ name: String, _ body: @escaping JSBuiltinBody) -> JSObject {
+            let function = getter(prototype, name, body)
             prototype.defineOwn(
                 name,
                 JSProperty(
-                    slot: .accessor(getter: getter(prototype, name, body), setter: nil),
+                    slot: .accessor(getter: function, setter: nil),
                     writable: false,
                     enumerable: false
                 )
             )
+            return function
         }
+        @discardableResult
         func symbolMethod(_ symbol: JSSymbol, _ name: String, _ length: Int, _ body: @escaping JSBuiltinBody)
+            -> JSObject
         {
-            prototype.defineOwn(
-                .symbol(symbol),
-                .hidden(.object(makeBuiltin("[Symbol.\(name)]", length, body)))
-            )
+            let function = makeBuiltin("[Symbol.\(name)]", length, body)
+            prototype.defineOwn(.symbol(symbol), .hidden(.object(function)))
+            return function
         }
 
-        method(prototype, "exec", 1) { interpreter, this, arguments, _ in
+        let exec = makeBuiltin("exec", 1) { interpreter, this, arguments, _ in
             guard case .object(let object) = this, let state = object.regExp else {
                 throw JSError.type("RegExp.prototype.exec requires a regular expression")
             }
             return try interpreter.builtinExec(object, state, try interpreter.toJSString(arguments.at(0)))
         }
+        prototype.defineOwn("exec", .hidden(.object(exec)))
+        regExpIntrinsics.exec = exec
         method(prototype, "test", 1) { interpreter, this, arguments, _ in
             let object = try regExp(this, "test")
             let result = try interpreter.regExpExec(object, try interpreter.toJSString(arguments.at(0)))
@@ -372,7 +465,7 @@ extension JSInterpreter {
                     throw JSError.type("flags cannot be given when compiling from a regular expression")
                 }
                 source = .string(state.source)
-                flags = .string(state.program.flags.text)
+                flags = .string(state.flagText)
             }
             try interpreter.initializeRegExp(object, source, flags)
             return this
@@ -381,37 +474,36 @@ extension JSInterpreter {
         let flagNames = [
             "hasIndices", "global", "ignoreCase", "multiline", "dotAll", "unicode", "unicodeSets", "sticky",
         ]
-        let getters = zip(flagNames, JSRegExpFlags.letters).map { name, entry in
-            let (letter, flag) = entry
-            let function = getter(prototype, name) { _, this, _, _ in
-                let object = try regExp(this, name)
-                if let state = object.regExp { return .boolean(state.program.flags.contains(flag)) }
-                if object === prototype { return .undefined }
-                throw JSError.type("RegExp.prototype.\(name) requires a regular expression")
+        let getters = JSRegExpIntrinsics.FlagGetters(
+            zip(flagNames, JSRegExpFlags.letters).map { name, entry in
+                let (letter, flag) = entry
+                let function = getter(prototype, name) { _, this, _, _ in
+                    let object = try regExp(this, name)
+                    if let state = object.regExp { return .boolean(state.program.flags.contains(flag)) }
+                    if object === prototype { return .undefined }
+                    throw JSError.type("RegExp.prototype.\(name) requires a regular expression")
+                }
+                return .init(name: name, key: name.packedASCII, letter: letter, function: function)
             }
-            return (name: name, letter: letter, function: function, key: name.packedASCII)
-        }
-        accessor("flags") { interpreter, this, _, _ in
+        )
+        regExpIntrinsics.flagGetters = getters
+        regExpIntrinsics.flags = accessor("flags") { interpreter, this, _, _ in
             let object = try regExp(this, "flags")
             // RegExpAlloc installs a non-configurable lastIndex. With no other
             // own names, unchanged intrinsic getters can read the flags together.
             if let state = object.regExp, object.prototype === prototype, object.storage.count == 1,
-                getters.allSatisfy({ entry in
-                    guard let key = entry.key,
-                        case .accessor(let getter, _) = prototype.storage.lookupPacked(key)?.slot
-                    else { return false }
-                    return getter === entry.function
-                })
+                getters.unchanged(on: prototype)
             {
-                return .string(state.program.flags.text)
+                return .string(state.flagText)
             }
             var text = ""
-            for entry in getters where JSInterpreter.toBoolean(try interpreter.get(object, entry.name)) {
+            for entry in getters.entries
+            where JSInterpreter.toBoolean(try interpreter.get(object, entry.name)) {
                 text.append(entry.letter)
             }
             return .string(text)
         }
-        for entry in getters {
+        for entry in getters.entries {
             prototype.defineOwn(
                 entry.name,
                 JSProperty(
@@ -428,7 +520,7 @@ extension JSInterpreter {
             throw JSError.type("RegExp.prototype.source requires a regular expression")
         }
 
-        symbolMethod(symbols.match, "match", 1) { interpreter, this, arguments, _ in
+        regExpIntrinsics.match = symbolMethod(symbols.match, "match", 1) { interpreter, this, arguments, _ in
             let object = try regExp(this, "[Symbol.match]")
             let text = try interpreter.toJSString(arguments.at(0))
             let flags = try interpreter.toString(try interpreter.get(object, "flags"))
@@ -756,7 +848,7 @@ extension JSInterpreter {
             }
         }
 
-        method(stringPrototype, "match", 1) { interpreter, this, arguments, _ in
+        let match = makeBuiltin("match", 1) { interpreter, this, arguments, _ in
             try coercible(this, "match")
             if let matcher = try patternMethod(arguments.at(0), interpreter.symbols.match) {
                 return try interpreter.call(matcher, this: arguments.at(0), [this])
@@ -765,6 +857,8 @@ extension JSInterpreter {
             let pattern = try interpreter.makeRegExp(arguments.at(0), .undefined)
             return try invoke(pattern, interpreter.symbols.match, [.string(text)])
         }
+        stringPrototype.defineOwn("match", .hidden(.object(match)))
+        regExpIntrinsics.stringMatch = match
         method(stringPrototype, "matchAll", 1) { interpreter, this, arguments, _ in
             try coercible(this, "matchAll")
             if !JSInterpreter.isNullish(arguments.at(0)) {

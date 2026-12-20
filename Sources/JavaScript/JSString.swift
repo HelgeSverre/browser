@@ -59,6 +59,11 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
 
     public var description: String { text }
 
+    var asciiText: String? {
+        if case .ascii(let text) = storage { return text }
+        return nil
+    }
+
     public var isWellFormed: Bool {
         if case .unpaired = storage { return false }
         return true

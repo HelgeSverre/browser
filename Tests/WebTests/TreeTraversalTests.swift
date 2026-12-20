@@ -1367,6 +1367,12 @@ import Testing
             item.slot = "";
             check(item.assignedSlot === plain && plain.assignedNodes().length === 2 &&
               other.assignedNodes().length === 0, "live reassignment");
+            const destination = document.implementation.createHTMLDocument("");
+            destination.body.append(root);
+            plain.remove();
+            check(text.assignedSlot === null, "removed slot after adoption");
+            outer.append(plain);
+            check(text.assignedSlot === plain, "new slot after adoption");
             """
         )
     }

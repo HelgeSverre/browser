@@ -65,6 +65,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         private let hasDocumentOwner: @Sendable () -> Bool
         private lazy var animationFrames = ScriptAnimationFrames(clock: clock, supported: hasDocumentOwner)
         private var performance: PerformanceTimeline?
+        private var trustedTypes: ScriptTrustedTypes?
         private let timers = ScriptTimers(now: { .now })
         private let fetches = ScriptFetches()
         private var session: BrowserSession?
@@ -176,6 +177,8 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
 
         func installHosts(for script: WorkerScript, in context: JSContext) {
             session = script.session
+            trustedTypes?.policy = { [policy = script.policy] in policy }
+            trustedTypes?.documentURL = { [url = script.base] in url.absoluteString }
             workers?.install(
                 base: script.base,
                 client: script.client,
@@ -243,6 +246,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             textEncoding = nil
             webAssembly = nil
             performance = nil
+            trustedTypes = nil
             context?.invalidate()
             context = nil
         }
@@ -287,6 +291,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             textEncoding = shared.textEncoding
             webAssembly = shared.webAssembly
             performance = shared.performance
+            trustedTypes = shared.trustedTypes
             animationFrames.install(in: context)
             events = WorkerEvents(object: context.globalObject, events: interfaces)
             // Check the whole owner chain when a child requests or delivers

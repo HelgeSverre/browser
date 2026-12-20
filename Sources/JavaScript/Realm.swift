@@ -4,56 +4,37 @@ final class JSRealm {
     /// The fewest allocations between two cycle passes.
     static let minimumCollectionInterval = 16_384
 
-    /// Non-owning registries of every object and scope in the realm. Raw
-    /// pointers avoid forming weak references, which would move every
-    /// object's reference count into a side table and slow all ARC traffic.
-    private struct WeakFinalizationRegistry {
-        weak var value: JSFinalizationRegistry?
+    // Host references may be released when a different executor drains its
+    // autorelease pool. Only the realm mutates these arrays. ARC clears weak
+    // slots, and a successful weak load keeps the value alive during enrollment.
+    private struct Reference<Value: AnyObject> {
+        weak var value: Value?
     }
 
-    // Reuse slots as ARC releases temporaries. This keeps registration O(1)
-    // even when most of the realm is long lived. Indices remain stable until
-    // the next cycle pass, when the registry is compacted for traversal.
-    private struct Registry {
-        var entries: [UnsafeMutableRawPointer?] = []
-        private var holes: [Int] = []
+    private struct Registry<Value: AnyObject> {
+        private(set) var entries: [Reference<Value>] = []
+        private var compactionThreshold = 4096
 
-        mutating func insert(_ pointer: UnsafeMutableRawPointer) -> Int {
-            if let index = holes.popLast() {
-                entries[index] = pointer
-                return index
+        mutating func insert(_ value: Value) {
+            if !entries.isEmpty, entries[entries.count - 1].value == nil {
+                entries[entries.count - 1].value = value
+                return
             }
-            entries.append(pointer)
-            return entries.count - 1
+            entries.append(Reference(value: value))
+            // A long activation can allocate many temporaries before the
+            // next cycle pass. Amortize scans over the surviving entries.
+            if entries.count >= compactionThreshold { compact() }
         }
 
-        mutating func remove(_ index: Int) {
-            guard entries.indices.contains(index) else { return }
-            if index == entries.count - 1 {
-                entries.removeLast()
-            } else {
-                entries[index] = nil
-                holes.append(index)
-            }
-        }
-
-        mutating func compact(_ moved: (UnsafeMutableRawPointer, Int) -> Void) {
-            guard let first = holes.min() else { return }
-            var write = first
-            for read in (first + 1)..<entries.count {
-                guard let raw = entries[read] else { continue }
-                moved(raw, write)
-                entries[write] = raw
-                write += 1
-            }
-            entries.removeLast(entries.count - write)
-            holes.removeAll(keepingCapacity: true)
+        mutating func compact() {
+            entries.removeAll { $0.value == nil }
+            compactionThreshold = max(4096, entries.count * 2)
         }
     }
 
-    private var objects = Registry()
-    private var scopes = Registry()
-    private var finalizationRegistries: [WeakFinalizationRegistry] = []
+    private var objects = Registry<JSObject>()
+    private var scopes = Registry<JSScope>()
+    private var finalizationRegistries: [Reference<JSFinalizationRegistry>] = []
     private var finalizationRegistryCompactionThreshold = 64
     private var allocationsSinceCollection = 0
     private var collectionInterval = JSRealm.minimumCollectionInterval
@@ -64,30 +45,19 @@ final class JSRealm {
     func register(_ object: JSObject) {
         guard object.realm == nil else { return }
         object.realm = self
-        object.realmEntry = objects.insert(Unmanaged.passUnretained(object).toOpaque())
+        objects.insert(object)
         allocationsSinceCollection += 1
-    }
-
-    func unregister(_ object: JSObject) {
-        objects.remove(object.realmEntry)
-        object.realmEntry = -1
     }
 
     func register(_ scope: JSScope) {
         guard !scope.registeredInRealm else { return }
         scope.registeredInRealm = true
-        scope.realm = self
-        scope.realmEntry = scopes.insert(Unmanaged.passUnretained(scope).toOpaque())
+        scopes.insert(scope)
         allocationsSinceCollection += 1
     }
 
-    func unregister(_ scope: JSScope) {
-        scopes.remove(scope.realmEntry)
-        scope.realmEntry = -1
-    }
-
     func registerFinalizationRegistry(_ registry: JSFinalizationRegistry) {
-        finalizationRegistries.append(WeakFinalizationRegistry(value: registry))
+        finalizationRegistries.append(Reference(value: registry))
         if finalizationRegistries.count > finalizationRegistryCompactionThreshold {
             compactFinalizationRegistries()
         }
@@ -150,17 +120,11 @@ final class JSRealm {
     /// allocations have been made as survived this one, so the work stays proportional to them.
     @discardableResult
     func collectCycles(cache: (any JSHostObjectCache)?) -> JSCycleCollection {
-        objects.compact { Unmanaged<JSObject>.fromOpaque($0).takeUnretainedValue().realmEntry = $1 }
-        scopes.compact { Unmanaged<JSScope>.fromOpaque($0).takeUnretainedValue().realmEntry = $1 }
+        objects.compact()
+        scopes.compact()
         var graph = JSReferenceGraph(registeredCount: objects.entries.count + scopes.entries.count)
-        for raw in objects.entries {
-            guard let raw else { continue }
-            graph.enroll(Unmanaged<JSObject>.fromOpaque(raw).takeUnretainedValue())
-        }
-        for raw in scopes.entries {
-            guard let raw else { continue }
-            graph.enroll(Unmanaged<JSScope>.fromOpaque(raw).takeUnretainedValue())
-        }
+        for entry in objects.entries { graph.enroll(entry.value) }
+        for entry in scopes.entries { graph.enroll(entry.value) }
         let outcome = graph.releaseUnreachable(cache: cache)
         allocationsSinceCollection = 0
         collectionInterval = max(JSRealm.minimumCollectionInterval, outcome.examined - outcome.reclaimed)
@@ -168,27 +132,13 @@ final class JSRealm {
     }
 
     func releaseReferences() {
-        var liveObjects: [JSObject] = []
-        liveObjects.reserveCapacity(objects.entries.count)
-        for raw in objects.entries {
-            if let raw { liveObjects.append(Unmanaged<JSObject>.fromOpaque(raw).takeUnretainedValue()) }
-        }
-        var liveScopes: [JSScope] = []
-        liveScopes.reserveCapacity(scopes.entries.count)
-        for raw in scopes.entries {
-            if let raw { liveScopes.append(Unmanaged<JSScope>.fromOpaque(raw).takeUnretainedValue()) }
-        }
+        let liveObjects = objects.entries.compactMap(\.value)
+        let liveScopes = scopes.entries.compactMap(\.value)
         objects = Registry()
         scopes = Registry()
         finalizationRegistries.removeAll()
-        for object in liveObjects {
-            object.realmEntry = -1
-            object.releaseReferences()
-        }
-        for scope in liveScopes {
-            scope.realmEntry = -1
-            scope.releaseReferences()
-        }
+        for object in liveObjects { object.releaseReferences() }
+        for scope in liveScopes { scope.releaseReferences() }
     }
 }
 

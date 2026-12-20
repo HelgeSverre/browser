@@ -136,7 +136,9 @@ public final class Node: DOMEventTarget {
         }
     }
     private var mayContainID: Bool {
-        isElement && (storedAttributes["id"] != nil || storedChildren.contains { $0.isElement })
+        isElement
+            && ((!storedAttributes.entries.isEmpty && storedAttributes["id"] != nil)
+                || storedChildren.contains { $0.isElement })
     }
 
     private var siblingCache: SiblingCache?
@@ -170,6 +172,7 @@ public final class Node: DOMEventTarget {
             if isElement && !storedAttributes.entries.isEmpty {
                 ownerDocument?.didAdoptElement?(self)
             }
+            if shadowOptions != nil { ownerDocument?.mayHaveShadowTrees = true }
             shadowRoot?.ownerDocument = ownerDocument
             if let templateContents { templateContents.ownerDocument = ownerDocument?.templateDocument }
             for child in children { child.ownerDocument = ownerDocument }
@@ -374,6 +377,9 @@ public final class Node: DOMEventTarget {
         return data
     }
 
+    /// A conservative document flag. Adoption of a shadow root sets it on
+    /// the destination as well, even when its host is still detached.
+    private(set) var mayHaveShadowTrees = false
     package private(set) var shadowRoot: Node?
     package private(set) var shadowOptions: ShadowRootOptions?
     var slotAssignments: SlotAssignments?
@@ -408,8 +414,8 @@ public final class Node: DOMEventTarget {
             return existing
         }
         let root = Node.documentFragment()
-        root.ownerDocument = ownerDocument
         root.shadowOptions = options
+        root.ownerDocument = ownerDocument
         root.documentFragmentHost = self
         shadowRoot = root
         nodeDocument?.selectorRevision &+= 1
@@ -561,7 +567,7 @@ public final class Node: DOMEventTarget {
             let child = nodes.first, !child.isDocumentFragment, child.parent == nil
         {
             try validatePreInsertion(child, before: sibling)
-            updateChildren(adding: nodes, before: sibling)
+            insertDetached(nodes, before: sibling)
             return nodes
         }
         // DOM §4.2.3 checks cycles before the reference child's parentage.
@@ -666,25 +672,37 @@ public final class Node: DOMEventTarget {
             if let index = children.lastIndex(where: { $0 === child }) { detachChild(at: index) }
         }
         for child in added { child.parent?.remove(child) }
+        insertDetached(added, removing: removed, before: next, previousSibling: previousSibling)
+    }
+
+    private func insertDetached(
+        _ added: [Node],
+        removing removed: [Node] = [],
+        before next: Node?,
+        previousSibling: Node? = nil
+    ) {
         let index = next.flatMap { sibling in children.firstIndex { $0 === sibling } } ?? children.endIndex
         let previous = previousSibling ?? (index == 0 ? nil : children[index - 1])
         let appendCache = (removed.isEmpty && next == nil) ? siblingCache : nil
         let baseIndex = children.count
-        for child in added { child.parent = self }
         if added.count == 1 {
-            storedChildren.insert(added[0], at: index)
+            let child = added[0]
+            child.parent = self
+            storedChildren.insert(child, at: index)
         } else if !added.isEmpty {
+            for child in added { child.parent = self }
             storedChildren.insert(contentsOf: added, at: index)
         }
         siblingCache = nil
-        markChanged(affectingIDs: added.contains { $0.mayContainID })
+        let affectsIDs = added.contains { $0.mayContainID }
+        markChanged(affectingIDs: affectsIDs)
         if let cache = appendCache {
             cache.appendElements(added, baseIndex: baseIndex)
             siblingCache = cache
         }
         notifyRangesDidInsert(at: index, count: added.count)
         slotChildrenChanged()
-        if added.contains(where: { $0.mayAffectControls })
+        if affectsIDs || added.contains(where: { $0.isOptionOrInput })
             || removed.contains(where: { $0.mayAffectControls })
         {
             updateOptions(adding: added, removing: removed)
@@ -712,9 +730,8 @@ public final class Node: DOMEventTarget {
 
     // Options and radio inputs can change selection. An element with an
     // ID can also change which form owns a radio elsewhere in the document.
-    private var mayAffectControls: Bool {
-        isElement && (tag == "option" || tag == "input" || mayContainID)
-    }
+    private var isOptionOrInput: Bool { tag == "option" || tag == "input" }
+    private var mayAffectControls: Bool { isOptionOrInput || mayContainID }
 
     private func detachChild(at index: Int) {
         let child = children[index]
@@ -738,7 +755,13 @@ public final class Node: DOMEventTarget {
     /// Removes an immediate child and clears its parent pointer.
     @discardableResult
     public func remove(_ child: Node) -> Bool {
-        guard let index = children.firstIndex(where: { $0 === child }) else { return false }
+        let index: Int
+        if storedChildren.last === child {
+            index = storedChildren.count - 1
+        } else {
+            guard let found = storedChildren.firstIndex(where: { $0 === child }) else { return false }
+            index = found
+        }
         let previous = index > 0 ? children[index - 1] : nil
         let next = children.indices.contains(index + 1) ? children[index + 1] : nil
         detachChild(at: index)

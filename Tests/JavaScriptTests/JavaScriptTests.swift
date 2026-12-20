@@ -1259,6 +1259,26 @@ struct JavaScriptTests {
         #expect(try hardFailure.evaluate("result").description == "settled")
     }
 
+    @Test func hostReleasesCanFinishOnDifferentThreads() throws {
+        // Document jobs can drain their autorelease pools on different threads.
+        // Only drop disjoint groups here. All script work stays on one thread.
+        final class Batch: @unchecked Sendable {
+            var values: [JSValue] = []
+        }
+        let context = JSContext()
+        defer { context.invalidate() }
+        let batches = (0..<4).map { _ in Batch() }
+        for _ in 0..<256 {
+            for batch in batches { batch.values.append(try context.makeArray([])) }
+        }
+        let kept = try context.evaluate("({ label: 'live' })")
+        DispatchQueue.concurrentPerform(iterations: batches.count) { index in
+            batches[index].values.removeAll()
+        }
+        context.collectCycles()
+        #expect(try context.property("label", of: kept).description == "live")
+    }
+
     @Test("invalidating a context discards queued callbacks before releasing its realm")
     func invalidatedContextDiscardsQueuedJobs() throws {
         let context = JSContext()
@@ -1287,6 +1307,8 @@ struct JavaScriptTests {
             "const key = {}; key.cache = new WeakMap([[key, key]]); return key",
             "const target = {}; target.proxy = new Proxy(target, {}); return target",
             "const owner = {}; owner.values = [owner].values(); return owner",
+            "const bytes = new Uint8Array(4); bytes.buffer.view = bytes; return bytes",
+            "const buffer = new ArrayBuffer(8); buffer.reader = new DataView(buffer); return buffer",
             "function* read(item) { yield item } const item = {}; item.it = read(item); return item",
             "function* read(item) { yield 1; return item } const item = {}; item.it = read(item); item.it.next(); return item",
             "function* read(item) { return item + (yield) } const item = {}; item.it = read(item); item.it.next(); return item",
@@ -1568,6 +1590,15 @@ struct JavaScriptTests {
         let context = JSContext()
         try context.evaluate("var kept = { name: 'global' }; kept.self = kept; var log = []")
 
+        // Only one view is rooted. Its buffer keeps the other view and the shared bytes alive.
+        try context.evaluate(
+            """
+            const bytes = new Uint8Array(4);
+            bytes.buffer.reader = new DataView(bytes.buffer);
+            bytes[2] = 17;
+            """
+        )
+
         // The host holds only the function. Its scope and the cycle through it must stay intact.
         let callback = try context.callback(
             from: context.evaluate(
@@ -1625,6 +1656,7 @@ struct JavaScriptTests {
         #expect(context.collectCycles().reclaimed > 0)
 
         #expect(try context.evaluate("kept.self.name").description == "global")
+        #expect(try context.evaluate("bytes.buffer.reader.getUint8(2)").description == "17")
         #expect(try context.invoke(callback).description == "1")
         #expect(try context.invoke(callback).description == "2")
         let ring = try context.property("self", of: returned)

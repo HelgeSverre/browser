@@ -1,4 +1,5 @@
 import CryptoKit
+import DOM
 import Foundation
 import Networking
 
@@ -18,6 +19,7 @@ struct ScriptPolicy: Sendable {
     let documentURL: URL
     private var sourceLists: [CSPSourceList] = []
     private var attributeLists: [CSPSourceList] = []
+    private var evalPolicies: [(policy: String, tokens: [String])] = []
     private var mediaLists: [CSPSourceList] = []
     private var connectionLists: [CSPSourceList] = []
     private var connectionPolicies: [(policy: String, list: CSPSourceList)] = []
@@ -83,6 +85,10 @@ struct ScriptPolicy: Sendable {
         {
             workerLists.append(CSPSourceList(tokens: workers))
         }
+        // CSP §4.4.1 checks script-src, even when script-src-elem is present.
+        if let tokens = directives["script-src"] ?? directives["default-src"] {
+            evalPolicies.append((value, tokens.map(\.asciiLowercased)))
+        }
         if let scripts = directives["script-src-elem"] ?? directives["script-src"]
             ?? directives["default-src"]
         {
@@ -118,6 +124,17 @@ struct ScriptPolicy: Sendable {
         {
             requireTrustedTypesPolicies.append(value)
         }
+    }
+
+    func allowsEval(report: (_ policy: String, _ includeSample: Bool) -> Void) -> Bool {
+        var allowed = true
+        for (policy, tokens) in evalPolicies {
+            if tokens.contains("'unsafe-eval'") { continue }
+            if requiresTrustedTypesForScript && tokens.contains("'trusted-types-eval'") { continue }
+            report(policy, tokens.contains("'report-sample'"))
+            allowed = false
+        }
+        return allowed
     }
 
     var requiresTrustedTypesForScript: Bool {

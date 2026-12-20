@@ -194,6 +194,24 @@ struct WorkerLoadingTests {
         #expect(WorkerTransport.requests.withLock { $0.isEmpty } == blocked)
     }
 
+    @Test(arguments: ["'unsafe-eval'", "'trusted-types-eval'"])
+    func blobWorkerEvalChecksInheritedScriptPolicy(_ keyword: String) async throws {
+        let page = try await load(
+            """
+            const code = `
+              const policy = trustedTypes.createPolicy("math", { createScript: text => text });
+              try { postMessage(String(eval(policy.createScript("2 * 3")))); }
+              catch (e) { postMessage(e.name); }
+            `;
+            const worker = new Worker(URL.createObjectURL(new Blob([code])));
+            worker.onmessage = e => document.title = e.data;
+            """,
+            policy: ["worker-src blob:; script-src 'unsafe-inline' \(keyword)"]
+        )
+        // trusted-types-eval only authorizes compilation when Trusted Types are required.
+        try await drain(page, until: keyword == "'unsafe-eval'" ? "6" : "EvalError")
+    }
+
     @Test func blobWorkerChecksTypeAndLifetimeBeforeExecution() async throws {
         let page = try await load(
             """

@@ -123,6 +123,7 @@ final class JSInterpreter {
     /// The declarative environment record for global `let` and `const` bindings.
     let globalScope: JSScope
     var evalFunction: JSObject?
+    let regExpIntrinsics = JSRegExpIntrinsics()
     /// `%ThrowTypeError%`.
     var throwTypeError: JSObject?
     /// `%Array.prototype.values%`, which arguments objects share as their iterator method.
@@ -135,6 +136,8 @@ final class JSInterpreter {
     var makeHostException: ((JSInterpreter, JSHostException) -> JSObject)?
     var hostFunctions: [JSString: ([JSValue]) throws -> JSValue] = [:]
     var dynamicImportHandler: JSDynamicImportHandler?
+    var getCodeForEval: ((JSObject) -> String?)?
+    var allowsEval: ((JSString, Bool) throws -> Bool)?
     /// A FIFO with a moving read index. Cleared slots release consumed callbacks and reactions eagerly;
     /// compaction only moves the remaining suffix after enough entries have been consumed.
     private var jobs: [JSJob?] = []
@@ -306,6 +309,8 @@ final class JSInterpreter {
         makeHostException = nil
         hostFunctions = [:]
         dynamicImportHandler = nil
+        getCodeForEval = nil
+        allowsEval = nil
         symbolRegistry = [:]
         clearKeptObjects()
         discardJobs()
@@ -582,10 +587,13 @@ final class JSInterpreter {
         try get(object, .string(key), receiver: receiver)
     }
 
-    func get(_ object: JSObject, _ key: JSPropertyKey, receiver: JSValue) throws -> JSValue {
+    func get(_ object: JSObject, _ key: JSPropertyKey, receiver: JSValue, packed: PackedASCII? = nil) throws
+        -> JSValue
+    {
         var current: JSObject? = object
         // Pack a short name once for the whole chain, including lazy host prototypes.
-        if object.supportsPackedLookup, case .string(let name) = key, let packed = name.packedASCII {
+        if object.supportsPackedLookup, case .string(let name) = key, let packed = packed ?? name.packedASCII
+        {
             while let holder = current, holder.supportsPackedLookup {
                 if let property = holder.packedProperty(name, packed) {
                     return try read(property.slot, receiver: receiver)
@@ -677,9 +685,9 @@ final class JSInterpreter {
         return nil
     }
 
-    func getValue(_ base: JSValue, _ key: JSPropertyKey) throws -> JSValue {
+    func getValue(_ base: JSValue, _ key: JSPropertyKey, packed: PackedASCII? = nil) throws -> JSValue {
         switch base {
-        case .object(let object): return try get(object, key, receiver: base)
+        case .object(let object): return try get(object, key, receiver: base, packed: packed)
         case .string(let text):
             if case .string(let name) = key {
                 if name == "length" { return .number(Double(text.length)) }
@@ -687,11 +695,11 @@ final class JSInterpreter {
                     return .string(unit)
                 }
             }
-            return try get(stringPrototype, key, receiver: base)
-        case .number: return try get(numberPrototype, key, receiver: base)
-        case .bigInt: return try get(bigIntPrototype, key, receiver: base)
-        case .boolean: return try get(booleanPrototype, key, receiver: base)
-        case .symbol: return try get(symbolPrototype, key, receiver: base)
+            return try get(stringPrototype, key, receiver: base, packed: packed)
+        case .number: return try get(numberPrototype, key, receiver: base, packed: packed)
+        case .bigInt: return try get(bigIntPrototype, key, receiver: base, packed: packed)
+        case .boolean: return try get(booleanPrototype, key, receiver: base, packed: packed)
+        case .symbol: return try get(symbolPrototype, key, receiver: base, packed: packed)
         case .undefined, .null:
             throw JSError.type("cannot read property '\(key)' of \(base.description)")
         }
@@ -2294,6 +2302,12 @@ final class JSInterpreter {
             guard let raw = target.objectRaw else { return nil }
             return Unmanaged<JSObject>.fromOpaque(raw).takeUnretainedValue().fastOwnDataValue(identifier)
         }
+        // Seed the same-scope shortcut used by the evaluator. A reused
+        // function layout can resolve to a different activation each call.
+        if target === scope {
+            identifier.cachedScopeRaw = resolved.raw
+            identifier.cachedSlot = resolved.slot
+        }
         return target.cachedBindingValue(slot: resolved.slot, identifier: identifier)
     }
 
@@ -2348,6 +2362,11 @@ final class JSInterpreter {
     /// Finds the scope that binds `name` as a non-owning pointer, or nil.
     func lookupRaw(_ identifier: JSIdentifier, in scope: JSScope) throws -> UnsafeMutableRawPointer? {
         let startRaw = Unmanaged.passUnretained(scope).toOpaque()
+        if scope.objectRaw == nil, !scope.hasWith, identifier.cachedScopeRaw == startRaw,
+            scope.hasBinding(named: identifier, slot: identifier.cachedSlot)
+        {
+            return startRaw
+        }
         let canStatic =
             scope.layoutID != nil && !scope.hasDynamicLayout && !scope.hasWith
             && scope.objectRaw == nil && identifier.packed != nil
@@ -2754,7 +2773,22 @@ final class JSInterpreter {
 
     /// `PerformEval`. `callerScope` is set for a direct call.
     func performEval(_ argument: JSValue, callerScope: JSScope?) throws -> JSValue {
-        guard case .string(let source) = argument else { return argument }
+        let source: JSString
+        let fromObject: Bool
+        switch argument {
+        case .string(let text):
+            source = text
+            fromObject = false
+        case .object(let object):
+            guard let text = getCodeForEval?(object) else { return argument }
+            source = JSString(text)
+            fromObject = true
+        default:
+            return argument
+        }
+        if try allowsEval?(source, fromObject) == false {
+            throw JSThrow(value: .object(makeError("EvalError", "String compilation blocked by policy")))
+        }
         let isDirect = callerScope != nil
         let program: JSProgramNode
         do {

@@ -96,6 +96,12 @@ final class ScriptTrustedTypes {
             instance.reporting = { [weak reporting] in reporting }
         }
         instance.installInterfaces(in: context)
+        context.setEvalHooks(
+            codeForObject: { [weak instance] in instance?.unwrap(.object($0), as: .script) },
+            allowsCompilation: { [weak instance] source, trusted in
+                try instance?.allowsEval(source, trusted: trusted) ?? false
+            }
+        )
         return instance
     }
 
@@ -105,13 +111,10 @@ final class ScriptTrustedTypes {
         for kind in [Kind.html, .script, .scriptURL] {
             let prototype = context.installHostInterface(kind.rawValue) { interface in
                 func readValue(_ receiver: JSValue) throws -> String {
-                    guard case .object(let object) = receiver,
-                        let state = object.hostState as? TrustedValueState,
-                        state.kind == kind
-                    else {
+                    guard let data = ScriptTrustedTypes.data(receiver, as: kind) else {
                         throw JSError.type("Illegal invocation: expected \(kind.rawValue)")
                     }
-                    return state.value
+                    return data
                 }
                 interface.method("toString", length: 0) { receiver, _ in
                     .string(try readValue(receiver))
@@ -288,11 +291,15 @@ final class ScriptTrustedTypes {
     }
 
     func unwrap(_ value: JSValue, as kind: Kind) -> String? {
-        guard case .object(let object) = value,
-            let state = object.hostState as? TrustedValueState,
-            state.kind == kind
-        else { return nil }
-        return state.value
+        Self.data(value, as: kind)
+    }
+
+    private static func data(_ value: JSValue, as kind: Kind) -> String? {
+        guard case .object(let object) = value else { return nil }
+        if let state = object.hostState as? TrustedValueState {
+            return state.kind == kind ? state.value : nil
+        }
+        return unwrapFrameValue(object, as: kind)
     }
 
     private func createPolicy(on factory: JSObject, arguments: [JSValue]) throws -> JSValue {
@@ -482,6 +489,34 @@ final class ScriptTrustedTypes {
         }
         reportSinkViolation(sink: sink, sample: stringValue, originalPolicy: originalPolicy)
         throw JSError.type("This document requires '\(kind.rawValue)' assignment.")
+    }
+
+    private func allowsEval(_ source: JSString, trusted: Bool) throws -> Bool {
+        if !trusted && policy().requiresTrustedTypesForScript {
+            // A default policy can approve eval but cannot rewrite its program.
+            do {
+                let checked = try enforceConverted(.script, sink: "eval", stringValue: source.text)
+                guard JSString(checked) == source else { return false }
+            } catch let error as JSError {
+                switch error {
+                case .budgetExceeded, .host: throw error
+                default: return false
+                }
+            } catch {
+                return false
+            }
+        }
+        return policy().allowsEval { originalPolicy, includeSample in
+            reporting()?.recordCSPViolation(
+                documentURL: documentURL(),
+                referrer: referrer(),
+                blockedURL: "eval",
+                effectiveDirective: "script-src",
+                originalPolicy: originalPolicy,
+                sample: includeSample ? String(source.text.prefix(Self.violationSampleLength)) : "",
+                disposition: "enforce"
+            )
+        }
     }
 
     private func reportPolicyViolation(policyName: String, originalPolicy: String) {

@@ -85,6 +85,38 @@ struct FontLoadingAndHitTestTests {
         )
     }
 
+    @Test func fontFaceWrappersSurviveCollectionOnlyWhileReachable() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const face = new FontFace("First", "local(Menlo)");
+                  face.load();
+                  document.fonts.add(new FontFace("Second", "local(Helvetica)"));
+                  const cursor = document.fonts.values();
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        let context = try #require(page.scripts?.context)
+        weak var discarded: JSObject?
+        do {
+            let value = try context.evaluate("new FontFace('Unused', 'local(Menlo)').load()")
+            guard case .object(let promise) = value else {
+                Issue.record("Expected a promise")
+                return
+            }
+            discarded = promise
+        }
+        #expect(discarded != nil)
+        context.collectCycles()
+        #expect(discarded == nil)
+        #expect(try context.evaluate("face.status").description == "loaded")
+        #expect(try context.evaluate("cursor.next().value === [...document.fonts][0]").description == "true")
+        #expect(try context.evaluate("[...document.fonts][0].family").description == "Second")
+    }
+
     @Test("document.fonts set operations, iteration, ready, check, load, and events")
     func fontFaceSetOperations() async throws {
         let fontData = try Self.systemFontBytes()

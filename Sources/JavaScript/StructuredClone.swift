@@ -568,7 +568,7 @@ struct JSStructuredCloneReconstructor {
             case .regExp(let source, let flags):
                 do {
                     let program = try JSInterpreter.compileRegExp(source, flags, limits: interpreter.limits)
-                    objects.append(interpreter.makeRegExp(source: source, program: program))
+                    objects.append(interpreter.makeRegExp(JSRegExpState(source: source, program: program)))
                 } catch is JSSyntaxFailure {
                     throw JSStructuredCloneError.invalidGraph
                 }
