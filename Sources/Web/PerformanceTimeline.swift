@@ -150,7 +150,7 @@ final class PerformanceTimeline {
                 deliveryType = fetch?.cached == true ? "cache" : ""
                 // Timing-Allow-Origin permits measuring a transfer. It cannot
                 // expose the status or MIME type of an opaque response.
-                let exposeResponse = sameOrigin || response.isCORS
+                let exposeResponse = !response.isOpaque && (sameOrigin || response.isCORS)
                 responseStatus = exposeResponse ? response.status : 0
                 contentType = exposeResponse ? (response.mimeType ?? "") : ""
                 let encoding =

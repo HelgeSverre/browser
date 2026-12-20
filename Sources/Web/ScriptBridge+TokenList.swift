@@ -2,9 +2,26 @@ import DOM
 import JavaScript
 
 extension ScriptBridge {
-    func installClassList(on element: JSObject, node: Node) {
-        let list = tokenList(for: node, attribute: "class")
-        element.defineAccessor("classList", getter: { .object(list) }, setter: { list["value"] = $0 })
+    func installClassList(on prototype: JSHostInterface) {
+        let cache = JSHostSlot("classList")
+        prototype.accessor(
+            "classList",
+            get: { [weak self] receiver in
+                guard let self else { return .undefined }
+                let node = try wrappedElement(from: receiver)
+                guard case .object(let object) = receiver else { return .undefined }
+                if let list = cache[object] { return list }
+                let list = JSValue.object(tokenList(for: node, attribute: "class"))
+                cache[object] = list
+                return list
+            },
+            set: { [weak self] receiver, value in
+                guard let self else { return }
+                let node = try wrappedElement(from: receiver)
+                node.setAttribute("class", value: try context.string(value))
+                invalidateLayout(rendering: node)
+            }
+        )
     }
 
     /// A DOMTokenList exposes the raw attribute as its value and an ordered set
@@ -16,7 +33,7 @@ extension ScriptBridge {
         }
         let write: (String) -> Void = { [weak self] value in
             node.setAttribute(attribute, value: value)
-            self?.needsLayout = true
+            self?.invalidateLayout(rendering: node)
         }
         func update(_ values: [String]) {
             guard !values.isEmpty || node[attribute] != nil else { return }

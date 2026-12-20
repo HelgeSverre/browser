@@ -85,10 +85,10 @@ final class ScriptResponse {
             return (code, message, try ScriptHeaders(entries.get()))
         }
 
-        fileprivate init(error: Void) {
+        fileprivate init(emptyType: String) {
             status = 0
             statusText = ""
-            type = "error"
+            type = emptyType
             url = ""
             redirected = false
             headers = ScriptHeaders(network: [:])
@@ -319,7 +319,7 @@ final class ScriptResponse {
             context.makeHostFunction("error", length: 0) { [weak context, weak prototype] _ in
                 guard let context, let prototype else { throw JSError.host("Context closed") }
                 let object = context.makeHostObject(prototype: prototype)
-                object.hostState = State(error: ())
+                object.hostState = State(emptyType: "error")
                 return .object(object)
             }
         )
@@ -368,7 +368,9 @@ final class ScriptResponse {
         in context: JSContext
     ) -> JSValue {
         let object = context.makeHostObject(prototype: prototype)
-        object.hostState = State(response, body: body, fetches: fetches)
+        object.hostState =
+            response.isOpaque
+            ? State(emptyType: "opaque") : State(response, body: body, fetches: fetches)
         return .object(object)
     }
 

@@ -49,6 +49,7 @@ public struct Response: Sendable {
     package fileprivate(set) var redirected = false
     package fileprivate(set) var crossedOrigin = false
     package fileprivate(set) var isCORS = false
+    package fileprivate(set) var isOpaque = false
     package fileprivate(set) var referrer: String?
     package fileprivate(set) var headers: [String: [String]]
 
@@ -540,7 +541,8 @@ public actor BrowserSession {
         ).response
     }
 
-    /// A final, CORS-filtered head followed by one cancellable body.
+    /// A final response head followed by one cancellable body. An opaque
+    /// transfer must be drained without exposing the head or bytes to script.
     /// Response policies on this path inspect metadata before bytes arrive.
     package func fetchScriptStream(
         _ url: URL,
@@ -552,6 +554,7 @@ public actor BrowserSession {
         method: FetchMethod = .get,
         headers: AuthorRequestHeaders = .init(),
         cacheMode: FetchCacheMode = .default,
+        noCORS: Bool = false,
         inspector: NetworkLog.Source? = nil,
         maxBytes: Int = .max,
         clientHints: ClientHintContext? = nil
@@ -567,6 +570,7 @@ public actor BrowserSession {
             method: method,
             headers: headers,
             cacheMode: cacheMode,
+            noCORS: noCORS,
             inspector: inspector,
             streaming: true,
             maxBytes: maxBytes,
@@ -597,6 +601,7 @@ public actor BrowserSession {
         method: FetchMethod,
         headers: AuthorRequestHeaders = .init(),
         cacheMode: FetchCacheMode = .default,
+        noCORS: Bool = false,
         inspector: NetworkLog.Source?,
         streaming: Bool = false,
         maxBytes: Int = .max,
@@ -609,6 +614,7 @@ public actor BrowserSession {
                 topLevel: topLevel,
                 credentials: opaqueImport ? .sameOrigin : credentials,
                 cacheMode: cacheMode,
+                noCORS: noCORS,
                 method: opaqueImport ? .get : method,
                 headers: opaqueImport ? .init() : headers
             )
@@ -703,7 +709,10 @@ public actor BrowserSession {
                 )
                 request.httpShouldHandleCookies = false
                 if !opaqueImport, let script {
-                    script.apply(to: &request)
+                    script.apply(
+                        to: &request,
+                        referrerPolicy: currentReferrer?.policy ?? .strictOriginWhenCrossOrigin
+                    )
                     // Foundation can uppercase additional methods. Never send a different
                     // method from the one the caller requested and the server authorized.
                     guard request.httpMethod == method else { throw BrowserSessionError.policyRejected }
@@ -844,7 +853,8 @@ public actor BrowserSession {
                 }
                 if let script, !opaqueImport {
                     response.headers = try script.exposedHeaders(fields)
-                    response.isCORS = script.originHeader != nil
+                    response.isOpaque = script.isOpaque
+                    response.isCORS = !script.isOpaque && script.originHeader != nil
                 }
                 guard let redirected = redirectURL(from: http, relativeTo: current) else {
                     response.redirected = redirects > 0

@@ -88,8 +88,10 @@ import Web
                 <script>
                   const element = document.getElementById('target');
                   const style = element.style;
+                  const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "style");
                   style.cssText = 'color: red; --Tone: quiet; margin-top: 2px !important';
-                  const first = style === element.style && style.color === 'red' &&
+                  const first = descriptor && descriptor.get.call(element) === style &&
+                    style !== document.body.style && style === element.style && style.color === 'red' &&
                     style.getPropertyValue('--Tone') === 'quiet' &&
                     style.getPropertyPriority('margin-top') === 'important';
                   const removed = style.removeProperty('color');
@@ -121,6 +123,12 @@ import Web
                 <script>
                   const plain = getComputedStyle(document.getElementById('plain'));
                   const set = getComputedStyle(document.getElementById('set'));
+                  const keys = Object.keys(plain);
+                  const descriptor = Object.getOwnPropertyDescriptor(plain, "animationName");
+                  if (!keys.includes("animationName") || !keys.includes("animation-name") ||
+                      descriptor.get.call(plain) !== "none") throw new Error("missing computed property");
+                  try { plain.color = "red"; throw new Error("writable"); }
+                  catch (e) { if (e.name !== "NoModificationAllowedError") throw e; }
                   document.title = [plain.animationName, plain.filter, plain.mixBlendMode, plain.clipPath,
                     plain.backgroundImage, plain.transformStyle, plain.perspective, plain.backfaceVisibility,
                     plain.isolation, plain.willChange, plain.getPropertyValue('mask-image'),

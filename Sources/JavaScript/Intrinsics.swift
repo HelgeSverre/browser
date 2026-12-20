@@ -859,6 +859,7 @@ extension JSInterpreter {
             }
             let errors = try interpreter.iterate(arguments.at(0))
             error.defineOwn("errors", .hidden(.object(interpreter.makeArray(errors))))
+            interpreter.captureStack(on: error, name: "AggregateError")
             return .object(error)
         }
         aggregate.prototype = base
@@ -917,6 +918,7 @@ extension JSInterpreter {
             if case .object(let options) = arguments.at(1), try interpreter.hasProperty(options, "cause") {
                 error.defineOwn("cause", .hidden(try interpreter.get(options, "cause")))
             }
+            interpreter.captureStack(on: error, name: name)
             return .object(error)
         }
         if let parent { function.prototype = parent }

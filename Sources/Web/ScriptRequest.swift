@@ -357,7 +357,7 @@ final class ScriptRequest: JSReferenceHolder {
             try fetches.observeAbort(self.signal, for: id, in: context)
             return
         }
-        guard let target = URL(string: url), target.isWebAddress, options.mode != "no-cors",
+        guard let target = URL(string: url), target.isWebAddress,
             options.redirect == "follow", options.integrity.isEmpty, !options.keepalive,
             let cacheMode = FetchCacheMode(rawValue: options.cache)
         else { throw JSError.type("Unsupported fetch options") }
@@ -393,6 +393,7 @@ final class ScriptRequest: JSReferenceHolder {
             credentials: options.credentials,
             policy: settings.policy,
             sameOriginOnly: options.mode == "same-origin",
+            noCORS: options.mode == "no-cors",
             initiatorType: "fetch",
             context: context
         )

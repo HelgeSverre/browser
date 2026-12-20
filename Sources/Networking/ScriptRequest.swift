@@ -69,6 +69,8 @@ struct ScriptRequest {
     let origin: HTTPOrigin
     let credentials: ScriptCredentials
     let cacheMode: FetchCacheMode
+    private let noCORS: Bool
+    var isOpaque: Bool { noCORS && originHeader != nil }
     private let topLevel: URL
     private var previous: HTTPOrigin?
     private(set) var originHeader: String?
@@ -78,9 +80,14 @@ struct ScriptRequest {
         topLevel: URL? = nil,
         credentials: ScriptCredentials,
         cacheMode: FetchCacheMode = .default,
+        noCORS: Bool = false,
         method: FetchMethod = .get,
         headers: AuthorRequestHeaders = .init()
     ) throws {
+        guard !noCORS || (Self.isSafelisted(method.name) && headers.isCORSSafelisted) else {
+            throw BrowserSessionError.policyRejected
+        }
+        self.noCORS = noCORS
         self.topLevel = topLevel ?? documentURL
         self.method = method
         self.headers = headers
@@ -105,7 +112,7 @@ struct ScriptRequest {
         }
         previous = target
 
-        guard let originHeader else { return nil }
+        guard !noCORS, let originHeader else { return nil }
         let names = headers.corsUnsafeNames
         guard !names.isEmpty || !Self.isSafelisted(method.name) else { return nil }
         return CORSPreflight(
@@ -125,7 +132,7 @@ struct ScriptRequest {
         method == "GET" || method == "HEAD" || method == "POST"
     }
 
-    func apply(to request: inout URLRequest) {
+    func apply(to request: inout URLRequest, referrerPolicy: ReferrerPolicy) {
         request.httpMethod = method.name
         headers.apply(to: &request)
         if cacheMode == .noStore {
@@ -137,7 +144,11 @@ struct ScriptRequest {
             }
         }
         if method.allowsBody {
-            request.setValue(originHeader ?? origin.serialized, forHTTPHeaderField: "Origin")
+            var header = originHeader ?? origin.serialized
+            if noCORS, let previous, header != "null" {
+                header = referrerPolicy.originHeader(from: origin, to: previous)
+            }
+            request.setValue(header, forHTTPHeaderField: "Origin")
             if let body = method.body {
                 request.httpBody = body
                 if method.name == "POST", !body.isEmpty,
@@ -149,7 +160,7 @@ struct ScriptRequest {
                     request.setValue("", forHTTPHeaderField: "Content-Type")
                 }
             }
-        } else if let originHeader {
+        } else if !noCORS, let originHeader {
             request.setValue(originHeader, forHTTPHeaderField: "Origin")
         }
     }
@@ -177,6 +188,7 @@ struct ScriptRequest {
 
     /// Input names are normalized and cookie fields have already been removed.
     func exposedHeaders(_ fields: [String: [String]]) throws -> [String: [String]] {
+        if isOpaque { return [:] }
         guard originHeader != nil else { return fields }
         try checkCORS(fields)
         let exposed = fields["access-control-expose-headers", default: []].flatMap {
