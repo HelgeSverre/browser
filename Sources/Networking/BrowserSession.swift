@@ -302,6 +302,7 @@ public actor BrowserSession {
         configuration: URLSessionConfiguration = .ephemeral,
         storageDirectory: URL? = nil,
         isReadOnly: Bool = false,
+        persistsLocalStorage: Bool = true,
         savedCookies: [Cookie],
         writeCookies: (@Sendable ([Cookie]) -> Bool)?
     ) {
@@ -312,7 +313,11 @@ public actor BrowserSession {
         if let cache = copied.urlCache { copied.urlCache = SessionCache(cache) }
         // A nonpositive value must not leave queued work unable to start.
         requestConcurrency = max(1, copied.httpMaximumConnectionsPerHost)
-        localStorage = LocalStorage(storageDirectory: storageDirectory, isReadOnly: isReadOnly)
+        localStorage = LocalStorage(
+            storageDirectory: storageDirectory,
+            isReadOnly: isReadOnly,
+            persists: persistsLocalStorage
+        )
         session = URLSession(configuration: copied)
         let restored = CookieStore(restoring: savedCookies)
         cookieStore = restored

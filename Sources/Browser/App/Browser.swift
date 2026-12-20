@@ -160,7 +160,13 @@ final class Browser: NSObject, NSApplicationDelegate {
                 defaultViewport: viewport,
                 defaultSession: defaultSession,
                 sessionFactory: {
-                    BrowserSession(storageDirectory: storageDirectory, isReadOnly: isReadOnly)
+                    BrowserSession(
+                        storageDirectory: storageDirectory,
+                        isReadOnly: isReadOnly,
+                        persistsLocalStorage: false,
+                        savedCookies: [],
+                        writeCookies: nil
+                    )
                 }
             )
             let hostEvents = await host.events()

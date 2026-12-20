@@ -3,6 +3,32 @@ import Foundation
 
 /// Atomic replacement for private application data. Only regular files may be read or replaced.
 package enum PrivateFile {
+    private static func directoryPath(_ directory: URL) -> String {
+        var path = directory.path(percentEncoded: false)
+        // A trailing slash would make lstat follow a directory symlink.
+        while path.count > 1 && path.hasSuffix("/") { path.removeLast() }
+        return path
+    }
+
+    package static func directoryExists(at directory: URL) throws -> Bool {
+        var info = stat()
+        guard lstat(directoryPath(directory), &info) == 0 else {
+            if errno == ENOENT { return false }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        guard info.st_mode & S_IFMT == S_IFDIR else { throw CocoaError(.fileReadUnknown) }
+        return true
+    }
+
+    package static func ensurePrivateDirectory(at directory: URL) throws {
+        let path = directoryPath(directory)
+        if mkdir(path, 0o700) != 0, errno != EEXIST {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        guard try directoryExists(at: directory) else { throw CocoaError(.fileWriteNoPermission) }
+        guard chmod(path, 0o700) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    }
+
     package static func exists(at file: URL) throws -> Bool {
         var info = stat()
         guard lstat(file.path(percentEncoded: false), &info) == 0 else {
@@ -16,6 +42,13 @@ package enum PrivateFile {
     package static func read(at file: URL) throws -> Data? {
         guard try exists(at: file) else { return nil }
         return try Data(contentsOf: file)
+    }
+
+    package static func remove(at file: URL) throws {
+        guard try exists(at: file) else { return }
+        if unlink(file.path(percentEncoded: false)) != 0, errno != ENOENT {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
     }
 
     package static func stagingPath(in directory: URL) -> String {
