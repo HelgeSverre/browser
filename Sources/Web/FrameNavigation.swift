@@ -54,15 +54,18 @@ final class FrameNavigation {
 
     final class Prepared: Sendable {
         let image: Response?
+        let timing: PerformanceTimeline.ResourceTiming?
         private let page: Mutex<Page?>
 
-        fileprivate init(_ child: sending Page) {
+        fileprivate init(_ child: sending Page, timing: PerformanceTimeline.ResourceTiming?) {
+            self.timing = timing
             image = nil
             page = Mutex(child)
         }
 
         fileprivate init(image: Response) {
             self.image = image
+            timing = nil
             page = Mutex(nil)
         }
 
@@ -81,6 +84,7 @@ final class FrameNavigation {
     init(
         source: Source,
         declaredSource: URL,
+        timingClock: PerformanceClock?,
         isObject: Bool = false,
         allow: String? = nil,
         policy: FramePolicy,
@@ -166,7 +170,16 @@ final class FrameNavigation {
                     timeOrigin: timeOrigin,
                     now: now
                 )
-                return Prepared(child)
+                let timing = timingClock.flatMap {
+                    PerformanceTimeline.ResourceTiming(
+                        element: "iframe",
+                        response: response,
+                        client: policy.embedderURL,
+                        clock: $0,
+                        opaqueClient: policy.opaqueEmbedder
+                    )
+                }
+                return Prepared(child, timing: timing)
             }
             do {
                 prepared = try await load()

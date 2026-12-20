@@ -220,6 +220,8 @@ final class InlineFrameDocument {
         navigation = FrameNavigation(
             source: destinationSource,
             declaredSource: declared,
+            timingClock: element.tag == "iframe" && submission == nil && location == nil
+                ? parent.scripts?.performance.clock : nil,
             isObject: element.tag == "object",
             allow: element["allow"],
             policy: policy,
@@ -250,6 +252,7 @@ final class InlineFrameDocument {
             parent.startFrameNavigations(using: session)
         }
         if let prepared, let child = prepared.takePage() {
+            if let timing = prepared.timing { parent.scripts?.performance.recordResource(timing) }
             page.close()
             page = child
             page.embeddingFrame = self
