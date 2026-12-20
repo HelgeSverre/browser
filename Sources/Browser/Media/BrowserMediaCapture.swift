@@ -109,13 +109,20 @@ final class BrowserMediaCapture: @unchecked Sendable, ScriptMediaCaptureProvider
 
     func startCapture(
         for kinds: Set<ScriptMediaCaptureKind>,
-        origin: String
-    ) throws -> [(kind: ScriptMediaCaptureKind, label: String, source: (any ScriptMediaCaptureSource)?)] {
+        origin: String,
+        deviceIDs: [ScriptMediaCaptureKind: String]
+    ) throws -> [(
+        kind: ScriptMediaCaptureKind, deviceID: String, label: String, source: (any ScriptMediaCaptureSource)?
+    )] {
         guard kinds.allSatisfy({ permissionState(for: $0, origin: origin) == "granted" }) else {
             throw ScriptMediaCaptureError.notAllowed
         }
         return try kinds.map { kind in
-            guard let device = devices(for: kind).first else {
+            guard
+                let device = devices(for: kind).first(where: {
+                    deviceIDs[kind] == nil || $0.uniqueID == deviceIDs[kind]
+                })
+            else {
                 throw ScriptMediaCaptureError.notFound
             }
             let identifier = UUID()
@@ -126,7 +133,7 @@ final class BrowserMediaCapture: @unchecked Sendable, ScriptMediaCaptureProvider
                 sources[identifier] = source
                 activeCaptures[origin, default: [:]][kind, default: 0] += 1
             }
-            return (kind, device.localizedName, source)
+            return (kind, device.uniqueID, device.localizedName, source)
         }
     }
 

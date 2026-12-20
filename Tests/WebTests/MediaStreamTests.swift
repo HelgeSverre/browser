@@ -17,6 +17,7 @@ struct MediaStreamTests {
         private var granted = false
         private(set) var permissionRequests = 0
         let source = TestCaptureSource()
+        private(set) var selectedDeviceIDs: [ScriptMediaCaptureKind: String] = [:]
         private let completesOnBackgroundQueue: Bool
 
         init(completesOnBackgroundQueue: Bool = false) {
@@ -27,7 +28,13 @@ struct MediaStreamTests {
             granted ? "granted" : "prompt"
         }
 
-        func devices(for kinds: Set<ScriptMediaCaptureKind>) throws -> [ScriptMediaDevice] { [] }
+        func devices(for kinds: Set<ScriptMediaCaptureKind>) throws -> [ScriptMediaDevice] {
+            kinds.flatMap { kind in
+                ["first", "second"].map {
+                    ScriptMediaDevice(kind: kind, deviceID: $0, groupID: "", label: "Test input")
+                }
+            }
+        }
 
         func requestPermission(
             for kinds: Set<ScriptMediaCaptureKind>,
@@ -45,9 +52,14 @@ struct MediaStreamTests {
 
         func startCapture(
             for kinds: Set<ScriptMediaCaptureKind>,
-            origin: String
-        ) throws -> [(kind: ScriptMediaCaptureKind, label: String, source: (any ScriptMediaCaptureSource)?)] {
-            kinds.map { ($0, "Test input", source) }
+            origin: String,
+            deviceIDs: [ScriptMediaCaptureKind: String]
+        ) throws -> [(
+            kind: ScriptMediaCaptureKind, deviceID: String, label: String,
+            source: (any ScriptMediaCaptureSource)?
+        )] {
+            selectedDeviceIDs = deviceIDs
+            return kinds.map { ($0, deviceIDs[$0] ?? "first", "Test input", source) }
         }
     }
 
@@ -142,6 +154,35 @@ struct MediaStreamTests {
         #expect(provider.permissionRequests == 1)
         #expect(page.title == "audio,live")
         #expect(provider.source.stopped)
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func userMediaSelectsARequestedInputAndReportsItsDeviceID() async throws {
+        let provider = TestCaptureProvider()
+        let page = Page(
+            html: """
+                <script>
+                (async () => {
+                  const stream = await navigator.mediaDevices.getUserMedia({video: {deviceId: {exact: "second"}}});
+                  const track = stream.getVideoTracks()[0];
+                  let rejected = false;
+                  try {
+                    await navigator.mediaDevices.getUserMedia({video: {deviceId: {exact: "missing"}}});
+                  } catch (error) { rejected = error.name === "OverconstrainedError" && error.constraint === "deviceId"; }
+                  document.title = [track.getSettings().deviceId, rejected].join("|");
+                  track.stop();
+                })();
+                </script>
+                """,
+            url: URL(string: "https://media.example.test/")!
+        )
+        page.mediaCapture = provider
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        while page.nextTaskDeadline != nil { _ = try await page.runDueTask(session: session) }
+        #expect(page.title == "second|true")
+        #expect(provider.selectedDeviceIDs[.video] == "second")
         #expect(page.diagnostics.isEmpty)
     }
 
