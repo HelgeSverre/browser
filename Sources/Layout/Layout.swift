@@ -1684,9 +1684,8 @@ final class Engine {
     }
 
     private func buildGenerated(_ pseudoElement: String, for node: Node, parent: Box) -> Box? {
-        let rules = sheet.match(node, pseudoElement: pseudoElement)
-        guard !rules.isEmpty else { return nil }
-        let style = cascadedStyle(for: node, parent: parent, pseudoElement: pseudoElement)
+        guard let rules = sheet.matchGeneratedContent(node, pseudoElement: pseudoElement) else { return nil }
+        let style = cascadedStyle(for: node, parent: parent, rules: rules)
         guard let content = generatedText(style["content"], on: node) else {
             return nil
         }
@@ -1717,8 +1716,8 @@ final class Engine {
         parent: Box?,
         pseudoElement: String? = nil
     ) -> [String: String] {
-        let inherited = parent?.unanimatedStyle ?? [:]
         if node.tag == "#text" {
+            let inherited = parent?.unanimatedStyle ?? [:]
             var style: [String: String] = [:]
             for property in Self.textInheritedProperties {
                 style[property] = inherited[property]
@@ -1735,9 +1734,15 @@ final class Engine {
             rules = matched[id] ?? sheet.match(source)
             matched[id] = rules
         }
+        return cascadedStyle(for: source, parent: parent, rules: rules)
+    }
+
+    private func cascadedStyle(for source: Node, parent: Box?, rules: StyleSheet.MatchedRules)
+        -> [String: String]
+    {
         var style = sheet.style(
             for: rules,
-            inheriting: inherited,
+            inheriting: parent?.unanimatedStyle ?? [:],
             containers: parent?.childContainers ?? [],
             rootFontSize: parent?.rootFontSize ?? 16
         )
@@ -1979,8 +1984,7 @@ final class Engine {
             let existing = child.flatMap {
                 $0.pseudoElement == pseudo ? $0.children.first?.node.data ?? "" : nil
             }
-            let rules = sheet.match(box.node, pseudoElement: pseudo)
-            if rules.isEmpty {
+            guard let rules = sheet.matchGeneratedContent(box.node, pseudoElement: pseudo) else {
                 if existing != nil { return false }
                 continue
             }
