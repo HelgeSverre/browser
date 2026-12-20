@@ -146,6 +146,7 @@ final class InlineFrameDocument {
             initialBlank: markup == nil
         )
         page.embeddingFrame = self
+        page.mediaCapture = parent.mediaCapture
         page.activateWindow()
         page.updatePreferences(parent.displayPreferences)
         page.prepareInlineFrameDocument(inheriting: parent, element: element)
@@ -229,6 +230,7 @@ final class InlineFrameDocument {
             viewport: viewport ?? initialViewport(),
             screen: parent.screenMetrics,
             visibility: parent.visibility,
+            mediaCapture: parent.mediaCapture,
             now: parent.frameClock
         )
     }

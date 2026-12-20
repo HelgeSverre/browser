@@ -31,8 +31,21 @@ extension ScriptBridge {
     private func remove(_ child: Node, from parent: Node) throws {
         let reactions = customElements.removalReactions(child)
         guard parent.remove(child) else { throw JSHostException("NotFoundError", "Node is not a child") }
+        mediaPresentation.detach(in: child)
         needsLayout = true
         reactions?()
+    }
+
+    private func reconnectMediaPresentation(in roots: [Node]) {
+        var pending = roots
+        while let node = pending.popLast() {
+            if node.namespace == .html, node.tag == "video",
+                let element = cachedWrapper(for: node)
+            {
+                mediaPresentation.reconnect(node: node, element: element)
+            }
+            pending.append(contentsOf: node.children)
+        }
     }
 
     func installNodePrototype(on prototype: JSHostInterface) {
@@ -353,6 +366,8 @@ extension ScriptBridge {
         let reactions = customElements.insertionReactions(children, into: parent, removing: removed)
         do {
             let inserted = try parent.insertChildren(children, at: position)
+            for node in removed { mediaPresentation.detach(in: node) }
+            reconnectMediaPresentation(in: inserted)
             if changed && parent.root(composed: true).tag == "#document" {
                 prepareConnectedScripts(inserted, in: parent)
             }

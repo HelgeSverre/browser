@@ -52,14 +52,22 @@ final class DocumentAudio {
     }
 
     private var inbox = DocumentInbox<(id: Int, event: Event)>()
+    private var liveInbox = DocumentInbox<Void>()
     private var tracks: [Int: Track] = [:]
+    private var liveOutputs: [ObjectIdentifier: any DocumentLiveAudioOutput] = [:]
     private var nextID = 0
     private var observer: (@Sendable (Bool, Bool) -> Void)?
     private(set) var playing = false
     private(set) var muted = false
     var activated = false
     var makeOutput: OutputFactory = SystemAudioOutput.init
-    var nextDeadline: ContinuousClock.Instant? { inbox.nextDeadline }
+    var nextDeadline: ContinuousClock.Instant? {
+        switch (inbox.nextDeadline, liveInbox.nextDeadline) {
+        case (let left?, let right?): min(left, right)
+        case (let deadline?, nil), (nil, let deadline?): deadline
+        case (nil, nil): nil
+        }
+    }
 
     func visitActiveNodes(_ visit: (Node) -> Void) {
         for track in tracks.values { visit(track.element.node) }
@@ -72,13 +80,34 @@ final class DocumentAudio {
 
     func observeTasks(_ wake: AsyncStream<Void>.Continuation) -> Bool {
         inbox.observe { wake.yield() }
+        liveInbox.observe { wake.yield() }
         return tracks.values.contains { $0.load != nil || !$0.element.paused }
+            || liveOutputs.values.contains { $0.playing }
     }
 
     func toggleMute() {
         muted.toggle()
         for track in tracks.values { track.player?.muted = muted || track.element.muted }
+        for output in liveOutputs.values { output.muted = muted }
         observer?(playing, muted)
+    }
+
+    func attachLiveOutput(_ output: any DocumentLiveAudioOutput) {
+        output.muted = muted
+        liveOutputs[ObjectIdentifier(output)] = output
+    }
+
+    func makeLiveOutput() -> RemoteAudioOutput {
+        let inbox = liveInbox
+        let output = RemoteAudioOutput { inbox.post((), at: .now) }
+        attachLiveOutput(output)
+        return output
+    }
+
+    func detachLiveOutput(_ output: any DocumentLiveAudioOutput) {
+        liveOutputs.removeValue(forKey: ObjectIdentifier(output))
+        output.stop()
+        updatePlaying()
     }
 
     func applyMute(to element: AudioElement) {
@@ -87,9 +116,10 @@ final class DocumentAudio {
     }
 
     private func updatePlaying() {
-        let active = tracks.values.contains {
-            $0.player?.playing == true && !$0.element.muted
-        }
+        let active =
+            tracks.values.contains {
+                $0.player?.playing == true && !$0.element.muted
+            } || liveOutputs.values.contains { $0.playing }
         guard active != playing else { return }
         playing = active
         observer?(playing, muted)
@@ -162,6 +192,9 @@ final class DocumentAudio {
     }
 
     func deliver(in bridge: ScriptBridge, session: BrowserSession) throws {
+        var stateChanged = false
+        while liveInbox.take(before: nil) != nil { stateChanged = true }
+        if stateChanged { updatePlaying() }
         guard let (id, event) = inbox.take(before: nil)?.message, let track = tracks[id] else { return }
         let element = track.element
         let now = bridge.timers.now
@@ -234,8 +267,11 @@ final class DocumentAudio {
 
     func close() {
         for track in tracks.values { track.stop() }
+        for output in liveOutputs.values { output.stop() }
         tracks.removeAll()
+        liveOutputs.removeAll()
         inbox = DocumentInbox()
+        liveInbox = DocumentInbox()
         let changed = playing || muted
         playing = false
         muted = false

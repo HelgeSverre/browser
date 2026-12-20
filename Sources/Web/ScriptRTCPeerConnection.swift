@@ -2,6 +2,7 @@ import DOM
 import Foundation
 import JavaScript
 import Security
+import WebRTC
 
 /// WebRTC 1.0 `RTCIceServer` validated configuration entry.
 struct ScriptRTCIceServer {
@@ -19,16 +20,26 @@ struct ScriptRTCConfiguration {
     var iceCandidatePoolSize: Int = 0
 }
 
+struct ScriptRTCTrackEventArtifacts {
+    let prototype: JSObject
+    let receiverSlot: JSHostSlot
+    let trackSlot: JSHostSlot
+    let streamsSlot: JSHostSlot
+    let transceiverSlot: JSHostSlot
+}
+
 /// WebRTC 1.0 `RTCCertificate` host state.
 final class ScriptRTCCertificate {
+    let identity: RTCDTLSIdentity
     let expires: Double
     let fingerprintAlgorithm: String
     let fingerprintValue: String
 
-    init(expires: Double, fingerprintAlgorithm: String = "sha-256", fingerprintValue: String) {
-        self.expires = expires
-        self.fingerprintAlgorithm = fingerprintAlgorithm
-        self.fingerprintValue = fingerprintValue
+    init(identity: RTCDTLSIdentity) {
+        self.identity = identity
+        self.expires = identity.expiration.timeIntervalSince1970 * 1000
+        self.fingerprintAlgorithm = "sha-256"
+        self.fingerprintValue = identity.fingerprint
     }
 }
 
@@ -84,7 +95,6 @@ final class ScriptRTCDataChannel: ScriptEventTarget {
     let listeners: ScriptEventListeners
     weak var timers: ScriptTimers?
     weak var wrapperObject: JSObject?
-    private weak var closeRetainer: TaskRetainer?
 
     let label: String
     let ordered: Bool
@@ -92,7 +102,9 @@ final class ScriptRTCDataChannel: ScriptEventTarget {
     let maxRetransmits: Int?
     let protocolName: String
     let negotiated: Bool
-    let id: Int?
+    let handle: UUID
+    private let transport: PeerTransport
+    private(set) var id: Int?
     private(set) var readyState: ReadyState = .connecting
     private(set) var bufferedAmount: Double = 0
     var bufferedAmountLowThreshold: UInt32 = 0
@@ -106,6 +118,8 @@ final class ScriptRTCDataChannel: ScriptEventTarget {
         protocolName: String,
         negotiated: Bool,
         id: Int?,
+        handle: UUID,
+        transport: PeerTransport,
         events: EventInterfaces,
         timers: ScriptTimers
     ) {
@@ -116,12 +130,10 @@ final class ScriptRTCDataChannel: ScriptEventTarget {
         self.protocolName = protocolName
         self.negotiated = negotiated
         self.id = id
+        self.handle = handle
+        self.transport = transport
         self.listeners = events.listeners.forSingleTarget()
         self.timers = timers
-        self.listeners.didChange = { [weak self] in
-            guard let self else { return }
-            self.closeRetainer?.setObserved(self.listeners.observes("close"))
-        }
     }
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
@@ -129,32 +141,19 @@ final class ScriptRTCDataChannel: ScriptEventTarget {
     }
 
     func releaseReferences() {
-        closeRetainer?.setObserved(false)
         listeners.removeAll()
         if let wrapperObject { timers?.cancelTasks(for: wrapperObject) }
+        if readyState != .closed { transport.submit(.closeChannel(handle)) }
     }
 
-    func closeFromScript(on object: JSObject, events: EventInterfaces) {
+    func closeFromScript() {
         guard readyState == .connecting || readyState == .open else { return }
         readyState = .closing
-        guard let timers else {
-            readyState = .closed
-            return
-        }
-        closeRetainer?.setObserved(false)
-        let retainer = TaskRetainer(object, observed: listeners.observes("close"))
-        closeRetainer = retainer
-        timers.queueTask(for: object) { [weak self, weak events, weak object] _ in
-            withExtendedLifetime(retainer) {}
-            guard let self, let events, let object, self.readyState == .closing else { return }
-            self.readyState = .closed
-            try events.dispatch(DOMEvent(type: "close"), on: object)
-        }
+        transport.submit(.closeChannel(handle))
     }
 
     /// WebRTC 1.0 §4.4.1 `close()` step 9 transitions owned channels synchronously without firing `close`.
     func closeFromPeerConnection() {
-        closeRetainer?.setObserved(false)
         if let wrapperObject { timers?.cancelTasks(for: wrapperObject) }
         readyState = .closed
     }
@@ -166,7 +165,70 @@ final class ScriptRTCDataChannel: ScriptEventTarget {
         guard readyState == .open else {
             throw JSHostException("InvalidStateError", "RTCDataChannel.readyState is not 'open'")
         }
-        _ = try ScriptBlob.Part(first, in: context)
+        let part = try ScriptBlob.Part(first, in: context)
+        let payload: Data
+        let binary: Bool
+        switch part {
+        case .text(let text):
+            payload = Data(text.utf8)
+            binary = false
+        case .blob, .buffer:
+            payload = try part.snapshot(in: context)
+            binary = true
+        }
+        bufferedAmount += Double(payload.count)
+        transport.submit(.send(handle, payload, binary: binary))
+    }
+
+    func opened(id: Int, on object: JSObject, events: EventInterfaces) throws {
+        guard readyState == .connecting else { return }
+        self.id = id
+        readyState = .open
+        try events.dispatch(DOMEvent(type: "open"), on: object)
+    }
+
+    func drain(_ count: Int, on object: JSObject, events: EventInterfaces) throws {
+        guard count > 0 else { return }
+        let previous = bufferedAmount
+        bufferedAmount = max(0, bufferedAmount - Double(count))
+        if previous > Double(bufferedAmountLowThreshold), bufferedAmount <= Double(bufferedAmountLowThreshold)
+        {
+            try events.dispatch(DOMEvent(type: "bufferedamountlow"), on: object)
+        }
+    }
+
+    func deliverMessage(
+        _ payload: Data,
+        binary: Bool,
+        on object: JSObject,
+        in context: JSContext,
+        events: EventInterfaces,
+        blobPrototype: JSObject
+    ) throws {
+        guard readyState == .open else { return }
+        let data: JSValue
+        if binary {
+            data =
+                binaryType == "blob"
+                ? ScriptBlob.value(bytes: payload, type: "", prototype: blobPrototype, in: context)
+                : try context.makeArrayBuffer(copying: Array(payload))
+        } else {
+            guard let string = String(data: payload, encoding: .utf8) else {
+                throw JSHostException("OperationError", "Received invalid UTF-8 data channel text")
+            }
+            data = .string(string)
+        }
+        try events.dispatchMessage("message", on: object, data: data, origin: "")
+    }
+
+    func failed(on object: JSObject, events: EventInterfaces) throws {
+        try events.dispatch(DOMEvent(type: "error"), on: object)
+    }
+
+    func closed(on object: JSObject, events: EventInterfaces) throws {
+        guard readyState != .closed else { return }
+        readyState = .closed
+        try events.dispatch(DOMEvent(type: "close"), on: object)
     }
 }
 
@@ -207,6 +269,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
     }
 
     private struct WeakChannel {
+        let handle: UUID
         weak var channel: ScriptRTCDataChannel?
     }
 
@@ -219,6 +282,11 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
     let listeners: ScriptEventListeners
     weak var timers: ScriptTimers?
     weak var wrapperObject: JSObject?
+    private weak var events: EventInterfaces?
+    private weak var bridge: ScriptBridge?
+    private weak var connections: ScriptRTCConnections?
+    private let rtpPrototypes: ScriptRTCRtpBindings.Prototypes
+    private let trackEvent: ScriptRTCTrackEventArtifacts
 
     private(set) var configuration: ScriptRTCConfiguration
     private(set) var certificateObjects: [JSObject]
@@ -234,19 +302,23 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
     private(set) var pendingRemoteDescription: StoredDescription?
 
     private var channels: [WeakChannel] = []
+    private var selectedCandidatePair: ICECandidatePair?
+    private var mediaSequenceNumbers: [String: UInt16] = [:]
+    let rtpState = ScriptRTCRtpPeerState()
+    private let transport: PeerTransport
+    private let mediaBridge: ScriptRTCMediaBridge
+    private var transportDeliveryTask: Task<Void, Never>?
     private var hasDataChannel = false
     private var negotiationNeeded = false
     private var negotiationGeneration: UInt64 = 0
     private var signalingGeneration: UInt64 = 0
     private var iceRestartPending = false
-    private var gatheringGeneration: UInt64 = 0
-    private var lastGatheredUfrag: String?
     private var lastCreatedOffer: String?
     private var lastCreatedAnswer: String?
     private weak var negotiationRetainer: TaskRetainer?
-    private weak var gatheringRetainer: TaskRetainer?
 
     private let sessionID: String
+    private let cname = UUID().uuidString.lowercased()
     private var sessionVersion: UInt64 = 1
     private var iceUfrag: String
     private var icePwd: String
@@ -266,21 +338,37 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         configuration: ScriptRTCConfiguration,
         certificates: [JSObject],
         events: EventInterfaces,
-        timers: ScriptTimers
-    ) {
+        timers: ScriptTimers,
+        bridge: ScriptBridge?,
+        connections: ScriptRTCConnections,
+        rtpPrototypes: ScriptRTCRtpBindings.Prototypes,
+        trackEvent: ScriptRTCTrackEventArtifacts
+    ) throws {
         self.configuration = configuration
         self.certificateObjects = certificates
         self.listeners = events.listeners.forSingleTarget()
         self.timers = timers
+        self.events = events
+        self.bridge = bridge
+        self.connections = connections
+        self.rtpPrototypes = rtpPrototypes
+        self.trackEvent = trackEvent
         self.sessionID = ScriptRTCSDP.randomSessionID()
         self.iceUfrag = ScriptRTCSDP.randomICEUfrag()
         self.icePwd = ScriptRTCSDP.randomICEPwd()
-        if let firstCert = certificates.first?.hostState as? ScriptRTCCertificate {
-            self.fingerprint = firstCert.fingerprintValue
+        let identity: RTCDTLSIdentity
+        if let certificate = certificates.first?.hostState as? ScriptRTCCertificate {
+            identity = certificate.identity
         } else {
-            self.fingerprint = ScriptRTCSDP.randomFingerprint()
+            identity = try RTCDTLSIdentity.makeEphemeral()
         }
+        self.fingerprint = identity.fingerprint
+        self.transport = PeerTransport(identity: identity)
+        self.mediaBridge = ScriptRTCMediaBridge(transport: transport)
         self.listeners.didChange = { [weak self] in self?.updateTaskRetention() }
+        self.rtpState.onMutation = { [weak self] in
+            self?.scheduleNegotiationAfterRTPMutation()
+        }
     }
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
@@ -291,11 +379,11 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         graph.visit(pendingRemoteDescription.map { .object($0.object) })
         certificateObjects.claimStorage()
         for certificate in certificateObjects { graph.visit(.object(certificate)) }
+        rtpState.visitReferences(&graph)
     }
 
     func releaseReferences() {
         negotiationRetainer?.setObserved(false)
-        gatheringRetainer?.setObserved(false)
         listeners.removeAll()
         if let wrapperObject { timers?.cancelTasks(for: wrapperObject) }
         currentLocalDescription = nil
@@ -304,6 +392,9 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         pendingRemoteDescription = nil
         certificateObjects.removeAll()
         channels.removeAll()
+        mediaBridge.close(rtpState.transceivers)
+        rtpState.releaseReferences()
+        discardTransport()
     }
 
     func setConfiguration(
@@ -364,6 +455,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             }
         }
         guard let timers else { throw JSError.host("Context closed") }
+        let handle = UUID()
         let channelState = ScriptRTCDataChannel(
             label: label,
             ordered: ordered,
@@ -372,13 +464,29 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             protocolName: protocolName,
             negotiated: negotiated,
             id: negotiated ? id : nil,
+            handle: handle,
+            transport: transport,
             events: events,
             timers: timers
         )
         let channelObject = context.makeHostObject(prototype: channelPrototype)
         channelState.wrapperObject = channelObject
         channelObject.hostState = channelState
-        channels.append(WeakChannel(channel: channelState))
+        channels.append(WeakChannel(handle: handle, channel: channelState))
+        transport.submit(
+            .createChannel(
+                handle,
+                .init(
+                    label: label,
+                    ordered: ordered,
+                    maxPacketLifeTime: maxPacketLifeTime,
+                    maxRetransmits: maxRetransmits,
+                    protocolName: protocolName,
+                    negotiated: negotiated,
+                    id: id
+                )
+            )
+        )
 
         let firstDataChannel = !hasDataChannel
         hasDataChannel = true
@@ -399,28 +507,11 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             iceRestartPending = false
         }
         sessionVersion += 1
-        var sections: [ScriptRTCSDP.MediaSection] = []
-        var nextMid = 0
-        if offerToReceiveAudio {
-            sections.append(.audio(mid: String(nextMid), setup: "actpass"))
-            nextMid += 1
-        }
-        if offerToReceiveVideo {
-            sections.append(.video(mid: String(nextMid), setup: "actpass"))
-            nextMid += 1
-        }
-        if hasDataChannel {
-            sections.append(.application(mid: String(nextMid), setup: "actpass"))
-            nextMid += 1
-        }
-        let sdp = ScriptRTCSDP.build(
-            sessionID: sessionID,
-            sessionVersion: sessionVersion,
-            iceUfrag: iceUfrag,
-            icePwd: icePwd,
-            fingerprint: fingerprint,
-            sections: sections
-        )
+        // Deprecated offer-to-receive flags cannot create a usable media
+        // pipeline. Tracks and transceivers are the source of truth.
+        _ = offerToReceiveAudio
+        _ = offerToReceiveVideo
+        let sdp = try RTCSDP.serialize(try RTCJSEPNegotiator.makeOffer(configuration: jsepConfiguration()))
         lastCreatedOffer = sdp
         return sdp
     }
@@ -436,24 +527,13 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             )
         }
         sessionVersion += 1
-        let remoteSDP = remoteDescription?.data.sdp ?? ""
-        let remoteSections = ScriptRTCSDP.parseMediaSections(from: remoteSDP)
-        let sections: [ScriptRTCSDP.MediaSection] = remoteSections.enumerated().map { index, section in
-            let mid = section.mid ?? String(index)
-            switch section.kind {
-            case "audio": return .audio(mid: mid, setup: "active")
-            case "video": return .video(mid: mid, setup: "active")
-            default: return .application(mid: mid, setup: "active")
-            }
+        guard let remoteSDP = remoteDescription?.data.sdp else {
+            throw JSHostException("InvalidStateError", "Remote description is not set")
         }
-        let sdp = ScriptRTCSDP.build(
-            sessionID: sessionID,
-            sessionVersion: sessionVersion,
-            iceUfrag: iceUfrag,
-            icePwd: icePwd,
-            fingerprint: fingerprint,
-            sections: sections
-        )
+        let remote = try RTCSDP.parse(remoteSDP)
+        let answer = try RTCJSEPNegotiator.makeAnswer(to: remote, configuration: jsepConfiguration())
+        let sdp = try RTCSDP.serialize(answer)
+        updateNegotiatedTransceivers(from: answer, setsCurrentDirection: false)
         lastCreatedAnswer = sdp
         return sdp
     }
@@ -463,9 +543,6 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         sdp explicitSDP: String?,
         on peerObject: JSObject,
         sessionDescriptionPrototype: JSObject,
-        iceEventPrototype: JSObject,
-        iceCandidateSlot: JSHostSlot,
-        iceURLSlot: JSHostSlot,
         context: JSContext,
         events: EventInterfaces
     ) throws {
@@ -481,7 +558,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             if explicitType == "rollback" {
                 resolvedSDP = ""
             } else if let explicitSDP, !explicitSDP.isEmpty {
-                guard ScriptRTCSDP.isValid(explicitSDP) else {
+                guard (try? RTCSDP.parse(explicitSDP)) != nil else {
                     throw JSHostException("OperationError", "Invalid session description SDP")
                 }
                 resolvedSDP = explicitSDP
@@ -557,28 +634,37 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             throw JSError.type("Invalid RTCSdpType")
         }
 
+        if resolvedType != "rollback", let description = try? RTCSDP.parse(resolvedSDP) {
+            updateNegotiatedTransceivers(
+                from: description,
+                setsCurrentDirection: resolvedType == "answer"
+            )
+        }
+
         signalingGeneration &+= 1
         let currentGen = signalingGeneration
         if signalingState != previousState {
             try events.dispatch(DOMEvent(type: "signalingstatechange"), on: peerObject)
         }
 
-        guard resolvedType != "rollback", !isClosed, signalingGeneration == currentGen else {
+        if resolvedType == "rollback" {
+            transport.submit(.rollback(local: true))
             return
         }
-        let sdpUfrag = ScriptRTCSDP.extractICEUfrag(from: resolvedSDP)
-        let needsGathering =
-            iceGatheringState == .new || (sdpUfrag != nil && sdpUfrag != lastGatheredUfrag)
-        if needsGathering {
-            lastGatheredUfrag = sdpUfrag ?? iceUfrag
-            scheduleICEGathering(
-                on: peerObject,
-                iceEventPrototype: iceEventPrototype,
-                iceCandidateSlot: iceCandidateSlot,
-                iceURLSlot: iceURLSlot,
-                events: events
-            )
+        guard !isClosed, signalingGeneration == currentGen else {
+            return
         }
+        transport.submit(
+            .localDescription(
+                sdp: resolvedSDP,
+                isOffer: resolvedType == "offer",
+                servers: configuration.iceServers.map {
+                    .init(urls: $0.urls, username: $0.username, credential: $0.credential)
+                },
+                relayOnly: configuration.iceTransportPolicy == "relay"
+            )
+        )
+        configureMediaTransportIfReady()
     }
 
     func setRemoteDescription(
@@ -592,10 +678,14 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         guard !isClosed else {
             throw JSHostException("InvalidStateError", "RTCPeerConnection is closed")
         }
+        let parsedDescription: RTCSDPDocument?
         if type != "rollback" {
-            guard ScriptRTCSDP.isValid(sdp) else {
+            guard let description = try? RTCSDP.parse(sdp) else {
                 throw JSHostException("OperationError", "Invalid session description SDP")
             }
+            parsedDescription = description
+        } else {
+            parsedDescription = nil
         }
 
         let previousState = signalingState
@@ -670,8 +760,32 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             throw JSError.type("Invalid RTCSdpType")
         }
 
+        if let description = parsedDescription {
+            // A remotely offered SCTP association remains part of subsequent
+            // offers even when this peer has not created a local channel yet.
+            hasDataChannel = hasDataChannel || description.media.contains { $0.kind == .application }
+            if type == "offer" {
+                try materializeRemoteReceivers(
+                    from: description,
+                    on: peerObject,
+                    in: context,
+                    events: events
+                )
+            }
+            updateNegotiatedTransceivers(
+                from: description,
+                setsCurrentDirection: type == "answer"
+            )
+        }
+
         if signalingState != previousState {
             try events.dispatch(DOMEvent(type: "signalingstatechange"), on: peerObject)
+        }
+        if type == "rollback" {
+            transport.submit(.rollback(local: false))
+        } else {
+            transport.submit(.remoteDescription(sdp: sdp, isOffer: type == "offer"))
+            configureMediaTransportIfReady()
         }
     }
 
@@ -688,6 +802,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         }
         guard let candidateString, !candidateString.isEmpty else {
             // Null, omitted, or empty candidate signals end-of-candidates.
+            transport.submit(.addCandidate(nil))
             return
         }
         guard sdpMid != nil || sdpMLineIndex != nil else {
@@ -696,6 +811,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         guard ParsedICECandidate.parse(candidateString) != nil else {
             throw JSHostException("OperationError", "Invalid ICE candidate string")
         }
+        transport.submit(.addCandidate(candidateString))
     }
 
     func restartIce(on peerObject: JSObject, events: EventInterfaces) {
@@ -704,11 +820,19 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         scheduleNegotiationNeeded(on: peerObject, events: events)
     }
 
+    func requestNegotiation(on peerObject: JSObject, events: EventInterfaces) {
+        guard !isClosed else { return }
+        scheduleNegotiationNeeded(on: peerObject, events: events)
+    }
+
+    private func scheduleNegotiationAfterRTPMutation() {
+        guard let wrapperObject, let events else { return }
+        requestNegotiation(on: wrapperObject, events: events)
+    }
+
     func close() {
         guard !isClosed else { return }
         signalingGeneration &+= 1
-        gatheringGeneration &+= 1
-        gatheringRetainer?.setObserved(false)
         signalingState = .closed
         iceConnectionState = .closed
         connectionState = .closed
@@ -717,7 +841,498 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         if let wrapperObject { timers?.cancelTasks(for: wrapperObject) }
         let owned = channels
         channels.removeAll()
+        mediaBridge.close(rtpState.transceivers)
         for box in owned { box.channel?.closeFromPeerConnection() }
+        discardTransport()
+    }
+
+    /// The event task captures only the transport stream and this Sendable
+    /// inbox closure. It never captures a JavaScript object or this peer.
+    func attachTransportDelivery(_ deliver: @escaping @Sendable (PeerTransport.Event) -> Void) {
+        guard transportDeliveryTask == nil else { return }
+        let stream = transport.events
+        transportDeliveryTask = Task {
+            for await event in stream {
+                guard !Task.isCancelled else { return }
+                deliver(event)
+            }
+        }
+    }
+
+    func discardTransport() {
+        transportDeliveryTask?.cancel()
+        transportDeliveryTask = nil
+        transport.close()
+        connections?.unregister(self)
+    }
+
+    func deliverTransportEvent(
+        _ event: PeerTransport.Event,
+        on peerObject: JSObject,
+        in context: JSContext,
+        events: EventInterfaces,
+        artifacts: ScriptRTCConnections.Artifacts
+    ) throws {
+        guard !isClosed else { return }
+        switch event {
+        case .gathering:
+            guard iceGatheringState != .gathering else { return }
+            iceGatheringState = .gathering
+            try events.dispatch(DOMEvent(type: "icegatheringstatechange"), on: peerObject)
+
+        case .candidate(let value, let mid, let index, let usernameFragment):
+            let candidate = context.makeHostObject(prototype: artifacts.iceCandidatePrototype)
+            candidate.hostState = ScriptRTCIceCandidate(
+                candidate: value,
+                sdpMid: mid,
+                sdpMLineIndex: index,
+                usernameFragment: usernameFragment,
+                relayProtocol: nil,
+                url: nil
+            )
+            try events.dispatch(
+                DOMEvent(type: "icecandidate"),
+                on: peerObject,
+                prototype: artifacts.iceEventPrototype
+            ) { eventObject in
+                artifacts.iceCandidateSlot[eventObject] = .object(candidate)
+                artifacts.iceURLSlot[eventObject] = .null
+            }
+
+        case .gatheringComplete:
+            guard iceGatheringState != .complete else { return }
+            iceGatheringState = .complete
+            try events.dispatch(DOMEvent(type: "icegatheringstatechange"), on: peerObject)
+            try events.dispatch(
+                DOMEvent(type: "icecandidate"),
+                on: peerObject,
+                prototype: artifacts.iceEventPrototype
+            ) { eventObject in
+                artifacts.iceCandidateSlot[eventObject] = .null
+                artifacts.iceURLSlot[eventObject] = .null
+            }
+
+        case .candidateError(let url, let code, let message):
+            try events.dispatch(
+                DOMEvent(type: "icecandidateerror"),
+                on: peerObject,
+                prototype: artifacts.iceErrorEventPrototype
+            ) { eventObject in
+                artifacts.iceErrorAddressSlot[eventObject] = .null
+                artifacts.iceErrorPortSlot[eventObject] = .null
+                artifacts.iceErrorURLSlot[eventObject] = .string(url)
+                artifacts.iceErrorCodeSlot[eventObject] = .number(Double(code))
+                artifacts.iceErrorTextSlot[eventObject] = .string(message)
+            }
+
+        case .iceState(let state):
+            let next = Self.iceState(from: state)
+            guard iceConnectionState != next else { return }
+            iceConnectionState = next
+            try events.dispatch(DOMEvent(type: "iceconnectionstatechange"), on: peerObject)
+
+        case .connectionState(let state):
+            let next = Self.connectionState(from: state)
+            guard connectionState != next else { return }
+            connectionState = next
+            try events.dispatch(DOMEvent(type: "connectionstatechange"), on: peerObject)
+
+        case .selectedPair(let pair):
+            selectedCandidatePair = pair
+
+        case .incomingChannel(let handle, let definition):
+            guard channel(for: handle) == nil, let timers else { return }
+            let state = ScriptRTCDataChannel(
+                label: definition.label,
+                ordered: definition.ordered,
+                maxPacketLifeTime: definition.maxPacketLifeTime,
+                maxRetransmits: definition.maxRetransmits,
+                protocolName: definition.protocolName,
+                negotiated: definition.negotiated,
+                id: definition.id,
+                handle: handle,
+                transport: transport,
+                events: events,
+                timers: timers
+            )
+            let channel = context.makeHostObject(prototype: artifacts.dataChannelPrototype)
+            state.wrapperObject = channel
+            channel.hostState = state
+            channels.append(WeakChannel(handle: handle, channel: state))
+            try events.dispatch(
+                DOMEvent(type: "datachannel"),
+                on: peerObject,
+                prototype: artifacts.dataChannelEventPrototype
+            ) { eventObject in
+                artifacts.dataChannelEventSlot[eventObject] = .object(channel)
+            }
+
+        case .channelOpen(let handle, let id):
+            if let channel = channel(for: handle), let object = channel.wrapperObject {
+                try channel.opened(id: id, on: object, events: events)
+            }
+
+        case .message(let handle, let data, let binary):
+            if let channel = channel(for: handle), let object = channel.wrapperObject {
+                try channel.deliverMessage(
+                    data,
+                    binary: binary,
+                    on: object,
+                    in: context,
+                    events: events,
+                    blobPrototype: artifacts.blobPrototype
+                )
+            }
+
+        case .bufferedAmountDrained(let handle, let bytes):
+            if let channel = channel(for: handle), let object = channel.wrapperObject {
+                try channel.drain(bytes, on: object, events: events)
+            }
+
+        case .channelError(let handle, _):
+            if let channel = channel(for: handle), let object = channel.wrapperObject {
+                try channel.failed(on: object, events: events)
+            }
+
+        case .channelClosed(let handle):
+            if let channel = channel(for: handle), let object = channel.wrapperObject {
+                try channel.closed(on: object, events: events)
+            }
+
+        case .mediaFrame(let mid, let frame):
+            mediaBridge.receive(frame, mid: mid)
+
+        case .mediaState(let mid, let state):
+            if state == .stopped,
+                let transceiver = rtpState.transceivers.first(where: { $0.mid == mid })
+            {
+                mediaBridge.remove(mid: mid, sender: transceiver.sender, receiver: transceiver.receiver)
+            }
+
+        case .rtcp, .mediaError:
+            break
+
+        case .error:
+            if iceConnectionState != .failed {
+                iceConnectionState = .failed
+                try events.dispatch(DOMEvent(type: "iceconnectionstatechange"), on: peerObject)
+            }
+            if connectionState != .failed {
+                connectionState = .failed
+                try events.dispatch(DOMEvent(type: "connectionstatechange"), on: peerObject)
+            }
+        }
+    }
+
+    private func channel(for handle: UUID) -> ScriptRTCDataChannel? {
+        channels.removeAll { $0.channel == nil }
+        return channels.first { $0.handle == handle }?.channel
+    }
+
+    func statsReport(in context: JSContext) throws -> ScriptRTCStatsReport {
+        // A newly constructed peer has no underlying transport yet. Match the
+        // empty report WebRTC exposes before a description creates one.
+        guard localDescription != nil || remoteDescription != nil || selectedCandidatePair != nil else {
+            return ScriptRTCStatsReport()
+        }
+        var entries: [(key: String, value: JSValue)] = []
+        let transport = try context.makeObject()
+        transport["id"] = .string("transport")
+        transport["type"] = .string("transport")
+        transport["iceState"] = .string(iceConnectionState.rawValue)
+        transport["dtlsState"] = .string(connectionState.rawValue)
+        if let selectedCandidatePair {
+            transport["selectedCandidatePairId"] = .string("candidate-pair")
+            let pair = try context.makeObject()
+            pair["id"] = .string("candidate-pair")
+            pair["type"] = .string("candidate-pair")
+            pair["state"] = .string(connectionState == .connected ? "succeeded" : "in-progress")
+            pair["localCandidateId"] = .string("local-candidate")
+            pair["remoteCandidateId"] = .string("remote-candidate")
+            entries.append(("candidate-pair", .object(pair)))
+
+            let local = try context.makeObject()
+            local["id"] = .string("local-candidate")
+            local["type"] = .string("local-candidate")
+            local["candidateType"] = .string(selectedCandidatePair.local.type.rawValue)
+            local["protocol"] = .string(selectedCandidatePair.local.transport.rawValue)
+            local["port"] = .number(Double(selectedCandidatePair.local.endpoint.port))
+            entries.append(("local-candidate", .object(local)))
+
+            let remote = try context.makeObject()
+            remote["id"] = .string("remote-candidate")
+            remote["type"] = .string("remote-candidate")
+            remote["candidateType"] = .string(selectedCandidatePair.remote.type.rawValue)
+            remote["protocol"] = .string(selectedCandidatePair.remote.transport.rawValue)
+            remote["port"] = .number(Double(selectedCandidatePair.remote.endpoint.port))
+            entries.append(("remote-candidate", .object(remote)))
+        }
+        entries.append(("transport", .object(transport)))
+        for (index, channel) in channels.enumerated() {
+            guard let channel = channel.channel else { continue }
+            let entry = try context.makeObject()
+            let identifier = "data-channel-\(index)"
+            entry["id"] = .string(identifier)
+            entry["type"] = .string("data-channel")
+            entry["label"] = .string(channel.label)
+            entry["protocol"] = .string(channel.protocolName)
+            entry["state"] = .string(channel.readyState.rawValue)
+            entry["dataChannelIdentifier"] = channel.id.map { .number(Double($0)) } ?? .null
+            entry["bufferedAmount"] = .number(channel.bufferedAmount)
+            entries.append((identifier, .object(entry)))
+        }
+        return ScriptRTCStatsReport(entries: entries)
+    }
+
+    private static func iceState(from state: ICEConnectionState) -> IceConnectionState {
+        switch state {
+        case .new: .new
+        case .checking: .checking
+        case .connected: .connected
+        case .completed: .completed
+        case .failed: .failed
+        case .disconnected: .disconnected
+        case .closed: .closed
+        }
+    }
+
+    private static func connectionState(from state: PeerTransport.State) -> ConnectionState {
+        switch state {
+        case .new: .new
+        case .connecting: .connecting
+        case .connected: .connected
+        case .disconnected: .disconnected
+        case .failed: .failed
+        case .closed: .closed
+        }
+    }
+
+    private func jsepConfiguration() throws -> RTCJSEPConfiguration {
+        guard let numericSessionID = UInt64(sessionID) else {
+            throw JSHostException("OperationError", "Invalid WebRTC session identifier")
+        }
+        let fingerprint = try RTCDTLSFingerprint(value: fingerprint)
+        var media: [RTCJSEPMedia] = []
+        for (index, transceiver) in rtpState.transceivers.enumerated() {
+            let kind: RTCSDPMediaKind = transceiver.kind == "audio" ? .audio : .video
+            let direction = RTCSDPDirection(rawValue: transceiver.direction) ?? .inactive
+            let streamIDs = transceiver.sender.streamObjects.compactMap { stream -> RTCSDPStreamID? in
+                guard let state = stream.hostState as? ScriptMediaStream else { return nil }
+                let trackID = (transceiver.sender.trackObject?.hostState as? ScriptMediaTrack)?.id
+                return RTCSDPStreamID(streamID: state.id, trackID: trackID)
+            }
+            media.append(
+                RTCJSEPMedia(
+                    kind: kind,
+                    mid: transceiver.mid ?? String(index),
+                    direction: direction,
+                    codecs: rtpCodecs(for: kind),
+                    streamIDs: streamIDs,
+                    localSSRC: transceiver.localSSRC == 0 ? nil : transceiver.localSSRC,
+                    cname: cname
+                )
+            )
+        }
+        if hasDataChannel {
+            media.append(.dataChannel(mid: String(media.count)))
+        }
+        return RTCJSEPConfiguration(
+            origin: RTCSDPOrigin(sessionID: numericSessionID, sessionVersion: sessionVersion),
+            iceCredentials: ICECredentials(usernameFragment: iceUfrag, password: icePwd),
+            fingerprint: fingerprint,
+            media: media,
+            bundle: configuration.bundlePolicy != "max-compat"
+        )
+    }
+
+    private func rtpCodecs(for kind: RTCSDPMediaKind) -> [RTCSDPCodec] {
+        let source: [RTPCodec]
+        switch kind {
+        case .audio: source = [.opus, .pcmu]
+        case .video: source = [.h264]
+        case .application, .unknown: return []
+        }
+        return source.map { codec in
+            let name =
+                codec.mimeType.split(separator: "/", maxSplits: 1).last.map(String.init) ?? codec.mimeType
+            let parameters =
+                codec.formatParameters.isEmpty
+                ? nil
+                : codec.formatParameters.sorted { $0.key < $1.key }
+                    .map { "\($0.key)=\($0.value)" }
+                    .joined(separator: ";")
+            return RTCSDPCodec(
+                payloadType: codec.payloadType,
+                name: name,
+                clockRate: codec.clockRate,
+                channels: codec.channels,
+                formatParameters: parameters
+            )
+        }
+    }
+
+    private func configureMediaTransportIfReady() {
+        guard signalingState == .stable,
+            let localSDP = currentLocalDescription?.data.sdp,
+            let remoteSDP = currentRemoteDescription?.data.sdp,
+            let local = try? RTCSDP.parse(localSDP),
+            let remote = try? RTCSDP.parse(remoteSDP)
+        else { return }
+
+        var media: [PeerTransport.Media] = []
+        for transceiver in rtpState.transceivers where !transceiver.stopped {
+            guard let mid = transceiver.mid,
+                let localSection = local.media.first(where: { $0.mid == mid }),
+                let remoteSection = remote.media.first(where: { $0.mid == mid }),
+                localSection.port != 0,
+                remoteSection.port != 0,
+                let codec = negotiatedRTPCodec(local: localSection, remote: remoteSection),
+                let mediaType: NegotiatedMediaSection.MediaType =
+                    transceiver.kind == "audio" ? .audio : .video
+            else { continue }
+            let sequence = mediaSequenceNumbers[mid] ?? UInt16.random(in: .min ... .max)
+            mediaSequenceNumbers[mid] = sequence
+            media.append(
+                .init(
+                    section: .init(
+                        mid: mid,
+                        mediaType: mediaType,
+                        codecs: [codec],
+                        rtcpMux: localSection.rtcpMux && remoteSection.rtcpMux,
+                        localSSRC: transceiver.localSSRC,
+                        remoteSSRC: remoteSection.ssrcAttributes.first?.ssrc
+                    ),
+                    codec: codec,
+                    initialSequenceNumber: sequence
+                )
+            )
+            mediaBridge.configure(
+                mid: mid,
+                codec: codec,
+                remoteSSRC: remoteSection.ssrcAttributes.first?.ssrc,
+                sender: transceiver.sender,
+                receiver: transceiver.receiver
+            )
+        }
+        transport.submit(.configureMedia(media))
+    }
+
+    private func negotiatedRTPCodec(
+        local: RTCSDPMediaSection,
+        remote: RTCSDPMediaSection
+    ) -> RTPCodec? {
+        for codec in local.codecs {
+            guard
+                remote.codecs.contains(where: {
+                    $0.name.caseInsensitiveCompare(codec.name) == .orderedSame
+                        && $0.clockRate == codec.clockRate
+                })
+            else { continue }
+            let mimeType = "\(local.kind.token)/\(codec.name)"
+            return RTPCodec(
+                mimeType: mimeType,
+                clockRate: codec.clockRate,
+                channels: codec.channels ?? 1,
+                payloadType: codec.payloadType,
+                formatParameters: codec.formatParameterValues
+            )
+        }
+        return nil
+    }
+
+    private func updateNegotiatedTransceivers(
+        from document: RTCSDPDocument,
+        setsCurrentDirection: Bool
+    ) {
+        var available = rtpState.transceivers
+        for section in document.media where section.kind == .audio || section.kind == .video {
+            let kind = section.kind == .audio ? "audio" : "video"
+            let index =
+                section.mid.flatMap { mid in
+                    available.firstIndex { $0.mid == mid }
+                } ?? available.firstIndex { $0.kind == kind }
+            guard let index else { continue }
+            let transceiver = available.remove(at: index)
+            transceiver.updateNegotiated(
+                mid: section.mid,
+                currentDirection: setsCurrentDirection
+                    ? section.direction.rawValue
+                    : transceiver.currentDirection
+            )
+        }
+    }
+
+    /// Applies the receiver side of a remote offer before answer generation.
+    /// These objects are realm-local, while the later media pipeline exchanges
+    /// only Sendable encoded frames with `PeerTransport`.
+    private func materializeRemoteReceivers(
+        from description: RTCSDPDocument,
+        on peerObject: JSObject,
+        in context: JSContext,
+        events: EventInterfaces
+    ) throws {
+        for section in description.media {
+            let kind: String
+            switch section.kind {
+            case .audio: kind = "audio"
+            case .video: kind = "video"
+            case .application, .unknown: continue
+            }
+            guard section.port != 0, let mid = section.mid,
+                section.direction == .sendOnly || section.direction == .sendRecv
+            else { continue }
+
+            let transceiver: ScriptRTCRtpTransceiver
+            let transceiverObject: JSObject
+            let isNewRemoteAssociation: Bool
+            if let existing = rtpState.transceivers.first(where: {
+                $0.mid == mid || ($0.mid == nil && $0.kind == kind)
+            }), let object = existing.wrapperObject {
+                transceiver = existing
+                transceiverObject = object
+                isNewRemoteAssociation = existing.mid != mid
+            } else {
+                transceiverObject = try ScriptRTCRtpBindings.makeTransceiver(
+                    kind: kind,
+                    localTrack: nil,
+                    streams: [],
+                    direction: "recvonly",
+                    encodings: [],
+                    peer: rtpState,
+                    prototypes: rtpPrototypes,
+                    context: context,
+                    makeRemoteTrack: { kind in
+                        guard let kind = ScriptMediaTrack.Kind(rawValue: kind) else { return nil }
+                        guard let bridge else { return nil }
+                        return try ScriptMedia.makeRemoteTrack(kind: kind, in: bridge)
+                    }
+                )
+                guard let state = transceiverObject.hostState as? ScriptRTCRtpTransceiver else {
+                    throw JSError.host("Remote RTCRtpTransceiver was not installed")
+                }
+                transceiver = state
+                isNewRemoteAssociation = true
+            }
+            transceiver.updateNegotiated(mid: mid, currentDirection: transceiver.currentDirection)
+            guard isNewRemoteAssociation else { continue }
+            guard let track = transceiver.receiver.trackObject,
+                let receiver = transceiver.receiver.wrapperObject
+            else { continue }
+            let streams = try section.streamIDs.map { _ in
+                try ScriptMedia.makeRemoteStream(tracks: [track], in: context, events: events)
+            }
+            transceiver.receiver.setTrack(track, streams: streams)
+            try events.dispatch(
+                DOMEvent(type: "track"),
+                on: peerObject,
+                prototype: trackEvent.prototype
+            ) { eventObject in
+                trackEvent.receiverSlot[eventObject] = .object(receiver)
+                trackEvent.trackSlot[eventObject] = .object(track)
+                trackEvent.streamsSlot[eventObject] = try context.makeArray(streams.map(JSValue.object))
+                trackEvent.transceiverSlot[eventObject] = .object(transceiverObject)
+            }
+        }
     }
 
     private func validateLocalDescriptionType(_ type: String) throws {
@@ -757,9 +1372,6 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
 
     private func updateTaskRetention() {
         negotiationRetainer?.setObserved(listeners.observes("negotiationneeded"))
-        gatheringRetainer?.setObserved(
-            listeners.observes("icegatheringstatechange") || listeners.observes("icecandidate")
-        )
     }
 
     private func clearNegotiationNeeded() {
@@ -801,61 +1413,6 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         }
     }
 
-    private func scheduleICEGathering(
-        on peerObject: JSObject,
-        iceEventPrototype: JSObject,
-        iceCandidateSlot: JSHostSlot,
-        iceURLSlot: JSHostSlot,
-        events: EventInterfaces
-    ) {
-        guard let timers else { return }
-        gatheringGeneration &+= 1
-        let generation = gatheringGeneration
-        gatheringRetainer?.setObserved(false)
-        let retainer = TaskRetainer(
-            peerObject,
-            observed: listeners.observes("icegatheringstatechange") || listeners.observes("icecandidate")
-        )
-        gatheringRetainer = retainer
-        timers.queueTask(for: peerObject) {
-            [weak self, weak events, weak peerObject, weak iceEventPrototype] _ in
-            withExtendedLifetime(retainer) {}
-            guard let self, let events, let peerObject, !self.isClosed,
-                self.gatheringGeneration == generation
-            else {
-                return
-            }
-            if self.iceGatheringState != .gathering {
-                self.iceGatheringState = .gathering
-                try events.dispatch(DOMEvent(type: "icegatheringstatechange"), on: peerObject)
-            }
-            guard !self.isClosed, self.gatheringGeneration == generation, let timers = self.timers else {
-                return
-            }
-            timers.queueTask(for: peerObject) {
-                [weak self, weak events, weak peerObject, weak iceEventPrototype] _ in
-                withExtendedLifetime(retainer) {}
-                guard let self, let events, let peerObject, !self.isClosed,
-                    self.gatheringGeneration == generation
-                else {
-                    return
-                }
-                self.iceGatheringState = .complete
-                try events.dispatch(DOMEvent(type: "icegatheringstatechange"), on: peerObject)
-                guard !self.isClosed, self.gatheringGeneration == generation, let iceEventPrototype else {
-                    return
-                }
-                try events.dispatch(
-                    DOMEvent(type: "icecandidate"),
-                    on: peerObject,
-                    prototype: iceEventPrototype
-                ) { eventObject in
-                    iceCandidateSlot[eventObject] = .null
-                    iceURLSlot[eventObject] = .null
-                }
-            }
-        }
-    }
 }
 
 /// RFC 7064 / RFC 7065 ICE server URL validation for `RTCIceServer.urls`.
@@ -964,7 +1521,8 @@ enum ScriptRTCIceURLValidator {
     }
 }
 
-/// Minimal RFC 4566 / RFC 8829 (JSEP) SDP builder and structural validator.
+/// Web-facing helpers for SDP-adjacent values. SDP itself is parsed and
+/// serialized by the structured WebRTC SDP model.
 enum ScriptRTCSDP {
     enum MediaSection {
         case application(mid: String, setup: String)
@@ -1119,20 +1677,6 @@ enum ScriptRTCSDP {
     static func randomICEUfrag() -> String { randomICEChars(count: 8) }
 
     static func randomICEPwd() -> String { randomICEChars(count: 24) }
-
-    static func randomFingerprint() -> String {
-        var bytes = [UInt8](repeating: 0, count: 32)
-        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
-        let hex = Array("0123456789ABCDEF".utf8)
-        var output: [UInt8] = []
-        output.reserveCapacity(95)
-        for (index, byte) in bytes.enumerated() {
-            if index > 0 { output.append(0x3A) }
-            output.append(hex[Int(byte >> 4)])
-            output.append(hex[Int(byte & 0x0F)])
-        }
-        return String(decoding: output, as: UTF8.self)
-    }
 
     private static func randomICEChars(count: Int) -> String {
         let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".utf8)

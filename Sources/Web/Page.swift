@@ -25,6 +25,9 @@ public final class Page {
 
     let visibility: Visibility
     package var clipboard: ClipboardBackend
+    /// Supplied by the browser shell for a top-level tab. Frames retain the
+    /// same gate while resolving permission against their own origin.
+    package var mediaCapture: (any ScriptMediaCaptureProvider)?
     private var requestedHidden = false
     public let document: Node
     let location: DocumentLocation
@@ -507,6 +510,7 @@ public final class Page {
             origin: opener?.windowDocument.origin ?? page.windowDocument.origin,
             initialHref: request.initialHref
         )
+        page.mediaCapture = opener?.mediaCapture
         page.location.windowDocument = page.windowDocument
         if let opener, let base {
             page.windowDocument.fetchClient.update(url: request.source, base: base, policy: opener.policy)
@@ -611,6 +615,9 @@ public final class Page {
         { [weak self, responsiveImages, mediaPreferences] node, viewport in
             if node.tag == "object" {
                 return (self?.inlineFrames[ObjectIdentifier(node)]?.image, nil)
+            }
+            if node.tag == "video", let image = self?.scripts?.mediaPresentation.image(for: node) {
+                return (image, nil)
             }
             let image = responsiveImages[ObjectIdentifier(node)]
             guard node.parent?.tag == "picture" else { return (image, nil) }
@@ -771,6 +778,7 @@ public final class Page {
         downloadFolder: URL? = nil,
         networkLog: NetworkLog? = nil,
         history: NavigationHistory,
+        mediaCapture: (any ScriptMediaCaptureProvider)? = nil,
         context: AuxiliaryContext? = nil,
         auxiliary: AuxiliaryNavigation? = nil,
         submission: FormNavigation? = nil,
@@ -811,6 +819,7 @@ public final class Page {
                 visibility: visibility,
                 clipboard: clipboard,
                 downloadFolder: downloadFolder,
+                mediaCapture: mediaCapture,
                 progress: progress,
                 preview: target == url ? preview : nil,
                 navigation: attempt,
@@ -874,6 +883,7 @@ public final class Page {
         visibility: Visibility,
         clipboard: ClipboardBackend,
         downloadFolder: URL?,
+        mediaCapture: (any ScriptMediaCaptureProvider)?,
         progress: @escaping ProgressHandler,
         preview: LoadingPreview?,
         navigation: NetworkLog.Navigation?,
@@ -939,6 +949,7 @@ public final class Page {
             visibility: visibility,
             clipboard: clipboard
         )
+        page.mediaCapture = mediaCapture
         var provisional = history
         provisional.commit(response.url, replacing: entry, restoring: restoring)
         page.location.history = provisional
@@ -1485,6 +1496,7 @@ public final class Page {
             workerScriptLoader: workerScriptLoader,
             navigatorOverrides: navigatorOverrides
         )
+        bridge.mediaCapture = mediaCapture
         bridge.dialogHandler = { [weak self] request in
             self?.automationOptions.dialogHandler?(request) ?? PageDialogResponse(accept: false)
         }
@@ -1817,6 +1829,8 @@ public final class Page {
         var fetching = documentFonts?.isLoading == true || loader.hasPending
         if let scripts {
             scripts.fetches.observe(wake)
+            scripts.rtcConnections.observe { wake.yield() }
+            scripts.mediaPresentation.observe { wake.yield() }
             scripts.windowDocument.inbox.observe { wake.yield() }
             scripts.storageEvents.observe { wake.yield() }
             scripts.clipboardChanges.observe { wake.yield() }

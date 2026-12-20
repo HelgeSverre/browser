@@ -90,6 +90,7 @@ final class FrameNavigation {
         viewport: LayoutViewport?,
         screen: ScreenMetrics,
         visibility: Page.Visibility,
+        mediaCapture: (any ScriptMediaCaptureProvider)?,
         now: @escaping @Sendable () -> ContinuousClock.Instant
     ) {
         let timeOrigin = now()
@@ -149,6 +150,7 @@ final class FrameNavigation {
                     inheritedBaseURL: baseURL,
                     document: committed
                 )
+                child.mediaCapture = mediaCapture
                 let hints = policy.network?.clientHints ?? .navigation
                 let hintContainer = hints.policy?.container(
                     allow: allow,

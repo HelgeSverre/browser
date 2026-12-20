@@ -1075,7 +1075,7 @@ final class Box {
             word: resolvedSpacing("word-spacing")
         )
         let source =
-            node.tag == "img" || node.objectRepresentation == .image
+            node.tag == "img" || node.tag == "video" || node.objectRepresentation == .image
             ? engine.imageProvider?(node, engine.viewport) : nil
         // A selected source with either dimension replaces both img hints.
         // Author declarations still win independently on each axis.

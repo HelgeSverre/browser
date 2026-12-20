@@ -1,7 +1,7 @@
 import Foundation
 import Network
 
-/// The client-hint subset of a document's Permissions Policy. A frame inherits
+/// The supported Permissions Policy features for a document. A frame inherits
 /// a decision per feature, then applies its own declarations to each request.
 package struct ClientHintPolicy: Sendable {
     /// Keep the container's declaration until the response has established
@@ -23,8 +23,12 @@ package struct ClientHintPolicy: Sendable {
     private static let defaults: [String: Bool] = {
         var features = [
             highEntropy: true,
+            // Media Capture and Streams delegates these to Permissions Policy
+            // with a default allowlist of `self`.
+            "camera": false,
             "clipboard-read": false,
             "clipboard-write": false,
+            "microphone": false,
         ]
         for hint in ClientHint.allCases { features[hint.featureName] = hint.isDefault }
         return features

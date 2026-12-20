@@ -90,7 +90,7 @@ extension Engine {
         imageProvider = provider
         var update = ImageUpdate.paint
         root.visitStyleTree { box in
-            let resolved = box.node.tag == "img" ? provider(box.node, viewport).image : nil
+            let resolved = ["img", "video"].contains(box.node.tag) ? provider(box.node, viewport).image : nil
             guard let image = resolved ?? box.node.imageSource.flatMap({ images[$0] }) else {
                 return
             }
@@ -110,7 +110,7 @@ extension Engine {
 
 extension Box {
     fileprivate var hasFixedImageGeometry: Bool {
-        node.tag == "img" && (display == "block" || display == "inline-block")
+        ["img", "video"].contains(node.tag) && (display == "block" || display == "inline-block")
             && !measuredIntrinsicWidth && !overflow.scrollable && frame.height > 0
             && dimension("width", 0, percentagesAreAuto: true) != nil
             && dimension("height", 0, percentagesAreAuto: true) != nil

@@ -1,0 +1,190 @@
+import Foundation
+import JavaScript
+import Networking
+import Testing
+
+@testable import Web
+
+@Suite("WebRTC RTP binding state")
+struct ScriptRTCRTPTests {
+    @Test func transceiverBindingsExposeStableSenderReceiverAndLifecycle() async throws {
+        let page = Page(
+            html: """
+                <script>
+                const pc = new RTCPeerConnection();
+                const transceiver = pc.addTransceiver("audio", { direction: "sendonly" });
+                const sender = transceiver.sender;
+                const receiver = transceiver.receiver;
+                const typeError = callback => {
+                  try { callback(); return false; } catch (error) { return error instanceof TypeError; }
+                };
+                const initial = sender.getParameters();
+                const stableLists = pc.getTransceivers()[0] === transceiver
+                  && pc.getSenders()[0] === sender
+                  && pc.getReceivers()[0] === receiver;
+                const receiverTrack = receiver.track;
+                const invalidDirection = typeError(() => { transceiver.direction = "invalid"; });
+                pc.removeTrack(sender);
+                const afterRemoval = pc.getSenders()[0] === sender
+                  && sender.track === null
+                  && transceiver.stopped === false;
+                const wasSendOnly = transceiver.direction === "sendonly";
+                transceiver.stop();
+                document.title = [
+                  transceiver instanceof RTCRtpTransceiver,
+                  sender instanceof RTCRtpSender,
+                  receiver instanceof RTCRtpReceiver,
+                  Array.isArray(RTCRtpSender.getCapabilities("audio").codecs),
+                  Array.isArray(RTCRtpReceiver.getCapabilities("video").headerExtensions),
+                  stableLists,
+                  receiverTrack && receiverTrack.kind === "audio",
+                  transceiver.mid === null,
+                  wasSendOnly,
+                  invalidDirection,
+                  typeof initial.transactionId === "string" && initial.encodings.length === 1,
+                  afterRemoval,
+                  transceiver.stopped && transceiver.direction === "inactive"
+                ].join(",");
+                </script>
+                """,
+            url: URL(string: "https://rtp.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "true,true,true,true,true,true,true,true,true,true,true,true,true")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func transceiverDirectionIsRepresentedInTheGeneratedOffer() async throws {
+        let page = Page(
+            html: """
+                <script>
+                (async () => {
+                  const pc = new RTCPeerConnection();
+                  pc.addTransceiver("audio", { direction: "sendonly" });
+                  const offer = await pc.createOffer();
+                  const audio = offer.sdp.split("m=audio")[1];
+                  document.title = [
+                    offer.type === "offer",
+                    audio.includes("a=sendonly"),
+                    !audio.includes("a=recvonly")
+                  ].join(",");
+                })();
+                </script>
+                """,
+            url: URL(string: "https://rtp.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "true,true,true")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func remoteOfferCreatesStableReceiverAndTrackEventForEachReceivingSection() async throws {
+        let page = Page(
+            html: """
+                <script>
+                (async () => {
+                  const sender = new RTCPeerConnection();
+                  sender.addTransceiver("audio", { direction: "sendonly" });
+                  sender.addTransceiver("video", { direction: "sendonly" });
+                  const offer = await sender.createOffer();
+
+                  const receiver = new RTCPeerConnection();
+                  const received = [];
+                  receiver.ontrack = event => received.push([
+                    event.track.kind,
+                    event.track === event.receiver.track,
+                    event.transceiver.receiver === event.receiver,
+                    event.streams.length
+                  ].join(":"));
+                  await receiver.setRemoteDescription(offer);
+
+                  const transceivers = receiver.getTransceivers();
+                  const tracks = receiver.getReceivers().map(item => item.track);
+                  document.title = [
+                    transceivers.length === 2,
+                    tracks.length === 2,
+                    tracks[0] !== null && tracks[1] !== null,
+                    transceivers.every(item => item.direction === "recvonly" && item.mid !== null),
+                    received.slice().sort().join(",") === "audio:true:true:0,video:true:true:0",
+                    tracks[0] === receiver.getReceivers()[0].track,
+                    tracks[1] === receiver.getReceivers()[1].track
+                  ].join(",");
+                })();
+                </script>
+                """,
+            url: URL(string: "https://rtp.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "true,true,true,true,true,true,true")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func senderRemovalKeepsTheSenderAndTransceiverObservable() throws {
+        let sender = ScriptRTCRtpSender(kind: "audio", trackObject: nil, streamObjects: [])
+        let receiver = ScriptRTCRtpReceiver(kind: "audio", trackObject: nil)
+        let transceiver = ScriptRTCRtpTransceiver(kind: "audio", sender: sender, receiver: receiver)
+        let peer = ScriptRTCRtpPeerState()
+        peer.addTransceiver(transceiver)
+
+        peer.removeSender(sender)
+
+        #expect(peer.senders().count == 1)
+        #expect(peer.receivers().count == 1)
+        #expect(sender.trackObject == nil)
+        #expect(transceiver.stopped == false)
+        #expect(transceiver.direction == "sendrecv")
+    }
+
+    @Test func transceiverDirectionRequiresValidLiveDirection() throws {
+        let sender = ScriptRTCRtpSender(kind: "video", trackObject: nil, streamObjects: [])
+        let receiver = ScriptRTCRtpReceiver(kind: "video", trackObject: nil)
+        let transceiver = ScriptRTCRtpTransceiver(kind: "video", sender: sender, receiver: receiver)
+
+        try transceiver.setDirection("recvonly")
+        #expect(transceiver.direction == "recvonly")
+        #expect(throws: JSError.self) { try transceiver.setDirection("duplex") }
+
+        transceiver.stop()
+        #expect(transceiver.stopped)
+        #expect(transceiver.direction == "inactive")
+        #expect(transceiver.currentDirection == "inactive")
+        #expect(throws: JSHostException.self) { try transceiver.setDirection("sendonly") }
+    }
+
+    @Test func changedRTPStateNotifiesItsOwningPeerOncePerMutation() throws {
+        let sender = ScriptRTCRtpSender(kind: "audio", trackObject: nil, streamObjects: [])
+        let receiver = ScriptRTCRtpReceiver(kind: "audio", trackObject: nil)
+        let transceiver = ScriptRTCRtpTransceiver(kind: "audio", sender: sender, receiver: receiver)
+        let peer = ScriptRTCRtpPeerState()
+        var mutations = 0
+        peer.onMutation = { mutations += 1 }
+        peer.addTransceiver(transceiver)
+
+        try transceiver.setDirection("recvonly")
+        try transceiver.setDirection("recvonly")
+        transceiver.stop()
+        transceiver.stop()
+
+        #expect(mutations == 2)
+    }
+
+    @Test func senderRejectsAStaleParametersTransaction() throws {
+        let sender = ScriptRTCRtpSender(kind: "audio", trackObject: nil, streamObjects: [])
+        #expect(throws: JSHostException.self) {
+            try sender.setEncodings([.init()], transactionID: "old-transaction")
+        }
+
+        let encoding = ScriptRTCRtpSender.Encoding(rid: "low", active: false, maxBitrate: 24_000)
+        try sender.setEncodings([encoding], transactionID: sender.transactionID)
+        #expect(sender.encodings == [encoding])
+    }
+
+    @Test func senderRejectsTracksOfAnotherMediaKind() throws {
+        let sender = ScriptRTCRtpSender(kind: "audio", trackObject: nil, streamObjects: [])
+        #expect(throws: JSError.self) { try sender.replaceTrack(nil, kind: "video") }
+        try sender.replaceTrack(nil, kind: nil)
+    }
+}

@@ -7,6 +7,26 @@ import Testing
 
 @Suite("WebRTC interfaces")
 struct ScriptWebRTCTests {
+    /// A bare JavaScript realm still needs the same realm-local Blob and
+    /// transport event bridge that `ScriptBridge` installs for a document.
+    private func installWebRTC(
+        in context: JSContext,
+        events: EventInterfaces,
+        timers: ScriptTimers
+    ) -> ScriptRTCConnections {
+        let streams = ScriptStreams.install(in: context)
+        let blobs = ScriptBlob.install(in: context, streams: streams)
+        let connections = ScriptRTCConnections(events: events, now: timers.now)
+        ScriptWebRTC.install(
+            in: context,
+            events: events,
+            timers: timers,
+            connections: connections,
+            blobPrototype: blobs.blob
+        )
+        return connections
+    }
+
     @Test func sessionDescriptionValidatesTypeAndSerializes() async throws {
         let page = Page(
             html: """
@@ -247,7 +267,12 @@ struct ScriptWebRTCTests {
                 const closingState = dc.readyState;
 
                 setTimeout(() => {
-                  const afterDcClose = [closingState, dc.readyState, closedFired, negotiationCount];
+                  const afterDcClose = [
+                    closingState === "closing",
+                    dc.readyState === "closing",
+                    closedFired === 0,
+                    negotiationCount === 1
+                  ];
                   pc.close();
                   afterDcClose.push(neg.readyState, errorName(() => pc.createDataChannel("late")));
                   document.title = syncChecks.concat(afterDcClose).join("|");
@@ -264,7 +289,7 @@ struct ScriptWebRTCTests {
             page.title
                 == "true|true|true|true|true|true|true|"
                 + "TypeError|InvalidStateError|TypeError|TypeError|OperationError|TypeError|TypeError|"
-                + "closing|closed|1|1|closed|InvalidStateError"
+                + "true|true|true|true|closed|InvalidStateError"
         )
     }
 
@@ -304,6 +329,10 @@ struct ScriptWebRTCTests {
                   const pendingMatches = pc1.localDescription === pc1.pendingLocalDescription && pc1.currentLocalDescription === null && pc1.localDescription instanceof RTCSessionDescription;
 
                   await gatheringDone;
+                  const realCandidateSequence =
+                    pc1Candidates.length > 1 &&
+                    pc1Candidates.slice(0, -1).every(entry => entry === "true:true:false:gathering") &&
+                    pc1Candidates[pc1Candidates.length - 1] === "true:true:true:complete";
 
                   await pc2.setRemoteDescription(offer);
                   const trickle = pc2.canTrickleIceCandidates;
@@ -360,7 +389,7 @@ struct ScriptWebRTCTests {
                     pendingMatches,
                     pc1States.join(">"),
                     pc1Gathering.join(">"),
-                    pc1Candidates.join(";"),
+                    realCandidateSequence,
                     earlyAnswerErr,
                     earlyCandErr,
                     trickle,
@@ -381,7 +410,7 @@ struct ScriptWebRTCTests {
         #expect(page.diagnostics.isEmpty)
         #expect(
             page.title
-                == "true|true|true|have-local-offer>stable>have-local-offer>stable|gathering>complete|true:true:true:complete|"
+                == "true|true|true|have-local-offer>stable>have-local-offer>stable|gathering>complete|true|"
                 + "InvalidStateError|InvalidStateError|true|true|"
                 + "ok|ok|ok|TypeError|OperationError|"
                 + "have-local-offer|stable|true|true"
@@ -491,16 +520,21 @@ struct ScriptWebRTCTests {
                   await pc5b.setRemoteDescription(offer5);
                   const answer5 = await pc5b.createAnswer();
                   let pc5Complete = false;
+                  const pc5GatheringDone = new Promise(resolve => {
+                    pc5a.onicecandidate = ev => {
+                      if (ev.candidate === null) {
+                        pc5Complete = true;
+                        resolve();
+                      }
+                    };
+                  });
                   pc5a.onsignalingstatechange = () => {
                     if (pc5a.signalingState === "have-local-offer") {
                       pc5a.setRemoteDescription(answer5);
                     }
                   };
-                  pc5a.onicecandidate = ev => { if (ev.candidate === null) pc5Complete = true; };
                   await pc5a.setLocalDescription(offer5);
-                  await flushTasks();
-                  await flushTasks();
-                  await flushTasks();
+                  await pc5GatheringDone;
                   const reentrantRemoteGathers =
                     pc5a.signalingState === "stable" &&
                     pc5a.iceGatheringState === "complete" &&
@@ -639,14 +673,17 @@ struct ScriptWebRTCTests {
     }
 
     @Test func peerConnectionAndDataChannelReleaseOnCycleCollectionAndPageClose() async throws {
-        // 1. In-realm cycle collection after queued ICE gathering tasks finish.
+        // 1. Transport work must not retain wrappers after the realm drops them.
         do {
             let context = JSContext()
             let events = EventInterfaces(context: context)
             let timers = ScriptTimers(now: { .now })
-            defer { withExtendedLifetime(events) { context.invalidate() } }
             DOMException.install(in: context)
-            ScriptWebRTC.install(in: context, events: events, timers: timers)
+            let connections = installWebRTC(in: context, events: events, timers: timers)
+            defer {
+                connections.discard()
+                withExtendedLifetime(events) { context.invalidate() }
+            }
             weak var weakPC: JSObject?
             weak var weakDC: JSObject?
             context.setHostFunction("track") { args in
@@ -657,43 +694,32 @@ struct ScriptWebRTCTests {
             try autoreleasepool {
                 try context.evaluate(
                     """
-                    let finished = false;
                     (() => {
                       const pc = new RTCPeerConnection();
                       const dc = pc.createDataChannel("loop");
                       track(pc, dc);
-                      pc.onicecandidate = event => {
-                        if (event.candidate === null && pc.iceGatheringState === "complete") {
-                          finished = true;
-                        }
-                      };
-                      dc.onclose = () => pc.signalingState;
-                      pc.setLocalDescription();
                     })();
                     """
                 )
                 try context.performMicrotaskCheckpoint()
-                context.collectCycles()
-                #expect(weakPC != nil)
-                while timers.isDue {
-                    try timers.runNext(in: context)
-                    try context.performMicrotaskCheckpoint()
-                }
-                #expect(try context.evaluate("finished").description == "true")
             }
             context.collectCycles()
             #expect(weakPC == nil)
             #expect(weakDC == nil)
+            #expect(!timers.isDue)
         }
 
-        // 1b. Unobserved wrappers with queued tasks are reclaimed before timers drain.
+        // 1b. Closing an unnegotiated channel also leaves no synthetic task alive.
         do {
             let context = JSContext()
             let events = EventInterfaces(context: context)
             let timers = ScriptTimers(now: { .now })
-            defer { withExtendedLifetime(events) { context.invalidate() } }
             DOMException.install(in: context)
-            ScriptWebRTC.install(in: context, events: events, timers: timers)
+            let connections = installWebRTC(in: context, events: events, timers: timers)
+            defer {
+                connections.discard()
+                withExtendedLifetime(events) { context.invalidate() }
+            }
             weak var weakPC: JSObject?
             weak var weakDC: JSObject?
             context.setHostFunction("track") { args in

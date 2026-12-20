@@ -26,6 +26,10 @@ final class ScriptBridge {
     let authorSheets: DocumentStyleSheets
     let timers: ScriptTimers
     let audio: DocumentAudio
+    let mediaPresentation: ScriptMediaPresentation
+    /// Set by the browser shell after it has recorded a per-origin media grant.
+    /// It remains nil for every document until that explicit decision is made.
+    var mediaCapture: (any ScriptMediaCaptureProvider)?
     let animationFrames: ScriptAnimationFrames
     let idleCallbacks: ScriptIdleCallback
     private(set) var isClosed = false
@@ -129,6 +133,7 @@ final class ScriptBridge {
     }
     private var currentScript: Node?
     let events: EventInterfaces
+    let rtcConnections: ScriptRTCConnections
     let animations: ScriptAnimations
     weak var timeline: DocumentTimeline?
     var eventListeners: ScriptEventListeners { events.listeners }
@@ -210,6 +215,7 @@ final class ScriptBridge {
         self.policy = policy
         self.windowTarget = windowTarget
         timers = ScriptTimers(now: now)
+        mediaPresentation = ScriptMediaPresentation(now: now)
         let origin = timeOrigin ?? now()
         let clock = PerformanceClock(now: now, origin: origin)
         animationFrames = ScriptAnimationFrames(clock: clock)
@@ -237,6 +243,7 @@ final class ScriptBridge {
         if windowDocument == nil { self.windowDocument.window.activate(self.windowDocument) }
 
         events = EventInterfaces(context: context, clock: clock)
+        rtcConnections = ScriptRTCConnections(events: events, now: now)
         self.timeline = timeline
         animations = ScriptAnimations(
             context: context,
@@ -308,6 +315,7 @@ final class ScriptBridge {
         selection.install(in: self)
         ScriptBeacon.install(on: shared.navigator, in: self)
         if policy.isSecureContext {
+            ScriptMedia.install(on: shared.navigator, in: self, domException: shared.domException)
             ScriptCookieStore.install(in: self)
             let clipboardObject = ScriptClipboard.install(in: self)
             let navigatorObject = shared.navigator.object
@@ -360,7 +368,14 @@ final class ScriptBridge {
         installComputedStyle()
         animationFrames.install(in: context)
         idleCallbacks.install(in: context)
-        ScriptWebRTC.install(in: context, events: events, timers: timers)
+        ScriptWebRTC.install(
+            in: context,
+            events: events,
+            timers: timers,
+            bridge: self,
+            connections: rtcConnections,
+            blobPrototype: fetches.bodyPrototypes!.blob
+        )
         installMessaging()
         fetches.install(in: context, isWindow: true) { [weak self] in
             (self?.location.url ?? url, { [weak self] in self?.documentBaseURL }, self?.policy ?? policy)
@@ -491,6 +506,8 @@ final class ScriptBridge {
         if let ready = intersectionObservers.deadline { deadline = min(deadline ?? ready, ready) }
         if let ready = resizeObservers.deadline { deadline = min(deadline ?? ready, ready) }
         if let reply = fetches.nextDeadline { deadline = min(deadline ?? reply, reply) }
+        if let reply = rtcConnections.nextDeadline { deadline = min(deadline ?? reply, reply) }
+        if let frame = mediaPresentation.nextDeadline { deadline = min(deadline ?? frame, frame) }
         if let event = audio.nextDeadline { deadline = min(deadline ?? event, event) }
         if let ready = history.nextDeadline { deadline = min(deadline ?? ready, ready) }
         if let ready = storageEvents.nextDeadline { deadline = min(deadline ?? ready, ready) }
@@ -584,9 +601,20 @@ final class ScriptBridge {
             try imageRequests.deliver(in: context)
             return
         }
+        if let ready = mediaPresentation.nextDeadline, ready <= now, ready <= (next ?? ready) {
+            let update = mediaPresentation.deliver(before: ready)
+            if update.didPresent {
+                if update.sizeChanged { needsLayout = true } else { needsPaint = true }
+            }
+            return
+        }
         // Alternate when both queues are ready so a stream of messages
         // cannot starve timers or native tasks, and vice versa.
         if !preferDueTimer || !timers.isDue {
+            if try rtcConnections.deliver(before: next, in: context) {
+                preferDueTimer = true
+                return
+            }
             if windowDocument.inbox.nextDeadline != nil {
                 preferDueTimer = true
                 try deliverMessage()
@@ -755,6 +783,8 @@ final class ScriptBridge {
         clipboardChanges.removeAll { _ in true }
         deliverClipboardChange = nil
         fetches.cancelAll()
+        rtcConnections.discard()
+        mediaPresentation.close()
         workers?.close()
         workers = nil
         pendingLoad = nil
@@ -968,6 +998,7 @@ final class ScriptBridge {
             installStyleSheet(on: object, node: node)
         }
         if node.namespace == .html, node.tag == "audio" { installAudio(on: object, node: node) }
+        if node.namespace == .html, node.tag == "video" { installVideo(on: object, node: node) }
         switch node.namespace {
         case .html, .svg, .mathML:
             installElementStyle(on: object, node: node)

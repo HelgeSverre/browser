@@ -27,6 +27,7 @@ final class BrowserTab: Hashable {
     let viewport: Viewport
     weak var host: (any TabHost)?
     private let profile: UserProfile
+    private lazy var mediaCapture = BrowserMediaCapture(tab: self)
     private let downloads: DownloadList
     private var history = NavigationHistory()
     private(set) var context: AuxiliaryContext?
@@ -175,6 +176,7 @@ final class BrowserTab: Hashable {
         dismissPreview()
         context?.close()
         context = nil
+        mediaCapture.revokeAll()
         observeDocument(nil)
         viewport.stop()
         documentConsole = nil
@@ -475,6 +477,7 @@ final class BrowserTab: Hashable {
         let initialScreen = viewport.initialScreenMetrics
         let preferences = viewport.clientHintPreferences
         let preview = loadingPreview(for: url)
+        let captureProvider = mediaCapture
         loading = Task { [weak self, content = viewport.content, history, context] in
             do {
                 let page = try await content.navigate(
@@ -483,6 +486,7 @@ final class BrowserTab: Hashable {
                     viewport: initialViewport,
                     screen: initialScreen,
                     preferences: preferences,
+                    mediaCapture: captureProvider,
                     history: history,
                     context: context,
                     replacing: entry,
