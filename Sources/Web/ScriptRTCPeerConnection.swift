@@ -552,24 +552,68 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         return channelObject
     }
 
-    func createOffer(iceRestart: Bool, offerToReceiveAudio: Bool, offerToReceiveVideo: Bool) throws -> String
-    {
+    func createOffer(
+        iceRestart: Bool,
+        offerToReceiveAudio: Bool?,
+        offerToReceiveVideo: Bool?,
+        context: JSContext,
+        events: EventInterfaces
+    ) throws -> String {
         guard !isClosed else {
             throw JSHostException("InvalidStateError", "RTCPeerConnection is closed")
         }
+        try applyOfferToReceive(offerToReceiveAudio, kind: "audio", context: context, events: events)
+        try applyOfferToReceive(offerToReceiveVideo, kind: "video", context: context, events: events)
         if iceRestart || iceRestartPending {
             iceUfrag = ScriptRTCSDP.randomICEUfrag()
             icePwd = ScriptRTCSDP.randomICEPwd()
             iceRestartPending = false
         }
         sessionVersion += 1
-        // Deprecated offer-to-receive flags cannot create a usable media
-        // pipeline. Tracks and transceivers are the source of truth.
-        _ = offerToReceiveAudio
-        _ = offerToReceiveVideo
         let sdp = try RTCSDP.serialize(try RTCJSEPNegotiator.makeOffer(configuration: jsepConfiguration()))
         lastCreatedOffer = sdp
         return sdp
+    }
+
+    private func applyOfferToReceive(
+        _ option: Bool?,
+        kind: String,
+        context: JSContext,
+        events: EventInterfaces
+    ) throws {
+        guard let option else { return }
+        let matching = rtpState.transceivers.filter { !$0.stopped && $0.kind == kind }
+        if !option {
+            for transceiver in matching {
+                switch transceiver.direction {
+                case "sendrecv":
+                    try transceiver.setDirection("sendonly", notifyPeer: false)
+                case "recvonly":
+                    try transceiver.setDirection("inactive", notifyPeer: false)
+                default:
+                    break
+                }
+            }
+            return
+        }
+        guard !matching.contains(where: { $0.direction == "sendrecv" || $0.direction == "recvonly" })
+        else { return }
+
+        _ = try ScriptRTCRtpBindings.makeTransceiver(
+            kind: kind,
+            localTrack: nil,
+            streams: [],
+            direction: "recvonly",
+            encodings: [],
+            peer: rtpState,
+            prototypes: rtpPrototypes,
+            context: context,
+            makeRemoteTrack: { kind in
+                guard let kind = ScriptMediaTrack.Kind(rawValue: kind) else { return nil }
+                if let bridge { return try ScriptMedia.makeRemoteTrack(kind: kind, in: bridge) }
+                return try ScriptMedia.makeRemoteTrack(kind: kind, in: context, events: events)
+            }
+        )
     }
 
     func createAnswer() throws -> String {
@@ -626,8 +670,10 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
                     try lastCreatedOffer
                     ?? createOffer(
                         iceRestart: false,
-                        offerToReceiveAudio: false,
-                        offerToReceiveVideo: false
+                        offerToReceiveAudio: nil,
+                        offerToReceiveVideo: nil,
+                        context: context,
+                        events: events
                     )
             } else {
                 resolvedSDP = try lastCreatedAnswer ?? createAnswer()
@@ -639,8 +685,10 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
                 resolvedType = "offer"
                 resolvedSDP = try createOffer(
                     iceRestart: false,
-                    offerToReceiveAudio: false,
-                    offerToReceiveVideo: false
+                    offerToReceiveAudio: nil,
+                    offerToReceiveVideo: nil,
+                    context: context,
+                    events: events
                 )
             case .haveRemoteOffer, .haveLocalPranswer:
                 resolvedType = "answer"

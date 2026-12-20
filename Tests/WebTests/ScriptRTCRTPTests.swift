@@ -94,6 +94,42 @@ struct ScriptRTCRTPTests {
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test func offerToReceiveOptionsCreateAndAdjustMediaDirections() async throws {
+        let page = Page(
+            html: """
+                <script>
+                (async () => {
+                  const receiving = new RTCPeerConnection();
+                  const empty = await receiving.createOffer();
+                  const audio = await receiving.createOffer({ offerToReceiveAudio: true });
+                  const repeated = await receiving.createOffer({ offerToReceiveAudio: 1 });
+                  const oneAudioTransceiver = receiving.getTransceivers().length === 1;
+                  const video = await receiving.createOffer({ offerToReceiveVideo: true });
+                  const disabled = await receiving.createOffer({ offerToReceiveAudio: false });
+                  const sending = new RTCPeerConnection();
+                  const sender = sending.addTransceiver("audio");
+                  await sending.createOffer({ offerToReceiveAudio: false });
+                  document.title = [
+                    !empty.sdp.includes("m=audio"),
+                    audio.sdp.includes("m=audio") && audio.sdp.includes("a=recvonly"),
+                    repeated.sdp.includes("m=audio") && oneAudioTransceiver,
+                    video.sdp.includes("m=video") && video.sdp.includes("a=recvonly"),
+                    disabled.sdp.includes("a=inactive") && receiving.getTransceivers()[0].direction === "inactive",
+                    sender.direction === "sendonly" && sending.getTransceivers().length === 1
+                  ].join(",");
+                  receiving.close();
+                  sending.close();
+                })();
+                </script>
+                """,
+            url: URL(string: "https://media.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "true,true,true,true,true,true")
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func negotiatedDirectionReversesTheRemoteMediaDirection() async throws {
         let page = Page(
             html: """
