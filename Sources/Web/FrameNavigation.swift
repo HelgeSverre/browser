@@ -151,8 +151,11 @@ final class FrameNavigation {
                 }
                 var childContext = context
                 childContext.delivery = delivery
+                let decoded =
+                    committed == nil && inheritedPolicy == nil ? WebTextEncoding.html(response) : nil
                 let child = Page(
-                    html: committed == nil ? String(decoding: response.data, as: UTF8.self) : "",
+                    html: decoded?.text
+                        ?? (committed == nil ? String(decoding: response.data, as: UTF8.self) : ""),
                     url: response.url,
                     scripting: allowScripts,
                     navigationContext: response.navigationContext,
@@ -161,6 +164,7 @@ final class FrameNavigation {
                     inheritedBaseURL: baseURL,
                     document: committed
                 )
+                if let decoded { child.document.documentCharset = decoded.encoding.documentName }
                 let hints = policy.network?.clientHints ?? .navigation
                 let hintContainer = hints.policy?.container(
                     allow: allow,

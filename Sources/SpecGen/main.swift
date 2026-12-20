@@ -56,6 +56,8 @@ private struct Generator {
     private let repositoryRoot: URL
 
     private static let expectedChecksums = [
+        EncodingIndexes.indexes: "b7c8961095f0b4cae8f4a16a5011e7c84047a60c1277e28ee8df9e56074ee509",
+        EncodingIndexes.labels: "078212b3697f60b81225b6671bd9da2604497abff0aa8e96e4d46605c02ac9e7",
         NamedColorsGenerator.inputPath: "8811abbb84708bf3e66ef97270c50d7a36517ff1cd5fbaecad75cde087580873",
         "agent/specs/html/entities.json": "d741d877ac77c4194c4ad526b5b4a19aef8dfe411ab840a466891cdbb9f362e6",
         "agent/specs/webref/css.json": "4d384be936c37bc8e6cfa5f64f56ca2bf6069eae3c20d559ec91103a31eac859",
@@ -118,6 +120,7 @@ private struct Generator {
                 in: repositoryRoot,
                 names: css.colorNames
             ),
+            "Sources/Web/EncodingIndex.swift": try EncodingIndexes.render(in: repositoryRoot),
             "Sources/HTML/NamedEntities.swift": try renderNamedEntities(entities).utf8Data(),
             "Sources/CSS/CSSProperty.swift": try renderCSSProperties(css.properties).utf8Data(),
             "Sources/DOM/HTMLTag.swift": try renderHTMLTags(tags, interfaces: interfaces).utf8Data(),

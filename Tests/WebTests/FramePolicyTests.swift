@@ -539,6 +539,10 @@ struct FramePolicyTests {
                   const initial = Object.getOwnPropertyDescriptor(window, 'origin');
                   if (typeof initial.get !== 'function' || typeof initial.set !== 'function') result = 'no accessor';
                   const replacement = {};
+                  if (self !== window || frames !== window) result = 'wrong window alias';
+                  window.frames = [];
+                  window.self = replacement;
+                  if (!Array.isArray(frames) || self !== replacement || window === self) result = 'alias not replaced';
                   window.origin = replacement;
                   const own = Object.getOwnPropertyDescriptor(window, 'origin');
                   if (origin !== replacement || !own.writable || !own.enumerable || !own.configurable)

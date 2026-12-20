@@ -974,8 +974,9 @@ public final class Page {
         )
         var root = InlineFrameContext.root
         root.window = context?.window(for: response)
+        let decoded = WebTextEncoding.html(response)
         let page = Page(
-            html: String(decoding: response.data, as: UTF8.self),
+            html: decoded.text,
             url: response.url,
             scripting: scripting,
             navigationContext: response.navigationContext,
@@ -983,6 +984,7 @@ public final class Page {
             visibility: visibility,
             clipboard: clipboard
         )
+        page.document.documentCharset = decoded.encoding.documentName
         var provisional = history
         provisional.commit(response.url, replacing: entry, restoring: restoring)
         page.location.history = provisional

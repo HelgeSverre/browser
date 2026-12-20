@@ -23,7 +23,13 @@ enum NavigatedDocument {
             return document
         }
         if isPlainText(type) {
-            return textDocument(ScriptBodyInit.decodeText(response.data))
+            guard type == "text/plain" else { return textDocument(ScriptBodyInit.decodeText(response.data)) }
+            let encoding =
+                WebTextEncoding.bom(response.data) ?? response.charset.flatMap(WebTextEncoding.init(label:))
+                ?? .utf8
+            let document = textDocument(WebTextEncoding.decode(response.data, charset: encoding.name))
+            document.documentCharset = encoding.documentName
+            return document
         }
         if type.hasPrefix("image/") {
             return imageDocument(response.url)

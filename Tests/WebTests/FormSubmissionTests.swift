@@ -8,6 +8,21 @@ import Testing
 @testable import Web
 
 struct FormSubmissionTests {
+    @Test func formEncodingPrefersAcceptedLabelAndEscapesUnrepresentableScalars() throws {
+        let document = HTMLParser.parse(
+            "<form><input name=q value='あ ★'><input type=hidden name=_charset_></form>"
+        )
+        document.documentCharset = "Shift_JIS"
+        let form = try #require(document.descendants.first { $0.tag == "form" })
+        let url = URL(string: "https://example.org/")!
+        defer { withExtendedLifetime(document) {} }
+        let inherited = try #require(FormSubmission(form: form, documentURL: url, baseURL: url))
+        #expect(inherited.url.query == "q=%82%A0+%81%9A&_charset_=Shift_JIS")
+        form.setAttribute("accept-charset", value: "invalid latin1")
+        let override = try #require(FormSubmission(form: form, documentURL: url, baseURL: url))
+        #expect(override.url.query == "q=%26%2312354%3B+%26%239733%3B&_charset_=windows-1252")
+    }
+
     @Test func enterUsesTheFirstOwnedSubmitButtonOrTheSingleFieldFallbackWithoutScripts() async throws {
         let url = URL(string: "https://example.org/")!
         for (controls, events, expected) in [
