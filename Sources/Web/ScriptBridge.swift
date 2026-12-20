@@ -1079,16 +1079,6 @@ final class ScriptBridge {
         }
         guard node.isElement else { return .object(object) }
         if node.isStyleSheetOwner {
-            if node.namespace == .html {
-                object.defineThrowingAccessor(
-                    "innerText",
-                    getter: { .domString(node.domTextContent) },
-                    setter: { [weak self] value in
-                        guard let self else { return }
-                        try setTextContent(context.domString(value), on: node)
-                    }
-                )
-            }
             installStyleSheet(on: object, node: node)
         }
         if node.namespace == .html, node.tag == "audio" { installAudio(on: object, node: node) }
@@ -1138,6 +1128,17 @@ final class ScriptBridge {
 
     /// HTML §3.2.6: global attributes exposed by `HTMLElement.prototype`.
     func installHTMLElementReflection(on interface: JSHostInterface) {
+        interface.accessor(
+            "innerText",
+            get: { [weak self] receiver in
+                guard let self else { return .undefined }
+                return .domString(try innerText(of: htmlElement(receiver)))
+            },
+            set: { [weak self] receiver, value in
+                guard let self else { return }
+                try setInnerText(value, on: htmlElement(receiver))
+            }
+        )
         for name in ["title", "lang"] {
             interface.accessor(
                 name,

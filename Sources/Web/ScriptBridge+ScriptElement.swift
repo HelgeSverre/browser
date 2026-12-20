@@ -31,7 +31,7 @@ extension ScriptBridge {
                     let node = try scriptElement(receiver)
                     try set(self, node, value)
                     needsLayout = true
-                    if name == "text" || name == "innerText" {
+                    if name == "text" {
                         prepareInsertedScript(node)
                     }
                 }
@@ -114,16 +114,8 @@ extension ScriptBridge {
         )
         property(
             "innerText",
-            get: { _, node in .domString(node.domTextContent) },
-            set: { bridge, node, value in
-                let text = try bridge.trustedTypes.enforce(
-                    .script,
-                    sink: "HTMLScriptElement innerText",
-                    value: value,
-                    nullToEmpty: true
-                )
-                try node.replaceScriptInnerText(text)
-            }
+            get: { bridge, node in .domString(bridge.innerText(of: node)) },
+            set: { bridge, node, value in try bridge.setInnerText(value, on: node) }
         )
     }
 
@@ -133,19 +125,6 @@ extension ScriptBridge {
             throw JSError.type("Expected an HTMLScriptElement")
         }
         return node
-    }
-}
-
-extension Node {
-    /// innerText inserts a br for each line break. A br contributes no script source.
-    fileprivate func replaceScriptInnerText(_ text: String) throws {
-        let lines = text.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r" || $0 == "\r\n" }
-        var nodes: [Node] = []
-        for (index, line) in lines.enumerated() {
-            if index > 0 { nodes.append(Node(tag: "br")) }
-            if !line.isEmpty { nodes.append(Node(tag: "#text", data: String(line))) }
-        }
-        try insertChildren(nodes, at: .replaceAll)
     }
 }
 

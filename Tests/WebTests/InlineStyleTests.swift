@@ -144,6 +144,33 @@ import Web
         )
     }
 
+    @Test func computedBoxDefaultsDistinguishAutomaticPlacementFromInlineStyles() async throws {
+        let page = Page(
+            html: """
+                <div id=box></div>
+                <script>
+                  const box = document.getElementById('box');
+                  const style = getComputedStyle(box);
+                  const values = [style.top, style.left, style.bottom, style.getPropertyValue('right'),
+                    style.maxWidth, style.maxHeight, style.marginTop, style.marginRight, style.marginBottom,
+                    style.marginLeft, style.boxSizing, style.pointerEvents, box.style.top];
+                  box.style.cssText = 'position: fixed; top: 7px; max-height: 31px; margin-bottom: 8px;' +
+                    'box-sizing: border-box; pointer-events: none';
+                  values.push(style.top, style.maxHeight, style.marginBottom, style.boxSizing,
+                    style.pointerEvents, box.style.top);
+                  document.title = values.join('|');
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "auto|auto|auto|auto|none|none|0px|0px|0px|0px|content-box|auto||7px|31px|8px|border-box|none|7px"
+        )
+    }
+
     @Test func computedTransformResolvesToAMatrix() async throws {
         let page = Page(
             html: """

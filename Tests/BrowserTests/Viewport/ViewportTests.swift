@@ -392,6 +392,29 @@ struct ViewportTests {
         }
     }
 
+    @Test func fullscreenTransitionDefersIntermediateViewportFrames() async throws {
+        let viewport = Viewport(
+            frame: CGRect(x: 0, y: 0, width: 180, height: 100),
+            session: TabPages.session()
+        )
+        defer { viewport.pausePageTasks() }
+        let url = try #require(URL(string: "https://example.test/fixed-text"))
+        _ = try await viewport.content.navigate(to: url, viewport: viewport.initialLayoutViewport)
+        viewport.startPage()
+        await viewport.drawing?.value
+        let initial = try #require(viewport.frameData?.request.size)
+
+        viewport.changingFullscreen = true
+        let settled = CGSize(width: 240, height: 100)
+        viewport.setFrameSize(settled)
+        await viewport.drawing?.value
+        #expect(viewport.frameData?.request.size == initial)
+
+        viewport.changingFullscreen = false
+        await viewport.drawing?.value
+        #expect(viewport.frameData?.request.size == settled)
+    }
+
     @Test func timerTreeWalksFinishWhileAnotherTaskObservesThePage() async throws {
         let content = Content(session: TabPages.session())
         let url = try #require(URL(string: "https://example.test/tree"))

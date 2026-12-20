@@ -298,7 +298,7 @@ extension ScriptBridge {
                 let node = try wrappedElement(from: receiver)
                 let (targetDocument, geometry) = geometryOwner(for: node)
                 let frames =
-                    node.root(composed: false) === targetDocument
+                    node.root(composed: true) === targetDocument
                     ? geometry?.box(for: node)?.rects ?? [] : []
                 if method == "getClientRects" { return rectangles.snapshot(frames) }
                 let bounds = frames.reduce(CGRect.null) { $1.isEmpty ? $0 : $0.union($1) }

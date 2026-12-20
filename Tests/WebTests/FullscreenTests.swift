@@ -363,6 +363,54 @@ import Testing
         #expect(page.title == "resolved:640/resize:640/change:640")
     }
 
+    @Test func fullscreenReversalResolvesBeforeItsDeduplicatedChangeEvent() async throws {
+        let page = Page(
+            html: """
+                <title>pending</title>
+                <div id=target></div><button id=activate>Start</button>
+                <script>
+                const target = document.getElementById('target');
+                const events = [];
+                const updateTitle = () => document.title = events.join('/');
+                document.addEventListener('fullscreenchange', event => {
+                    events.push(`change:${event.target === target}:${document.fullscreenElement === null}`);
+                    updateTitle();
+                });
+                document.getElementById('activate').addEventListener('mousedown', () => {
+                    target.requestFullscreen().then(() => {
+                        events.push('entered');
+                        updateTitle();
+                    });
+                    document.exitFullscreen().then(() => {
+                        events.push('exited');
+                        updateTitle();
+                    });
+                });
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let button = try #require(page.document.descendants.first { $0["id"] == "activate" })
+
+        page.fullscreenViewportDidSettle(false)
+        try await requestFullscreen(using: button, in: page.document, page: page, session: session)
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(page.title == "pending")
+        #expect(page.document.fullscreenElement == nil)
+
+        page.fullscreenViewportDidSettle(true)
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(page.title == "pending")
+        page.fullscreenViewportDidSettle(false)
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(page.title == "entered/exited/change:true:true")
+        #expect(page.document.fullscreenElement == nil)
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func nonRootFullscreenOverridesSizingTransformsAndFrameChrome() async throws {
         let page = Page(
             html: """

@@ -173,7 +173,9 @@ final class DocumentFullscreen {
         resolving promise: JSHostPromise?,
         for bridge: ScriptBridge?
     ) throws {
-        let wait = presented.map { $0 != root.isFullscreen } ?? false
+        // A reversal can match the previously presented state while an earlier
+        // request still awaits layout. Keep both resolutions in request order.
+        let wait = waitsForViewport || presented.map { $0 != root.isFullscreen } == true
         if wait { waitsForViewport = true }
         if let promise, let bridge {
             if wait {

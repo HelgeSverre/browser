@@ -2,6 +2,29 @@ extension Node {
     package var isText: Bool { tag == "#text" || tag == "#cdata-section" }
     package var isCharacterData: Bool { isText || tag == "#comment" || tag == "#processing-instruction" }
 
+    /// HTML's rendered text fragment replaces each CR, LF or CRLF with one br.
+    /// Slice the original code units so lone surrogates survive the conversion.
+    package static func renderedTextFragment(_ text: DOMString) -> [Node] {
+        guard text.utf16Count != 0 else { return [] }
+        let units = text.utf16
+        var children: [Node] = []
+        var start = 0
+        for index in units.indices where units[index] == 10 || units[index] == 13 {
+            if index < start { continue }
+            if start < index {
+                children.append(Node(tag: "#text", domData: DOMString(utf16: Array(units[start..<index]))))
+            }
+            children.append(Node(tag: "br"))
+            start = index + 1
+            if units[index] == 13, start < units.count, units[start] == 10 { start += 1 }
+        }
+        if start == 0 { return [Node(tag: "#text", domData: text)] }
+        if start < units.count {
+            children.append(Node(tag: "#text", domData: DOMString(utf16: Array(units[start...]))))
+        }
+        return children
+    }
+
     /// DOM §4.10 replace data: updates character data and adjusts live ranges
     /// at the exact offset rather than resetting offsets from 0.
     package func replaceData(offset: Int, count: Int, with replacement: DOMString) {

@@ -221,6 +221,52 @@ import Testing
         #expect(page.authorSheetParseCount == 4)
     }
 
+    @Test("Author sheets reuse their display-mode-independent parse across fullscreen changes")
+    func reusesAuthorSheetsAcrossFullscreenChanges() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  p { height: 11px }
+                  @media (display-mode: fullscreen) { p { height: 29px } }
+                </style>
+                <style>p { width: 17px }</style>
+                <p id=target>sample</p>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+
+        let target = try #require(page.document.descendants.first { $0["id"] == "target" })
+        let viewport = CGSize(width: 240, height: 100)
+        #expect(page.layout(viewport: viewport).frames[ObjectIdentifier(target)]?.height == 11)
+
+        page.updateFullscreenDisplayMode(true)
+        #expect(page.layout(viewport: viewport).frames[ObjectIdentifier(target)]?.height == 29)
+
+        page.updateFullscreenDisplayMode(false)
+        #expect(page.layout(viewport: viewport).frames[ObjectIdentifier(target)]?.height == 11)
+
+        page.updateFullscreenDisplayMode(true)
+        #expect(page.layout(viewport: viewport).frames[ObjectIdentifier(target)]?.height == 29)
+        #expect(page.authorSheetParseCount == 3)
+
+        _ = try await page.evaluateConsole(
+            "document.querySelector('style').textContent = 'p { height: 13px } @media (display-mode: fullscreen) { p { height: 31px } }'",
+            in: page.console,
+            session: session
+        )
+        #expect(page.layout(viewport: viewport).frames[ObjectIdentifier(target)]?.height == 31)
+
+        page.updateFullscreenDisplayMode(false)
+        #expect(page.layout(viewport: viewport).frames[ObjectIdentifier(target)]?.height == 13)
+
+        page.updateFullscreenDisplayMode(true)
+        #expect(page.layout(viewport: viewport).frames[ObjectIdentifier(target)]?.height == 31)
+        #expect(page.authorSheetParseCount == 5)
+    }
+
     @Test("Malformed EOF in one sheet cannot consume the following sheet")
     func isolatesMalformedSheetEOF() async throws {
         let page = Page(

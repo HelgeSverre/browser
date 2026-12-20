@@ -2,7 +2,7 @@ import DOM
 import Foundation
 import Platform
 
-struct CSSParser {
+final class CSSParser {
     enum Purpose { case cascade, cssOM }
     var unsupported: ((String, Int) -> Void)?
     let purpose: Purpose
@@ -10,6 +10,7 @@ struct CSSParser {
     let viewportWidth: Double
     var preferences = MediaPreferences()
     private let stack = NativeStackLimit()
+    private(set) var usesDisplayMode = false
 
     init(_ input: String, viewportWidth: Double, purpose: Purpose = .cascade) {
         self.purpose = purpose
@@ -148,6 +149,7 @@ struct CSSParser {
             if isAtRule {
                 if keyword == "@media" {
                     let query = MediaQuery(String(suffix), preferences: preferences)
+                    usesDisplayMode = usesDisplayMode || query.usesDisplayMode
                     let combined = frame.media.map { $0.combined(with: query) } ?? query
                     frames.append(
                         RuleFrame(
@@ -327,6 +329,7 @@ struct CSSParser {
                 if prelude.utf8.first == 0x40 {
                     if String(prelude.prefix(6)).asciiLowercased == "@media" {
                         let query = MediaQuery(String(prelude.dropFirst(6)), preferences: preferences)
+                        usesDisplayMode = usesDisplayMode || query.usesDisplayMode
                         let combined = media.map { $0.combined(with: query) } ?? query
                         appendStyleRules(
                             in: content,

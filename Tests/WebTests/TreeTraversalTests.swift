@@ -1241,6 +1241,46 @@ import Testing
         )
     }
 
+    @Test func innerTextReplacesChildrenBeforeAnIncrementalUpdate() async throws {
+        try await check(
+            "<span>alpha</span>",
+            """
+            const label = root.firstChild, original = label.firstChild;
+            label.innerText = "";
+            label.appendChild(document.createTextNode("alpha"));
+            check(original.parentNode === null && label.childNodes.length === 1 &&
+              label.textContent === "alpha" && !Object.hasOwn(label, "innerText"), "clear before append");
+            label.append("alpha");
+            check(label.textContent === "alphaalpha" && label.childNodes.length === 2, "explicit repetition");
+            label.innerText = "ab\\r\\nc\\rd\\n\\n";
+            check(label.innerHTML === "ab<br>c<br>d<br><br>" && label.innerText === "ab\\nc\\nd\\n\\n", "breaks");
+            label.innerText = null;
+            check(!label.hasChildNodes(), "legacy null");
+            label.innerText = undefined;
+            check(label.textContent === "undefined", "conversion");
+            """
+        )
+    }
+
+    @Test func innerTextUsesRenderedTextAndFallsBackWhenDetached() async throws {
+        try await check(
+            "<span> a   b </span><span hidden>hide</span><div>c</div><div>d<br>e</div>",
+            """
+            check(root.innerText === "a b\\nc\\nd\\ne", "rendered");
+            const label = root.firstChild;
+            root.style.cssText = "--case: uppercase; text-transform: var(--case)";
+            check(label.innerText === "A B", "inherited transform");
+            root.hidden = true;
+            check(label.innerText === " a   b ", "hidden ancestor");
+            root.hidden = false;
+            root.style.setProperty("--case", "lowercase");
+            check(label.innerText === "a b", "updated inherited transform");
+            root.remove();
+            check(root.innerText === " a   b hidecde", "detached");
+            """
+        )
+    }
+
     @Test func scriptElementsReadOnlyDirectTextForScriptSource() async throws {
         try await check(
             "<script type=text/plain>one</script>",
