@@ -125,6 +125,66 @@ struct PeerSessionIntegrationTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
+    func repeatedOfferWhileConnectingRetainsTheGatheredICEGeneration() async throws {
+        let identity = try RTCDTLSIdentity.makeEphemeral(validFor: .seconds(60))
+        let remote = try RTCDTLSIdentity.makeEphemeral(validFor: .seconds(60))
+        let transport = PeerTransport(identity: identity, interfacePolicy: .loopbackOnly)
+        defer { transport.close() }
+        let localICE = uniqueCredentials(prefix: "local")
+        let remoteICE = uniqueCredentials(prefix: "remote")
+        var gatherings = 0
+        for version in [UInt64(1), 2] {
+            var media: [RTCJSEPMedia] = [.dataChannel(mid: "data")]
+            if version == 2 { media.append(mediaDescription(mid: "audio", ssrc: 42, cname: "audio")) }
+            let offer = try RTCJSEPNegotiator.makeOffer(
+                configuration: configuration(
+                    identity: remote,
+                    sessionID: 1,
+                    sessionVersion: version,
+                    usernameFragment: remoteICE.usernameFragment,
+                    password: remoteICE.password,
+                    media: media
+                )
+            )
+            let answer = try RTCJSEPNegotiator.makeAnswer(
+                to: offer,
+                configuration: configuration(
+                    identity: identity,
+                    sessionID: 2,
+                    sessionVersion: version,
+                    usernameFragment: localICE.usernameFragment,
+                    password: localICE.password,
+                    media: media
+                )
+            )
+            transport.submit(.remoteDescription(sdp: try RTCSDP.serialize(offer), isOffer: true))
+            transport.submit(
+                .localDescription(
+                    sdp: try RTCSDP.serialize(answer),
+                    isOffer: false,
+                    servers: [],
+                    relayOnly: false
+                )
+            )
+            if version == 1 {
+                for await event in transport.events {
+                    if case .gathering = event { gatherings += 1 }
+                    if case .gatheringComplete = event { break }
+                    if case .error(let description) = event { Issue.record("\(description)") }
+                }
+            }
+        }
+        // The rollback state marks the end of the preceding serialized commands.
+        transport.submit(.rollback(local: true))
+        for await event in transport.events {
+            if case .gathering = event { gatherings += 1 }
+            if case .connectionState(.new) = event { break }
+            if case .error(let description) = event { Issue.record("\(description)") }
+        }
+        #expect(gatherings == 1)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
     func closingATransportEmitsOneClosedStateThenFinishesItsEventStream() async throws {
         let identity = try RTCDTLSIdentity.makeEphemeral(validFor: .seconds(60))
         let transport = PeerTransport(identity: identity, interfacePolicy: .loopbackOnly)

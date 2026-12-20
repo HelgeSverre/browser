@@ -181,12 +181,19 @@ struct ScriptRTCRTPTests {
                   const pc = new RTCPeerConnection();
                   const transceiver = pc.addTransceiver("audio");
                   const video = pc.addTransceiver("video");
-                  const codec = RTCRtpSender.getCapabilities("video").codecs[0];
-                  video.setCodecPreferences([{...codec, mimeType: codec.mimeType.toLowerCase()}]);
+                  const videoSend = RTCRtpSender.getCapabilities("video");
+                  const videoReceive = RTCRtpReceiver.getCapabilities("video");
+                  const sendOnly = new RTCPeerConnection();
+                  sendOnly.addTransceiver("video", { direction: "sendonly" });
+                  const codec = videoSend.codecs[0];
+                  const vp8 = videoReceive.codecs.find(codec => codec.mimeType === "video/VP8");
+                  video.setCodecPreferences([vp8, {...codec, mimeType: codec.mimeType.toLowerCase()}]);
                   const preferences = send.codecs.map(codec => ({...codec}));
                   transceiver.setCodecPreferences([preferences[1], preferences[0], preferences[1]]);
                   const offer = await pc.createOffer();
+                  const sendOnlyOffer = await sendOnly.createOffer();
                   const ordered = offer.sdp.split("\\r\\n").find(line => line.startsWith("m=audio"));
+                  const videoLine = offer.sdp.split("\\r\\n").find(line => line.startsWith("m=video"));
                   transceiver.setCodecPreferences([]);
                   const reset = await pc.createOffer();
                   const defaultOrder = reset.sdp.split("\\r\\n").find(line => line.startsWith("m=audio"));
@@ -196,6 +203,12 @@ struct ScriptRTCRTPTests {
                     ordered.endsWith(" 0 111"),
                     defaultOrder.endsWith(" 111 0"),
                     offer.sdp.includes(" H264/90000") && offer.sdp.includes(" PCMU/8000"),
+                    videoSend.codecs.length === 1 && videoSend.codecs[0].mimeType === "video/H264"
+                      && videoReceive.codecs.map(codec => codec.mimeType).join(",") === "video/H264,video/VP8",
+                    videoLine.endsWith(" 97 96") && offer.sdp.includes("a=rtcp-fb:97 nack pli")
+                      && offer.sdp.includes("a=rtcp-fb:96 nack pli"),
+                    sendOnlyOffer.sdp.includes("a=sendonly") && sendOnlyOffer.sdp.includes(" H264/90000")
+                      && !sendOnlyOffer.sdp.includes(" VP8/90000"),
                     errorName(() => transceiver.setCodecPreferences([{ mimeType: "audio/opus", clockRate: 8_000, channels: 2 }])) === "InvalidModificationError"
                   ].join(",");
                 })();
@@ -205,7 +218,7 @@ struct ScriptRTCRTPTests {
         )
         defer { page.close() }
         try await page.prepare(session: BrowserSession())
-        #expect(page.title == "true,true,true,true,true,true")
+        #expect(page.title == "true,true,true,true,true,true,true,true,true")
         #expect(page.diagnostics.isEmpty)
     }
 

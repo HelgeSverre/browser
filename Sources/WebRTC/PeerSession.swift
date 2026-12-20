@@ -75,7 +75,12 @@ actor PeerSession {
     /// installed, even if this peer has not yet created its local ICE agent.
     /// Keep their signaling order until the local description creates that
     /// agent, then apply them to the matching remote description.
-    private var pendingRemoteCandidates: [String?] = []
+    private struct RemoteCandidateInput {
+        let source: String?
+        let usernameFragment: String?
+    }
+
+    private var pendingRemoteCandidates: [RemoteCandidateInput] = []
     private var candidateMID = "0"
     private var candidateIndex = 0
     private var localUsernameFragment = ""
@@ -132,8 +137,8 @@ actor PeerSession {
             await installRemoteDescription(sdp, isOffer: isOffer)
         case .rollback(let local):
             await rollback(local: local)
-        case .addCandidate(let candidate):
-            await addRemoteCandidate(candidate)
+        case .addCandidate(let candidate, let usernameFragment):
+            await addRemoteCandidate(candidate, usernameFragment: usernameFragment)
         case .createChannel(let identifier, let channel):
             pendingChannels[identifier] = channel
             await openChannel(identifier)
@@ -187,7 +192,16 @@ actor PeerSession {
             )
             let gatheringConfigurationChanged = servers != gatheringServers || relayOnly != gatheringRelayOnly
 
-            if let ice, canReuseDTLS, !gatheringConfigurationChanged,
+            // A second offer can add tracks before the first ICE checks or
+            // DTLS handshake finish. Preserve the sockets and trickled pairs
+            // as long as neither the ICE generation nor the association changes.
+            if ice != nil, !localCredentialsChanged, !remoteDescriptionNeedsApplication,
+                !gatheringConfigurationChanged, dtls == nil || canReuseDTLS
+            {
+                installLocalDescription(document, isOffer: isOffer, credentials: credentials)
+                return
+            }
+            if let ice, dtlsIsConnected, canReuseDTLS, !gatheringConfigurationChanged,
                 localCredentialsChanged || remoteDescriptionNeedsApplication
             {
                 installLocalDescription(document, isOffer: isOffer, credentials: credentials)
@@ -200,16 +214,7 @@ actor PeerSession {
                     try await applyRemoteDescription(remoteDescription, to: ice)
                     remoteDescriptionNeedsApplication = false
                 }
-                let pendingCandidates = pendingRemoteCandidates
-                pendingRemoteCandidates.removeAll()
-                for candidate in pendingCandidates {
-                    await addRemoteCandidate(candidate)
-                }
-                return
-            }
-
-            if ice != nil, canReuseDTLS, !gatheringConfigurationChanged {
-                installLocalDescription(document, isOffer: isOffer, credentials: credentials)
+                await applyPendingRemoteCandidates()
                 return
             }
 
@@ -242,12 +247,7 @@ actor PeerSession {
                 try await applyRemoteDescription(remoteDescription, to: agent)
                 remoteDescriptionNeedsApplication = false
             }
-            let pendingCandidates = pendingRemoteCandidates
-            pendingRemoteCandidates.removeAll()
-            for candidate in pendingCandidates {
-                await addRemoteCandidate(candidate)
-            }
-            output.yield(.gathering)
+            await applyPendingRemoteCandidates()
             try await agent.startGathering(
                 options: ICEGatheringOptions(
                     interfacePolicy: interfacePolicy,
@@ -276,9 +276,16 @@ actor PeerSession {
                 output.yield(.connectionState(.failed))
                 return
             }
-            // Candidates received before this description belong to an older
-            // remote generation and must not survive its replacement.
-            pendingRemoteCandidates.removeAll()
+            // A changed ufrag or password starts a new remote ICE generation.
+            // Candidates already waiting for its predecessor must not be
+            // applied to the replacement checklist. A renegotiation that
+            // retains credentials is the same ICE generation, so preserving
+            // its queued candidates avoids dropping valid trickle signaling.
+            if let remoteDescription,
+                try primaryTransport(in: remoteDescription).iceCredentials != credentials
+            {
+                pendingRemoteCandidates.removeAll()
+            }
             remoteDescription = document
             remoteDescriptionNeedsApplication = true
             // A remote offer starts a new generation only once its matching
@@ -289,6 +296,7 @@ actor PeerSession {
             if let ice, appliedRemoteCredentials == credentials || !isOffer {
                 try await applyRemoteDescription(document, to: ice)
                 remoteDescriptionNeedsApplication = false
+                await applyPendingRemoteCandidates()
             }
         } catch {
             output.yield(.error("Invalid remote WebRTC description: \(error)"))
@@ -322,13 +330,38 @@ actor PeerSession {
         localUsernameFragment = credentials.usernameFragment
     }
 
-    private func addRemoteCandidate(_ source: String?) async {
-        guard let ice, !remoteDescriptionNeedsApplication else {
-            if remoteDescription != nil {
-                pendingRemoteCandidates.append(source)
+    private func applyPendingRemoteCandidates() async {
+        let candidates = pendingRemoteCandidates
+        pendingRemoteCandidates.removeAll()
+        for candidate in candidates {
+            await addRemoteCandidate(candidate.source, usernameFragment: candidate.usernameFragment)
+        }
+    }
+
+    private func addRemoteCandidate(_ source: String?, usernameFragment: String? = nil) async {
+        guard let remoteDescription else {
+            // Native signaling can deliver trickle messages between a local
+            // offer and its answer. The DOM checks its own signaling state.
+            if localDescription != nil, localWasOffer {
+                pendingRemoteCandidates.append(.init(source: source, usernameFragment: usernameFragment))
                 return
             }
-            output.yield(.error("Cannot add an ICE candidate before setting a local description"))
+            output.yield(.error("Cannot add an ICE candidate before setting a remote description"))
+            return
+        }
+
+        // Untagged candidates follow the most recent description. During an
+        // ICE restart, explicitly tagged ones can still refer to the live pair.
+        let latest = try? primaryTransport(in: remoteDescription).iceCredentials
+        let matchesLatest = usernameFragment == nil || usernameFragment == latest?.usernameFragment
+        if matchesLatest && (remoteDescriptionNeedsApplication || ice == nil) {
+            pendingRemoteCandidates.append(.init(source: source, usernameFragment: usernameFragment))
+            return
+        }
+        guard let ice,
+            usernameFragment == nil || usernameFragment == appliedRemoteCredentials?.usernameFragment
+        else {
+            output.yield(.error("Remote ICE candidate does not match a known ICE generation"))
             return
         }
         do {
@@ -415,6 +448,11 @@ actor PeerSession {
     }
 
     private func emitLocalCandidate(_ candidate: ICECandidate, generation: UInt64) async {
+        // Publishing a host name suspends this actor. Keep the signaling
+        // metadata associated with the candidate that began publication.
+        let mid = candidateMID
+        let index = candidateIndex
+        let usernameFragment = localUsernameFragment
         let candidateForSignaling: ICECandidate
         if candidate.type == .host {
             do {
@@ -455,9 +493,9 @@ actor PeerSession {
         output.yield(
             .candidate(
                 text,
-                mid: candidateMID,
-                index: candidateIndex,
-                usernameFragment: localUsernameFragment
+                mid: mid,
+                index: index,
+                usernameFragment: usernameFragment
             )
         )
     }
@@ -783,8 +821,11 @@ actor PeerSession {
                 arrivalTimestamp: UInt32(truncatingIfNeeded: now())
             )
             for frame in frames { output.yield(.mediaFrame(mid: mid, frame: frame)) }
+            if packet.marker, let feedback = binding.stream.pictureLossIndication() {
+                await sendRTCP(mid: mid, packet: feedback)
+            }
         } catch {
-            output.yield(.mediaError(mid: mid, message: "Discarded unauthenticated RTP: \(error)"))
+            output.yield(.mediaError(mid: mid, message: "Discarded invalid RTP: \(error)"))
         }
     }
 
@@ -1136,7 +1177,6 @@ actor PeerSession {
     ) -> Bool {
         guard
             dtls != nil,
-            dtlsIsConnected,
             let authenticatedRemoteFingerprint,
             let document,
             let transport = try? primaryTransport(in: document),

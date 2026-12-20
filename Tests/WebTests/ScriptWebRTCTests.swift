@@ -73,6 +73,11 @@ struct ScriptWebRTCTests {
                   candidate: "candidate:435653019 2 TCP 1845501695 192.0.2.10 4444 typ srflx raddr 198.51.100.1 rport 22222 tcptype ACTIVE",
                   sdpMLineIndex: 1
                 });
+                const tagged = new RTCIceCandidate({
+                  candidate: "candidate:2 1 udp 100 192.0.2.2 5001 typ host ufrag candidateUfrag",
+                  sdpMid: "audio",
+                  usernameFragment: "dictionaryUfrag"
+                });
                 const bad = new RTCIceCandidate({
                   candidate: "candidate:1 1 tcp 100 192.0.2.10 4444 typ host",
                   sdpMid: "data"
@@ -85,6 +90,7 @@ struct ScriptWebRTCTests {
                 document.title = [
                   udp.foundation, udp.component, udp.protocol, udp.priority, udp.address, udp.port, udp.type,
                   tcp.component, tcp.protocol, tcp.type, tcp.relatedAddress, tcp.relatedPort, tcp.tcpType,
+                  tagged.usernameFragment === "candidateUfrag" && tagged.toJSON().usernameFragment === "candidateUfrag",
                   bad.foundation === null && bad.address === null && bad.candidate.startsWith("candidate:"),
                   cloned.relayProtocol === "udp" && cloned.url === "stun:stun.example.test",
                   signaled.relayProtocol === null && signaled.url === null,
@@ -100,7 +106,7 @@ struct ScriptWebRTCTests {
         #expect(
             page.title
                 == "1905690388,rtp,udp,2113937151,2001:db8::1,58041,host,"
-                + "rtcp,tcp,srflx,198.51.100.1,22222,active,true,true,true,true,true"
+                + "rtcp,tcp,srflx,198.51.100.1,22222,active,true,true,true,true,true,true"
         )
         #expect(page.diagnostics.isEmpty)
     }
@@ -138,6 +144,51 @@ struct ScriptWebRTCTests {
         defer { page.close() }
         try await page.prepare(session: BrowserSession())
         #expect(page.title == "true,true,stun:example.test,true,true,true,true,true,true")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func trickleCandidateUsernameFragmentSelectsItsRemoteICEGeneration() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <script>
+                (async () => {
+                  const result = async promise => {
+                    try { await promise; return "ok"; } catch (error) { return error.name; }
+                  };
+                  const source = new RTCPeerConnection();
+                  const target = new RTCPeerConnection();
+                  source.createDataChannel("data");
+                  const first = await source.createOffer();
+                  await target.setRemoteDescription(first);
+                  source.restartIce();
+                  const second = await source.createOffer();
+                  await target.setRemoteDescription(second);
+                  const firstUfrag = first.sdp.match(/a=ice-ufrag:([^\\r\\n]+)/)[1];
+                  const secondUfrag = second.sdp.match(/a=ice-ufrag:([^\\r\\n]+)/)[1];
+                  const candidate = "candidate:1 1 udp 100 192.0.2.1 5000 typ host";
+                  const stale = await result(target.addIceCandidate({
+                    candidate: candidate + " ufrag " + firstUfrag,
+                    sdpMid: "data",
+                    usernameFragment: secondUfrag
+                  }));
+                  const current = await result(target.addIceCandidate({
+                    candidate: candidate + " ufrag " + secondUfrag,
+                    sdpMid: "data",
+                    usernameFragment: firstUfrag
+                  }));
+                  source.close();
+                  target.close();
+                  document.title = [stale, current].join(",");
+                })();
+                </script>
+                """,
+            url: URL(string: "https://embedder.example.test/")!
+        )
+        defer { page.close() }
+
+        try await page.prepare(session: session)
+        #expect(page.title == "OperationError,ok")
         #expect(page.diagnostics.isEmpty)
     }
 

@@ -24,6 +24,7 @@ struct ParsedICECandidate {
     let relatedAddress: String?
     let relatedPort: Int?
     let tcpType: String?
+    let usernameFragment: String?
 
     /// RFC 8839 §5.1 (`candidate-attribute`) and RFC 6544 §4.5 (`tcp-type-ext`).
     static func parse(_ input: String) -> ParsedICECandidate? {
@@ -92,10 +93,16 @@ struct ParsedICECandidate {
 
         let remaining = tokens.count - index
         guard remaining.isMultiple(of: 2) else { return nil }
+        var usernameFragment: String?
         while index < tokens.count {
             guard tokens[index].allSatisfy(isTokenChar),
                 tokens[index + 1].allSatisfy(isByteStringChar)
             else { return nil }
+            if tokens[index].lowercased() == "ufrag" {
+                let value = tokens[index + 1]
+                guard isICEUsernameFragment(value) else { return nil }
+                usernameFragment = String(value)
+            }
             index += 2
         }
 
@@ -109,7 +116,8 @@ struct ParsedICECandidate {
             type: candType,
             relatedAddress: relatedAddress,
             relatedPort: relatedPort,
-            tcpType: tcpType
+            tcpType: tcpType,
+            usernameFragment: usernameFragment
         )
     }
 
@@ -117,6 +125,10 @@ struct ParsedICECandidate {
         guard let ascii = character.asciiValue else { return false }
         return (0x30...0x39).contains(ascii) || (0x41...0x5A).contains(ascii)
             || (0x61...0x7A).contains(ascii) || ascii == 0x2B || ascii == 0x2F
+    }
+
+    private static func isICEUsernameFragment(_ token: Substring) -> Bool {
+        (4...256).contains(token.utf8.count) && token.allSatisfy(isICEChar)
     }
 
     private static func isTokenChar(_ character: Character) -> Bool {
@@ -172,10 +184,14 @@ final class ScriptRTCIceCandidate {
         self.candidate = candidate
         self.sdpMid = sdpMid
         self.sdpMLineIndex = sdpMLineIndex
-        self.usernameFragment = usernameFragment
         self.relayProtocol = relayProtocol
         self.url = url
-        self.parsed = candidate.isEmpty ? nil : ParsedICECandidate.parse(candidate)
+        let parsed = candidate.isEmpty ? nil : ParsedICECandidate.parse(candidate)
+        self.parsed = parsed
+        // Candidate-attribute parsing updates the matching RTCIceCandidate
+        // fields after the dictionary has initialized them. RFC 8838's ufrag
+        // extension therefore identifies this candidate's ICE generation.
+        self.usernameFragment = parsed?.usernameFragment ?? usernameFragment
     }
 }
 
@@ -1608,10 +1624,16 @@ enum ScriptWebRTC {
                 )
                 let sdpMid = try optionalStringMember("sdpMid", in: input, context: context)
                 let sdpMLineIndex = try optionalUnsignedShort("sdpMLineIndex", in: input, context: context)
+                let usernameFragment = try optionalStringMember(
+                    "usernameFragment",
+                    in: input,
+                    context: context
+                )
                 try connection.addIceCandidate(
                     candidateString: candidateString,
                     sdpMid: sdpMid,
-                    sdpMLineIndex: sdpMLineIndex
+                    sdpMLineIndex: sdpMLineIndex,
+                    usernameFragment: usernameFragment
                 )
                 return .undefined
             }

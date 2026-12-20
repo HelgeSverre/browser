@@ -12,6 +12,7 @@ public struct RTPMediaStream: Sendable {
 
     private var packetizer: RTPPacketizer
     private var depacketizer: RTPDepacketizer
+    private var requestedKeyFrame = false
 
     public enum State: Sendable, Equatable { case new, active, stopped }
 
@@ -62,8 +63,26 @@ public struct RTPMediaStream: Sendable {
         -> [RTPFrame]
     {
         guard state == .active else { return [] }
+        if depacketizer.codec.payloadType != packet.payloadType {
+            guard let incoming = section.codecs.first(where: { $0.payloadType == packet.payloadType })
+            else { return [] }
+            depacketizer = RTPDepacketizer(codec: incoming)
+            requestedKeyFrame = false
+        }
         receiveStatistics.receive(packet, arrivalTimestamp: arrivalTimestamp)
-        return try depacketizer.receive(packet)
+        var frames = try depacketizer.receive(packet)
+        if !depacketizer.needsKeyFrame { requestedKeyFrame = false }
+        for index in frames.indices { frames[index].receivedCodec = depacketizer.codec }
+        return frames
+    }
+
+    /// Ask once per loss episode, including joining in the middle of a stream.
+    mutating func pictureLossIndication() -> RTCPPacket? {
+        guard depacketizer.codec.supportsPictureLossIndication, depacketizer.needsKeyFrame,
+            !requestedKeyFrame, let source = section.remoteSSRC
+        else { return nil }
+        requestedKeyFrame = true
+        return .pictureLossIndication(senderSSRC: section.localSSRC, mediaSSRC: source)
     }
 
     public func statistics() -> RTPSessionStatistics {
