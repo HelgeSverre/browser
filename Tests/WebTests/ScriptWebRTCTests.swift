@@ -464,6 +464,37 @@ struct ScriptWebRTCTests {
         )
     }
 
+    @Test func offersRetainTLSIDAcrossAnICERestart() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <script>
+                (async () => {
+                  const pc = new RTCPeerConnection();
+                  pc.createDataChannel("data");
+                  const first = await pc.createOffer();
+                  pc.restartIce();
+                  const restarted = await pc.createOffer();
+                  const tlsID = sdp => sdp.match(/a=tls-id:([^\\r\\n]+)/)?.[1] ?? "";
+                  const firstID = tlsID(first.sdp);
+                  const restartedID = tlsID(restarted.sdp);
+                  document.title = [
+                    /^[A-Za-z0-9+/_-]{20,255}$/.test(firstID),
+                    firstID === restartedID
+                  ].join("|");
+                  pc.close();
+                })();
+                </script>
+                """,
+            url: URL(string: "https://embedder.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true|true")
+    }
+
     @Test func negotiationFencingRollbackReentrancyAndRejectedSetLocalDescription() async throws {
         let session = BrowserSession()
         let page = Page(

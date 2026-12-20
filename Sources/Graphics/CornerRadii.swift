@@ -2,7 +2,7 @@ import CoreGraphics
 import simd
 
 /// Horizontal and vertical radii in clockwise order, beginning at the top left.
-@frozen public struct CornerRadii: Equatable, Sendable {
+@frozen public struct CornerRadii: Hashable, Sendable {
     package let x: SIMD4<Float>
     package let y: SIMD4<Float>
 

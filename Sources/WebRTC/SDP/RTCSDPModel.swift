@@ -164,11 +164,41 @@ public struct RTCSDPAttribute: Sendable, Hashable {
     }
 }
 
+/// An RFC 8842 DTLS association identifier.
+///
+/// A tls-id identifies a DTLS association independently of ICE credentials,
+/// allowing an ICE restart to retain an authenticated association when all
+/// other reuse conditions remain satisfied.
+public struct RTCDTLSTLSID: Sendable, Hashable {
+    public let value: String
+
+    public init(value: String) throws {
+        let bytes = value.utf8
+        guard
+            (20...255).contains(bytes.count),
+            bytes.allSatisfy({ byte in
+                switch byte {
+                case 0x2B, 0x2D, 0x2F, 0x30...0x39, 0x41...0x5A, 0x5F, 0x61...0x7A:
+                    true
+                default:
+                    false
+                }
+            })
+        else {
+            throw RTCSDPError.invalidTLSID(value)
+        }
+        self.value = value
+    }
+}
+
 public struct RTCSDPTransportDescription: Sendable, Hashable {
     public var iceCredentials: ICECredentials?
     public var iceOptions: Set<String>
     public var fingerprints: [RTCDTLSFingerprint]
     public var setupRole: RTCDTLSSetupRole?
+    /// RFC 8842 identifier for the DTLS association represented by this
+    /// transport. Session-level values inherit into media transports.
+    public var tlsID: RTCDTLSTLSID?
     /// Candidate syntax is represented independently from the local ICE agent.
     /// SDP can legitimately contain transports the initial local agent does not
     /// yet support, and parsing remote SDP must retain rather than discard it.
@@ -180,6 +210,7 @@ public struct RTCSDPTransportDescription: Sendable, Hashable {
         iceOptions: Set<String> = [],
         fingerprints: [RTCDTLSFingerprint] = [],
         setupRole: RTCDTLSSetupRole? = nil,
+        tlsID: RTCDTLSTLSID? = nil,
         candidates: [RTCSDPCandidate] = [],
         endOfCandidates: Bool = false
     ) {
@@ -187,6 +218,7 @@ public struct RTCSDPTransportDescription: Sendable, Hashable {
         self.iceOptions = iceOptions
         self.fingerprints = fingerprints
         self.setupRole = setupRole
+        self.tlsID = tlsID
         self.candidates = candidates
         self.endOfCandidates = endOfCandidates
     }
@@ -509,6 +541,7 @@ public enum RTCSDPError: Error, Sendable, Equatable, CustomStringConvertible {
     case invalidTiming
     case invalidMediaDescription
     case invalidAttribute(String)
+    case invalidTLSID(String)
     case invalidFingerprint(String)
     case unsupportedFingerprintAlgorithm(String)
     case duplicateMID(String)
@@ -527,6 +560,7 @@ public enum RTCSDPError: Error, Sendable, Equatable, CustomStringConvertible {
         case .invalidTiming: "Invalid SDP timing"
         case .invalidMediaDescription: "Invalid SDP media description"
         case .invalidAttribute(let attribute): "Invalid SDP attribute \(attribute)"
+        case .invalidTLSID(let value): "Invalid SDP tls-id \(value)"
         case .invalidFingerprint(let value): "Invalid SDP fingerprint \(value)"
         case .unsupportedFingerprintAlgorithm(let algorithm):
             "Unsupported SDP fingerprint algorithm \(algorithm)"

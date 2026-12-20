@@ -1487,6 +1487,10 @@ final class BrowserSessionTests: XCTestCase {
             methods.withLock { $0.append(request.httpMethod!) }
             XCTAssertEqual(request.url, remote)
             XCTAssertEqual(request.value(forHTTPHeaderField: "Origin"), "https://app.example.test")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Sec-Fetch-Dest"), "empty")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Sec-Fetch-Mode"), "cors")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Sec-Fetch-Site"), "same-site")
+            XCTAssertNil(request.value(forHTTPHeaderField: "Sec-Fetch-User"))
             var fields = [
                 "Access-Control-Allow-Origin": "https://app.example.test",
                 "Access-Control-Allow-Credentials": "true",
@@ -1506,6 +1510,7 @@ final class BrowserSessionTests: XCTestCase {
                 fields["Access-Control-Allow-Headers"] = "X-Sample, Content-Type, Authorization, User-Agent"
                 return response(remote, 204, fields)
             }
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Accept"), "text/plain")
             XCTAssertEqual(request.value(forHTTPHeaderField: "Cookie"), "user=1")
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "test")
             XCTAssertEqual(request.value(forHTTPHeaderField: "User-Agent"), "sample")
@@ -1516,7 +1521,8 @@ final class BrowserSessionTests: XCTestCase {
         }
         var headers = AuthorRequestHeaders()
         for (name, value) in [
-            ("X-Sample", "one"), ("Accept", "text/plain"), ("Content-Type", "application/json"),
+            ("Sec-Fetch-Site", "forged"), ("X-Sample", "one"), ("Accept", "text/plain"),
+            ("Content-Type", "application/json"),
             ("x-sample", "two"), ("Authorization", "test"), ("User-Agent", "sample"),
         ] {
             headers.combine(try XCTUnwrap(FetchHeader(name: name, value: value)))
@@ -1531,6 +1537,52 @@ final class BrowserSessionTests: XCTestCase {
         XCTAssertEqual(result.head.status, 201)
         XCTAssertTrue(result.head.isCORS)
         XCTAssertEqual(methods.withLock { $0 }, ["OPTIONS", "POST"])
+    }
+
+    func testScriptFetchMetadataTracksTheLeastTrustedRedirectRelationship() async throws {
+        let start = URL(string: "https://app.example.test/start")!
+        let related = URL(string: "https://cdn.example.test/next")!
+        let remote = URL(string: "https://origin.other.test/bridge")!
+        let returned = URL(string: "https://app.example.test/returned")!
+        let redirects = [start: related, related: remote, remote: returned]
+        let sites = Mutex<[String?]>([])
+        StubURLProtocol.handler = { request in
+            let url = request.url!
+            sites.withLock { $0.append(request.value(forHTTPHeaderField: "Sec-Fetch-Site")) }
+            var fields = ["Access-Control-Allow-Origin": "*"]
+            guard let next = redirects[url] else { return response(url, 200, fields) }
+            fields["Location"] = next.absoluteString
+            return response(url, 302, fields)
+        }
+
+        _ = try await BrowserSession(configuration: configuration()).fetchForScript(start, from: start)
+        XCTAssertEqual(sites.withLock { $0 }, ["same-origin", "same-site", "cross-site", "cross-site"])
+    }
+
+    func testScriptFetchMetadataRequiresATrustworthyDestination() async throws {
+        let loopback = URL(string: "http://127.0.0.1/data")!
+        let plain = URL(string: "http://plain.example.test/data")!
+        let session = BrowserSession(configuration: configuration())
+        let modes = Mutex<[String?]>([])
+        StubURLProtocol.handler = { request in
+            let url = request.url!
+            modes.withLock { $0.append(request.value(forHTTPHeaderField: "Sec-Fetch-Mode")) }
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Accept"), "*/*")
+            XCTAssertEqual(
+                request.value(forHTTPHeaderField: "Sec-Fetch-Dest"),
+                url == loopback ? "empty" : nil
+            )
+            XCTAssertEqual(
+                request.value(forHTTPHeaderField: "Sec-Fetch-Site"),
+                url == loopback ? "same-origin" : nil
+            )
+            return response(url, 200, [:])
+        }
+        for mode in [ScriptFetchMode.cors, .sameOrigin, .noCORS] {
+            _ = try await session.fetchScriptStream(loopback, from: loopback, fetchMode: mode)
+        }
+        _ = try await session.fetchForScript(plain, from: plain)
+        XCTAssertEqual(modes.withLock { $0 }, ["cors", "same-origin", "no-cors", nil])
     }
 
     func testFailedCORSPreflightNeverDispatchesTheActualRequest() async throws {

@@ -854,7 +854,7 @@ extension DrawCommand {
 
 /// The border box clips an outer shadow. The padding box clips an inset shadow.
 /// Spread and offset only change the silhouette that casts the shadow.
-public struct BoxShadow: Sendable {
+public struct BoxShadow: Hashable, Sendable {
     public var box: CGRect
     public let color: Color
     public let radii: CornerRadii

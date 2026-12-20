@@ -152,6 +152,251 @@ import Testing
         #expect(sent[0].destination == server)
         #expect(try STUNCodec.decode(sent[0].payload).type.method == 0x003)
     }
+
+    @Test("Relay-only agents select a pair through a bound TURN endpoint")
+    func relayOnlyAgentsSelectPairThroughTURN() async throws {
+        let server = try await LocalTURNEndpoint.start()
+        let controlling = ICEAgent(
+            localCredentials: ICECredentials(
+                usernameFragment: "controllingrelay",
+                password: "controllingrelaypassword"
+            ),
+            role: .controlling,
+            tieBreaker: 10
+        )
+        let controlled = ICEAgent(
+            localCredentials: ICECredentials(
+                usernameFragment: "controlledrelay",
+                password: "controlledrelaypassword"
+            ),
+            role: .controlled,
+            tieBreaker: 1
+        )
+        defer {
+            Task {
+                await controlling.close()
+                await controlled.close()
+                await server.close()
+            }
+        }
+
+        let configuration = TURNServerConfiguration(endpoint: server.endpoint, credentials: nil)
+        let options = ICEGatheringOptions(
+            interfacePolicy: .loopbackOnly,
+            candidatePolicy: .relayOnly
+        )
+        let controllingRelay = Task { await relayCandidate(from: controlling.events) }
+        let controlledRelay = Task { await relayCandidate(from: controlled.events) }
+
+        try await controlling.startGathering(options: options, turnServers: [configuration])
+        try await controlled.startGathering(options: options, turnServers: [configuration])
+        let localRelay = try #require(try await withinTwoSeconds { await controllingRelay.value })
+        let remoteRelay = try #require(try await withinTwoSeconds { await controlledRelay.value })
+
+        try await controlling.setRemoteCredentials(
+            ICECredentials(
+                usernameFragment: "controlledrelay",
+                password: "controlledrelaypassword"
+            )
+        )
+        try await controlled.setRemoteCredentials(
+            ICECredentials(
+                usernameFragment: "controllingrelay",
+                password: "controllingrelaypassword"
+            )
+        )
+        let controllingSelection = Task { await selectedPair(from: controlling.events) }
+        let controlledSelection = Task { await selectedPair(from: controlled.events) }
+        try await controlling.addRemoteCandidate(remoteRelay)
+        try await controlled.addRemoteCandidate(localRelay)
+
+        let first = try #require(try await withinTwoSeconds { await controllingSelection.value })
+        let second = try #require(try await withinTwoSeconds { await controlledSelection.value })
+        #expect(first.local.type == .relay)
+        #expect(first.remote == remoteRelay)
+        #expect(second.local.type == .relay)
+        #expect(second.remote == localRelay)
+
+        let delivered = Task { await receivedDatagram(from: controlled.events) }
+        let payload = Data([0x52, 0x45, 0x4C, 0x41, 0x59])
+        try await controlling.send(payload)
+        #expect(try await withinTwoSeconds { await delivered.value } == payload)
+    }
+}
+
+private func relayCandidate(from events: AsyncStream<ICEEvent>) async -> ICECandidate? {
+    for await event in events {
+        if case .localCandidate(let candidate) = event, candidate.type == .relay {
+            return candidate
+        }
+    }
+    return nil
+}
+
+private func selectedPair(from events: AsyncStream<ICEEvent>) async -> ICECandidatePair? {
+    for await event in events {
+        if case .selectedPair(let pair) = event { return pair }
+    }
+    return nil
+}
+
+private func receivedDatagram(from events: AsyncStream<ICEEvent>) async -> Data? {
+    for await event in events {
+        if case .datagram(let payload, _) = event { return payload }
+    }
+    return nil
+}
+
+private func withinTwoSeconds<T: Sendable>(_ operation: @escaping @Sendable () async -> T) async throws -> T {
+    try await withThrowingTaskGroup(of: T.self) { group in
+        group.addTask(operation: operation)
+        group.addTask {
+            try await Task.sleep(for: .seconds(2))
+            throw TURNProbeError.timedOut
+        }
+        guard let first = try await group.next() else { throw TURNProbeError.timedOut }
+        group.cancelAll()
+        return first
+    }
+}
+
+private enum TURNProbeError: Error {
+    case timedOut
+}
+
+/// A deliberately small, bound UDP TURN endpoint used only to test the wire boundary. It does
+/// not use the production TURN client or routing state, so relay-only ICE must traverse actual
+/// socket I/O and TURN Data Indications to select a pair.
+private actor LocalTURNEndpoint {
+    let endpoint: ICEEndpoint
+
+    private let socket: UDPDatagramSocket
+    private var task: Task<Void, Never>?
+    private var allocations: [ICEEndpoint: ICEEndpoint] = [:]
+    private var allocationHosts: [ICEEndpoint: ICEEndpoint] = [:]
+    private var nextRelayPort: UInt16 = 50_000
+
+    private init(socket: UDPDatagramSocket, endpoint: ICEEndpoint) {
+        self.socket = socket
+        self.endpoint = endpoint
+    }
+
+    static func start() async throws -> LocalTURNEndpoint {
+        let socket = try UDPDatagramSocket(bind: ICEEndpoint(host: .ipv4(0x7F00_0001), port: 0))
+        let endpoint = try await socket.localEndpoint
+        let server = LocalTURNEndpoint(socket: socket, endpoint: endpoint)
+        await server.beginServing()
+        return server
+    }
+
+    func close() async {
+        task?.cancel()
+        task = nil
+        await socket.close()
+    }
+
+    private func beginServing() {
+        task = Task { [weak self] in await self?.serve() }
+    }
+
+    private func serve() async {
+        while !Task.isCancelled {
+            guard let datagram = try? await socket.receive() else { return }
+            await handle(datagram)
+        }
+    }
+
+    private func handle(_ datagram: ICEDatagram) async {
+        guard let message = try? STUNCodec.decode(datagram.payload) else { return }
+        switch (message.type.method, message.type.messageClass) {
+        case (0x003, .request):
+            await handleAllocate(message, from: datagram.source)
+        case (0x008, .request):
+            await sendSuccess(for: message, to: datagram.source)
+        case (0x006, .indication):
+            await forward(message, from: datagram.source)
+        default:
+            return
+        }
+    }
+
+    private func handleAllocate(_ request: STUNMessage, from host: ICEEndpoint) async {
+        let relay: ICEEndpoint
+        if let existing = allocations[host] {
+            relay = existing
+        } else {
+            relay = ICEEndpoint(host: .ipv4(0x7F00_0001), port: nextRelayPort)
+            nextRelayPort &+= 1
+            allocations[host] = relay
+            allocationHosts[relay] = host
+        }
+        guard let address = stunAddress(relay) else { return }
+        guard let type = try? STUNMessageType(method: 0x003, messageClass: .successResponse) else {
+            return
+        }
+        let response = STUNMessage(
+            type: type,
+            transactionID: request.transactionID,
+            attributes: [.xorRelayedAddress(address), .lifetime(600)]
+        )
+        await send(response, to: host)
+    }
+
+    private func sendSuccess(for request: STUNMessage, to host: ICEEndpoint) async {
+        guard let type = try? STUNMessageType(method: request.type.method, messageClass: .successResponse)
+        else { return }
+        let response = STUNMessage(
+            type: type,
+            transactionID: request.transactionID
+        )
+        await send(response, to: host)
+    }
+
+    private func forward(_ indication: STUNMessage, from sourceHost: ICEEndpoint) async {
+        guard
+            let sourceRelay = allocations[sourceHost],
+            let peerAddress = indication.attributes.compactMap({ attribute -> STUNAddress? in
+                if case .xorPeerAddress(let address) = attribute { return address }
+                return nil
+            }).first,
+            let peerRelay = iceEndpoint(peerAddress),
+            let destinationHost = allocationHosts[peerRelay],
+            let payload = indication.attributes.compactMap({ attribute -> Data? in
+                if case .data(let value) = attribute { return value }
+                return nil
+            }).first,
+            let sourceAddress = stunAddress(sourceRelay)
+        else { return }
+        guard let type = try? STUNMessageType(method: 0x007, messageClass: .indication) else { return }
+        let dataIndication = STUNMessage(
+            type: type,
+            attributes: [.xorPeerAddress(sourceAddress), .data(payload)]
+        )
+        await send(dataIndication, to: destinationHost)
+    }
+
+    private func send(_ message: STUNMessage, to destination: ICEEndpoint) async {
+        guard let packet = try? message.encoded(includeFingerprint: true) else { return }
+        try? await socket.send(packet, to: destination)
+    }
+
+    private func stunAddress(_ endpoint: ICEEndpoint) -> STUNAddress? {
+        guard case .ipv4(let value) = endpoint.host else { return nil }
+        return try? STUNAddress(
+            family: .ipv4,
+            port: endpoint.port,
+            address: [
+                UInt8(truncatingIfNeeded: value >> 24), UInt8(truncatingIfNeeded: value >> 16),
+                UInt8(truncatingIfNeeded: value >> 8), UInt8(truncatingIfNeeded: value),
+            ]
+        )
+    }
+
+    private func iceEndpoint(_ address: STUNAddress) -> ICEEndpoint? {
+        guard address.family == .ipv4, address.address.count == 4 else { return nil }
+        let value = address.address.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+        return ICEEndpoint(host: .ipv4(value), port: address.port)
+    }
 }
 
 private actor RecordingDatagramTransport: ICEDatagramTransport {
