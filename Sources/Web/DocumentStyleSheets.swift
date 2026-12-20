@@ -24,15 +24,28 @@ extension ScriptBridge {
         framePage(rendering: node)?.authorSheets ?? authorSheets
     }
 
-    /// Invalidate this realm and the realm that renders `node`.
+    /// The child owns its layout. Its content does not size the iframe, so
+    /// painting the new content can reuse the parent's viewport measurement.
+    func frameContentChanged(_ page: Page) {
+        if page.embeddingFrame?.parent?.document === document {
+            needsPaint = true
+        } else {
+            needsLayout = true
+        }
+    }
+
     func invalidateLayout(rendering node: Node) {
-        needsLayout = true
-        guard let page = framePage(rendering: node) else { return }
+        guard let page = framePage(rendering: node) else {
+            needsLayout = true
+            return
+        }
         if let realm = page.scripts, realm !== self {
             realm.needsLayout = true
         } else {
             page.authorSheets.invalidate()
+            page.clientGeometry?.invalidate()
         }
+        frameContentChanged(page)
     }
 
     /// Clear CSSOM rule edits and cached sheet wrappers when a `<style>` element's text changes.

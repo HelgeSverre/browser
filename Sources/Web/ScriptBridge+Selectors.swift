@@ -141,6 +141,7 @@ extension ScriptBridge {
             let selector = try selector(from: arguments)
             return makeStaticNodeList(scope.descendants.filter { selector.matches($0, scope: scope) })
         }
+        if kind != .fragment { installCollectionMethods(on: prototype, for: kind) }
         guard kind != .element else { return }
         prototype.method("getElementById", length: 1) { [weak self] receiver, arguments in
             guard let self else { return .undefined }
@@ -148,7 +149,12 @@ extension ScriptBridge {
             guard let value = arguments.first else { throw JSError.type("Missing element ID") }
             let id = try context.string(value)
             guard !id.isEmpty else { return .null }
-            return wrap(scope.descendants.first { $0.isElement && $0["id"] == id })
+            var pending = Array(scope.children.reversed())
+            while let node = pending.popLast() {
+                if node.isElement && node.attributeList["id"] == id { return wrap(node) }
+                if !node.children.isEmpty { pending.append(contentsOf: node.children.reversed()) }
+            }
+            return .null
         }
         guard kind == .document else { return }
         prototype.method("getElementsByName", length: 1) { [weak self] receiver, arguments in
@@ -171,13 +177,13 @@ extension ScriptBridge {
         } else if scope.htmlInterface == .webHTMLFormElement {
             installCollectionIndices(on: object, nodes: { scope.formControls })
         }
-        context.defineHostMethod("getElementsByTagName", length: 1, on: object) {
+    }
+
+    private func installCollectionMethods(on prototype: JSHostInterface, for kind: ParentNodeKind) {
+        prototype.method("getElementsByTagName", length: 1) {
             [weak self] receiver, arguments in
             guard let self else { return .null }
-            let scope = try wrappedNode(from: receiver)
-            guard scope.isElement || scope.tag == "#document" else {
-                throw JSError.type("Expected an Element or Document")
-            }
+            let scope = try wrappedParent(receiver, as: kind)
             guard let name = arguments.first?.description else { throw JSError.type("Missing tag name") }
             let htmlName = name.asciiLowercased
             return makeCollection(owner: cachedWrapper(for: scope)) {
@@ -187,13 +193,10 @@ extension ScriptBridge {
                 }
             }
         }
-        context.defineHostMethod("getElementsByTagNameNS", length: 2, on: object) {
+        prototype.method("getElementsByTagNameNS", length: 2) {
             [weak self] receiver, arguments in
             guard let self else { return .null }
-            let scope = try wrappedNode(from: receiver)
-            guard scope.isElement || scope.tag == "#document" else {
-                throw JSError.type("Expected an Element or Document")
-            }
+            let scope = try wrappedParent(receiver, as: kind)
             guard arguments.count >= 2 else { throw JSError.type("Missing namespace or local name") }
             let requestedNamespace: String?
             switch arguments[0] {
@@ -212,13 +215,10 @@ extension ScriptBridge {
                 }
             }
         }
-        context.defineHostMethod("getElementsByClassName", length: 1, on: object) {
+        prototype.method("getElementsByClassName", length: 1) {
             [weak self] receiver, arguments in
             guard let self else { return .null }
-            let scope = try wrappedNode(from: receiver)
-            guard scope.isElement || scope.tag == "#document" else {
-                throw JSError.type("Expected an Element or Document")
-            }
+            let scope = try wrappedParent(receiver, as: kind)
             guard let source = arguments.first?.description else { throw JSError.type("Missing class names") }
             let requested = classTokens(source)
             return makeCollection(owner: cachedWrapper(for: scope)) {

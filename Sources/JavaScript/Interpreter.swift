@@ -577,7 +577,8 @@ final class JSInterpreter {
         }
         var current: JSObject? = object
         while let holder = current {
-            if let value = holder.fastOwnDataValue(key) { return value }
+            // The receiver's data fast path already ran. A single descriptor
+            // lookup per prototype also handles misses and accessors.
             if let proxy = holder.proxy { return try get(proxy: proxy, key, receiver: receiver) }
             if let property = holder.ownProperty(key) {
                 switch property.slot {
