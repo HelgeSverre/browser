@@ -80,8 +80,11 @@ public protocol ScriptMediaCaptureProvider: AnyObject, Sendable {
     )
     func startCapture(
         for kinds: Set<ScriptMediaCaptureKind>,
-        origin: String
-    ) throws -> [(kind: ScriptMediaCaptureKind, label: String, source: (any ScriptMediaCaptureSource)?)]
+        origin: String,
+        deviceIDs: [ScriptMediaCaptureKind: String]
+    ) throws -> [(
+        kind: ScriptMediaCaptureKind, deviceID: String, label: String, source: (any ScriptMediaCaptureSource)?
+    )]
 }
 
 public struct ScriptMediaDevice: Sendable {
@@ -256,6 +259,7 @@ final class ScriptMediaTrack: ScriptEventTarget {
     let kind: Kind
     let id = UUID().uuidString.lowercased()
     let label: String
+    let deviceID: String?
     weak var wrapperObject: JSObject?
     private(set) var enabled = true
     private(set) var muted = false
@@ -273,12 +277,14 @@ final class ScriptMediaTrack: ScriptEventTarget {
     init(
         kind: Kind,
         label: String = "",
+        deviceID: String? = nil,
         source: (any ScriptMediaCaptureSource)? = nil,
         documentAudio: DocumentAudio? = nil,
         events: EventInterfaces
     ) {
         self.kind = kind
         self.label = label
+        self.deviceID = deviceID
         sourceLease = source.map(ScriptMediaCaptureLease.init)
         sourceLease?.acquire()
         if kind == .audio, let documentAudio {
@@ -289,9 +295,16 @@ final class ScriptMediaTrack: ScriptEventTarget {
         listeners = events.listeners.forSingleTarget()
     }
 
-    private init(kind: Kind, label: String, sourceLease: ScriptMediaCaptureLease?, events: EventInterfaces) {
+    private init(
+        kind: Kind,
+        label: String,
+        deviceID: String?,
+        sourceLease: ScriptMediaCaptureLease?,
+        events: EventInterfaces
+    ) {
         self.kind = kind
         self.label = label
+        self.deviceID = deviceID
         self.sourceLease = sourceLease
         sourceLease?.acquire()
         listeners = events.listeners.forSingleTarget()
@@ -394,7 +407,13 @@ final class ScriptMediaTrack: ScriptEventTarget {
     }
 
     func clone(events: EventInterfaces) -> ScriptMediaTrack {
-        ScriptMediaTrack(kind: kind, label: label, sourceLease: sourceLease, events: events)
+        ScriptMediaTrack(
+            kind: kind,
+            label: label,
+            deviceID: deviceID,
+            sourceLease: sourceLease,
+            events: events
+        )
     }
 
     func stop() {
@@ -511,6 +530,7 @@ enum ScriptMedia {
     static func makeTrack(
         kind: ScriptMediaTrack.Kind,
         label: String = "",
+        deviceID: String? = nil,
         source: (any ScriptMediaCaptureSource)? = nil,
         prototype: JSObject,
         context: JSContext,
@@ -520,6 +540,7 @@ enum ScriptMedia {
         let track = ScriptMediaTrack(
             kind: kind,
             label: label,
+            deviceID: deviceID,
             source: source,
             documentAudio: documentAudio,
             events: events
@@ -624,9 +645,13 @@ enum ScriptMedia {
             }
             for name in ["getCapabilities", "getConstraints", "getSettings"] {
                 interface.method(name, length: 0) { [weak context] receiver, _ in
-                    _ = try ScriptMediaTrack.require(receiver)
+                    let track = try ScriptMediaTrack.require(receiver).1
                     guard let context else { throw JSError.host("Context closed") }
-                    return .object(try context.makeObject())
+                    let result = try context.makeObject()
+                    if name == "getSettings", let deviceID = track.deviceID {
+                        result["deviceId"] = .string(deviceID)
+                    }
+                    return .object(result)
                 }
             }
             interface.method("applyConstraints", length: 0) { [weak context] receiver, _ in
@@ -843,11 +868,7 @@ enum ScriptMedia {
                 _ = try require(receiver)
                 guard let context else { throw JSError.host("Context closed") }
                 let result = try context.makeObject()
-                for name in [
-                    "deviceId", "groupId", "echoCancellation", "noiseSuppression", "autoGainControl",
-                    "channelCount", "sampleRate", "sampleSize", "width", "height", "aspectRatio", "frameRate",
-                    "facingMode", "resizeMode",
-                ] { result[name] = .boolean(true) }
+                result["deviceId"] = .boolean(true)
                 return .object(result)
             }
             interface.method("enumerateDevices", length: 0) { [weak context] receiver, _ in
@@ -897,6 +918,10 @@ enum ScriptMedia {
                             throw JSHostException("InvalidStateError", "Document is no longer active")
                         }
                         let kinds = try requestedKinds(arguments.first ?? .undefined, in: context)
+                        let requestedDevices = try requestedDeviceIDs(
+                            arguments.first ?? .undefined,
+                            in: context
+                        )
                         guard !kinds.isEmpty else {
                             throw JSError.type("At least one of audio or video must be requested")
                         }
@@ -931,11 +956,47 @@ enum ScriptMedia {
                                     "Media capture has not been granted for this origin"
                                 )
                             }
-                            let captures = try provider.startCapture(for: kinds, origin: origin)
+                            let devices = try provider.devices(for: kinds)
+                            var deviceIDs: [ScriptMediaCaptureKind: String] = [:]
+                            for (kind, choice) in requestedDevices {
+                                if let exact = choice.exact {
+                                    guard devices.contains(where: { $0.kind == kind && $0.deviceID == exact })
+                                    else {
+                                        guard
+                                            case .object(let constructor) = context.globalObject[
+                                                "OverconstrainedError"
+                                            ]
+                                        else {
+                                            throw JSHostException(
+                                                "OverconstrainedError",
+                                                "No input satisfies deviceId"
+                                            )
+                                        }
+                                        let error = try context.construct(
+                                            constructor,
+                                            arguments: [
+                                                .string("deviceId"), .string("No input satisfies deviceId"),
+                                            ]
+                                        )
+                                        throw try context.rejectionReason(error)
+                                    }
+                                    deviceIDs[kind] = exact
+                                } else if let ideal = choice.ideal,
+                                    devices.contains(where: { $0.kind == kind && $0.deviceID == ideal })
+                                {
+                                    deviceIDs[kind] = ideal
+                                }
+                            }
+                            let captures = try provider.startCapture(
+                                for: kinds,
+                                origin: origin,
+                                deviceIDs: deviceIDs
+                            )
                             let tracks = captures.map {
                                 makeTrack(
                                     kind: $0.kind,
                                     label: $0.label,
+                                    deviceID: $0.deviceID,
                                     source: $0.source,
                                     prototype: trackPrototype,
                                     context: context,
@@ -988,6 +1049,39 @@ enum ScriptMedia {
         let object = context.makeHostObject(prototype: prototype)
         object.hostState = State(bridge: bridge, events: bridge.events)
         return object
+    }
+
+    private struct DeviceChoice {
+        var exact: String?
+        var ideal: String?
+    }
+
+    private static func requestedDeviceIDs(_ value: JSValue, in context: JSContext) throws
+        -> [ScriptMediaCaptureKind: DeviceChoice]
+    {
+        var choices: [ScriptMediaCaptureKind: DeviceChoice] = [:]
+        for kind in ScriptMediaCaptureKind.allCases {
+            let constraints = try context.property(kind.rawValue, of: value)
+            guard case .object = constraints else { continue }
+            let deviceID = try context.property("deviceId", of: constraints)
+            switch deviceID {
+            case .undefined, .null: break
+            case .object:
+                let exact = try context.property("exact", of: deviceID)
+                let ideal = try context.property("ideal", of: deviceID)
+                let exactID: String?
+                if case .undefined = exact { exactID = nil } else { exactID = try context.string(exact) }
+                let idealID: String?
+                if case .undefined = ideal { idealID = nil } else { idealID = try context.string(ideal) }
+                choices[kind] = DeviceChoice(
+                    exact: exactID,
+                    ideal: idealID
+                )
+            default:
+                choices[kind] = DeviceChoice(ideal: try context.string(deviceID))
+            }
+        }
+        return choices
     }
 
     private static func requestedKinds(_ value: JSValue, in context: JSContext) throws -> Set<
