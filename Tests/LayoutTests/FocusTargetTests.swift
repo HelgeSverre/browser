@@ -80,6 +80,26 @@ struct FocusTargetTests {
         #expect(scrolled.hitRegions.last?.rect.height == 40)
     }
 
+    @Test func viewportReceivesWheelAndFocusWhenBodyOverflowPropagates() throws {
+        let document = parse("<a href='/go'>go</a>")
+        let engine = LayoutEngine(
+            document,
+            css: """
+                body { margin:0; height:0; overflow:auto }
+                a { display:block; height:20px; position:absolute; top:140px }
+                """,
+            viewport: CGSize(width: 100, height: 100),
+            images: [:],
+            fonts: [:]
+        )
+        let initial = engine.paint(scroll: 0)
+        let link = try #require(initial.focusTargets.first)
+        #expect(initial.contentHeight == 160)
+        #expect(engine.scroll(at: link.id, by: CGVector(dx: 0, dy: 12)).dy == 12)
+        #expect(engine.reveal(link.id, rect: link.bounds) == link.bounds)
+        #expect(engine.paint(scroll: 60).focusTargets.first?.bounds.minY == 80)
+    }
+
     @Test func wheelClipsAndMovesOnlyScrollableContents() throws {
         let document = parse("<div><a href='/a'>one</a><a href='/b'>two</a><i></i></div>")
         let engine = LayoutEngine(

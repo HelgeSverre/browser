@@ -156,7 +156,6 @@ private final class PaintPass {
     private let observesGeometry: Bool
     private let html: Box?
     private let canvasSource: Box?
-    private let viewportOverflowSource: Box?
     private let viewportSpace: PaintSpace
     private let stack = NativeStackLimit()
     private let order: PositionedOrder?
@@ -239,15 +238,6 @@ private final class PaintPass {
         html = root.children.first { $0.node.tag == "html" }
         let body = html?.children.first { $0.node.tag == "body" }
         canvasSource = html?.hasBackground != true ? body : html
-        // CSS Overflow §3.2: overflow on the root element (or body when root is
-        // visible) propagates to the viewport instead of clipping the box itself.
-        if let html, html.clipsContents {
-            viewportOverflowSource = html
-        } else if let body, body.clipsContents {
-            viewportOverflowSource = body
-        } else {
-            viewportOverflowSource = nil
-        }
         viewportSpace = PaintSpace(scale: scale)
         order = engine.positionedOrder
         if let retained {
@@ -558,7 +548,8 @@ private final class PaintPass {
         }
         let scrolled = box.scrolledContent(in: local)
         let origin = space.map(scrolled).origin
-        let clip = (box.clipsContents && box !== viewportOverflowSource) || box.isReplaced && radii != .zero
+        let clip =
+            (box.clipsContents && !box.propagatesOverflowToViewport) || box.isReplaced && radii != .zero
         var contentClip = hitClip
         let positioned = order?.contexts[ObjectIdentifier(box)]
         let flow = positioned == nil ? inheritedFlow : nil

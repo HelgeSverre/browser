@@ -825,6 +825,7 @@ final class Box {
     let overflow: Overflow
     var overflowExtent = CGSize.zero
     var scrollOffset = CGPoint.zero
+    var propagatesOverflowToViewport = false
     /// Retain subpixel wheel input between events without shifting painted content.
     var wheelOffset = CGPoint.zero
     var textGeometry: TextControlGeometry?
@@ -2305,6 +2306,7 @@ final class Engine {
         minimumWidths.removeAll(keepingCapacity: true)
         // Flex and grid can measure an item several times. Clamp positions only
         // against the final geometry, never against a speculative measurement.
+        root.propagateOverflowToViewport(offsets: scrollOffsets)
         root.resolveOverflow(offsets: scrollOffsets)
         timeline?.updateReferenceBoxes(root)
         if !fonts.demand.sources.isEmpty {

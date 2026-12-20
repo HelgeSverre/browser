@@ -74,6 +74,56 @@ import Web
         #expect(page.title == "0,0,9.25,9.25,\(root),12.5,7,0,0,0")
     }
 
+    @Test func propagatedBodyOverflowDoesNotScrollItsZeroHeightBox() async throws {
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                  html { overflow: visible }
+                  body { margin: 0; height: 0; overflow-y: scroll }
+                  section { position: absolute; inset: 0 }
+                </style><section><button>Press</button></section><script>
+                  const body = document.body;
+                  const section = document.querySelector("section");
+                  const button = document.querySelector("button");
+                  button.focus();
+                  body.scrollTop = innerHeight;
+                  document.title = [
+                    body.scrollTop,
+                    body.clientHeight,
+                    section.getBoundingClientRect().top,
+                    scrollY,
+                    document.elementFromPoint(10, 10) === button
+                  ].join();
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: session, viewport: .init(size: viewport))
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "0,0,0,0,true")
+    }
+
+    @Test func bodyScrollsWhenRootOverflowDoesNotPropagateIt() async throws {
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                  html { overflow: auto }
+                  body { margin: 0; position: relative; height: 60px; overflow-y: scroll }
+                  section { height: 180px }
+                </style><section></section><script>
+                  const body = document.body;
+                  const section = document.querySelector("section");
+                  body.scrollTop = 100;
+                  document.title = [body.scrollTop, section.getBoundingClientRect().top, scrollY].join();
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: session, viewport: .init(size: viewport))
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "100,-100,0")
+    }
+
     @Test(arguments: ["ltr", "rtl"])
     func scrollWritesClampToThePaddedExtentAndSurviveReflow(direction: String) async throws {
         let dx = direction == "rtl" ? -12.5 : 12.5
