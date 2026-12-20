@@ -14,14 +14,22 @@ final class ScriptRTCSCTPTransport: ScriptEventTarget {
     let target = DOMEventTarget()
     let listeners: ScriptEventListeners
     weak var wrapperObject: JSObject?
+    /// The peer connection owns this object's lifetime and visits it during
+    /// collection; the SCTP state keeps only the Web IDL association.
+    weak var dtlsTransportObject: JSObject?
 
     private(set) var state: State = .connecting
     private(set) var maxMessageSize: Double
     private(set) var maxChannels: UInt16?
 
-    init(remoteMaxMessageSize: UInt64?, events: EventInterfaces) {
+    init(
+        remoteMaxMessageSize: UInt64?,
+        dtlsTransportObject: JSObject,
+        events: EventInterfaces
+    ) {
         listeners = events.listeners.forSingleTarget()
         maxMessageSize = Self.messageSize(remoteMaxMessageSize)
+        self.dtlsTransportObject = dtlsTransportObject
     }
 
     func updateRemoteMaxMessageSize(_ remoteMaxMessageSize: UInt64?) {
@@ -57,6 +65,7 @@ final class ScriptRTCSCTPTransport: ScriptEventTarget {
     func releaseReferences() {
         listeners.removeAll()
         wrapperObject = nil
+        dtlsTransportObject = nil
     }
 
     private static func messageSize(_ remote: UInt64?) -> Double {

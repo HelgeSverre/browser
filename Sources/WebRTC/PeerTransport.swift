@@ -117,6 +117,10 @@ public final class PeerTransport: Sendable {
         case gatheringComplete
         case candidateError(url: String, code: Int, message: String)
         case iceState(ICEConnectionState)
+        /// DTLS state is distinct from the aggregate peer-connection state.
+        /// Consumers use this to surface the DTLS transport object without
+        /// inferring it from ICE or SCTP lifecycle changes.
+        case dtlsState(RTCDTLSState)
         case connectionState(State)
         case sctpState(SCTPState)
         case selectedPair(ICECandidatePair)

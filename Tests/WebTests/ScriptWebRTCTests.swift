@@ -380,6 +380,44 @@ struct ScriptWebRTCTests {
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test func sctpTransportExposesStableDTLSAndICEObjectGraph() async throws {
+        let page = Page(
+            html: """
+                <script>
+                (async () => {
+                  const connection = new RTCPeerConnection();
+                  connection.createDataChannel("channel");
+                  await connection.setLocalDescription(await connection.createOffer());
+                  const sctp = connection.sctp;
+                  const dtls = sctp.transport;
+                  const ice = dtls.iceTransport;
+                  const initialStates = ["new", "checking", "connected", "completed", "disconnected", "failed", "closed"];
+                  const checks = [
+                    sctp instanceof RTCSctpTransport && sctp instanceof EventTarget,
+                    dtls instanceof RTCDtlsTransport && dtls instanceof EventTarget,
+                    ice instanceof RTCIceTransport && ice instanceof EventTarget,
+                    sctp.transport === dtls,
+                    dtls.iceTransport === ice,
+                    initialStates.includes(ice.state),
+                    ["new", "connecting", "connected", "closed", "failed"].includes(dtls.state),
+                    ["new", "gathering", "complete"].includes(ice.gatheringState)
+                  ];
+                  connection.close();
+                  checks.push(
+                    sctp.state === "closed" && dtls.state === "closed" && ice.state === "closed"
+                  );
+                  document.title = checks.join(",");
+                })();
+                </script>
+                """,
+            url: URL(string: "https://transport.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "true,true,true,true,true,true,true,true,true")
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func signalingOfferAnswerIceGatheringAndAddIceCandidate() async throws {
         let session = BrowserSession()
         let page = Page(

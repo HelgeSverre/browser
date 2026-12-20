@@ -607,6 +607,7 @@ enum ScriptWebRTC {
         let iceEvent = installIceEvent(in: context, events: events)
         let iceErrorEvent = installIceErrorEvent(in: context, events: events)
         let dataChannelPrototype = installDataChannel(in: context, events: events)
+        let transportPrototypes = ScriptRTCTransportBindings.install(in: context, events: events)
         let sctpTransportPrototype = installSCTPTransport(in: context, events: events)
         let dataChannelEvent = installDataChannelEvent(in: context, events: events)
         let trackEvent = installTrackEvent(in: context, events: events)
@@ -632,6 +633,7 @@ enum ScriptWebRTC {
             sessionPrototype: sessionPrototype,
             dataChannelPrototype: dataChannelPrototype,
             sctpTransportPrototype: sctpTransportPrototype,
+            transportPrototypes: transportPrototypes,
             statsReportPrototype: statsReportPrototype,
             certificatePrototype: certificatePrototype,
             bridge: bridge,
@@ -1003,6 +1005,10 @@ enum ScriptWebRTC {
 
     private static func installSCTPTransport(in context: JSContext, events: EventInterfaces) -> JSObject {
         context.installHostInterface("RTCSctpTransport", inheriting: events.targetPrototype) { interface in
+            interface.getter("transport") {
+                let transport: ScriptRTCSCTPTransport = try require($0, expected: "RTCSctpTransport")
+                return transport.dtlsTransportObject.map { .object($0) } ?? .null
+            }
             interface.getter("state") {
                 let transport: ScriptRTCSCTPTransport = try require($0, expected: "RTCSctpTransport")
                 return .string(transport.state.rawValue)
@@ -1188,6 +1194,7 @@ enum ScriptWebRTC {
         sessionPrototype: JSObject,
         dataChannelPrototype: JSObject,
         sctpTransportPrototype: JSObject,
+        transportPrototypes: ScriptRTCTransportPrototypes,
         statsReportPrototype: JSObject,
         certificatePrototype: JSObject,
         bridge: ScriptBridge?,
@@ -1213,7 +1220,8 @@ enum ScriptWebRTC {
                 connections: connections,
                 rtpPrototypes: rtpPrototypes,
                 trackEvent: trackEvent,
-                sctpTransportPrototype: sctpTransportPrototype
+                sctpTransportPrototype: sctpTransportPrototype,
+                transportPrototypes: transportPrototypes
             )
             connection.wrapperObject = object
             object.hostState = connection
