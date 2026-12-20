@@ -18,6 +18,7 @@ public struct DecodedImage {
     package let cropSource: CGImage?
     package var hasIntrinsicDimensions = true
     package var rasterize: ((CGSize) -> CGImage?)?
+    package var videoFrame: VideoFrameProvider?
 
     /// Vector sources can draw directly on the destination backing grid.
     package func bitmap(for size: CGSize, scale: Double) -> CGImage {

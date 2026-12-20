@@ -156,7 +156,9 @@ final class InlineFrameDocument {
         page.embeddingFrame = self
         page.activateWindow()
         page.updatePreferences(parent.displayPreferences)
+        page.updateFullscreenDisplayMode(parent.isFullscreenDisplayMode)
         page.prepareInlineFrameDocument(inheriting: parent, element: element)
+        parent.audio.attachDescendant(page.audio)
     }
 
     private func canLoad(_ url: URL) -> Bool {
@@ -231,7 +233,7 @@ final class InlineFrameDocument {
             timingClock: element.tag == "iframe" && submission == nil && location == nil
                 ? parent.scripts?.performance.clock : nil,
             isObject: element.tag == "object",
-            allow: element["allow"],
+            allow: element.framePermissions,
             policy: policy,
             context: Self.context(for: element, parent: parent, window: page.windowDocument.window),
             session: session,
@@ -269,7 +271,9 @@ final class InlineFrameDocument {
             if case .external = source { parent.recordFrameVisit(child.url) }
             page.updateScreen(parent.screenMetrics)
             page.updatePreferences(parent.displayPreferences)
+            page.updateFullscreenDisplayMode(parent.isFullscreenDisplayMode)
             page.updateVisibility(hidden: parent.visibility.hidden)
+            parent.audio.attachDescendant(page.audio)
             layout = nil
             painted = nil
             scroll = 0
@@ -368,7 +372,7 @@ extension Page {
         policy.blobURLs = creator.blobURLs
         policy.network = creator.network?.snapshot()
         if let network = policy.network {
-            let container = network.clientHints.policy?.container(allow: element["allow"], src: url)
+            let container = network.clientHints.policy?.container(allow: element.framePermissions, src: url)
             network.clientHints.policy = ClientHintPolicy(origin: windowDocument.origin, container: container)
         }
         for node in elements where node.tag == "meta" { policy.applyParserPolicy(node) }

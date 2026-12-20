@@ -46,6 +46,9 @@ public final class Page {
     let scriptingEnabled: Bool
     let interaction: DocumentInteraction
     let audio = DocumentAudio()
+    let fullscreen = DocumentFullscreen()
+    package var isFullscreen: Bool { document.fullscreenElement != nil }
+    private var fullscreenDisplayMode = false
     // Native observers can subscribe before script and frame loads start dispatching events.
     private(set) lazy var windowTarget = DOMEventTarget()
     // A same-origin embedder can observe a Window even when its document
@@ -79,7 +82,10 @@ public final class Page {
     /// A scriptless document may get its first realm from a parent frame or the console.
     private var pendingSheetTimings: [PerformanceTimeline.ResourceTiming] = []
     private(set) var displayPreferences: ClientHintPreferences?
-    private var mediaPreferences: MediaPreferences { displayPreferences?.mediaPreferences ?? .init() }
+    private var mediaPreferences: MediaPreferences {
+        (displayPreferences?.mediaPreferences ?? .init()).withFullscreen(fullscreenDisplayMode)
+    }
+    package var isFullscreenDisplayMode: Bool { fullscreenDisplayMode }
     private var composedSheet: (inputs: [SheetCacheKey], sheet: StyleSheet)?
     private var shadowSheets: [[String]: StyleSheet] = [:]
     package private(set) var authorSheetParseCount = 0
@@ -295,7 +301,7 @@ public final class Page {
             for ancestor in node.flatTreeElementAncestors.reversed() {
                 parentStyle = inherited
                 inherited = sheet.style(for: ancestor, inheriting: inherited)
-                if hiddenRoot == nil, inherited["display"] == "none" || ancestor["hidden"] != nil {
+                if hiddenRoot == nil, inherited["display"] == "none" {
                     hiddenRoot = ancestor
                 }
             }
@@ -443,6 +449,7 @@ public final class Page {
         }
         document.installControlValidators()
         document.selectorStateDidChange = { [weak self] requiresLayout in
+            self?.synchronizeFullscreenDisplayMode()
             self?.clientGeometry?.invalidate()
             if requiresLayout { self?.formControlsChanged = true }
         }
@@ -540,6 +547,7 @@ public final class Page {
         cssImageRevision = nil
         attemptedCSSImages.removeAll()
         audio.close()
+        fullscreen.close()
         computedStyles.removeAll()
         hiddenStyleRoots.removeAll()
         selectedFiles.removeAll()
@@ -612,8 +620,19 @@ public final class Page {
         }
     }
 
+    private var videoControlsProvider: LayoutEngine.VideoControlsProvider {
+        { [weak self] node in
+            guard let bridge = self?.scripts else { return nil }
+            return bridge.video.controlsState(for: node, in: bridge)
+        }
+    }
+
     private var imageProvider: LayoutEngine.ImageProvider {
         { [weak self, responsiveImages, mediaPreferences] node, viewport in
+            if node.tag == "video" {
+                let poster = node.imageSource.flatMap { self?.images[$0] }
+                return (self?.scripts?.video.image(for: node, poster: poster) ?? poster, nil)
+            }
             if node.tag == "object" {
                 return (self?.inlineFrames[ObjectIdentifier(node)]?.image, nil)
             }
@@ -649,7 +668,8 @@ public final class Page {
             scrollOffsets: scrollOffsets,
             visitedLink: visitedLink,
             imageProvider: imageProvider,
-            canvasProvider: canvasProvider
+            canvasProvider: canvasProvider,
+            videoControlsProvider: videoControlsProvider
         )
     }
 
@@ -1122,6 +1142,7 @@ public final class Page {
             && (!automationOptions.preloadScripts.isEmpty
                 || elements.contains {
                     ($0.tag == "script" && $0.scriptKind != nil) || ScriptBridge.hasContentHandler($0)
+                        || ($0.tag == "video" && $0.namespace == .html)
                 })
         var policy =
             inheritedPolicy
@@ -1217,6 +1238,7 @@ public final class Page {
         while let node = inserted.popLast() ?? original.next() {
             try Task.checkCancellation()
             bridge?.installContentHandlers(on: node)
+            if node.tag == "video", node.namespace == .html { _ = bridge?.video.element(for: node) }
             switch node.tag {
             case "style":
                 activateStyleSheet(node)
@@ -1507,11 +1529,13 @@ public final class Page {
             location: location,
             referrer: documentReferrer,
             policy: policy,
+            mediaPreferences: mediaPreferences,
             now: frameClock,
             timeOrigin: timeOrigin,
             focus: interaction.focus,
             clipboard: clipboard,
             audio: audio,
+            fullscreen: fullscreen,
             clientGeometry: clientGeometry,
             screen: screenMetrics,
             timeline: timeline,
@@ -1540,6 +1564,7 @@ public final class Page {
         bridge.documentHidden = requestedHidden
         bridge.pointerCapture = interaction.pointerCapture
         bridge.frames = FrameAccess(page: self, session: session)
+        installVideoControls(bridge)
         func area(_ store: LocalStorage) -> LocalStorage.Area? {
             sandboxedOrigin ? nil : store.area(for: url, ancestors: inlineFrameContext.ancestorURLs)
         }
@@ -1700,7 +1725,10 @@ public final class Page {
 
     private func mediaEnvironmentDidChange(resizedFrom previous: CGSize?, preferencesChanged: Bool = false) {
         if let scripts {
-            scripts.mediaEnvironmentDidChange(resizedFrom: previous, preferencesChanged: preferencesChanged)
+            scripts.mediaEnvironmentDidChange(
+                resizedFrom: previous,
+                preferences: preferencesChanged ? mediaPreferences : nil
+            )
         } else if imageUpdate == nil, loader.images.hasResponsiveImages {
             imageUpdate = frameClock()
         }
@@ -1718,6 +1746,26 @@ public final class Page {
         guard let values, displayPreferences != values else { return false }
         displayPreferences = values
         documentNetwork?.clientHints.preferences = values
+        invalidateMediaPreferences(resizedFrom: previous)
+        for child in inlineFrames.values { child.updatePreferences(values) }
+        return true
+    }
+
+    package func updateFullscreenDisplayMode(_ fullscreen: Bool) {
+        guard fullscreenDisplayMode != fullscreen else { return }
+        fullscreenDisplayMode = fullscreen
+        invalidateMediaPreferences()
+        for child in inlineFrames.values { child.page.updateFullscreenDisplayMode(fullscreen) }
+    }
+
+    private func synchronizeFullscreenDisplayMode() {
+        var root = self
+        while let parent = root.embeddingFrame?.parent { root = parent }
+        guard root.fullscreenDisplayMode != root.isFullscreen else { return }
+        root.updateFullscreenDisplayMode(root.isFullscreen)
+    }
+
+    private func invalidateMediaPreferences(resizedFrom previous: CGSize? = nil) {
         linkedSheetPreparation = nil
         parsedAuthorSheets.removeAll()
         shadowSheets.removeAll()
@@ -1727,9 +1775,7 @@ public final class Page {
         preparedLayout = nil
         clientGeometry?.invalidate()
         updateMediaLinks()
-        for child in inlineFrames.values { child.updatePreferences(values) }
         mediaEnvironmentDidChange(resizedFrom: previous, preferencesChanged: true)
-        return true
     }
 
     package func takeFocusChange() -> FocusChange? {
@@ -1864,11 +1910,13 @@ public final class Page {
             scripts.windowDocument.inbox.observe { wake.yield() }
             scripts.storageEvents.observe { wake.yield() }
             scripts.clipboardChanges.observe { wake.yield() }
+            scripts.mediaSources.observe(wake)
             scripts.workers?.observe(wake)
             let hasAudio = audio.observeTasks(wake)
+            let hasVideo = scripts.video.observeTasks(wake)
             fetching =
                 fetching || scripts.fetches.hasPending
-                || scripts.workers?.hasPending == true || hasAudio
+                || scripts.workers?.hasPending == true || hasAudio || hasVideo
             if waitForPaint {
                 scripts.scrollWake = wake
                 scripts.intersectionObservers.wake = wake
@@ -2146,8 +2194,16 @@ public final class Page {
         var focus: FocusChange?
         var refreshedLayout: ObjectIdentifier?
         var imagesNeedLayout = false
+        let wasFullscreen = isFullscreen
         func runDirectTask() throws {
             if let input {
+                if case .key(let key, true) = input.action, key.key == "Escape",
+                    try fullscreen.exitForUserInput(in: self)
+                {
+                    outcome.canceled = true
+                    outcome.handledKeyboardActivation = true
+                    return
+                }
                 audio.activated = input.action.activatesMedia
                 defer { audio.activated = false }
                 outcome = try handleInput(input)
@@ -2227,7 +2283,8 @@ public final class Page {
             _ = timeline.pollLifecycleEvents()
         }
         return TaskUpdate(
-            needsLayout: arrival != nil || scripts?.needsLayout == true || formControlsChanged
+            needsLayout: wasFullscreen != isFullscreen || arrival != nil || scripts?.needsLayout == true
+                || formControlsChanged
                 || imagesNeedLayout
                 || measuredScroll,
             needsPaint: scrolled || scripts?.needsPaint == true || refreshedLayout != nil
@@ -2264,6 +2321,7 @@ public final class Page {
         input: DocumentInput?,
         isolation: isolated (any Actor)?
     ) async throws -> TaskUpdate? {
+        let wasFullscreen = isFullscreen
         guard
             let update = try await child.page.runDueTask(
                 session: session,
@@ -2276,7 +2334,7 @@ public final class Page {
             child.navigate(navigation, parent: self, session: session)
         }
         return TaskUpdate(
-            needsLayout: child.updateAfterTask(update),
+            needsLayout: child.updateAfterTask(update) || wasFullscreen != isFullscreen,
             styleAttributesChanged: false,
             userActions: [],
             focus: update.focus,
@@ -2346,7 +2404,8 @@ public final class Page {
                 scrollOffsets: scrollOffsets,
                 visitedLink: visitedLink,
                 imageProvider: imageProvider,
-                canvasProvider: canvasProvider
+                canvasProvider: canvasProvider,
+                videoControlsProvider: videoControlsProvider
             )
         }
         // Defer initial font prefetch when unresolved `<object data>` elements exist so

@@ -88,6 +88,10 @@ public struct Response: Sendable {
 public struct ResourceRequestPolicy: Sendable {
     private let allowsURL: @Sendable (URL) -> Bool
     private let allowsResponse: @Sendable (Response) -> Bool
+    /// The document context is optional because navigations and embedder
+    /// policies do not necessarily have one. Media uses it for session
+    /// cookies, mixed-content checks and file-boundary validation.
+    package let documentURL: URL?
 
     public init(_ allowsURL: @escaping @Sendable (URL) -> Bool) {
         self.init(checkRequest: allowsURL, checkResponse: { _ in true })
@@ -95,10 +99,12 @@ public struct ResourceRequestPolicy: Sendable {
 
     public init(
         checkRequest: @escaping @Sendable (URL) -> Bool,
-        checkResponse: @escaping @Sendable (Response) -> Bool
+        checkResponse: @escaping @Sendable (Response) -> Bool,
+        documentURL: URL? = nil
     ) {
         allowsURL = checkRequest
         allowsResponse = checkResponse
+        self.documentURL = documentURL
     }
 
     public func allows(_ url: URL) -> Bool { allowsURL(url) }
@@ -584,6 +590,43 @@ public actor BrowserSession {
         )
     }
 
+    /// Streams a byte range for a media element. The request uses the
+    /// document's cookie and mixed-content context, and checks the supplied
+    /// resource policy for every redirect before exposing either headers or
+    /// bytes to the media decoder.
+    package func fetchMediaRange(
+        _ url: URL,
+        from documentURL: URL,
+        requestPolicy: ResourceRequestPolicy,
+        range: Range<Int64>?,
+        inspector: NetworkLog.Source? = nil
+    ) async throws -> ResponseStream {
+        var headers: [String: String] = [:]
+        if let range {
+            precondition(range.lowerBound >= 0 && range.upperBound > range.lowerBound)
+            headers["Range"] = "bytes=\(range.lowerBound)-\(range.upperBound - 1)"
+        }
+        let transfer = try await request(
+            url,
+            site: documentURL,
+            secureContext: documentURL,
+            kind: .subresource,
+            topLevel: documentURL,
+            requestPolicy: requestPolicy,
+            referrer: RequestReferrer(documentURL, policy: .strictOriginWhenCrossOrigin),
+            requestHeaders: headers,
+            streaming: true,
+            inspector: inspector,
+            clientHints: nil
+        )
+        return ResponseStream(
+            head: transfer.response,
+            task: transfer.task,
+            collector: transfer.collector,
+            session: self
+        )
+    }
+
     private struct Transfer {
         let response: Response
         let task: URLSessionDataTask
@@ -650,6 +693,7 @@ public actor BrowserSession {
         script: ScriptRequest? = nil,
         form: FormRequest? = nil,
         referrer: RequestReferrer? = nil,
+        requestHeaders: [String: String] = [:],
         opaqueImport: Bool = false,
         downloadFolder: URL? = nil,
         streaming: Bool = false,
@@ -717,6 +761,7 @@ public actor BrowserSession {
                     // method from the one the caller requested and the server authorized.
                     guard request.httpMethod == method else { throw BrowserSessionError.policyRejected }
                 }
+                for (name, value) in requestHeaders { request.setValue(value, forHTTPHeaderField: name) }
                 let referer = currentReferrer?.header(for: current)
                 if let script, let check {
                     preflight = check

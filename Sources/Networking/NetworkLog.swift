@@ -32,9 +32,17 @@ public final class NetworkLog: Sendable {
         package fileprivate(set) var decodedSize = 0
         package fileprivate(set) var fromCache = false
         package fileprivate(set) var requestHeaders: [String: [String]] = [:]
+        /// Header capture occurs after every transport and policy field has
+        /// been applied to the request. An empty dictionary is therefore
+        /// distinguishable from a request that has not been prepared yet.
+        package fileprivate(set) var requestPrepared = false
         package fileprivate(set) var responseHeaders: [String: [String]] = [:]
         package fileprivate(set) var duration: Duration?
         package fileprivate(set) var timing = Timing()
+
+        /// Automation must not announce a request until transport preparation
+        /// has captured all outgoing fields, unless it has already terminated.
+        package var isReadyForRequestEvent: Bool { requestPrepared || state != .pending }
     }
 
     package struct Body: Sendable {
@@ -263,6 +271,7 @@ public final class NetworkLog: Sendable {
             if capture.bypass { request.cachePolicy = .reloadIgnoringLocalCacheData }
             capture.edit {
                 $0.requestHeaders = headers(request.allHTTPHeaderFields?.mapValues { [$0] } ?? [:])
+                $0.requestPrepared = true
             }
         }
 

@@ -119,6 +119,11 @@ public final class Node: DOMEventTarget {
     var selectionState: TextControlSelection?
     var dialogState: DialogState?
     var modalDialogs: [WeakNode] = []
+    /// The document top layer is ordered by activation, independently of DOM
+    /// tree order. Modal dialogs and fullscreen elements both participate.
+    var topLayerNodes: [WeakNode] = []
+    var isFullscreen = false
+    weak var storedFullscreenElement: Node?
     private var storedChildren: [Node] = []
     public var children: [Node] {
         get { storedChildren }
@@ -160,6 +165,9 @@ public final class Node: DOMEventTarget {
             guard oldValue !== ownerDocument else { return }
             if oldValue?.modalDialogs.isEmpty == false {
                 oldValue?.reconcileModalDialogs()
+            }
+            if oldValue?.storedFullscreenElement != nil {
+                oldValue?.reconcileFullscreenElement()
             }
             if isElement && !storedAttributes.entries.isEmpty {
                 ownerDocument?.didAdoptElement?(self)
@@ -735,7 +743,9 @@ public final class Node: DOMEventTarget {
         markChanged(affectingIDs: child.mayContainID)
         child.parent = nil
         nodeDocument?.didRemoveSubtree?(child)
-        if let document = nodeDocument, !document.modalDialogs.isEmpty {
+        if let document = nodeDocument,
+            !document.modalDialogs.isEmpty || document.storedFullscreenElement != nil
+        {
             document.reconcileModalDialogs()
         }
         // A replacement first removes its children. Clamp before the new text arrives.

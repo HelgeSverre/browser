@@ -2,7 +2,44 @@ import Automation
 import CoreGraphics
 import Foundation
 import ImageIO
+import Networking
 import Testing
+
+private final class HeadlessFrameProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool {
+        ["parent.example.test", "frame.example.test"].contains(request.url?.host)
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let body: String
+        if request.url?.host == "parent.example.test" {
+            body = """
+                <script>
+                window.mount = () => {
+                  const frame = document.createElement('iframe');
+                  frame.src = 'https://frame.example.test/child';
+                  document.body.append(frame);
+                };
+                </script>
+                """
+        } else {
+            body = "<title>pending</title><script>setTimeout(() => document.title = 'settled', 0)</script>"
+        }
+        let response = HTTPURLResponse(
+            url: request.url!,
+            statusCode: 200,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Type": "text/html"]
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
 
 @Suite("HeadlessBrowserHost automation backend")
 struct HeadlessBrowserHostTests {
@@ -211,6 +248,61 @@ struct HeadlessBrowserHostTests {
             objectGroup: nil
         )
         #expect(clicks.result.value == .int(1))
+    }
+
+    @Test func servicesDynamicFramesAndDescendantTimersAfterEvaluation() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [HeadlessFrameProtocol.self]
+        let host = HeadlessBrowserHost(defaultSession: BrowserSession(configuration: configuration))
+        defer { Task { await host.closeBrowser() } }
+
+        let target = try await host.createTarget(
+            url: "about:blank",
+            width: 640,
+            height: 480,
+            userContextId: nil
+        )
+        _ = try await host.navigate(
+            targetId: target.id,
+            url: "https://parent.example.test/root",
+            frameId: nil,
+            waitUntil: .complete
+        )
+        _ = try await host.evaluate(
+            targetId: target.id,
+            frameId: nil,
+            expression: "mount()",
+            awaitPromise: false,
+            returnByValue: true,
+            objectGroup: nil
+        )
+
+        let deadline = ContinuousClock.now + .seconds(2)
+        var childID: String?
+        while ContinuousClock.now < deadline {
+            let tree = try await host.frameTree(targetId: target.id)
+            if let child = tree.children.first, child.url == "https://frame.example.test/child" {
+                childID = child.id
+                break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let childFrameID = try #require(childID)
+
+        var title: JSONValue?
+        while ContinuousClock.now < deadline {
+            title = try await host.evaluate(
+                targetId: target.id,
+                frameId: childFrameID,
+                expression: "document.title",
+                awaitPromise: false,
+                returnByValue: true,
+                objectGroup: nil
+            ).result.value
+            if title == .string("settled") { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(title == .string("settled"))
     }
 
     @Test func screenshotsCookiesEmulationAndEventStreaming() async throws {

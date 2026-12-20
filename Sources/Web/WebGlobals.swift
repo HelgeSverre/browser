@@ -21,6 +21,7 @@ enum WebGlobals {
         fetches: ScriptFetches,
         timers: ScriptTimers,
         isWindow: Bool,
+        mediaSources: ScriptMediaSource? = nil,
         activation: WindowActivation? = nil,
         isSecureContext: Bool,
         allowsHighEntropyValues: Bool = true,
@@ -58,7 +59,7 @@ enum WebGlobals {
             overrides: navigatorOverrides,
             policyAllows: policyAllows
         )
-        URLBindings.install(in: context, fetches: fetches)
+        URLBindings.install(in: context, fetches: fetches, mediaSources: mediaSources)
         fetches.now = timers.now
         fetches.installStreams(in: context, events: events)
         if isSecureContext {

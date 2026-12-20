@@ -53,13 +53,32 @@ final class DocumentAudio {
 
     private var inbox = DocumentInbox<(id: Int, event: Event)>()
     private var tracks: [Int: Track] = [:]
+    private let elements = NSMapTable<Node, AudioElement>(
+        keyOptions: [.weakMemory, .objectPointerPersonality],
+        valueOptions: .weakMemory
+    )
     private var nextID = 0
     private var observer: (@Sendable (Bool, Bool) -> Void)?
+    /// The embedding document retains each attached child page. Keep the same
+    /// relationship here so tab audio state can include every live descendant.
+    /// `close()` and frame replacement detach the relationship before a child
+    /// can outlive its browsing context.
+    private var descendants: [ObjectIdentifier: DocumentAudio] = [:]
+    private weak var ancestor: DocumentAudio?
     private(set) var playing = false
     private(set) var muted = false
+    weak var video: DocumentVideo?
     var activated = false
     var makeOutput: OutputFactory = SystemAudioOutput.init
     var nextDeadline: ContinuousClock.Instant? { inbox.nextDeadline }
+
+    /// The wrapper and a borrowed HTMLMediaElement method share one player.
+    func element(for node: Node) -> AudioElement {
+        if let existing = elements.object(forKey: node) { return existing }
+        let element = AudioElement(node)
+        elements.setObject(element, forKey: node)
+        return element
+    }
 
     func visitActiveNodes(_ visit: (Node) -> Void) {
         for track in tracks.values { visit(track.element.node) }
@@ -76,9 +95,44 @@ final class DocumentAudio {
     }
 
     func toggleMute() {
-        muted.toggle()
+        // A tab owns one mute switch. A call originating in an embedded
+        // document therefore changes its tree root rather than creating a
+        // second, independently muted tab state.
+        if let ancestor {
+            ancestor.toggleMute()
+            return
+        }
+        setTabMuted(!muted)
+    }
+
+    /// Add a committed child document to this document's tab-audio tree.
+    func attachDescendant(_ audio: DocumentAudio) {
+        guard audio !== self else { return }
+        audio.ancestor?.detachDescendant(audio)
+        descendants[ObjectIdentifier(audio)] = audio
+        audio.ancestor = self
+        audio.setTabMuted(muted)
+        updatePlaying()
+    }
+
+    func detachDescendant(_ audio: DocumentAudio) {
+        guard descendants.removeValue(forKey: ObjectIdentifier(audio)) != nil else { return }
+        if audio.ancestor === self { audio.ancestor = nil }
+        updatePlaying()
+    }
+
+    /// Apply tab mute from an ancestor. This deliberately retains the element
+    /// mute flag, so unmuting a tab never unmutes a media element itself.
+    func setTabMuted(_ muted: Bool) {
+        let changed = self.muted != muted
+        self.muted = muted
         for track in tracks.values { track.player?.muted = muted || track.element.muted }
-        observer?(playing, muted)
+        video?.setTabMuted(muted)
+        for descendant in descendants.values { descendant.setTabMuted(muted) }
+        if changed {
+            observer?(playing, muted)
+            ancestor?.descendantStateDidChange()
+        }
     }
 
     func applyMute(to element: AudioElement) {
@@ -86,14 +140,19 @@ final class DocumentAudio {
         updatePlaying()
     }
 
-    private func updatePlaying() {
-        let active = tracks.values.contains {
-            $0.player?.playing == true && !$0.element.muted
-        }
+    func updatePlaying() {
+        let active =
+            video?.hasAudibleTrack == true
+            || tracks.values.contains {
+                $0.player?.playing == true && !$0.element.muted
+            } || descendants.values.contains { $0.playing }
         guard active != playing else { return }
         playing = active
         observer?(playing, muted)
+        ancestor?.descendantStateDidChange()
     }
+
+    private func descendantStateDidChange() { updatePlaying() }
 
     private func track(for element: AudioElement) -> Track? {
         tracks.values.first { $0.element === element }
@@ -233,6 +292,11 @@ final class DocumentAudio {
     }
 
     func close() {
+        ancestor?.detachDescendant(self)
+        for descendant in descendants.values where descendant.ancestor === self {
+            descendant.ancestor = nil
+        }
+        descendants.removeAll()
         for track in tracks.values { track.stop() }
         tracks.removeAll()
         inbox = DocumentInbox()

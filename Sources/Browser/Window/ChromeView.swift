@@ -14,6 +14,19 @@ final class ChromeView: NSView {
     private let panel: NSView?
     /// The developer panel. It is in the view only while `developerDock` gives it a place.
     private let developer: NSView?
+    private let fullscreenExit = NSButton(title: "Exit Full Screen", target: nil, action: nil)
+    var onExitFullscreen: () -> Void = {}
+    var pageFullscreen = false {
+        didSet {
+            guard pageFullscreen != oldValue else { return }
+            if pageFullscreen {
+                addSubview(fullscreenExit, positioned: .above, relativeTo: pages)
+            } else {
+                fullscreenExit.removeFromSuperview()
+            }
+            needsLayout = true
+        }
+    }
     /// Where the developer panel is docked inside the page's place, or nil while it is closed.
     var developerDock: DeveloperPanelLayout.Dock? {
         didSet {
@@ -67,6 +80,11 @@ final class ChromeView: NSView {
         wantsLayer = true
         // In reading order, which is also the order assistive technology meets them.
         for view in [strip, toolbar, separator, pages] { addSubview(view) }
+        fullscreenExit.bezelStyle = .rounded
+        fullscreenExit.identifier = NSUserInterfaceItemIdentifier("fullscreen-exit")
+        fullscreenExit.setAccessibilityIdentifier("fullscreen-exit")
+        fullscreenExit.target = self
+        fullscreenExit.action = #selector(exitFullscreen)
     }
 
     /// Keep the bar or the panel in reading order: before the page when it is above or beside it,
@@ -102,6 +120,7 @@ final class ChromeView: NSView {
 
     // Find draws above the page but stays next to the toolbar in the reading order.
     override func accessibilityChildren() -> [Any]? {
+        if pageFullscreen { return NSAccessibility.unignoredChildren(from: [fullscreenExit, pages]) }
         guard let findBar else { return super.accessibilityChildren() }
         var views = subviews.filter { $0 !== findBar }
         if let index = views.firstIndex(of: toolbar) { views.insert(findBar, at: index + 1) }
@@ -131,6 +150,31 @@ final class ChromeView: NSView {
     override func layout() {
         super.layout()
         guard let window = window as? ChromeWindow else { return }
+        if pageFullscreen {
+            strip.isHidden = true
+            toolbar.isHidden = true
+            separator.isHidden = true
+            bookmarks?.isHidden = true
+            panel?.isHidden = true
+            developer?.isHidden = true
+            findBar?.isHidden = true
+            pages.frame = bounds
+            let size = fullscreenExit.intrinsicContentSize
+            fullscreenExit.frame = CGRect(
+                x: max(12, bounds.maxX - size.width - 12),
+                y: 12,
+                width: size.width,
+                height: size.height
+            )
+            return
+        }
+        strip.isHidden = false
+        toolbar.isHidden = false
+        separator.isHidden = false
+        bookmarks?.isHidden = false
+        panel?.isHidden = false
+        developer?.isHidden = false
+        findBar?.isHidden = false
         let frames = ChromeLayout.frames(
             size: bounds.size,
             stripHeight: window.stripHeight,
@@ -158,6 +202,8 @@ final class ChromeView: NSView {
         if let frame = frames.topBar ?? frames.bottomBar { bookmarks?.frame = frame }
         if let frame = frames.sidePanel { panel?.frame = frame }
     }
+
+    @objc private func exitFullscreen(_ sender: Any?) { onExitFullscreen() }
 
     override func mouseDown(with event: NSEvent) {
         guard let window else { return }

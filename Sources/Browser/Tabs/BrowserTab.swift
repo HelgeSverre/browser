@@ -20,7 +20,7 @@ final class BrowserTab: Hashable {
     }
 
     enum Change: Equatable {
-        case title, load, address, history, focus, page, icon, audio, console, network
+        case title, load, address, history, focus, page, icon, audio, fullscreen, console, network
     }
 
     let id: TabID
@@ -39,6 +39,11 @@ final class BrowserTab: Hashable {
     private var observedDocument: ObjectIdentifier?
     private(set) var audio = TabAudio.silent {
         didSet { if audio != oldValue { host?.tab(self, changed: .audio) } }
+    }
+    private(set) var isFullscreen = false {
+        didSet {
+            if isFullscreen != oldValue { host?.tab(self, changed: .fullscreen) }
+        }
     }
     var current: URL? { history.current?.url }
     var canGoBack: Bool { history.previous != nil }
@@ -119,6 +124,10 @@ final class BrowserTab: Hashable {
         }
         viewport.onDocumentUpdate = { [weak self] update in
             if let self, page == nil { apply(update) }
+        }
+        viewport.onFullscreenChange = { [weak self] fullscreen in
+            guard let self, self.page == nil else { return }
+            self.isFullscreen = fullscreen
         }
         viewport.onBack = { [weak self] in self?.previous() }
         viewport.onForward = { [weak self] in self?.next() }
@@ -334,6 +343,7 @@ final class BrowserTab: Hashable {
     }
 
     private func show(_ page: InternalPage, replacing entry: NavigationHistory.Entry?) {
+        isFullscreen = false
         let target = entry ?? (context?.isInitialBlank == true ? history.current : nil)
         stopDocument()
         awaitsRestoredLoad = false
@@ -449,6 +459,7 @@ final class BrowserTab: Hashable {
             host?.tabRejectedInput(self)
             return
         }
+        isFullscreen = false
         if context == nil { context = host?.makeAuxiliaryContext() }
         let pendingAddress: String?
         if case .auxiliary(let request) = action {

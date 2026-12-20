@@ -152,19 +152,22 @@ extension Node {
 extension ScriptBridge {
     /// Use the actual insertion list after fragment expansion and deduplication.
     /// Shadow trees participate in connection, template contents do not.
-    func prepareConnectedScripts(_ inserted: [Node], in parent: Node) {
-        // Adding text to a script can execute it. Other leaf insertions
-        // need neither a connection check nor a shadow-including traversal.
+    func prepareConnectedContent(_ inserted: [Node], in parent: Node) {
+        // Adding text to a script can execute it. A newly connected video
+        // can select a source before script ever requests its wrapper.
         guard
             parent.tag == "script"
                 || inserted.contains(where: { node in
-                    node.tag == "script" || node.shadowRoot != nil
+                    node.tag == "script" || node.tag == "video" || node.shadowRoot != nil
                         || node.children.contains(where: { $0.isElement })
                 })
         else { return }
         guard parent.root(composed: true).tag == "#document" else { return }
         prepareInsertedScript(parent)
-        Node.forEachShadowIncluding(inserted, prepareInsertedScript)
+        Node.forEachShadowIncluding(inserted) { node in
+            if node.tag == "video", node.namespace == .html { _ = video.element(for: node) }
+            prepareInsertedScript(node)
+        }
     }
 
     func prepareInsertedScript(_ node: Node) {

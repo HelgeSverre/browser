@@ -268,6 +268,18 @@ struct Resources: Sendable {
         return try await load(url, inspector: inspector, policy: policy, audio: true).data
     }
 
+    /// Resolves a video source through the document's resource policy. Remote
+    /// playback is streamed by `VideoResource`; this path exists for local and
+    /// data URLs, where AVFoundation must still not escape the document's
+    /// file boundary.
+    func video(_ source: String, policy: ResourceRequestPolicy) async throws -> Response {
+        guard !source.isEmpty,
+            let url = URL(string: source, relativeTo: base)?.absoluteURL, policy.allows(url)
+        else { throw BrowserSessionError.policyRejected }
+        let inspector = network?.source(.other, from: base)
+        return try await load(url, inspector: inspector, policy: policy, video: true)
+    }
+
     func script(
         _ path: String,
         script: DocumentScript,
@@ -352,6 +364,7 @@ struct Resources: Sendable {
         inspector: NetworkLog.Source?,
         policy: ResourceRequestPolicy? = nil,
         audio: Bool = false,
+        video: Bool = false,
         credentials: ScriptCredentials? = nil,
         collectTiming: Bool = false,
         referrer: (source: URL, policy: ReferrerPolicy)? = nil,
@@ -374,7 +387,7 @@ struct Resources: Sendable {
         } else if base.isFileURL || url.scheme?.lowercased() == "data" {
             let hop = inspector?.begin(url)
             do {
-                response = try localResponse(url, policy: policy, audio: audio)
+                response = try localResponse(url, policy: policy, audio: audio, video: video)
                 hop?.finish(response)
             } catch {
                 hop?.fail(error)
@@ -396,11 +409,11 @@ struct Resources: Sendable {
         return response
     }
 
-    private func localResponse(_ url: URL, policy: ResourceRequestPolicy?, audio: Bool) throws
+    private func localResponse(_ url: URL, policy: ResourceRequestPolicy?, audio: Bool, video: Bool) throws
         -> Response
     {
         if url.scheme?.lowercased() == "data" {
-            let response = try dataResponse(url, audio: audio)
+            let response = try dataResponse(url, audio: audio, video: video)
             guard policy?.allows(response) ?? true else { throw BrowserSessionError.policyRejected }
             return response
         }
@@ -415,7 +428,7 @@ struct Resources: Sendable {
         return Response(data: bytes, url: file, status: 200, mimeType: nil)
     }
 
-    private func dataResponse(_ url: URL, audio: Bool = false) throws -> Response {
+    private func dataResponse(_ url: URL, audio: Bool = false, video: Bool = false) throws -> Response {
         let input = url.absoluteString.dropFirst(5).prefix { $0 != "#" }
         guard let comma = input.firstIndex(of: ",") else { throw URLError(.badURL) }
         var mimeType = String(input[..<comma]).trimmingCharacters(in: asciiSpaces)
@@ -428,8 +441,10 @@ struct Resources: Sendable {
         guard
             audio
                 ? type.hasPrefix("audio/")
-                : type == "text/css" || type.hasPrefix("image/") || type.hasPrefix("font/")
-                    || ScriptPolicy.javaScriptTypes.contains(type)
+                : video
+                    ? type.hasPrefix("video/")
+                    : type == "text/css" || type.hasPrefix("image/") || type.hasPrefix("font/")
+                        || ScriptPolicy.javaScriptTypes.contains(type)
         else { throw URLError(.unsupportedURL) }
         let encoded = input[input.index(after: comma)...]
         let decoded = try URLCoding.percentDecode(Array(encoded.utf8)[...]) {

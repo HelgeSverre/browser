@@ -79,6 +79,7 @@ extension ScriptBridge {
             referrer: node === document ? documentReferrer : (framePage?.documentReferrer ?? "")
         )
         implementation[object] = .object(instance)
+        installDocumentFullscreenHandlers(on: object, for: node)
         // A retained implementation can expose the same wrapper via a new doctype's ownerDocument.
         JSHostSlot("associated document")[instance] = .object(object)
         object.defineAccessor("domain") { .string(origin?.hostname ?? "") }
@@ -130,6 +131,7 @@ extension ScriptBridge {
     }
 
     func installDocumentPrototype(_ prototype: JSHostInterface) {
+        installDocumentFullscreen(on: prototype)
         if case .object(let constructor) = prototype.prototype["constructor"] {
             constructor["parseHTMLUnsafe"] = .object(
                 context.makeHostFunction("parseHTMLUnsafe", length: 1) { [weak self] arguments in

@@ -998,28 +998,31 @@ extension ViewportTests {
         #expect(
             view.items.filter { !$0.isHidden }.map(\.title)
                 == [
-                    "Show Console", "Dock Console at the Side", "Clear Console", "Zoom In", "Zoom Out",
+                    "Full Screen Video", "", "Show Console", "Dock Console at the Side", "Clear Console",
+                    "Zoom In", "Zoom Out",
                     "Actual Size",
                 ]
         )
-        let toggle = view.items[0]
+        let toggle = try #require(view.item(withTitle: "Show Console"))
+        let dock = try #require(view.item(withTitle: "Dock Console at the Side"))
+        let clear = try #require(view.item(withTitle: "Clear Console"))
         #expect(toggle.keyEquivalent == "j" && toggle.keyEquivalentModifierMask == [.command, .option])
-        #expect(view.items[2].keyEquivalent.isEmpty)
+        #expect(clear.keyEquivalent.isEmpty)
         // The toolbar's menu lists them too.
         let actions = MenuCommands.actionsMenu(in: window).items.map(\.title)
         #expect(actions.contains("Show Console") && actions.contains("Clear Console"))
 
         // The titles say what the command would do now; there is nothing to clear without a console.
-        #expect(window.validateMenuItem(view.items[0]) && view.items[0].title == "Show Console")
-        #expect(window.validateMenuItem(view.items[1]) && view.items[1].title == "Dock Console at the Side")
-        #expect(!window.validateMenuItem(view.items[2]))
+        #expect(window.validateMenuItem(toggle) && toggle.title == "Show Console")
+        #expect(window.validateMenuItem(dock) && dock.title == "Dock Console at the Side")
+        #expect(!window.validateMenuItem(clear))
         window.toggleConsole(nil)
         #expect(window.developer.isOpen)
         window.toggleConsoleDock(nil)
         tab.console = FakeConsole().feed()
-        #expect(window.validateMenuItem(view.items[0]) && view.items[0].title == "Hide Console")
-        #expect(window.validateMenuItem(view.items[1]) && view.items[1].title == "Dock Console at the Bottom")
-        #expect(window.validateMenuItem(view.items[2]))
+        #expect(window.validateMenuItem(toggle) && toggle.title == "Hide Console")
+        #expect(window.validateMenuItem(dock) && dock.title == "Dock Console at the Bottom")
+        #expect(window.validateMenuItem(clear))
         window.toggleConsole(nil)
         #expect(!window.developer.isOpen)
     }

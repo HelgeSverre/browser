@@ -33,6 +33,8 @@ package struct MediaType {
 
     package var boundary: String? { parameters.first { $0.name == "boundary" }?.value }
 
+    package var codecs: String? { parameters.first { $0.name == "codecs" }?.value }
+
     package static func extract(from values: [String]) -> Self? {
         var selected: Self?
         var charset: String?

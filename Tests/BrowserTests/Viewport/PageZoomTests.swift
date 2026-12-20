@@ -152,6 +152,7 @@ extension ViewportTests {
         try """
         <style>body{margin:0}div{height:100px}a{display:block;width:40px;height:20px}</style>
         <div></div><a href="/link">End</a><div></div>
+        <a href="/next" style="position:absolute;top:106px;left:50px;width:1px;height:2px"></a>
         <script>
         document.querySelector("a").addEventListener("click", event => {
           event.preventDefault();
@@ -176,5 +177,9 @@ extension ViewportTests {
         try click(viewport, at: CGRect(x: 60, y: 100, width: 0, height: 0))
         await viewport.pageTasks?.value
         #expect(title == "30,50")
+        viewport.moveFocus(.forward)
+        await viewport.pageTasks?.value
+        await viewport.drawing?.value
+        #expect(viewport.focusOverlay.path?.boundingBoxOfPath == CGRect(x: 100, y: 92, width: 2, height: 4))
     }
 }

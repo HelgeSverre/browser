@@ -20,7 +20,8 @@ package final class PreparedLayout {
         scrollOffsets: ElementScrollOffsets,
         visitedLink: ((String) -> Bool)? = nil,
         imageProvider: LayoutEngine.ImageProvider? = nil,
-        canvasProvider: LayoutEngine.CanvasProvider? = nil
+        canvasProvider: LayoutEngine.CanvasProvider? = nil,
+        videoControlsProvider: LayoutEngine.VideoControlsProvider? = nil
     ) {
         engine = Engine(
             viewport: viewport,
@@ -34,6 +35,7 @@ package final class PreparedLayout {
         engine.visitedLink = visitedLink
         engine.imageProvider = imageProvider
         engine.canvasProvider = canvasProvider
+        engine.videoControlsProvider = videoControlsProvider
         root = engine.build(document)
     }
 
@@ -90,7 +92,9 @@ extension Engine {
         imageProvider = provider
         var update = ImageUpdate.paint
         root.visitStyleTree { box in
-            let resolved = box.node.tag == "img" ? provider(box.node, viewport).image : nil
+            let resolved =
+                box.node.tag == "img" || box.node.tag == "video"
+                ? provider(box.node, viewport).image : nil
             guard let image = resolved ?? box.node.imageSource.flatMap({ images[$0] }) else {
                 return
             }
@@ -110,7 +114,7 @@ extension Engine {
 
 extension Box {
     fileprivate var hasFixedImageGeometry: Bool {
-        node.tag == "img" && (display == "block" || display == "inline-block")
+        (node.tag == "img" || node.tag == "video") && (display == "block" || display == "inline-block")
             && !measuredIntrinsicWidth && !overflow.scrollable && frame.height > 0
             && dimension("width", 0, percentagesAreAuto: true) != nil
             && dimension("height", 0, percentagesAreAuto: true) != nil

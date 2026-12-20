@@ -4,16 +4,7 @@ import JavaScript
 
 extension ScriptBridge {
     func installAudio(on object: JSObject, node: Node) {
-        let element = AudioElement(node)
-        object.defineHostFunction("play") { [weak self] _ in
-            guard let self else { return .undefined }
-            return try audio.play(element, in: self)
-        }
-        object.defineHostFunction("pause") { [weak self] _ in
-            guard let self else { return .undefined }
-            try audio.pause(element, in: self)
-            return .undefined
-        }
+        let element = audio.element(for: node)
         object.defineAccessor("paused", getter: { .boolean(element.paused) })
         object.defineAccessor("ended", getter: { .boolean(element.ended) })
         object.defineAccessor(

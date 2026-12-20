@@ -419,6 +419,50 @@ import Web
         #expect(result.frames[ObjectIdentifier(box)]?.width == 42)
     }
 
+    @Test func classListRetainsMutationsWithoutInvalidatingUnchangedGeometry() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <style>.active { width: 17px } .ready { width: 31px }</style>
+                <div id=stable class=active></div><div id=noncanonical class="active active"></div>
+                <script>
+                  const stable = document.getElementById('stable');
+                  const noncanonical = document.getElementById('noncanonical');
+                  const stableChanges = new MutationObserver(() => {});
+                  const noncanonicalChanges = new MutationObserver(() => {});
+                  stableChanges.observe(stable, {attributes: true});
+                  noncanonicalChanges.observe(noncanonical, {attributes: true});
+                  setTimeout(() => {
+                    stable.classList.add('active');
+                    document.title = 'same/' + stableChanges.takeRecords().length;
+                    setTimeout(() => {
+                      noncanonical.classList.add('active');
+                      stable.classList.add('ready');
+                      document.title += '/normalized/' + noncanonicalChanges.takeRecords().length
+                        + '/changed/' + stableChanges.takeRecords().length;
+                    }, 0);
+                  }, 0);
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: session)
+        let viewport = CGSize(width: 100, height: 100)
+        let stable = try #require(page.document.descendants.first { $0["id"] == "stable" })
+        #expect(page.layout(viewport: viewport).frames[ObjectIdentifier(stable)]?.width == 17)
+
+        let unchanged = try #require(try await page.runDueTask(session: session))
+        #expect(!unchanged.needsLayout)
+        #expect(page.title == "same/1")
+
+        let changed = try #require(try await page.runDueTask(session: session))
+        #expect(changed.needsLayout)
+        #expect(page.title == "same/1/normalized/1/changed/1")
+        #expect(page.document.descendants.first { $0["id"] == "noncanonical" }?["class"] == "active")
+        #expect(page.layout(viewport: viewport).frames[ObjectIdentifier(stable)]?.width == 31)
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func parentAppendAndLiveCollectionViewsFollowDocumentMutations() async throws {
         let page = Page(
             html: """
@@ -470,6 +514,9 @@ import Web
                 <script>
                   const node = document.getElementById('sample');
                   const style = getComputedStyle(node);
+                  if ('--tone' in style || typeof style.paddingInlineEnd !== 'string') {
+                    throw new Error('CSS custom properties are not IDL members');
+                  }
                   const inherited = getComputedStyle(document.getElementById('inherited')).color;
                   const initial = style.transform + ':' + style.contentVisibility;
                   const before = inherited + ':' + style.color + ':' + style.backgroundColor + ':' +

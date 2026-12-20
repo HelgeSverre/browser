@@ -19,6 +19,9 @@ struct FrameRequest: Sendable, Equatable {
     var revealSearch = false
     var selectionPalette: SelectionPalette = .fallback
     var revealTarget: ObjectIdentifier?
+    /// The fullscreen state for which the window finished resizing.
+    /// Transitional sizes and offscreen renders have no settled state.
+    var presentedFullscreen: Bool?
 
     var cssSize: CGSize { zoom.cssSize(for: size) }
     var rasterScale: Double { scale * zoom.factor }
@@ -36,6 +39,7 @@ struct Frame: Sendable {
     let documentViewports: [DocumentViewport]
     let documentID: ObjectIdentifier
     let hasScripts: Bool
+    let isFullscreen: Bool
     var hasWheelListeners: Bool
     var hasNonPassiveWheelListeners: Bool
     var taskDeadlineChanged: Bool
@@ -62,6 +66,7 @@ struct Frame: Sendable {
         documentViewports: [DocumentViewport],
         documentID: ObjectIdentifier,
         hasScripts: Bool,
+        isFullscreen: Bool,
         hasWheelListeners: Bool = false,
         hasNonPassiveWheelListeners: Bool = false,
         taskDeadlineChanged: Bool,
@@ -82,6 +87,7 @@ struct Frame: Sendable {
         self.documentViewports = documentViewports
         self.documentID = documentID
         self.hasScripts = hasScripts
+        self.isFullscreen = isFullscreen
         self.hasWheelListeners = hasWheelListeners
         self.hasNonPassiveWheelListeners = hasNonPassiveWheelListeners
         self.taskDeadlineChanged = taskDeadlineChanged
@@ -209,6 +215,17 @@ actor Content {
     func toggleAudioMute(for document: ObjectIdentifier) {
         guard let page, ObjectIdentifier(page.document) == document else { return }
         page.toggleAudioMute()
+    }
+
+    /// Route a native fullscreen escape through the same document path as an
+    /// Escape key. The page consumes it before it can observe a key event.
+    func exitFullscreenFromShell() async throws -> Page.TaskUpdate? {
+        guard let page else { return nil }
+        let input = DocumentInput(
+            documentID: ObjectIdentifier(page.document),
+            action: .key(KeyboardEventDetails(key: "Escape", code: "Escape"), down: true)
+        )
+        return try await nextTask(input: input)
     }
 
     func installInitialPage(in context: AuxiliaryContext) -> Navigation? {
@@ -514,6 +531,9 @@ actor Content {
         }
         result.highlight(matches, scroll: offset)
         let focusTargets = page.compositedFocusTargets(in: result)
+        if let settled = request.presentedFullscreen {
+            page.fullscreenViewportDidSettle(settled)
+        }
         paintedLayout = layout
         var completed = request
         completed.scroll = offset
@@ -530,6 +550,7 @@ actor Content {
             documentViewports: page.documentViewports(in: result),
             documentID: ObjectIdentifier(page.document),
             hasScripts: page.hasScripts,
+            isFullscreen: page.isFullscreen,
             hasWheelListeners: page.hasWheelListeners,
             hasNonPassiveWheelListeners: page.hasNonPassiveWheelListeners,
             taskDeadlineChanged: page.nextTaskDeadline != previousDeadline,

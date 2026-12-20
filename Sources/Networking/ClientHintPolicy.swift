@@ -23,6 +23,8 @@ package struct ClientHintPolicy: Sendable {
     private static let defaults: [String: Bool] = {
         var features = [
             highEntropy: true,
+            "autoplay": false,
+            "fullscreen": false,
             "clipboard-read": false,
             "clipboard-write": false,
         ]

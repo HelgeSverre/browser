@@ -106,6 +106,7 @@ package struct HitRegion: Sendable {
     package let cursor: String
     package let containsEmbeddedContent: Bool
     package let hasWheelTarget: Bool
+    package let isVideo: Bool
 }
 
 /// Keep inline fragments associated with the element that owns them, even
@@ -365,7 +366,8 @@ struct InteractionGeometry {
                 focusID: action.focusID,
                 cursor: cursor,
                 containsEmbeddedContent: hit.containsEmbeddedContent,
-                hasWheelTarget: result.scrollPorts[id]?.acceptsWheel == true
+                hasWheelTarget: result.scrollPorts[id]?.acceptsWheel == true,
+                isVideo: hit.node.namespace == .html && hit.node.tag == "video"
             )
         }
     }
@@ -394,7 +396,7 @@ struct InteractionGeometry {
         var focusID: ObjectIdentifier?
         var current: Node? = node
         while let candidate = current {
-            if candidate["inert"] != nil || candidate["hidden"] != nil { return nil }
+            if candidate["inert"] != nil { return nil }
             if linkHref == nil, candidate.tag == "a", !candidate.isBlockedByModalDialog {
                 linkHref = candidate["href"]
             }

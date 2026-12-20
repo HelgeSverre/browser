@@ -39,7 +39,11 @@ final class URLBindings {
         if component == .search || component == .href { params.replace(with: record.query) }
     }
 
-    static func install(in context: JSContext, fetches: ScriptFetches? = nil) {
+    static func install(
+        in context: JSContext,
+        fetches: ScriptFetches? = nil,
+        mediaSources: ScriptMediaSource? = nil
+    ) {
         let paramsPrototype = URLQuery.install(in: context)
         let paramsSlot = JSHostSlot("searchParams")
         let url = context.installHostInterface("URL", length: 1) { [weak context] object, args in
@@ -77,17 +81,22 @@ final class URLBindings {
         let prototype = url.prototype
         guard case .object(let constructor) = prototype["constructor"] else { return }
         constructor["createObjectURL"] = .object(
-            context.makeHostFunction("createObjectURL", length: 1) { [weak fetches] args in
+            context.makeHostFunction("createObjectURL", length: 1) { [weak fetches, weak mediaSources] args in
+                if case .object(let object) = args.first, let url = mediaSources?.createURL(for: object) {
+                    return .string(url)
+                }
                 let blob = try ScriptBlob.require(args.first ?? .undefined)
                 guard let fetches else { throw JSError.host("Context closed") }
                 return .string(fetches.blobURLs.create(bytes: blob.bytes, type: blob.type))
             }
         )
         constructor["revokeObjectURL"] = .object(
-            context.makeHostFunction("revokeObjectURL", length: 1) { [weak context, weak fetches] args in
+            context.makeHostFunction("revokeObjectURL", length: 1) {
+                [weak context, weak fetches, weak mediaSources] args in
                 guard let value = args.first else { throw JSError.type("Missing URL argument") }
                 guard let context, let fetches else { throw JSError.host("Context closed") }
                 if let record = URLRecord.parse(try context.string(value)), record.get(.protocol) == "blob:" {
+                    mediaSources?.revoke(record.href)
                     fetches.blobURLs.revoke(record.href)
                 }
                 return .undefined

@@ -745,6 +745,7 @@ private enum Condition: Sendable {
                 return node.checkableType != nil && node.inputChecked
             case "indeterminate": return node.matchesIndeterminate
             case "modal": return node.isModalDialog
+            case "fullscreen": return node.isFullscreenElement
             case "valid", "invalid": return node.constraintValidity == (name == "valid")
             case "disabled", "enabled":
                 guard node.namespace == .html else { return false }

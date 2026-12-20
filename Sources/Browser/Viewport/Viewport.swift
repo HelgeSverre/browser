@@ -45,6 +45,12 @@ final class Viewport: NSView, NSMenuItemValidation {
 
     var onLink: (URL, LinkDisposition) -> Void = { _, _ in }
     var onDocumentUpdate: (Page.TaskUpdate) -> Void = { _ in }
+    var onFullscreenChange: (Bool) -> Void = { _ in }
+    var changingFullscreen = false {
+        didSet {
+            if oldValue && !changingFullscreen { requestFrame() }
+        }
+    }
     var onBack: () -> Void = {}
     var onForward: () -> Void = {}
     var onFocusExit: () -> Void = {}
@@ -317,6 +323,48 @@ final class Viewport: NSView, NSMenuItemValidation {
         guard content.visibility.hidden != hidden else { return }
         content.visibility.hidden = hidden
         enqueue(ViewportInput(action: .visibility(hidden: hidden)))
+    }
+
+    /// The eligible painted video with the most visible area. Input regions are already clipped to
+    /// the viewport, and preserve the video's own region below author controls painted over it.
+    var fullscreenVideoRegion: DocumentHitRegion? {
+        guard hasPage, !inputPaused, let frame = frameData, !frame.isFullscreen else { return nil }
+        return frame.inputRegions.lazy
+            .filter { $0.isVideo && $0.nodeID != nil && !$0.rect.isEmpty }
+            .max { lhs, rhs in lhs.rect.width * lhs.rect.height < rhs.rect.width * rhs.rect.height }
+    }
+
+    var canEnterFullscreenVideo: Bool { fullscreenVideoRegion != nil }
+
+    /// Enqueue the exact document and node from the last visible frame. The document validates both
+    /// opaque identities when it handles the action, so a navigation or layout replacement cannot
+    /// make a stale native menu request affect another element.
+    @discardableResult
+    func enterFullscreenVideo() -> Bool {
+        guard let region = fullscreenVideoRegion, let nodeID = region.nodeID else { return false }
+        enqueue(.fullscreenVideo(nodeID), documentID: region.documentID)
+        return true
+    }
+
+    /// Leave document fullscreen after the system exits native fullscreen or
+    /// the shell's visible exit control is pressed. The synthetic Escape is
+    /// consumed before page key listeners run.
+    func exitFullscreenFromShell() {
+        guard hasPage, !inputPaused else { return }
+        let pauses = pauses
+        Task { [weak self, content] in
+            do {
+                guard let self,
+                    let update = try await content.exitFullscreenFromShell(),
+                    !Task.isCancelled, pauses == self.pauses
+                else { return }
+                apply(update)
+                wake?.yield()
+                resumePageTasks()
+            } catch {
+                if !Task.isCancelled { self?.onError(error) }
+            }
+        }
     }
 
     func resumePageTasks() {
@@ -1213,7 +1261,8 @@ final class Viewport: NSView, NSMenuItemValidation {
             preferences: clientHintPreferences,
             zoom: zoom,
             revision: revision,
-            search: search
+            search: search,
+            presentedFullscreen: changingFullscreen ? nil : (frameData?.isFullscreen ?? false)
         )
     }
 
@@ -1479,11 +1528,19 @@ final class Viewport: NSView, NSMenuItemValidation {
 
     private func present(_ frame: Frame, on drawable: (any CAMetalDrawable)?) {
         let previous = frameData?.request
+        let fullscreenChanged = frameData?.isFullscreen != frame.isFullscreen
         let wasMarked = hasMarkedText()
         var frame = frame
         animation = frame.animation.map { ($0, frame.request) }
         frame.animation = nil
         frameData = frame
+        if fullscreenChanged {
+            onFullscreenChange(frame.isFullscreen)
+            // The window may already be fullscreen and never send another resize.
+            if !changingFullscreen, frame.request.presentedFullscreen != frame.isFullscreen {
+                requestFrame()
+            }
+        }
         updateAnimationLink()
         if wasMarked && !hasMarkedText() { inputContext?.discardMarkedText() }
         if let change = frame.focus, frame.request.revision == revision { applyFocus(change) }
@@ -1594,8 +1651,11 @@ final class Viewport: NSView, NSMenuItemValidation {
             let clipped = target.scrollClip?.intersection(cssRect) ?? cssRect
             guard !clipped.isNull else { continue }
             let rect = frame.request.zoom.viewRect(for: clipped)
-            guard rect.intersects(bounds) else { continue }
-            path.addRoundedRect(in: rect, cornerWidth: 3, cornerHeight: 3)
+            guard !rect.isEmpty, rect.intersects(bounds) else { continue }
+            // Core Graphics requires the corner diameter to fit even the
+            // visible sliver of a clipped or zoomed focus target.
+            let radius = min(3, rect.width / 2, rect.height / 2)
+            path.addRoundedRect(in: rect, cornerWidth: radius, cornerHeight: radius)
         }
         focusOverlay.path = path
         focusOverlay.frame = bounds

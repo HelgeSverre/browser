@@ -59,6 +59,19 @@ final class TabPages: URLProtocol, @unchecked Sendable {
                 """
             case "/fixed-text":
                 "<b style='position:fixed;top:20px;right:32px'>word</b>"
+            case "/fullscreen-video":
+                """
+                <style>
+                body { margin:0; position:relative }
+                video { display:block; position:absolute }
+                #small { left:4px; top:5px; width:64px; height:32px }
+                #large { left:20px; top:35px; width:160px; height:90px }
+                #controls { position:absolute; left:20px; top:95px; width:160px; height:30px }
+                </style>
+                <video id=small></video>
+                <video id=large></video>
+                <div id=controls>controls</div>
+                """
             case "/ticking":
                 """
                 <title>Ticking</title>

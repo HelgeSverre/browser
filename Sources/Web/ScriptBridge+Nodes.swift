@@ -352,7 +352,7 @@ extension ScriptBridge {
         do {
             let inserted = try parent.insertChildren(children, at: position)
             if changed {
-                prepareConnectedScripts(inserted, in: parent)
+                prepareConnectedContent(inserted, in: parent)
             }
         } catch {
             throw error.exception

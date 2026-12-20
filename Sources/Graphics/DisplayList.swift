@@ -40,6 +40,8 @@ public struct DisplayList: Sendable {
         /// In paint order, `nil` when currently invisible or clipped out.
         /// Only comparable across samples of the same retained list.
         package let transforms: [Transform3D?]
+        /// Retain the last visible sample so image identity stays meaningful across display ticks.
+        package let videoFrames: [CGImage]
     }
 
     private struct Clips {
@@ -108,6 +110,7 @@ public struct DisplayList: Sendable {
         var wake: ContinuousClock.Instant?
         var opacities: [Double] = []
         var transforms: [Transform3D?] = []
+        var videoFrames: [CGImage] = []
         struct Result {
             var changed = false
             var boundsChanged = false
@@ -117,6 +120,14 @@ public struct DisplayList: Sendable {
             var clips = Clips(viewport: viewport)
             for index in commands.indices {
                 switch commands[index] {
+                case .image(let poster, let rect, .video(let source)):
+                    guard rect.intersects(clips.visible) else { continue }
+                    let sample = source(time)
+                    let image = sample.image ?? poster
+                    videoFrames.append(image)
+                    needsFrame = needsFrame || sample.playing
+                    commands[index] = .image(image, rect, sampling: .linear)
+                    result.changed = true
                 case .group(var bounds, var effects, var children):
                     let hadOpacityEffect = effects.opacityEffect != nil
                     let opacityFrame = effects.opacityEffect?(time)
@@ -229,7 +240,8 @@ public struct DisplayList: Sendable {
             needsFrame: needsFrame,
             wake: wake,
             opacities: opacities,
-            transforms: transforms
+            transforms: transforms,
+            videoFrames: videoFrames
         )
     }
 
@@ -667,6 +679,9 @@ package struct ImageMask: Sendable {
     }
 }
 
+/// Only the compositor samples the media clock. No DOM or script state crosses threads.
+public typealias VideoFrameProvider = @Sendable (ContinuousClock.Instant) -> (image: CGImage?, playing: Bool)
+
 /// Sampling for a raster image as it is painted into its destination rectangle.
 public enum BitmapSampling: Sendable {
     case auto
@@ -674,6 +689,9 @@ public enum BitmapSampling: Sendable {
     case cropped(CGRect)
     case crispEdges
     case pixelated
+    case video(VideoFrameProvider)
+    /// A transient frame can scale directly on the GPU instead of building CPU mip levels.
+    case linear
 }
 
 /// CSS pixels from the top left. Text origins specify the baseline.
