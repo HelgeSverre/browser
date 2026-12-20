@@ -1354,42 +1354,30 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         case .video: implemented = [.h264]
         case .application, .unknown: return []
         }
-        let source: [RTPCodec]
-        if let preferences {
-            source = preferences.compactMap { preference in
-                implemented.first { codec in
-                    let parameters =
-                        codec.formatParameters.isEmpty
-                        ? nil
-                        : codec.formatParameters.sorted { $0.key < $1.key }
-                            .map { "\($0.key)=\($0.value)" }
-                            .joined(separator: ";")
-                    return preference.matches(
-                        mimeType: codec.mimeType,
-                        clockRate: codec.clockRate,
-                        channels: codec.channels,
-                        sdpFmtpLine: parameters
+        guard let supported = ScriptRTCRtpCodecCapability.capabilities(for: kind.token) else { return [] }
+        return (preferences ?? supported).compactMap { preference in
+            // Use the registered encoding name on the wire. The transport's
+            // normalized MIME type is only a case-insensitive lookup key.
+            guard
+                let capability = supported.first(where: {
+                    $0.matches(
+                        mimeType: preference.mimeType,
+                        clockRate: preference.clockRate,
+                        channels: preference.channels,
+                        sdpFmtpLine: preference.sdpFmtpLine
                     )
-                }
-            }
-        } else {
-            source = implemented
-        }
-        return source.map { codec in
-            let name =
-                codec.mimeType.split(separator: "/", maxSplits: 1).last.map(String.init) ?? codec.mimeType
-            let parameters =
-                codec.formatParameters.isEmpty
-                ? nil
-                : codec.formatParameters.sorted { $0.key < $1.key }
-                    .map { "\($0.key)=\($0.value)" }
-                    .joined(separator: ";")
+                }),
+                let codec = implemented.first(where: {
+                    $0.mimeType == capability.mimeType.lowercased() && $0.clockRate == capability.clockRate
+                        && $0.channels == capability.channels
+                }), let name = capability.mimeType.split(separator: "/", maxSplits: 1).last
+            else { return nil }
             return RTCSDPCodec(
                 payloadType: codec.payloadType,
-                name: name,
+                name: String(name),
                 clockRate: codec.clockRate,
                 channels: codec.channels,
-                formatParameters: parameters
+                formatParameters: capability.sdpFmtpLine
             )
         }
     }

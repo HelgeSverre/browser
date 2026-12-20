@@ -180,6 +180,9 @@ struct ScriptRTCRTPTests {
                   const receive = RTCRtpReceiver.getCapabilities("audio");
                   const pc = new RTCPeerConnection();
                   const transceiver = pc.addTransceiver("audio");
+                  const video = pc.addTransceiver("video");
+                  const codec = RTCRtpSender.getCapabilities("video").codecs[0];
+                  video.setCodecPreferences([{...codec, mimeType: codec.mimeType.toLowerCase()}]);
                   const preferences = send.codecs.map(codec => ({...codec}));
                   transceiver.setCodecPreferences([preferences[1], preferences[0], preferences[1]]);
                   const offer = await pc.createOffer();
@@ -192,6 +195,7 @@ struct ScriptRTCRTPTests {
                     receive.codecs.length === 2 && RTCRtpSender.getCapabilities("application") === null,
                     ordered.endsWith(" 0 111"),
                     defaultOrder.endsWith(" 111 0"),
+                    offer.sdp.includes(" H264/90000") && offer.sdp.includes(" PCMU/8000"),
                     errorName(() => transceiver.setCodecPreferences([{ mimeType: "audio/opus", clockRate: 8_000, channels: 2 }])) === "InvalidModificationError"
                   ].join(",");
                 })();
@@ -201,7 +205,7 @@ struct ScriptRTCRTPTests {
         )
         defer { page.close() }
         try await page.prepare(session: BrowserSession())
-        #expect(page.title == "true,true,true,true,true")
+        #expect(page.title == "true,true,true,true,true,true")
         #expect(page.diagnostics.isEmpty)
     }
 
