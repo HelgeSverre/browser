@@ -164,10 +164,10 @@ extension ScriptBridge {
         }
     }
 
-    func installElementCollections(on object: JSObject, scope: Node) {
-        if scope.htmlInterface == .webHTMLSelectElement {
+    func installElementCollections(on object: JSObject, scope: Node, for kind: WebInterface) {
+        if kind == .webHTMLSelectElement {
             installCollectionIndices(on: object, select: scope, nodes: { scope.options })
-        } else if scope.htmlInterface == .webHTMLFormElement {
+        } else if kind == .webHTMLFormElement {
             installCollectionIndices(on: object, nodes: { scope.formControls })
         }
     }

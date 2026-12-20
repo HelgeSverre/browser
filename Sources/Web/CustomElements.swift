@@ -224,7 +224,7 @@ final class CustomElements {
     }
 
     func create(_ node: Node) -> JSValue {
-        guard node.namespace == .html, node.ownerDocument === bridge.document,
+        guard !definitions.isEmpty, node.namespace == .html, node.ownerDocument === bridge.document,
             let definition = definitions[node.tag]
         else {
             return bridge.wrapNewNode(node)

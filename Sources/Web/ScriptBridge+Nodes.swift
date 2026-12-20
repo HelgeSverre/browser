@@ -350,7 +350,7 @@ extension ScriptBridge {
         let reactions = customElements.insertionReactions(children, into: parent, removing: removed)
         do {
             let inserted = try parent.insertChildren(children, at: position)
-            if changed && parent.root(composed: true).tag == "#document" {
+            if changed {
                 prepareConnectedScripts(inserted, in: parent)
             }
         } catch {
@@ -761,7 +761,9 @@ extension ScriptBridge {
 
     /// Validate a Node receiver or argument. Attr wrappers have no tree node.
     func treeNode(from value: JSValue) throws -> Node? {
-        AttributeInterfaces.isAttribute(value) ? nil : try wrappedNode(from: value)
+        if case .object(let object) = value, let node = nodes[ObjectIdentifier(object)] { return node }
+        if AttributeInterfaces.isAttribute(value) { return nil }
+        throw JSError.type("value is not a Node")
     }
 
     func wrappedNode(from value: JSValue?) throws -> Node {
