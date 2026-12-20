@@ -730,6 +730,7 @@ private enum Condition: Sendable {
                 if let scope = context.scope, scope.tag != "#document" { return node === scope }
                 return node.parent?.tag == "#document"
             case "root": return node.parent?.tag == "#document"
+            case "defined": return node.matchesDefinedPseudoClass
             case "link", "any-link", "visited":
                 guard node.tag == "a" || node.tag == "area", node.attributeList["href"] != nil else {
                     return false

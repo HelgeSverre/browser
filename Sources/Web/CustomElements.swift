@@ -220,6 +220,7 @@ final class CustomElements {
         let id = ObjectIdentifier(node)
         attempted.insert(id)
         upgraded[id] = definition
+        node.markCustomElementDefined()
         return instance
     }
 
@@ -285,6 +286,7 @@ final class CustomElements {
                 result === wrapper
             else { throw JSError.type("Constructor must return the upgraded element") }
             upgraded[id] = definition
+            node.markCustomElementDefined()
         } catch {
             bridge.reportException(error)
             return
