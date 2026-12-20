@@ -26,8 +26,11 @@ struct LanguageSemanticsTests {
         #expect(try JSContext().evaluate(source).description == "2,K!,true,1,iu,giu,gi,1,0,lastIndex/note")
     }
 
-    @Test("constructors returning objects still observe this, new.target and prototype access")
-    func constructorReplacementObjects() throws {
+    @Test(
+        "constructors returning objects still observe this, new.target and prototype access",
+        arguments: [false, true]
+    )
+    func constructorReplacementObjects(trackingSource: Bool) throws {
         let source = """
             let events = "";
             function Box(n) { return { read() { return n; } }; }
@@ -43,7 +46,12 @@ struct LanguageSemanticsTests {
             [a.read(), b.read(), events, c.read() instanceof Receiver, c.target === Receiver,
              left[0](), right[0](), named.self.name].join();
             """
-        #expect(try JSContext().evaluate(source).description == "3,7,prototype,true,true,8,17,Named")
+        let context = JSContext()
+        if trackingSource { context.enableSourceTracking() }
+        #expect(
+            try context.evaluate(source, sourceName: "main.js").description
+                == "3,7,prototype,true,true,8,17,Named"
+        )
     }
 
     @Test("update conversion can reenter the same lexical binding")

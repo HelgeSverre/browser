@@ -416,7 +416,7 @@ extension JSParser {
                 try expect("]")
                 value = .member(value, key)
             } else if consume("(") {
-                value = .call(value, try arguments(), sourcePositions?[start])
+                value = .call(value, JSCallArguments(try arguments()), sourcePositions?[start])
             } else if case .template(let head) = current.kind {
                 guard !isOptionalChain else {
                     throw JSSyntaxFailure("a template cannot follow an optional chain")

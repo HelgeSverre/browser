@@ -134,7 +134,7 @@ extension JSInterpreter {
         let isSticky = flags.contains(.sticky)
         if !isGlobal, !isSticky { index = 0 }
         let units = text.utf16
-        let captures = try program.firstMatch(in: units, from: index) { [unowned self] in try step() }
+        let captures = try program.firstMatch(in: units, from: index) { try self.step() }
         guard let captures else {
             if isGlobal || isSticky { try setOrThrow(object, "lastIndex", .number(0)) }
             return .null
@@ -164,11 +164,9 @@ extension JSInterpreter {
             }
         }
         let result = makeArray(values)
-        result.storage.reserveCapacity(flags.contains(.hasIndices) ? 4 : 3)
-        // A fresh, extensible array has no own named properties besides
-        // length. These non-index keys always get ordinary data descriptors.
-        result.defineOwn("index", JSProperty(slot: .data(.number(Double(captures[0])))))
-        result.defineOwn("input", JSProperty(slot: .data(.string(text))))
+        result.initializeProperties(initialMatchProperties)
+        _ = result.storage.withValue("index") { $0.slot = .data(.number(Double(captures[0]))) }
+        _ = result.storage.withValue("input") { $0.slot = .data(.string(text)) }
 
         // A name that several groups share stands for the one that took part in the match.
         func namedGroups(_ source: [JSValue]) throws -> JSValue {
@@ -184,7 +182,7 @@ extension JSInterpreter {
             }
             return groups.map(JSValue.object) ?? .undefined
         }
-        result.defineOwn("groups", JSProperty(slot: .data(try namedGroups(values))))
+        if program.groupCount > 0 { result.storage["groups"]?.slot = .data(try namedGroups(values)) }
         if flags.contains(.hasIndices) {
             let indices = makeArray(pairs)
             try createDataProperty(indices, "groups", try namedGroups(pairs))

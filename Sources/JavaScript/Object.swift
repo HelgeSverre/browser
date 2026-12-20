@@ -139,11 +139,11 @@ enum JSCallable {
 /// across realms.
 package final class JSLazyPropertySchema: Sendable {
     let keys: [JSString]
-    let indexByKey: [JSString: Int]
+    let indexByKey: FastStringMap<JSString, Int>
 
     package init(_ keys: [JSString]) {
         self.keys = keys
-        var index: [JSString: Int] = [:]
+        var index = FastStringMap<JSString, Int>()
         index.reserveCapacity(keys.count)
         for (position, key) in keys.enumerated() where index[key] == nil {
             index[key] = position
@@ -462,10 +462,12 @@ public final class JSObject: CustomStringConvertible {
         return false
     }
 
-    private func materializeLazyProperty(_ key: JSString) -> JSProperty? {
+    private func materializeLazyProperty(_ key: JSString, packed: PackedASCII? = nil) -> JSProperty? {
         var current = hostProperties?.lazy
         while let table = current {
-            if let index = table.schema.indexByKey[key] {
+            let indices = table.schema.indexByKey
+            let match = if let packed { indices.lookupPacked(packed) } else { indices[key] }
+            if let index = match {
                 if table.isResolved(index) { return nil }
                 table.markResolved(index)
                 guard var property = table.materialize(index) else { return nil }
@@ -538,10 +540,17 @@ public final class JSObject: CustomStringConvertible {
     /// Set for a proxy exotic object, which stores no properties of its own.
     var proxy: JSProxy?
 
-    /// Ordinary objects without exotic properties can resolve both hits and
-    /// misses directly in storage, including when visited as a prototype.
-    var hasOrdinaryStorage: Bool {
-        kind == .ordinary && proxy == nil && typedArray == nil && hostProperties == nil
+    /// Named host properties and exotic own properties need ordinary Get.
+    /// Static host descriptors can use the same packed key as their holder.
+    var supportsPackedLookup: Bool {
+        kind == .ordinary && proxy == nil && typedArray == nil && hostProperties?.value == nil
+    }
+
+    @inline(__always)
+    func packedProperty(_ key: JSString, _ packed: PackedASCII) -> JSProperty? {
+        if let stored = storage.lookupPacked(packed) { return stored }
+        guard hostProperties?.lazy != nil else { return nil }
+        return materializeLazyProperty(key, packed: packed)
     }
 
     @inline(__always) func fastOwnDataValue(named name: String) -> JSValue? {

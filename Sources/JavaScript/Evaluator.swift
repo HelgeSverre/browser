@@ -142,6 +142,7 @@ extension JSInterpreter {
     }
 
     private func executeStatements(_ statements: [JSStatement], in scope: JSScope) throws -> JSCompletion {
+        if statements.count == 1 { return try execute(statements[0], in: scope) }
         var value: JSValue?
         for statement in statements {
             switch try execute(statement, in: scope) {
@@ -1079,20 +1080,17 @@ extension JSInterpreter {
 
     private func evaluateCall(
         _ callee: JSExpression,
-        _ arguments: [JSExpression],
+        _ operands: JSCallArguments,
         in scope: JSScope
     ) throws -> JSValue {
         let (function, receiver) = try resolveDirectCallee(callee, in: scope)
-        if arguments.count <= 2,
+        let arguments = operands.expressions
+        if operands.canPassDirectly,
             case .object(let object) = function,
             let nodeRaw = object.userNodeRaw, let closureRaw = object.userClosureRaw
         {
             let node = Unmanaged<JSFunctionNode>.fromOpaque(nodeRaw).takeUnretainedValue()
-            let noSpread =
-                arguments.count == 0
-                || (arguments.count == 1 && !arguments[0].isSpread)
-                || (arguments.count == 2 && !arguments[0].isSpread && !arguments[1].isSpread)
-            if noSpread, node.isDirectCallable, !(object === evalFunction && isEvalCallee(callee)) {
+            if node.isDirectCallable, !(object === evalFunction && isEvalCallee(callee)) {
                 let closure = Unmanaged<JSScope>.fromOpaque(closureRaw).takeUnretainedValue()
                 let arg0 = arguments.count > 0 ? try evaluate(arguments[0], in: scope) : .undefined
                 let arg1 = arguments.count > 1 ? try evaluate(arguments[1], in: scope) : .undefined
@@ -1107,7 +1105,13 @@ extension JSInterpreter {
                 )
             }
         }
-        let values = try evaluateList(arguments, in: scope)
+        let values: [JSValue]
+        if let literals = operands.literals {
+            for _ in literals.indices { try step() }
+            values = literals
+        } else {
+            values = try evaluateList(arguments, in: scope)
+        }
         return try invoke(callee, function: function, this: receiver, arguments: values, in: scope)
     }
 
@@ -1193,6 +1197,12 @@ extension JSInterpreter {
             case .object(let object) = function, object === evalFunction
         {
             return try performEval(values.at(0), callerScope: scope)
+        }
+        // A resolved intrinsic already carries its entry point. Direct eval
+        // above and the proxy, bound and user call paths stay distinct.
+        if case .object(let object) = function, case .builtin(let body, _, _) = object.callable {
+            try checkStack()
+            return try body(self, receiver, values, nil)
         }
         guard JSInterpreter.isCallable(function) else {
             throw JSError.type("\(JSInterpreter.describe(callee)) is not a function")

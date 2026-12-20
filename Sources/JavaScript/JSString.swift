@@ -38,11 +38,14 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
     public init(stringLiteral text: String) { self.init(text) }
 
     public init(utf16 units: some Collection<UInt16>) {
-        let array = Array(units)
-        if let text = String(validating: array, as: UTF16.self) {
-            storage = array.allSatisfy { $0 < 128 } ? .ascii(text) : .unicode(text)
+        // Slices such as capture ranges need their own code-unit buffer
+        // only when the code units cannot be represented by a Swift String.
+        if units.allSatisfy({ $0 < 128 }) {
+            storage = .ascii(String(decoding: units, as: UTF16.self))
+        } else if let text = String(validating: units, as: UTF16.self) {
+            storage = .unicode(text)
         } else {
-            storage = .unpaired(array)
+            storage = .unpaired(Array(units))
         }
     }
 
