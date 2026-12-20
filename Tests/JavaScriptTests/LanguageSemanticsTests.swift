@@ -4,6 +4,16 @@ import Testing
 
 @Suite("ECMAScript source validation and embedding semantics")
 struct LanguageSemanticsTests {
+    @Test("Tagged templates normalize raw line endings and cook escapes independently per segment")
+    func templateLineEndings() throws {
+        let source = """
+            const parts = (s => s)`a\\\r\nb${0}x\\u{110000}\ry`;
+            parts[0] === 'ab' && parts.raw[0] === 'a\\\\\\nb' &&
+                parts[1] === undefined && parts.raw[1] === 'x\\\\u{110000}\\ny'
+            """
+        #expect(try JSContext().evaluate(source).isTruthy)
+    }
+
     @Test("regular expression search preserves sticky positions, Unicode and overridden flags")
     func searchAndFlagOverrides() throws {
         let source = """

@@ -78,15 +78,28 @@ enum ScriptBenchmarks {
                 }
             }
         }
-        return [parseModule()] + scripts + [collectCycles()] + wasm()
+        return parsing() + scripts + [collectCycles()] + wasm()
     }
 
-    private static func parseModule() -> Benchmark {
+    private static func parsing() -> [Benchmark] {
         let functions = (0..<256).map {
             "export function scale\($0)(x) { return x * \($0) + 1; }"
         }
-        let source = (["import 'start';"] + functions + ["import 'end';"]).joined(separator: "\n")
-        return Benchmark("js.parse-module", units: source.utf8.count, unit: "bytes") {
+        let expressions = (0..<512).map {
+            "emit([a,b,c,d,\($0),1,2,3,'text',true,null],a.b(c),d?c:a,b=>b+1);"
+        }
+        return [
+            parseModule("js.parse-module", lines: functions),
+            parseModule(
+                "js.parse-expressions",
+                lines: ["export function render(a,b,c,d,emit){"] + expressions + ["}"]
+            ),
+        ]
+    }
+
+    private static func parseModule(_ name: String, lines: [String]) -> Benchmark {
+        let source = (["import 'start';"] + lines + ["import 'end';"]).joined(separator: "\n")
+        return Benchmark(name, units: source.utf8.count, unit: "bytes") {
             let realm = Realm()
             let meta = JSObject()
             return Trial {
