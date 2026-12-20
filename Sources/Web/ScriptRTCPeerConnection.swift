@@ -305,6 +305,11 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         let object: JSObject
     }
 
+    struct StoredSCTPTransport {
+        let state: ScriptRTCSCTPTransport
+        let object: JSObject
+    }
+
     let target = DOMEventTarget()
     let listeners: ScriptEventListeners
     weak var timers: ScriptTimers?
@@ -314,6 +319,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
     private weak var connections: ScriptRTCConnections?
     private let rtpPrototypes: ScriptRTCRtpBindings.Prototypes
     private let trackEvent: ScriptRTCTrackEventArtifacts
+    private let sctpTransportPrototype: JSObject
 
     private(set) var configuration: ScriptRTCConfiguration
     private(set) var certificateObjects: [JSObject]
@@ -327,6 +333,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
     private(set) var pendingLocalDescription: StoredDescription?
     private(set) var currentRemoteDescription: StoredDescription?
     private(set) var pendingRemoteDescription: StoredDescription?
+    private(set) var sctpTransport: StoredSCTPTransport?
 
     private var channels: [WeakChannel] = []
     private var selectedCandidatePair: ICECandidatePair?
@@ -372,7 +379,8 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         bridge: ScriptBridge?,
         connections: ScriptRTCConnections,
         rtpPrototypes: ScriptRTCRtpBindings.Prototypes,
-        trackEvent: ScriptRTCTrackEventArtifacts
+        trackEvent: ScriptRTCTrackEventArtifacts,
+        sctpTransportPrototype: JSObject
     ) throws {
         self.configuration = configuration
         self.certificateObjects = certificates
@@ -383,6 +391,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         self.connections = connections
         self.rtpPrototypes = rtpPrototypes
         self.trackEvent = trackEvent
+        self.sctpTransportPrototype = sctpTransportPrototype
         self.sessionID = ScriptRTCSDP.randomSessionID()
         self.iceUfrag = ScriptRTCSDP.randomICEUfrag()
         self.icePwd = ScriptRTCSDP.randomICEPwd()
@@ -409,6 +418,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         graph.visit(pendingLocalDescription.map { .object($0.object) })
         graph.visit(currentRemoteDescription.map { .object($0.object) })
         graph.visit(pendingRemoteDescription.map { .object($0.object) })
+        graph.visit(sctpTransport.map { .object($0.object) })
         certificateObjects.claimStorage()
         for certificate in certificateObjects { graph.visit(.object(certificate)) }
         rtpState.visitReferences(&graph)
@@ -422,6 +432,8 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         pendingLocalDescription = nil
         currentRemoteDescription = nil
         pendingRemoteDescription = nil
+        sctpTransport?.state.releaseReferences()
+        sctpTransport = nil
         certificateObjects.removeAll()
         channels.removeAll()
         mediaBridge.close(rtpState.transceivers)
@@ -674,6 +686,12 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
                 from: description,
                 setsCurrentDirection: resolvedType == "answer"
             )
+            ensureSCTPTransport(
+                negotiatedBy: description,
+                remoteMaxMessageSize: nil,
+                isRemoteDescription: false,
+                in: context
+            )
         }
 
         signalingGeneration &+= 1
@@ -811,6 +829,14 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
                 from: description,
                 setsCurrentDirection: type == "answer"
             )
+            ensureSCTPTransport(
+                negotiatedBy: description,
+                remoteMaxMessageSize: description.media.first(where: {
+                    $0.kind == .application && $0.port != 0 && $0.sctpPort != nil
+                })?.maxMessageSize,
+                isRemoteDescription: true,
+                in: context
+            )
         }
 
         if signalingState != previousState {
@@ -887,6 +913,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         // direction and current direction are inactive from this point.
         for transceiver in rtpState.transceivers { transceiver.stop() }
         for box in owned { box.channel?.closeFromPeerConnection() }
+        sctpTransport?.state.closeWithPeerConnection()
         discardTransport()
     }
 
@@ -981,11 +1008,23 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             connectionState = next
             try events.dispatch(DOMEvent(type: "connectionstatechange"), on: peerObject)
 
-        case .sctpState:
-            // The typed SCTP state is intentionally independent from the
-            // aggregate peer-connection state. Its binding is installed by
-            // the SCTP transport bridge.
-            break
+        case .sctpState(let state):
+            guard let sctpTransport else { return }
+            switch state {
+            case .connecting:
+                // `RTCSctpTransport` is created with this initial state.
+                break
+            case .connected(let maxChannels):
+                // This comes from SCTP's negotiated INIT/INIT_ACK stream
+                // capacities, not the aggregate peer connection state.
+                try sctpTransport.state.connected(
+                    maxChannels: maxChannels,
+                    on: sctpTransport.object,
+                    events: events
+                )
+            case .closed:
+                try sctpTransport.state.closed(on: sctpTransport.object, events: events)
+            }
 
         case .selectedPair(let pair):
             selectedCandidatePair = pair
@@ -1375,6 +1414,33 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
                     : transceiver.currentDirection
             )
         }
+    }
+
+    private func ensureSCTPTransport(
+        negotiatedBy description: RTCSDPDocument,
+        remoteMaxMessageSize: UInt64?,
+        isRemoteDescription: Bool,
+        in context: JSContext
+    ) {
+        guard
+            description.media.contains(where: {
+                $0.kind == .application && $0.port != 0 && $0.sctpPort != nil
+            }), let events
+        else { return }
+        if let sctpTransport {
+            if isRemoteDescription {
+                sctpTransport.state.updateRemoteMaxMessageSize(remoteMaxMessageSize)
+            }
+            return
+        }
+        let state = ScriptRTCSCTPTransport(
+            remoteMaxMessageSize: remoteMaxMessageSize,
+            events: events
+        )
+        let object = context.makeHostObject(prototype: sctpTransportPrototype)
+        state.wrapperObject = object
+        object.hostState = state
+        sctpTransport = .init(state: state, object: object)
     }
 
     /// Applies the receiver side of a remote offer before answer generation.

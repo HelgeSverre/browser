@@ -607,6 +607,7 @@ enum ScriptWebRTC {
         let iceEvent = installIceEvent(in: context, events: events)
         let iceErrorEvent = installIceErrorEvent(in: context, events: events)
         let dataChannelPrototype = installDataChannel(in: context, events: events)
+        let sctpTransportPrototype = installSCTPTransport(in: context, events: events)
         let dataChannelEvent = installDataChannelEvent(in: context, events: events)
         let trackEvent = installTrackEvent(in: context, events: events)
         let rtpPrototypes = ScriptRTCRtpBindings.install(
@@ -630,6 +631,7 @@ enum ScriptWebRTC {
             timers: timers,
             sessionPrototype: sessionPrototype,
             dataChannelPrototype: dataChannelPrototype,
+            sctpTransportPrototype: sctpTransportPrototype,
             statsReportPrototype: statsReportPrototype,
             certificatePrototype: certificatePrototype,
             bridge: bridge,
@@ -999,6 +1001,40 @@ enum ScriptWebRTC {
         }
     }
 
+    private static func installSCTPTransport(in context: JSContext, events: EventInterfaces) -> JSObject {
+        context.installHostInterface("RTCSctpTransport", inheriting: events.targetPrototype) { interface in
+            interface.getter("state") {
+                let transport: ScriptRTCSCTPTransport = try require($0, expected: "RTCSctpTransport")
+                return .string(transport.state.rawValue)
+            }
+            interface.getter("maxMessageSize") {
+                let transport: ScriptRTCSCTPTransport = try require($0, expected: "RTCSctpTransport")
+                return .number(transport.maxMessageSize)
+            }
+            interface.getter("maxChannels") {
+                let transport: ScriptRTCSCTPTransport = try require($0, expected: "RTCSctpTransport")
+                return transport.maxChannels.map { .number(Double($0)) } ?? .null
+            }
+            interface.accessor(
+                "onstatechange",
+                get: { receiver in
+                    let transport: ScriptRTCSCTPTransport = try require(
+                        receiver,
+                        expected: "RTCSctpTransport"
+                    )
+                    return transport.listeners.handler("statechange", on: transport.target)
+                },
+                set: { receiver, value in
+                    let transport: ScriptRTCSCTPTransport = try require(
+                        receiver,
+                        expected: "RTCSctpTransport"
+                    )
+                    transport.listeners.setHandler("statechange", on: transport.target, to: value)
+                }
+            )
+        }
+    }
+
     private static func installTrackEvent(
         in context: JSContext,
         events: EventInterfaces
@@ -1151,6 +1187,7 @@ enum ScriptWebRTC {
         timers: ScriptTimers,
         sessionPrototype: JSObject,
         dataChannelPrototype: JSObject,
+        sctpTransportPrototype: JSObject,
         statsReportPrototype: JSObject,
         certificatePrototype: JSObject,
         bridge: ScriptBridge?,
@@ -1175,7 +1212,8 @@ enum ScriptWebRTC {
                 bridge: bridge,
                 connections: connections,
                 rtpPrototypes: rtpPrototypes,
-                trackEvent: trackEvent
+                trackEvent: trackEvent,
+                sctpTransportPrototype: sctpTransportPrototype
             )
             connection.wrapperObject = object
             object.hostState = connection
@@ -1282,6 +1320,10 @@ enum ScriptWebRTC {
         interface.getter("canTrickleIceCandidates") {
             let connection: ScriptRTCPeerConnection = try require($0, expected: "RTCPeerConnection")
             return connection.canTrickleIceCandidates.map(JSValue.boolean) ?? .null
+        }
+        interface.getter("sctp") {
+            let connection: ScriptRTCPeerConnection = try require($0, expected: "RTCPeerConnection")
+            return connection.sctpTransport.map { .object($0.object) } ?? .null
         }
 
         // Event handler IDL attributes
