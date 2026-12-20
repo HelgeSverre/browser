@@ -1,4 +1,6 @@
+import CoreVideo
 import DOM
+import Darwin
 import Foundation
 import JavaScript
 import WebRTC
@@ -96,6 +98,154 @@ public struct ScriptMediaDevice: Sendable {
     }
 }
 
+/// Routes shell permission replies back to the document task queue. Provider
+/// callbacks may arrive on any native queue, but actions that touch a realm
+/// are registered and invoked only by `ScriptBridge.runNextTask`.
+final class ScriptMediaPermissionRequests: @unchecked Sendable {
+    private struct Reply: Sendable {
+        let identifier: UUID
+        let granted: Bool
+    }
+
+    private let replies = DocumentInbox<Reply>()
+    private var actions: [UUID: (Bool) -> Void] = [:]
+
+    var nextDeadline: ContinuousClock.Instant? { replies.nextDeadline }
+
+    func observe(_ wake: @escaping @Sendable () -> Void) { replies.observe(wake) }
+
+    func register(_ action: @escaping (Bool) -> Void) -> UUID {
+        let identifier = UUID()
+        actions[identifier] = action
+        return identifier
+    }
+
+    /// This is the only operation a provider callback may use.
+    func reply(_ granted: Bool, for identifier: UUID, at time: ContinuousClock.Instant) {
+        replies.post(Reply(identifier: identifier, granted: granted), at: time)
+    }
+
+    @discardableResult
+    func deliver(before deadline: ContinuousClock.Instant?) -> Bool {
+        guard let reply = replies.take(before: deadline)?.message else { return false }
+        let action = actions.removeValue(forKey: reply.identifier)
+        action?(reply.granted)
+        return true
+    }
+
+    func cancelAll() {
+        actions.removeAll()
+        replies.removeAll { _ in true }
+    }
+}
+
+/// Applies `MediaStreamTrack.enabled` at the media boundary. It does not let a
+/// disabled local track reveal captured samples or stop the RTP clock: audio
+/// becomes silence and video becomes a black frame with the same timing.
+private final class ScriptMediaTrackOutputGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var enabled = true
+
+    func setEnabled(_ value: Bool) { lock.withLock { enabled = value } }
+
+    func output(_ frame: RTCTrackRawFrame) -> RTCTrackRawFrame? {
+        guard !lock.withLock({ enabled }) else { return frame }
+        switch frame {
+        case .audio(let pcm, let timestamp):
+            guard
+                let silent = try? RTCPCMFrame(
+                    samples: Array(repeating: 0, count: pcm.samples.count),
+                    sampleRate: pcm.sampleRate,
+                    channelCount: pcm.channelCount
+                )
+            else { return nil }
+            return .audio(silent, timestamp: timestamp)
+        case .video(let video):
+            guard let pixelBuffer = Self.blackPixelBuffer(like: video.pixelBuffer) else { return nil }
+            return .video(
+                RTCVideoFrame(
+                    pixelBuffer: pixelBuffer,
+                    timestamp: video.timestamp,
+                    duration: video.duration
+                )
+            )
+        }
+    }
+
+    private static func blackPixelBuffer(like source: CVPixelBuffer) -> CVPixelBuffer? {
+        var buffer: CVPixelBuffer?
+        guard
+            CVPixelBufferCreate(
+                nil,
+                CVPixelBufferGetWidth(source),
+                CVPixelBufferGetHeight(source),
+                CVPixelBufferGetPixelFormatType(source),
+                nil,
+                &buffer
+            ) == kCVReturnSuccess, let buffer
+        else { return nil }
+        guard CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess else { return nil }
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        let planes = CVPixelBufferGetPlaneCount(buffer)
+        if planes == 0 {
+            fillPackedOpaqueBlack(
+                CVPixelBufferGetBaseAddress(buffer),
+                pixelFormat: CVPixelBufferGetPixelFormatType(buffer),
+                bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
+                height: CVPixelBufferGetHeight(buffer)
+            )
+        } else {
+            // Y'CbCr uses nominal black for luma and neutral chroma. This also
+            // leaves unsupported planar formats opaque rather than exposing a
+            // captured frame.
+            for plane in 0..<planes {
+                fill(
+                    CVPixelBufferGetBaseAddressOfPlane(buffer, plane),
+                    bytesPerRow: CVPixelBufferGetBytesPerRowOfPlane(buffer, plane),
+                    height: CVPixelBufferGetHeightOfPlane(buffer, plane),
+                    with: plane == 0 ? 16 : 128
+                )
+            }
+        }
+        return buffer
+    }
+
+    private static func fillPackedOpaqueBlack(
+        _ address: UnsafeMutableRawPointer?,
+        pixelFormat: OSType,
+        bytesPerRow: Int,
+        height: Int
+    ) {
+        fill(address, bytesPerRow: bytesPerRow, height: height, with: 0)
+        let alphaOffset: Int?
+        switch pixelFormat {
+        case kCVPixelFormatType_32ARGB, kCVPixelFormatType_32ABGR:
+            alphaOffset = 0
+        case kCVPixelFormatType_32BGRA, kCVPixelFormatType_32RGBA:
+            alphaOffset = 3
+        default:
+            alphaOffset = nil
+        }
+        guard let address, let alphaOffset else { return }
+        let bytes = address.assumingMemoryBound(to: UInt8.self)
+        for row in 0..<height {
+            for column in stride(from: alphaOffset, to: bytesPerRow, by: 4) {
+                bytes[row * bytesPerRow + column] = 255
+            }
+        }
+    }
+
+    private static func fill(
+        _ address: UnsafeMutableRawPointer?,
+        bytesPerRow: Int,
+        height: Int,
+        with value: UInt8
+    ) {
+        guard let address, bytesPerRow > 0, height > 0 else { return }
+        memset(address, Int32(value), bytesPerRow * height)
+    }
+}
+
 /// Shared Web API state. A sender that uses the track retains its JS wrapper
 /// and pairs that ownership with `attach(to:)` / `detach(from:)`.
 final class ScriptMediaTrack: ScriptEventTarget {
@@ -117,6 +267,7 @@ final class ScriptMediaTrack: ScriptEventTarget {
     private var incomingFrameSink: ScriptMediaIncomingFrameSink?
     private var incomingFrameHandlers: [ObjectIdentifier: (RTCTrackRawFrame) -> Void] = [:]
     private let presentationLock = NSLock()
+    private let outputGate = ScriptMediaTrackOutputGate()
     private var outgoingFrameHandlers: [ObjectIdentifier: UUID] = [:]
 
     init(
@@ -167,7 +318,7 @@ final class ScriptMediaTrack: ScriptEventTarget {
     }
     func setEnabled(_ value: Bool) {
         enabled = value
-        presentationLock.withLock { remoteAudioOutput }?.muted = !value
+        outputGate.setEnabled(value)
     }
 
     /// A sender owns its own subscription, because one track can be sent by
@@ -177,7 +328,11 @@ final class ScriptMediaTrack: ScriptEventTarget {
         _ handler: @escaping (RTCTrackRawFrame) -> Void
     ) {
         removeOutgoingFrameHandler(for: owner)
-        if let identifier = sourceLease?.rawFrameSource?.addRawFrameHandler(handler) {
+        let gate = outputGate
+        if let identifier = sourceLease?.rawFrameSource?.addRawFrameHandler({ frame in
+            guard let frame = gate.output(frame) else { return }
+            handler(frame)
+        }) {
             outgoingFrameHandlers[ObjectIdentifier(owner)] = identifier
         }
     }
@@ -212,12 +367,12 @@ final class ScriptMediaTrack: ScriptEventTarget {
     func makeIncomingFrameSink() -> ScriptMediaIncomingFrameSink {
         makeIncomingFrameSink { [weak self] frame in
             guard let self else { return }
+            guard let frame = self.outputGate.output(frame) else { return }
             let state = self.presentationLock.withLock {
-                (self.enabled, self.remoteAudioOutput, Array(self.incomingFrameHandlers.values))
+                (self.remoteAudioOutput, Array(self.incomingFrameHandlers.values))
             }
-            guard state.0 else { return }
-            if case .audio(let pcm, _) = frame { state.1?.enqueue(pcm) }
-            for handler in state.2 { handler(frame) }
+            if case .audio(let pcm, _) = frame { state.0?.enqueue(pcm) }
+            for handler in state.1 { handler(frame) }
         }
     }
 
@@ -796,13 +951,11 @@ enum ScriptMedia {
                         ) {
                             try capture()
                         } else {
-                            // A shell may report a remembered decision before
-                            // returning. Defer that completion until this host
-                            // call has unwound so promise reactions never run
-                            // reentrantly inside getUserMedia().
-                            var requestReturned = false
-                            var synchronousDecision: Bool?
-                            func completePermissionRequest(_ granted: Bool) {
+                            // A shell callback may arrive on an AppKit or capture
+                            // queue. It posts only a value; the document task
+                            // below creates tracks and settles the JS promise.
+                            let request = bridge.mediaCapturePermissions.register { [weak bridge] granted in
+                                guard let bridge, !bridge.isClosed else { return }
                                 do {
                                     guard granted else {
                                         throw JSHostException(
@@ -815,15 +968,11 @@ enum ScriptMedia {
                                     try? context.reject(promise, because: captureFailure(error))
                                 }
                             }
+                            let replies = bridge.mediaCapturePermissions
+                            let now = bridge.timers.now
                             provider.requestPermission(for: kinds, origin: origin) { granted in
-                                if requestReturned {
-                                    completePermissionRequest(granted)
-                                } else {
-                                    synchronousDecision = granted
-                                }
+                                replies.reply(granted, for: request, at: now())
                             }
-                            requestReturned = true
-                            if let synchronousDecision { completePermissionRequest(synchronousDecision) }
                         }
                     } catch {
                         if let thrown = take() {

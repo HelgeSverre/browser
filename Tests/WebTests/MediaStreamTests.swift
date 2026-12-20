@@ -1,6 +1,8 @@
+import CoreVideo
 import Foundation
 import Networking
 import Testing
+import WebRTC
 
 @testable import Web
 
@@ -15,6 +17,11 @@ struct MediaStreamTests {
         private var granted = false
         private(set) var permissionRequests = 0
         let source = TestCaptureSource()
+        private let completesOnBackgroundQueue: Bool
+
+        init(completesOnBackgroundQueue: Bool = false) {
+            self.completesOnBackgroundQueue = completesOnBackgroundQueue
+        }
 
         func permissionState(for kind: ScriptMediaCaptureKind, origin: String) -> String {
             granted ? "granted" : "prompt"
@@ -29,7 +36,11 @@ struct MediaStreamTests {
         ) {
             permissionRequests += 1
             granted = true
-            completion(true)
+            if completesOnBackgroundQueue {
+                DispatchQueue.global().sync { completion(true) }
+            } else {
+                completion(true)
+            }
         }
 
         func startCapture(
@@ -124,11 +135,119 @@ struct MediaStreamTests {
         )
         page.mediaCapture = provider
         defer { page.close() }
-        try await page.prepare(session: BrowserSession())
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        _ = try await page.runDueTask(session: session)
 
         #expect(provider.permissionRequests == 1)
         #expect(page.title == "audio,live")
         #expect(provider.source.stopped)
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func userMediaSettlesBackgroundPermissionRepliesOnTheDocumentQueue() async throws {
+        let provider = TestCaptureProvider(completesOnBackgroundQueue: true)
+        let page = Page(
+            html: """
+                <script>
+                navigator.mediaDevices.getUserMedia({ video: true }).then(stream => {
+                  document.title = stream.getVideoTracks()[0].readyState;
+                  stream.getTracks()[0].stop();
+                });
+                </script>
+                """,
+            url: URL(string: "https://media.example.test/")!
+        )
+        page.mediaCapture = provider
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        _ = try await page.runDueTask(session: session)
+
+        #expect(provider.permissionRequests == 1)
+        #expect(page.title == "live")
+        #expect(provider.source.stopped)
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func disabledTracksProduceSilentFramesWithoutStoppingDelivery() async throws {
+        let page = Page(
+            html: "<script>document.title = 'ready'</script>",
+            url: URL(string: "https://media.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        let bridge = try #require(page.scripts)
+        let track = ScriptMediaTrack(kind: .audio, events: bridge.events)
+        final class Consumer {}
+        let consumer = Consumer()
+        var received: [RTCPCMFrame] = []
+        track.addIncomingFrameHandler(for: consumer) { frame in
+            if case .audio(let pcm, _) = frame { received.append(pcm) }
+        }
+        let sink = track.makeIncomingFrameSink()
+        let source = try RTCPCMFrame(samples: [100, -100], sampleRate: 48_000, channelCount: 1)
+
+        sink.deliver(.audio(source, timestamp: 10))
+        track.setEnabled(false)
+        sink.deliver(.audio(source, timestamp: 20))
+        track.setEnabled(true)
+        sink.deliver(.audio(source, timestamp: 30))
+
+        #expect(received.map(\.samples) == [[100, -100], [0, 0], [100, -100]])
+        #expect(!track.ended)
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func disabledVideoTracksProduceOpaqueBlackFramesWithoutStoppingDelivery() async throws {
+        let page = Page(
+            html: "<script>document.title = 'ready'</script>",
+            url: URL(string: "https://media.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        let bridge = try #require(page.scripts)
+        let track = ScriptMediaTrack(kind: .video, events: bridge.events)
+        final class Consumer {}
+        let consumer = Consumer()
+        var received: [RTCVideoFrame] = []
+        track.addIncomingFrameHandler(for: consumer) { frame in
+            if case .video(let video) = frame { received.append(video) }
+        }
+        var createdPixelBuffer: CVPixelBuffer?
+        #expect(
+            CVPixelBufferCreate(nil, 1, 1, kCVPixelFormatType_32BGRA, nil, &createdPixelBuffer)
+                == kCVReturnSuccess
+        )
+        let pixelBuffer = try #require(createdPixelBuffer)
+        #expect(CVPixelBufferLockBaseAddress(pixelBuffer, []) == kCVReturnSuccess)
+        let sourceBytes = try #require(
+            CVPixelBufferGetBaseAddress(pixelBuffer)?.assumingMemoryBound(to: UInt8.self)
+        )
+        sourceBytes[0] = 5
+        sourceBytes[1] = 6
+        sourceBytes[2] = 7
+        sourceBytes[3] = 8
+        CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
+        let timestamp = try RTCMediaTime(value: 900, timescale: 90_000)
+        let source = RTCVideoFrame(pixelBuffer: pixelBuffer, timestamp: timestamp)
+        let sink = track.makeIncomingFrameSink()
+
+        sink.deliver(.video(source))
+        track.setEnabled(false)
+        sink.deliver(.video(source))
+        track.setEnabled(true)
+        sink.deliver(.video(source))
+
+        func bytes(_ frame: RTCVideoFrame) -> [UInt8] {
+            guard CVPixelBufferLockBaseAddress(frame.pixelBuffer, .readOnly) == kCVReturnSuccess,
+                let base = CVPixelBufferGetBaseAddress(frame.pixelBuffer)?.assumingMemoryBound(to: UInt8.self)
+            else { return [] }
+            defer { CVPixelBufferUnlockBaseAddress(frame.pixelBuffer, .readOnly) }
+            return Array(UnsafeBufferPointer(start: base, count: 4))
+        }
+        #expect(received.map(\.timestamp) == [timestamp, timestamp, timestamp])
+        #expect(received.map(bytes) == [[5, 6, 7, 8], [0, 0, 0, 255], [5, 6, 7, 8]])
         #expect(page.diagnostics.isEmpty)
     }
 }

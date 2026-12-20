@@ -181,6 +181,7 @@ final class ScriptRTCMediaBridge {
 
     private let transport: PeerTransport
     private var endpoints: [String: Endpoint] = [:]
+    private var outgoingTracks: [String: (track: ScriptMediaTrack, owner: JSObject)] = [:]
 
     init(transport: PeerTransport) { self.transport = transport }
 
@@ -189,7 +190,8 @@ final class ScriptRTCMediaBridge {
         codec: RTPCodec,
         remoteSSRC: UInt32?,
         sender: ScriptRTCRtpSender,
-        receiver: ScriptRTCRtpReceiver
+        receiver: ScriptRTCRtpReceiver,
+        sends: Bool
     ) {
         guard ["audio/opus", "audio/pcmu", "audio/pcma", "video/h264"].contains(codec.mimeType.lowercased())
         else {
@@ -205,19 +207,25 @@ final class ScriptRTCMediaBridge {
             inboundSink: sink
         )
         endpoints[mid] = endpoint
-        if let senderObject = sender.wrapperObject,
+        if let previous = outgoingTracks.removeValue(forKey: mid) {
+            previous.track.removeOutgoingFrameHandler(for: previous.owner)
+        }
+        if sends, let senderObject = sender.wrapperObject,
             let senderTrack = sender.trackObject?.hostState as? ScriptMediaTrack
         {
             senderTrack.setOutgoingFrameHandler(for: senderObject) { [weak endpoint] raw in
                 endpoint?.encode(raw)
             }
+            outgoingTracks[mid] = (senderTrack, senderObject)
         }
     }
 
     func receive(_ frame: RTPFrame, mid: String) { endpoints[mid]?.receive(frame) }
 
     func remove(mid: String, sender: ScriptRTCRtpSender?, receiver: ScriptRTCRtpReceiver?) {
-        if let senderObject = sender?.wrapperObject,
+        if let outgoing = outgoingTracks.removeValue(forKey: mid) {
+            outgoing.track.removeOutgoingFrameHandler(for: outgoing.owner)
+        } else if let senderObject = sender?.wrapperObject,
             let senderTrack = sender?.trackObject?.hostState as? ScriptMediaTrack
         {
             senderTrack.removeOutgoingFrameHandler(for: senderObject)

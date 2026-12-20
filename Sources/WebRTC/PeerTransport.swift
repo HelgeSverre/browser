@@ -112,13 +112,24 @@ public final class PeerTransport: Sendable {
     private let input: AsyncStream<PeerSession.Input>.Continuation
     private let task: Task<Void, Never>
 
-    public init(identity: RTCDTLSIdentity) {
+    /// `interfacePolicy` defaults to the browser-safe non-loopback policy.
+    /// Paired local transports can opt into loopback explicitly for diagnostics
+    /// and integration testing without changing the default publication policy.
+    public init(
+        identity: RTCDTLSIdentity,
+        interfacePolicy: ICEInterfacePolicy = .nonLoopback
+    ) {
         let (commands, input) = AsyncStream<PeerSession.Input>.makeStream()
         let (events, output) = AsyncStream<Event>.makeStream()
         self.events = events
         self.input = input
         task = Task {
-            let session = PeerSession(identity: identity, input: input, output: output)
+            let session = PeerSession(
+                identity: identity,
+                interfacePolicy: interfacePolicy,
+                input: input,
+                output: output
+            )
             await session.run(commands)
         }
     }

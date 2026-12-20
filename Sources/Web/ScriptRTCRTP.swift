@@ -23,6 +23,7 @@ final class ScriptRTCRtpSender: JSReferenceHolder {
     // collected or closed.
     var wrapperObject: JSObject?
     weak var peerState: ScriptRTCRtpPeerState?
+    var onTrackChanged: (() -> Void)?
 
     init(kind: String, trackObject: JSObject?, streamObjects: [JSObject], encodings: [Encoding] = []) {
         self.kind = kind
@@ -43,6 +44,7 @@ final class ScriptRTCRtpSender: JSReferenceHolder {
         if let wrapperObject, let next = trackObject?.hostState as? ScriptMediaTrack {
             next.attach(to: wrapperObject)
         }
+        onTrackChanged?()
         peerState?.didMutate()
     }
 
@@ -81,6 +83,7 @@ final class ScriptRTCRtpSender: JSReferenceHolder {
         trackObject = nil
         streamObjects.removeAll()
         wrapperObject = nil
+        onTrackChanged = nil
     }
 }
 
@@ -203,10 +206,12 @@ final class ScriptRTCRtpPeerState: JSReferenceHolder {
     private(set) var transceivers: [ScriptRTCRtpTransceiver] = []
     private var allocatedSSRCs = Set<UInt32>()
     var onMutation: (() -> Void)?
+    var onTrackChanged: (() -> Void)?
 
     func addTransceiver(_ transceiver: ScriptRTCRtpTransceiver) {
         transceiver.peerState = self
         transceiver.sender.peerState = self
+        transceiver.sender.onTrackChanged = { [weak self] in self?.onTrackChanged?() }
         transceivers.append(transceiver)
     }
 
@@ -249,6 +254,7 @@ final class ScriptRTCRtpPeerState: JSReferenceHolder {
         transceivers.removeAll()
         allocatedSSRCs.removeAll()
         onMutation = nil
+        onTrackChanged = nil
     }
 }
 

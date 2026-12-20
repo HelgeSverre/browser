@@ -1,0 +1,416 @@
+import Foundation
+import Testing
+
+@testable import WebRTC
+
+@Suite("WebRTC peer transport loopback")
+struct PeerSessionIntegrationTests {
+    @Test(.timeLimit(.minutes(1)))
+    func independentPeersNegotiateDTLSSCTPAndDataChannelsOverLoopback() async throws {
+        let peers = try await startLoopbackPeers(
+            offerMedia: [.dataChannel(mid: "data")],
+            answerMedia: [.dataChannel(mid: "data")]
+        )
+        defer { peers.close() }
+
+        let channel = UUID()
+        try await waitForLoopbackExchange(
+            events: peers.events,
+            offerer: peers.offerer,
+            answerer: peers.answerer,
+            channel: channel
+        )
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func independentPeersDeliverAuthenticatedRTPAndRTCPOverLoopback() async throws {
+        let offererSSRC: UInt32 = 0x1000_0001
+        let answererSSRC: UInt32 = 0x2000_0001
+        let offerMedia = mediaDescription(mid: "audio", ssrc: offererSSRC, cname: "offerer")
+        let answerMedia = mediaDescription(mid: "audio", ssrc: answererSSRC, cname: "answerer")
+        let peers = try await startLoopbackPeers(offerMedia: [offerMedia], answerMedia: [answerMedia])
+        defer { peers.close() }
+
+        let offerConfiguration = PeerTransport.Media(
+            section: .init(
+                mid: "audio",
+                mediaType: .audio,
+                codecs: [.pcmu],
+                localSSRC: offererSSRC,
+                remoteSSRC: answererSSRC
+            ),
+            codec: .pcmu,
+            initialSequenceNumber: 10
+        )
+        let answerConfiguration = PeerTransport.Media(
+            section: .init(
+                mid: "audio",
+                mediaType: .audio,
+                codecs: [.pcmu],
+                localSSRC: answererSSRC,
+                remoteSSRC: offererSSRC
+            ),
+            codec: .pcmu,
+            initialSequenceNumber: 20
+        )
+        try await waitForAuthenticatedMedia(
+            events: peers.events,
+            offerer: peers.offerer,
+            answerer: peers.answerer,
+            offerConfiguration: offerConfiguration,
+            answerConfiguration: answerConfiguration,
+            senderSSRC: offererSSRC
+        )
+    }
+
+    private func startLoopbackPeers(
+        offerMedia: [RTCJSEPMedia],
+        answerMedia: [RTCJSEPMedia]
+    ) async throws -> LoopbackPeers {
+        let offererIdentity = try RTCDTLSIdentity.makeEphemeral(validFor: .seconds(60))
+        let answererIdentity = try RTCDTLSIdentity.makeEphemeral(validFor: .seconds(60))
+        let offerer = PeerTransport(identity: offererIdentity, interfacePolicy: .loopbackOnly)
+        let answerer = PeerTransport(identity: answererIdentity, interfacePolicy: .loopbackOnly)
+        let relay = CandidateRelay()
+        let (events, eventOutput) = AsyncStream<ObservedEvent>.makeStream()
+
+        let offererObserver = observe(
+            offerer.events,
+            from: .offerer,
+            signaling: answerer,
+            signalingTarget: .answerer,
+            relay: relay,
+            output: eventOutput
+        )
+        let answererObserver = observe(
+            answerer.events,
+            from: .answerer,
+            signaling: offerer,
+            signalingTarget: .offerer,
+            relay: relay,
+            output: eventOutput
+        )
+
+        let offerConfiguration = try configuration(
+            identity: offererIdentity,
+            sessionID: 1,
+            usernameFragment: "offer",
+            password: "offerpassword0123456789AB",
+            media: offerMedia
+        )
+        let offer = try RTCJSEPNegotiator.makeOffer(configuration: offerConfiguration)
+        let offerSource = try RTCSDP.serialize(offer)
+
+        let answerConfiguration = try configuration(
+            identity: answererIdentity,
+            sessionID: 2,
+            usernameFragment: "answer",
+            password: "answerpassword0123456789AB",
+            media: answerMedia
+        )
+        let answer = try RTCJSEPNegotiator.makeAnswer(to: offer, configuration: answerConfiguration)
+        let answerSource = try RTCSDP.serialize(answer)
+
+        offerer.submit(
+            .localDescription(sdp: offerSource, isOffer: true, servers: [], relayOnly: false)
+        )
+        await relay.markReady(.offerer, transport: offerer)
+
+        answerer.submit(.remoteDescription(sdp: offerSource, isOffer: true))
+        answerer.submit(
+            .localDescription(sdp: answerSource, isOffer: false, servers: [], relayOnly: false)
+        )
+        await relay.markReady(.answerer, transport: answerer)
+        offerer.submit(.remoteDescription(sdp: answerSource, isOffer: false))
+
+        return .init(
+            offerer: offerer,
+            answerer: answerer,
+            events: events,
+            output: eventOutput,
+            observers: [offererObserver, answererObserver]
+        )
+    }
+
+    private func configuration(
+        identity: RTCDTLSIdentity,
+        sessionID: UInt64,
+        usernameFragment: String,
+        password: String,
+        media: [RTCJSEPMedia]
+    ) throws -> RTCJSEPConfiguration {
+        RTCJSEPConfiguration(
+            origin: .init(sessionID: sessionID, sessionVersion: 1),
+            iceCredentials: .init(usernameFragment: usernameFragment, password: password),
+            fingerprint: try .init(value: identity.sha256Fingerprint),
+            media: media
+        )
+    }
+
+    private func mediaDescription(mid: String, ssrc: UInt32, cname: String) -> RTCJSEPMedia {
+        .init(
+            kind: .audio,
+            mid: mid,
+            codecs: [.init(payloadType: 0, name: "PCMU", clockRate: 8_000, channels: 1)],
+            localSSRC: ssrc,
+            cname: cname
+        )
+    }
+
+    private func observe(
+        _ source: AsyncStream<PeerTransport.Event>,
+        from side: PeerSide,
+        signaling target: PeerTransport,
+        signalingTarget: PeerSide,
+        relay: CandidateRelay,
+        output: AsyncStream<ObservedEvent>.Continuation
+    ) -> Task<Void, Never> {
+        Task {
+            for await event in source {
+                switch event {
+                case .candidate(let source, _, _, _):
+                    await relay.forward(.addCandidate(source), to: signalingTarget, transport: target)
+                case .gatheringComplete:
+                    await relay.forward(.addCandidate(nil), to: signalingTarget, transport: target)
+                default:
+                    break
+                }
+                output.yield(.init(side: side, event: event))
+            }
+        }
+    }
+
+    private func waitForLoopbackExchange(
+        events: AsyncStream<ObservedEvent>,
+        offerer: PeerTransport,
+        answerer: PeerTransport,
+        channel: UUID
+    ) async throws {
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                var offererConnected = false
+                var answererConnected = false
+                var channelCreated = false
+                var sentMessages = false
+                var textDelivered = false
+                var binaryDelivered = false
+                var offererClosed = false
+                var answererClosed = false
+
+                for await observed in events {
+                    switch observed.event {
+                    case .connectionState(.connected):
+                        if observed.side == .offerer {
+                            offererConnected = true
+                        } else {
+                            answererConnected = true
+                        }
+                        if offererConnected && answererConnected && !channelCreated {
+                            channelCreated = true
+                            offerer.submit(.createChannel(channel, .init(label: "loopback")))
+                        }
+
+                    case .channelOpen(let identifier, _)
+                    where observed.side == .offerer && identifier == channel:
+                        guard !sentMessages else { continue }
+                        sentMessages = true
+                        offerer.submit(.send(channel, Data("text payload".utf8), binary: false))
+                        offerer.submit(.send(channel, Data([0x00, 0x01, 0xFF]), binary: true))
+
+                    case .message(_, let value, let binary) where observed.side == .answerer:
+                        if binary {
+                            guard value == Data([0x00, 0x01, 0xFF]) else {
+                                throw LoopbackFailure.unexpectedMessage
+                            }
+                            binaryDelivered = true
+                        } else {
+                            guard value == Data("text payload".utf8) else {
+                                throw LoopbackFailure.unexpectedMessage
+                            }
+                            textDelivered = true
+                        }
+                        if textDelivered && binaryDelivered && !offererClosed && !answererClosed {
+                            offerer.close()
+                            answerer.close()
+                        }
+
+                    case .connectionState(.closed):
+                        if observed.side == .offerer {
+                            offererClosed = true
+                        } else {
+                            answererClosed = true
+                        }
+                        if textDelivered && binaryDelivered && offererClosed && answererClosed { return }
+
+                    case .connectionState(.failed), .error, .channelError:
+                        throw LoopbackFailure.transportFailure
+
+                    default:
+                        break
+                    }
+                }
+                throw LoopbackFailure.eventStreamEnded
+            }
+            group.addTask {
+                try await Task.sleep(for: .seconds(12))
+                throw LoopbackFailure.timedOut
+            }
+            _ = try await group.next()
+            group.cancelAll()
+        }
+    }
+
+    private func waitForAuthenticatedMedia(
+        events: AsyncStream<ObservedEvent>,
+        offerer: PeerTransport,
+        answerer: PeerTransport,
+        offerConfiguration: PeerTransport.Media,
+        answerConfiguration: PeerTransport.Media,
+        senderSSRC: UInt32
+    ) async throws {
+        let frame = RTPFrame(timestamp: 8_000, duration: 160, payload: Data([0xD5, 0x55]), marker: true)
+        let report = RTCPPacket.senderReport(
+            ssrc: senderSSRC,
+            ntpTimestamp: 1,
+            rtpTimestamp: frame.timestamp,
+            packetCount: 1,
+            octetCount: UInt32(frame.payload.count),
+            reports: []
+        )
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                var offererConnected = false
+                var answererConnected = false
+                var offererMediaActive = false
+                var answererMediaActive = false
+                var sent = false
+                var frameDelivered = false
+                var reportDelivered = false
+                var offererClosed = false
+                var answererClosed = false
+
+                for await observed in events {
+                    switch observed.event {
+                    case .connectionState(.connected):
+                        if observed.side == .offerer {
+                            offererConnected = true
+                        } else {
+                            answererConnected = true
+                        }
+                        if offererConnected && answererConnected {
+                            offerer.submit(.configureMedia([offerConfiguration]))
+                            answerer.submit(.configureMedia([answerConfiguration]))
+                        }
+
+                    case .mediaState(mid: "audio", state: .active):
+                        if observed.side == .offerer {
+                            offererMediaActive = true
+                        } else {
+                            answererMediaActive = true
+                        }
+                        if offererMediaActive && answererMediaActive && !sent {
+                            sent = true
+                            offerer.submit(.sendMedia(mid: "audio", frame: frame))
+                            offerer.submit(.sendRTCP(mid: "audio", packet: report))
+                        }
+
+                    case .mediaFrame(mid: "audio", let received) where observed.side == .answerer:
+                        // RTP carries timestamps, not a frame duration. A
+                        // receiver derives duration from adjacent timestamps
+                        // or its codec framing.
+                        guard
+                            received.timestamp == frame.timestamp,
+                            received.payload == frame.payload,
+                            received.marker == frame.marker
+                        else { throw LoopbackFailure.unexpectedMessage }
+                        frameDelivered = true
+                        if frameDelivered && reportDelivered {
+                            offerer.close()
+                            answerer.close()
+                        }
+
+                    case .rtcp(mid: "audio", let packets) where observed.side == .answerer:
+                        guard packets == [report] else { throw LoopbackFailure.unexpectedMessage }
+                        reportDelivered = true
+                        if frameDelivered && reportDelivered {
+                            offerer.close()
+                            answerer.close()
+                        }
+
+                    case .connectionState(.closed):
+                        if observed.side == .offerer {
+                            offererClosed = true
+                        } else {
+                            answererClosed = true
+                        }
+                        if frameDelivered && reportDelivered && offererClosed && answererClosed { return }
+
+                    case .connectionState(.failed), .error, .channelError, .mediaError:
+                        throw LoopbackFailure.transportFailure
+
+                    default:
+                        break
+                    }
+                }
+                throw LoopbackFailure.eventStreamEnded
+            }
+            group.addTask {
+                try await Task.sleep(for: .seconds(12))
+                throw LoopbackFailure.timedOut
+            }
+            _ = try await group.next()
+            group.cancelAll()
+        }
+    }
+}
+
+private struct LoopbackPeers {
+    let offerer: PeerTransport
+    let answerer: PeerTransport
+    let events: AsyncStream<ObservedEvent>
+    let output: AsyncStream<ObservedEvent>.Continuation
+    let observers: [Task<Void, Never>]
+
+    func close() {
+        for observer in observers { observer.cancel() }
+        output.finish()
+        offerer.close()
+        answerer.close()
+    }
+}
+
+private enum PeerSide: Sendable, Hashable {
+    case offerer
+    case answerer
+}
+
+private struct ObservedEvent: Sendable {
+    let side: PeerSide
+    let event: PeerTransport.Event
+}
+
+private actor CandidateRelay {
+    private var ready = Set<PeerSide>()
+    private var pending: [PeerSide: [PeerTransport.Command]] = [:]
+
+    func forward(_ command: PeerTransport.Command, to side: PeerSide, transport: PeerTransport) {
+        guard ready.contains(side) else {
+            pending[side, default: []].append(command)
+            return
+        }
+        transport.submit(command)
+    }
+
+    func markReady(_ side: PeerSide, transport: PeerTransport) {
+        ready.insert(side)
+        let commands = pending.removeValue(forKey: side) ?? []
+        for command in commands { transport.submit(command) }
+    }
+}
+
+private enum LoopbackFailure: Error {
+    case unexpectedMessage
+    case transportFailure
+    case eventStreamEnded
+    case timedOut
+}

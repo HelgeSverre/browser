@@ -7,6 +7,9 @@ import Foundation
 public enum ICEInterfacePolicy: Sendable, Hashable {
     /// Interfaces that are up, running, and not loopback.
     case nonLoopback
+    /// Loopback interfaces only. This is useful for paired local tests and
+    /// diagnostics that must not select a physical network route.
+    case loopbackOnly
     /// Useful only for local, paired tests and explicit developer use.
     case includingLoopback
     /// An allow-list of operating-system interface names.
@@ -59,7 +62,11 @@ public enum ICEHostCandidateGatherer {
             let localPreference = UInt32(max(0, Int(UInt16.max) - Int(min(entry.index, UInt32(UInt16.max)))))
             let priority =
                 (UInt32(126) << 24) | (localPreference << 8) | (UInt32(256) - UInt32(component))
-            let foundation = "udp-\(entry.name)-\(entry.endpoint.host)-\(component)"
+            let foundation = candidateFoundation(
+                interface: entry.name,
+                endpoint: bound,
+                component: component
+            )
             let candidate = ICECandidate(
                 foundation: foundation,
                 component: component,
@@ -76,11 +83,46 @@ public enum ICEHostCandidateGatherer {
         switch policy {
         case .nonLoopback:
             !loopback
+        case .loopbackOnly:
+            loopback
         case .includingLoopback:
             true
         case .named(let names):
             names.contains(name)
         }
+    }
+
+    /// ICE foundations are SDP tokens. Keep the address-derived discriminator
+    /// opaque so IPv6's diagnostic representation cannot escape as an invalid
+    /// token or reveal a literal host address in signaling.
+    private static func candidateFoundation(
+        interface: String,
+        endpoint: ICEEndpoint,
+        component: UInt16
+    ) -> String {
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        func append(_ byte: UInt8) {
+            hash ^= UInt64(byte)
+            hash &*= 1_099_511_628_211
+        }
+        for byte in interface.utf8 { append(byte) }
+        switch endpoint.host {
+        case .ipv4(let address):
+            append(4)
+            for shift in stride(from: 24, through: 0, by: -8) {
+                append(UInt8(truncatingIfNeeded: address >> UInt32(shift)))
+            }
+        case .ipv6(let address, let scopeID):
+            append(6)
+            for byte in address { append(byte) }
+            for shift in stride(from: 24, through: 0, by: -8) {
+                append(UInt8(truncatingIfNeeded: scopeID >> UInt32(shift)))
+            }
+        case .hostname(let host):
+            append(0)
+            for byte in host.utf8 { append(byte) }
+        }
+        return "udp-\(interface)-\(String(hash, radix: 16))-\(component)"
     }
 
     private static func endpoint(from address: UnsafeMutablePointer<sockaddr>) -> ICEEndpoint? {

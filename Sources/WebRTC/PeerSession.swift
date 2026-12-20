@@ -13,6 +13,7 @@ actor PeerSession {
     }
 
     private let identity: RTCDTLSIdentity
+    private let interfacePolicy: ICEInterfacePolicy
     private let input: AsyncStream<Input>.Continuation
     private let output: AsyncStream<PeerTransport.Event>.Continuation
     private var ice: ICEAgent?
@@ -45,10 +46,12 @@ actor PeerSession {
 
     init(
         identity: RTCDTLSIdentity,
+        interfacePolicy: ICEInterfacePolicy,
         input: AsyncStream<Input>.Continuation,
         output: AsyncStream<PeerTransport.Event>.Continuation
     ) {
         self.identity = identity
+        self.interfacePolicy = interfacePolicy
         self.input = input
         self.output = output
     }
@@ -148,7 +151,7 @@ actor PeerSession {
             output.yield(.gathering)
             try await agent.startGathering(
                 options: ICEGatheringOptions(
-                    interfacePolicy: .nonLoopback,
+                    interfacePolicy: interfacePolicy,
                     candidatePolicy: relayOnly ? .relayOnly : .all
                 ),
                 stunServers: resolvedServers.stun,
@@ -822,9 +825,19 @@ actor PeerSession {
 
     private func dtlsRole(for remoteSetup: RTCDTLSSetupRole?) -> RTCDTLSRole {
         switch remoteSetup {
-        case .active: .server
-        case .passive: .client
-        case .actpass, .holdconn, nil: localWasOffer ? .client : .server
+        case .active: return .server
+        case .passive: return .client
+        case .actpass:
+            // An offer uses actpass. Its answer selects the role, so a peer
+            // receiving that offer must derive its role from its own answer
+            // rather than treating the remote actpass as a server selection.
+            let localSetup = (try? primaryTransport(in: localDescription ?? emptyDescription()))?.setupRole
+            switch localSetup {
+            case .active: return .client
+            case .passive: return .server
+            case .actpass, .holdconn, nil: return localWasOffer ? .client : .server
+            }
+        case .holdconn, nil: return localWasOffer ? .client : .server
         }
     }
 

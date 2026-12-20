@@ -1830,6 +1830,7 @@ public final class Page {
         if let scripts {
             scripts.fetches.observe(wake)
             scripts.rtcConnections.observe { wake.yield() }
+            scripts.mediaCapturePermissions.observe { wake.yield() }
             scripts.mediaPresentation.observe { wake.yield() }
             scripts.windowDocument.inbox.observe { wake.yield() }
             scripts.storageEvents.observe { wake.yield() }

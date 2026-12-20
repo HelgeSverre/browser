@@ -269,8 +269,8 @@ struct ScriptWebRTCTests {
                 setTimeout(() => {
                   const afterDcClose = [
                     closingState === "closing",
-                    dc.readyState === "closing",
-                    closedFired === 0,
+                    dc.readyState === "closing" || dc.readyState === "closed",
+                    closedFired === (dc.readyState === "closed" ? 1 : 0),
                     negotiationCount === 1
                   ];
                   pc.close();

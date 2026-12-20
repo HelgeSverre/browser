@@ -27,6 +27,7 @@ final class ScriptBridge {
     let timers: ScriptTimers
     let audio: DocumentAudio
     let mediaPresentation: ScriptMediaPresentation
+    let mediaCapturePermissions = ScriptMediaPermissionRequests()
     /// Set by the browser shell after it has recorded a per-origin media grant.
     /// It remains nil for every document until that explicit decision is made.
     var mediaCapture: (any ScriptMediaCaptureProvider)?
@@ -507,6 +508,7 @@ final class ScriptBridge {
         if let ready = resizeObservers.deadline { deadline = min(deadline ?? ready, ready) }
         if let reply = fetches.nextDeadline { deadline = min(deadline ?? reply, reply) }
         if let reply = rtcConnections.nextDeadline { deadline = min(deadline ?? reply, reply) }
+        if let reply = mediaCapturePermissions.nextDeadline { deadline = min(deadline ?? reply, reply) }
         if let frame = mediaPresentation.nextDeadline { deadline = min(deadline ?? frame, frame) }
         if let event = audio.nextDeadline { deadline = min(deadline ?? event, event) }
         if let ready = history.nextDeadline { deadline = min(deadline ?? ready, ready) }
@@ -585,6 +587,10 @@ final class ScriptBridge {
             let notice = clipboardChanges.take(before: ready)?.message
         {
             try deliverClipboardChange?(notice)
+            return
+        }
+        if let ready = mediaCapturePermissions.nextDeadline, ready == next {
+            _ = mediaCapturePermissions.deliver(before: ready)
             return
         }
         if let ready = animDeadline, ready <= now, next.map({ ready <= $0 }) ?? true {
@@ -784,6 +790,7 @@ final class ScriptBridge {
         deliverClipboardChange = nil
         fetches.cancelAll()
         rtcConnections.discard()
+        mediaCapturePermissions.cancelAll()
         mediaPresentation.close()
         workers?.close()
         workers = nil

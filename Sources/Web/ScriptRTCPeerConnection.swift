@@ -367,8 +367,9 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         self.mediaBridge = ScriptRTCMediaBridge(transport: transport)
         self.listeners.didChange = { [weak self] in self?.updateTaskRetention() }
         self.rtpState.onMutation = { [weak self] in
-            self?.scheduleNegotiationAfterRTPMutation()
+            self?.refreshMediaAndNegotiation()
         }
+        self.rtpState.onTrackChanged = { [weak self] in self?.configureMediaTransportIfReady() }
     }
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
@@ -830,6 +831,11 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         requestNegotiation(on: wrapperObject, events: events)
     }
 
+    private func refreshMediaAndNegotiation() {
+        configureMediaTransportIfReady()
+        scheduleNegotiationAfterRTPMutation()
+    }
+
     func close() {
         guard !isClosed else { return }
         signalingGeneration &+= 1
@@ -1211,7 +1217,8 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
                 codec: codec,
                 remoteSSRC: remoteSection.ssrcAttributes.first?.ssrc,
                 sender: transceiver.sender,
-                receiver: transceiver.receiver
+                receiver: transceiver.receiver,
+                sends: transceiver.direction == "sendrecv" || transceiver.direction == "sendonly"
             )
         }
         transport.submit(.configureMedia(media))

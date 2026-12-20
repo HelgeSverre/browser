@@ -171,6 +171,29 @@ struct ScriptRTCRTPTests {
         #expect(mutations == 2)
     }
 
+    @Test func replacingASenderTrackImmediatelyNotifiesTheOwningPeer() throws {
+        let context = JSContext()
+        guard case .object(let first) = try context.evaluate("({})"),
+            case .object(let second) = try context.evaluate("({})")
+        else {
+            Issue.record("Expected object values")
+            return
+        }
+        let sender = ScriptRTCRtpSender(kind: "audio", trackObject: nil, streamObjects: [])
+        let receiver = ScriptRTCRtpReceiver(kind: "audio", trackObject: nil)
+        let transceiver = ScriptRTCRtpTransceiver(kind: "audio", sender: sender, receiver: receiver)
+        let peer = ScriptRTCRtpPeerState()
+        var changes = 0
+        peer.onTrackChanged = { changes += 1 }
+        peer.addTransceiver(transceiver)
+
+        try sender.replaceTrack(first, kind: "audio")
+        try sender.replaceTrack(second, kind: "audio")
+        try sender.replaceTrack(nil, kind: nil)
+
+        #expect(changes == 3)
+    }
+
     @Test func senderRejectsAStaleParametersTransaction() throws {
         let sender = ScriptRTCRtpSender(kind: "audio", trackObject: nil, streamObjects: [])
         #expect(throws: JSHostException.self) {
