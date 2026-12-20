@@ -211,6 +211,21 @@ extension ScriptBridge {
             guard let self else { return .undefined }
             return wrap(try wrappedParent(receiver, as: .document).firstElementChild)
         }
+        prototype.getter("scrollingElement") { [weak self] receiver in
+            guard let self else { return .undefined }
+            let owner = try wrappedParent(receiver, as: .document)
+            let root = owner.firstElementChild
+            guard owner.quirksMode else { return wrap(root) }
+            guard root?.htmlInterface == .webHTMLHtmlElement,
+                let body = root?.children.first(where: { $0.namespace == .html && $0.tag == "body" })
+            else { return .null }
+            // In quirks mode the body refers to the viewport unless it has
+            // its own scrollable box inside a scrollable root.
+            if owner === document, clientGeometry?.box(for: body)?.scrollsViewport == false {
+                return .null
+            }
+            return wrap(body)
+        }
         for name in ["head", "body"] {
             prototype.getter(name) { [weak self] receiver in
                 guard let self else { return .undefined }

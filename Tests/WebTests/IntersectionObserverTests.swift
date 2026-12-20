@@ -60,18 +60,24 @@ import Web
         _ = try await page.evaluateConsole(
             """
             const after = read();
+            const scroller = document.scrollingElement?.tagName;
             box.setAttribute('style', 'width:100px');
             const clamped = box.scrollLeft;
             box.remove();
             document.documentElement.style.overflow = "auto";
             document.body.style.overflow = "auto";
-            document.title = [after, clamped, box.scrollTop, document.body.scrollTop].join();
+            const separate = document.scrollingElement;
+            const empty = document.implementation.createDocument(null, null);
+            document.title = [after, clamped, box.scrollTop, document.body.scrollTop,
+              scroller, separate === null ? "none" : separate?.tagName,
+              empty.scrollingElement === null].join();
             """,
             in: page.console,
             session: session
         )
         let root = quirks ? "0,9.25" : "9.25,0"
-        #expect(page.title == "0,0,9.25,9.25,\(root),12.5,7,0,0,0")
+        let scrollers = quirks ? "BODY,none" : "HTML,HTML"
+        #expect(page.title == "0,0,9.25,9.25,\(root),12.5,7,0,0,0,\(scrollers),true")
     }
 
     @Test func propagatedBodyOverflowDoesNotScrollItsZeroHeightBox() async throws {
