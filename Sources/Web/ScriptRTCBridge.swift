@@ -82,6 +82,10 @@ final class ScriptRTCConnections {
     private var nextIdentifier = 0
     private(set) var artifacts: Artifacts?
 
+    /// A registered peer connection can enqueue native transport events after
+    /// the document's current task queues become empty.
+    var hasActiveConnections: Bool { !registrations.isEmpty }
+
     init(events: EventInterfaces, now: @escaping @Sendable () -> ContinuousClock.Instant) {
         self.events = events
         self.now = now

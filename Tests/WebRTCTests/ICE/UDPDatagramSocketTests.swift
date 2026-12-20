@@ -42,7 +42,33 @@ import Testing
     @Test func hostCandidateGatheringCanIncludeLoopbackOnlyWhenRequested() async throws {
         let candidates = try await ICEHostCandidateGatherer.gather(policy: .includingLoopback)
         #expect(!candidates.isEmpty)
-        for binding in candidates { await binding.transport.close() }
+        for binding in candidates {
+            #expect((1...32).contains(binding.candidate.foundation.utf8.count))
+            #expect(binding.candidate.foundation.utf8.allSatisfy(isICEFoundationByte))
+            await binding.transport.close()
+        }
+    }
+
+    @Test func hostCandidateFoundationGroupsPortsByBaseAddress() {
+        let base = ICEEndpoint(host: .ipv4(0xC000_0201), port: 0)
+        let first = ICEFoundation.hostCandidate(
+            interface: "en0",
+            endpoint: ICEEndpoint(host: base.host, port: 40_001),
+            component: 1
+        )
+        let second = ICEFoundation.hostCandidate(
+            interface: "en0",
+            endpoint: ICEEndpoint(host: base.host, port: 40_002),
+            component: 1
+        )
+        let otherBase = ICEFoundation.hostCandidate(
+            interface: "en0",
+            endpoint: ICEEndpoint(host: .ipv4(0xC000_0202), port: 40_001),
+            component: 1
+        )
+
+        #expect(first == second)
+        #expect(first != otherBase)
     }
 
     @Test func pairedAgentsAuthenticateCheckNominateAndSelectOneRealUDPRoute() async throws {
@@ -310,4 +336,9 @@ import Testing
     }
 
     private enum UDPTestError: Error { case timeout }
+
+    private func isICEFoundationByte(_ byte: UInt8) -> Bool {
+        (0x30...0x39).contains(byte) || (0x41...0x5A).contains(byte)
+            || (0x61...0x7A).contains(byte) || byte == 0x2B || byte == 0x2F
+    }
 }

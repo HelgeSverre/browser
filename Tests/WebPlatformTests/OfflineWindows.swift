@@ -121,7 +121,7 @@ final class OfflineWindows {
             // The app pauses tasks in the outgoing document until a navigation resolves.
             for window in windows where window.pending == nil && !window.context.isClosed {
                 let observation = window.page.observeTasks(inbox.wake)
-                fetching = fetching || observation.fetching
+                fetching = fetching || observation.fetching || window.page.hasActiveNativeEventSource
                 if let time = observation.deadline, time < (next?.deadline ?? deadline) {
                     next = (window, time)
                 }

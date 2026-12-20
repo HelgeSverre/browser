@@ -92,37 +92,15 @@ public enum ICEHostCandidateGatherer {
         }
     }
 
-    /// ICE foundations are SDP tokens. Keep the address-derived discriminator
-    /// opaque so IPv6's diagnostic representation cannot escape as an invalid
-    /// token or reveal a literal host address in signaling.
+    /// ICE foundations contain only RFC 8445 `ice-char`s. Keep the
+    /// address-derived discriminator opaque so it cannot reveal a literal host
+    /// address in signaling.
     private static func candidateFoundation(
         interface: String,
         endpoint: ICEEndpoint,
         component: UInt16
     ) -> String {
-        var hash: UInt64 = 14_695_981_039_346_656_037
-        func append(_ byte: UInt8) {
-            hash ^= UInt64(byte)
-            hash &*= 1_099_511_628_211
-        }
-        for byte in interface.utf8 { append(byte) }
-        switch endpoint.host {
-        case .ipv4(let address):
-            append(4)
-            for shift in stride(from: 24, through: 0, by: -8) {
-                append(UInt8(truncatingIfNeeded: address >> UInt32(shift)))
-            }
-        case .ipv6(let address, let scopeID):
-            append(6)
-            for byte in address { append(byte) }
-            for shift in stride(from: 24, through: 0, by: -8) {
-                append(UInt8(truncatingIfNeeded: scopeID >> UInt32(shift)))
-            }
-        case .hostname(let host):
-            append(0)
-            for byte in host.utf8 { append(byte) }
-        }
-        return "udp-\(interface)-\(String(hash, radix: 16))-\(component)"
+        ICEFoundation.hostCandidate(interface: interface, endpoint: endpoint, component: component)
     }
 
     private static func endpoint(from address: UnsafeMutablePointer<sockaddr>) -> ICEEndpoint? {
