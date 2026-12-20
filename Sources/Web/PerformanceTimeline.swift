@@ -306,6 +306,12 @@ final class PerformanceTimeline {
         }
     }
 
+    /// A legacy PerformanceTiming object reads the live navigation record.
+    /// Its weak link avoids extending a discarded document's lifetime.
+    private final class LegacyTiming {
+        weak var timeline: PerformanceTimeline?
+    }
+
     // W3C Resource Timing §4.5: initial resource timing buffer size limit is 250.
     private static let defaultResourceTimingBufferSize: UInt32 = 250
 
@@ -323,6 +329,7 @@ final class PerformanceTimeline {
     private var resourceTimingBufferFullEventPending = false
     private let performanceTarget = DOMEventTarget()
     private weak var performanceObject: JSObject?
+    private var legacyTimingObject: JSObject?
     private let entryPrototype: JSObject
     private let measurePrototype: JSObject
     private var resourcePrototype: JSObject?
@@ -694,6 +701,13 @@ final class PerformanceTimeline {
                 return self
             }
             interface.getter("timeOrigin") { .number(try checked($0).clock.timeOrigin) }
+            if isWindow {
+                let timing = installLegacyTiming()
+                interface.getter("timing") { receiver in
+                    _ = try checked(receiver)
+                    return .object(timing)
+                }
+            }
             interface.method("now", length: 0) { receiver, _ in
                 .number(try checked(receiver).clock.currentTime)
             }
@@ -756,6 +770,47 @@ final class PerformanceTimeline {
         }
     }
 
+    private func installLegacyTiming() -> JSObject {
+        if let legacyTimingObject { return legacyTimingObject }
+        let prototype = context.installHostInterface("PerformanceTiming") { interface in
+            func timeline(_ receiver: JSValue) throws -> PerformanceTimeline {
+                guard case .object(let object) = receiver,
+                    let state = object.hostState as? LegacyTiming,
+                    let timeline = state.timeline
+                else {
+                    throw JSError.type("Expected a PerformanceTiming")
+                }
+                return timeline
+            }
+            for field in NavigationTiming.legacyFields {
+                interface.getter(field) { receiver in
+                    .number(try timeline(receiver).legacyTimingValue(for: field))
+                }
+            }
+            interface.method("toJSON", length: 0) { receiver, _ in
+                let source = try timeline(receiver)
+                let result = try source.context.makeObject()
+                for field in NavigationTiming.legacyFields {
+                    result[field] = .number(source.legacyTimingValue(for: field))
+                }
+                return .object(result)
+            }
+        }
+        let object = context.makeHostObject(prototype: prototype)
+        let state = LegacyTiming()
+        state.timeline = self
+        object.hostState = state
+        legacyTimingObject = object
+        return object
+    }
+
+    private func legacyTimingValue(for field: String) -> Double {
+        guard let navigation = entries.first(where: { $0.value.navigation != nil })?.value.navigation else {
+            return field == "navigationStart" ? clock.timeOrigin : 0
+        }
+        return navigation.legacyValue(for: field, timeOrigin: clock.timeOrigin)
+    }
+
     private func record(_ object: JSObject) throws -> JSValue {
         let entry = try Entry.read(.object(object))
         entries.append((entry, object))
@@ -802,13 +857,7 @@ final class PerformanceTimeline {
         return try context.string(arguments[index])
     }
 
-    private static let timingNames: Set<String> = [
-        "navigationStart", "unloadEventStart", "unloadEventEnd", "redirectStart", "redirectEnd",
-        "fetchStart", "domainLookupStart", "domainLookupEnd", "connectStart", "connectEnd",
-        "secureConnectionStart", "requestStart", "responseStart", "responseEnd", "domLoading",
-        "domInteractive", "domContentLoadedEventStart", "domContentLoadedEventEnd", "domComplete",
-        "loadEventStart", "loadEventEnd",
-    ]
+    private static let timingNames = Set(NavigationTiming.legacyFields)
 
     private func member(_ name: String, in options: JSValue) throws -> JSValue? {
         let value = try context.property(name, of: options)

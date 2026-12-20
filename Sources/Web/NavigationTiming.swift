@@ -24,6 +24,13 @@ final class NavigationTiming: Sendable {
             "unloadEventStart", "unloadEventEnd", "type", "redirectCount", "criticalCHRestart",
             "notRestoredReasons", "confidence",
         ] + Event.allCases.map(\.rawValue)
+    static let legacyFields = [
+        "navigationStart", "unloadEventStart", "unloadEventEnd", "redirectStart", "redirectEnd",
+        "fetchStart", "domainLookupStart", "domainLookupEnd", "connectStart", "connectEnd",
+        "secureConnectionStart", "requestStart", "responseStart", "responseEnd", "domLoading",
+        "domInteractive", "domContentLoadedEventStart", "domContentLoadedEventEnd", "domComplete",
+        "loadEventStart", "loadEventEnd",
+    ]
 
     let name: String
     private let type: String
@@ -80,7 +87,7 @@ final class NavigationTiming: Sendable {
     var duration: Double { events.withLock { $0[.loadEventEnd] ?? 0 } }
 
     func value(for name: String) -> JSValue {
-        if let event = Event(rawValue: name) { return .number(events.withLock { $0[event] ?? 0 }) }
+        if let relative = relativePhase(for: name) { return .number(relative) }
         switch name {
         case "type": return .string(type)
         case "initiatorType": return .string("navigation")
@@ -97,20 +104,43 @@ final class NavigationTiming: Sendable {
             return .number(fetch?.cached == false ? Double(encodedSize) + 300 : 0)
         case "criticalCHRestart": return .number(timestamp(fetch?.restart))
         case "redirectCount": return .number(Double(fetch?.redirectCount ?? 0))
-        case "redirectStart": return .number(timestamp(fetch?.redirectStart))
-        case "redirectEnd": return .number(timestamp(fetch?.redirectEnd))
-        case "fetchStart": return .number(timestamp(fetch?.fetchStart))
-        case "domainLookupStart": return .number(timestamp(fetch?.domainLookupStart))
-        case "domainLookupEnd": return .number(timestamp(fetch?.domainLookupEnd))
-        case "connectStart": return .number(timestamp(fetch?.connectStart))
-        case "connectEnd": return .number(timestamp(fetch?.connectEnd))
-        case "secureConnectionStart": return .number(timestamp(fetch?.secureConnectionStart))
-        case "requestStart": return .number(timestamp(fetch?.requestStart))
-        case "responseStart", "finalResponseHeadersStart": return .number(timestamp(fetch?.responseStart))
-        case "responseEnd": return .number(timestamp(fetch?.responseEnd))
         case "workerMatchedSourceType", "workerFinalSourceType": return .string("")
         case "notRestoredReasons", "confidence": return .null
         default: return .number(0)
+        }
+    }
+
+    /// Navigation Timing Level 1 reported epoch milliseconds. Zero remains
+    /// observable for timings that the modern navigation entry cannot expose.
+    func legacyValue(for name: String, timeOrigin: Double) -> Double {
+        guard name != "navigationStart" else { return timeOrigin.rounded(.towardZero) }
+        guard let relative = relativePhase(for: name) else { return 0 }
+        return (timeOrigin + relative).rounded(.towardZero)
+    }
+
+    /// An optional result distinguishes a measured zero-duration phase from
+    /// an unavailable phase. Modern entries expose the latter as zero.
+    private func relativePhase(for name: String) -> Double? {
+        if let event = Event(rawValue: name) {
+            return events.withLock { $0[event] }
+        }
+        func timestampIfPresent(_ instant: ContinuousClock.Instant?) -> Double? {
+            guard let instant, instant >= origin else { return nil }
+            return timestamp(instant)
+        }
+        switch name {
+        case "redirectStart": return timestampIfPresent(fetch?.redirectStart)
+        case "redirectEnd": return timestampIfPresent(fetch?.redirectEnd)
+        case "fetchStart": return timestampIfPresent(fetch?.fetchStart)
+        case "domainLookupStart": return timestampIfPresent(fetch?.domainLookupStart)
+        case "domainLookupEnd": return timestampIfPresent(fetch?.domainLookupEnd)
+        case "connectStart": return timestampIfPresent(fetch?.connectStart)
+        case "connectEnd": return timestampIfPresent(fetch?.connectEnd)
+        case "secureConnectionStart": return timestampIfPresent(fetch?.secureConnectionStart)
+        case "requestStart": return timestampIfPresent(fetch?.requestStart)
+        case "responseStart", "finalResponseHeadersStart": return timestampIfPresent(fetch?.responseStart)
+        case "responseEnd": return timestampIfPresent(fetch?.responseEnd)
+        default: return nil
         }
     }
 }
