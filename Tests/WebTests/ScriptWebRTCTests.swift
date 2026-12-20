@@ -340,6 +340,46 @@ struct ScriptWebRTCTests {
         )
     }
 
+    @Test func sctpTransportAppearsWhenDataIsNegotiatedAndKeepsItsIdentity() async throws {
+        let page = Page(
+            html: """
+                <script>
+                (async () => {
+                  const offerer = new RTCPeerConnection();
+                  const answerer = new RTCPeerConnection();
+                  offerer.createDataChannel("data");
+                  const absentBeforeNegotiation = offerer.sctp === null && answerer.sctp === null;
+                  const offer = await offerer.createOffer();
+                  await offerer.setLocalDescription(offer);
+                  const localTransport = offerer.sctp;
+                  await answerer.setRemoteDescription(offer);
+                  const remoteTransport = answerer.sctp;
+                  const answer = await answerer.createAnswer();
+                  await answerer.setLocalDescription(answer);
+                  await offerer.setRemoteDescription(answer);
+                  const checks = [
+                    absentBeforeNegotiation,
+                    localTransport instanceof RTCSctpTransport && localTransport instanceof EventTarget,
+                    localTransport === offerer.sctp && remoteTransport === answerer.sctp,
+                    localTransport.state === "connecting" && remoteTransport.state === "connecting",
+                    localTransport.maxMessageSize > 0 && remoteTransport.maxMessageSize > 0,
+                    localTransport.maxChannels === null && remoteTransport.maxChannels === null
+                  ];
+                  offerer.close();
+                  checks.push(offerer.sctp === localTransport && localTransport.state === "closed");
+                  answerer.close();
+                  document.title = checks.join(",");
+                })();
+                </script>
+                """,
+            url: URL(string: "https://sctp.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "true,true,true,true,true,true,true")
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func signalingOfferAnswerIceGatheringAndAddIceCandidate() async throws {
         let session = BrowserSession()
         let page = Page(
@@ -731,6 +771,7 @@ struct ScriptWebRTCTests {
             [
               "RTCPeerConnection",
               "RTCDataChannel",
+              "RTCSctpTransport",
               "RTCDataChannelEvent",
               "RTCSessionDescription",
               "RTCIceCandidate",
@@ -749,7 +790,7 @@ struct ScriptWebRTCTests {
         #expect(page.diagnostics.isEmpty)
         #expect(
             page.title
-                == "function,function,function,function,function,function,function,function,function"
+                == "function,function,function,function,function,function,function,function,function,function"
         )
 
         let worker = DedicatedWorkerRuntime()
@@ -758,7 +799,7 @@ struct ScriptWebRTCTests {
         #expect(
             workerResult
                 == .value(
-                    "undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined"
+                    "undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined"
                 )
         )
     }
