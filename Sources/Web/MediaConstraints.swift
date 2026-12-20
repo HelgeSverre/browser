@@ -33,6 +33,12 @@ public struct ScriptCaptureSelection: Sendable {
     public let deviceID: String
     public let video: ScriptVideoSettings?
     public let audio: ScriptAudioSettings?
+
+    package init(deviceID: String, video: ScriptVideoSettings? = nil, audio: ScriptAudioSettings? = nil) {
+        self.deviceID = deviceID
+        self.video = video
+        self.audio = audio
+    }
 }
 
 enum ConstraintStrings {

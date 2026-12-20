@@ -1189,11 +1189,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             mediaBridge.receive(frame, mid: mid)
 
         case .mediaState(let mid, let state):
-            if state == .stopped,
-                let transceiver = rtpState.transceivers.first(where: { $0.mid == mid })
-            {
-                mediaBridge.remove(mid: mid, sender: transceiver.sender, receiver: transceiver.receiver)
-            }
+            mediaBridge.transportStateChanged(mid: mid, state: state)
 
         case .rtcp, .mediaError:
             break
@@ -1568,6 +1564,15 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         in context: JSContext,
         events: EventInterfaces
     ) throws {
+        var streamsByID: [String: JSObject] = [:]
+        for transceiver in rtpState.transceivers {
+            for object in transceiver.receiver.streamObjects {
+                if let stream = object.hostState as? ScriptMediaStream { streamsByID[stream.id] = object }
+            }
+        }
+        // Associate every track first. The first track event must already
+        // expose all tracks from this description with the same MSID.
+        var pending: [(receiver: JSObject, track: JSObject, streams: [JSObject], transceiver: JSObject)] = []
         for section in description.media {
             let kind: String
             switch section.kind {
@@ -1615,10 +1620,26 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             guard let track = transceiver.receiver.trackObject,
                 let receiver = transceiver.receiver.wrapperObject
             else { continue }
-            let streams = try section.streamIDs.map { _ in
-                try ScriptMedia.makeStream(tracks: [track], in: context, events: events)
+            var streams: [JSObject] = []
+            for id in section.streamIDs.map(\.streamID) where id != "-" {
+                if let object = streamsByID[id], let stream = object.hostState as? ScriptMediaStream {
+                    stream.add(track)
+                    if !streams.contains(where: { $0 === object }) { streams.append(object) }
+                } else {
+                    let object = try ScriptMedia.makeStream(
+                        id: id,
+                        tracks: [track],
+                        in: context,
+                        events: events
+                    )
+                    streamsByID[id] = object
+                    streams.append(object)
+                }
             }
             transceiver.receiver.setTrack(track, streams: streams)
+            pending.append((receiver, track, streams, transceiverObject))
+        }
+        for (receiver, track, streams, transceiverObject) in pending {
             try events.dispatch(
                 DOMEvent(type: "track"),
                 on: peerObject,

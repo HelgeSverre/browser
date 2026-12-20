@@ -300,6 +300,7 @@ private final class TestOutput: AudioOutput {
     var muted = false
     var playing = false
     var finished: (@Sendable (Bool) -> Void)?
+    func setOutputDevice(_ routingID: String?) throws {}
     func play() -> Bool {
         playing = true
         return true

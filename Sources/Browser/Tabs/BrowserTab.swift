@@ -28,6 +28,10 @@ final class BrowserTab: Hashable {
     weak var host: (any TabHost)?
     private let profile: UserProfile
     private lazy var mediaCapture = BrowserMediaCapture(tab: self)
+    #if DEBUG
+        private lazy var testMediaCapture: BrowserTestMediaCapture? =
+            BrowserTestMediaCapture.isEnabled ? BrowserTestMediaCapture() : nil
+    #endif
     private let downloads: DownloadList
     private var history = NavigationHistory()
     private(set) var context: AuxiliaryContext?
@@ -49,7 +53,14 @@ final class BrowserTab: Hashable {
     var current: URL? { history.current?.url }
 
     /// The tab-local capture gate used by normal and automation navigation.
-    var automationMediaCapture: any ScriptMediaCaptureProvider { mediaCapture }
+    var automationMediaCapture: any ScriptMediaCaptureProvider { captureProvider }
+
+    private var captureProvider: any ScriptMediaCaptureProvider {
+        #if DEBUG
+            if let testMediaCapture { return testMediaCapture }
+        #endif
+        return mediaCapture
+    }
     var canGoBack: Bool { history.previous != nil }
     var canGoForward: Bool { history.next != nil }
     var canReload: Bool { current != nil && context?.isInitialBlank != true }
@@ -189,6 +200,9 @@ final class BrowserTab: Hashable {
         context?.close()
         context = nil
         mediaCapture.revokeAll()
+        #if DEBUG
+            testMediaCapture?.revokeAll()
+        #endif
         observeDocument(nil)
         viewport.stop()
         documentConsole = nil
@@ -491,7 +505,7 @@ final class BrowserTab: Hashable {
         let initialScreen = viewport.initialScreenMetrics
         let preferences = viewport.clientHintPreferences
         let preview = loadingPreview(for: url)
-        let captureProvider = mediaCapture
+        let captureProvider = self.captureProvider
         loading = Task { [weak self, content = viewport.content, history, context] in
             do {
                 let page = try await content.navigate(

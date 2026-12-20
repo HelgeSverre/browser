@@ -31,6 +31,8 @@ package struct ClientHintPolicy: Sendable {
             "clipboard-read": false,
             "clipboard-write": false,
             "microphone": false,
+            "display-capture": false,
+            "speaker-selection": false,
         ]
         for hint in ClientHint.allCases { features[hint.featureName] = hint.isDefault }
         return features

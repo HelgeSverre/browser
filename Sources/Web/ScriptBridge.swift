@@ -29,7 +29,14 @@ final class ScriptBridge {
     let timers: ScriptTimers
     let audio: DocumentAudio
     let mediaPresentation: ScriptMediaPresentation
-    let mediaCapturePermissions = ScriptMediaPermissionRequests()
+    let mediaCapturePermissions = ScriptMediaRequests<Bool>()
+    let activeInputLeases = NSHashTable<ScriptMediaCaptureLease>.weakObjects()
+    let mediaEndRequests = ScriptMediaRequests<Void>()
+    let displayCaptureRequests = ScriptMediaRequests<Result<ScriptDisplayCaptureResult, any Error>>()
+    let audioOutputRequests = ScriptMediaRequests<Result<ScriptAudioOutputDevice, any Error>>()
+    lazy var mediaRequests: [any ScriptMediaRequestQueue] = [
+        mediaCapturePermissions, displayCaptureRequests, audioOutputRequests, mediaEndRequests,
+    ]
     /// Set by the browser shell after it has recorded a per-origin media grant.
     /// It remains nil for every document until that explicit decision is made.
     var mediaCapture: (any ScriptMediaCaptureProvider)?
@@ -552,7 +559,9 @@ final class ScriptBridge {
         if let ready = resizeObservers.deadline { deadline = min(deadline ?? ready, ready) }
         if let reply = fetches.nextDeadline { deadline = min(deadline ?? reply, reply) }
         if let reply = rtcConnections.nextDeadline { deadline = min(deadline ?? reply, reply) }
-        if let reply = mediaCapturePermissions.nextDeadline { deadline = min(deadline ?? reply, reply) }
+        for queue in mediaRequests {
+            if let reply = queue.nextDeadline { deadline = min(deadline ?? reply, reply) }
+        }
         if let frame = mediaPresentation.nextDeadline { deadline = min(deadline ?? frame, frame) }
         if let event = audio.nextDeadline { deadline = min(deadline ?? event, event) }
         if includingVideo {
@@ -658,9 +667,11 @@ final class ScriptBridge {
             try deliverClipboardChange?(notice)
             return
         }
-        if let ready = mediaCapturePermissions.nextDeadline, ready == next {
-            _ = mediaCapturePermissions.deliver(before: ready)
-            return
+        for queue in mediaRequests {
+            if let ready = queue.nextDeadline, ready == next {
+                queue.deliver(before: ready)
+                return
+            }
         }
         if let ready = animDeadline, ready <= now, next.map({ ready <= $0 }) ?? true {
             try animations.deliverDue()
@@ -677,7 +688,7 @@ final class ScriptBridge {
             return
         }
         if let ready = mediaPresentation.nextDeadline, ready <= now, ready <= (next ?? ready) {
-            let update = mediaPresentation.deliver(before: ready)
+            let update = try mediaPresentation.deliver(before: ready, in: self)
             if update.didPresent {
                 if update.sizeChanged { needsLayout = true } else { needsPaint = true }
             }
@@ -817,13 +828,17 @@ final class ScriptBridge {
         do {
             if needsLayout { try audio.reconcile(in: context) }
             try video.reconcile(in: self)
+            try mediaPresentation.reconcile(in: self)
             while true {
                 let result = try context.withExceptionCapture { take in
                     try context.performMicrotaskCheckpoint { error in
                         if let value = take() { reportThrownValue(value) } else { reportException(error) }
                     }
                 }
-                if needsLayout { try video.reconcile(in: self) }
+                if needsLayout {
+                    try video.reconcile(in: self)
+                    try mediaPresentation.reconcile(in: self)
+                }
                 guard result.pendingJobs == 0, !pendingRejections.isEmpty else { break }
                 notifyAboutRejectedPromises()
             }
@@ -868,7 +883,7 @@ final class ScriptBridge {
         deliverClipboardChange = nil
         fetches.cancelAll()
         rtcConnections.discard()
-        mediaCapturePermissions.cancelAll()
+        for queue in mediaRequests { queue.cancelAll() }
         mediaPresentation.close()
         workers?.close()
         workers = nil

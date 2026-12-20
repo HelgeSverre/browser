@@ -1,0 +1,76 @@
+#if DEBUG
+    import CoreVideo
+    import Foundation
+    import Testing
+    import Web
+    import WebRTC
+
+    @testable import Browser
+
+    @Suite("Synthetic local media inputs")
+    struct BrowserTestMediaCaptureTests {
+        @Test(.timeLimit(.minutes(1))) func limitsGeneratedInputsToLoopbackAndEmitsBothMediaKinds()
+            async throws
+        {
+            let capture = BrowserTestMediaCapture(testing: true)
+            #expect(capture.permissionState(for: .video, origin: "https://example.test") == "denied")
+            #expect(capture.permissionState(for: .video, origin: "https://127.example.test") == "denied")
+            #expect(capture.permissionState(for: .video, origin: "http://127.0.0.1:8081") == "granted")
+
+            let devices = try capture.devices(for: [.audio, .video], origin: "http://localhost:8081")
+            #expect(devices.filter { $0.kind == .video }.count == 2)
+            #expect(devices.filter { $0.kind == .audio }.count == 2)
+            #expect(devices.contains { $0.facingMode == .user })
+            #expect(devices.contains { $0.facingMode == .environment })
+
+            let camera = try #require(devices.first { $0.kind == .video })
+            let microphone = try #require(devices.first { $0.kind == .audio })
+            let selections: [ScriptMediaCaptureKind: ScriptCaptureSelection] = [
+                .video: .init(
+                    deviceID: camera.deviceID,
+                    video: .init(width: 640, height: 480, frameRate: 30)
+                ),
+                .audio: .init(deviceID: microphone.deviceID, audio: microphone.audioModes.first),
+            ]
+            let streams = try capture.startCapture(
+                for: [.audio, .video],
+                origin: "http://localhost:8081",
+                selections: selections
+            )
+            defer { capture.revokeAll() }
+
+            enum Sample: Sendable {
+                case video(width: Int)
+                case audio(rate: Int, hasSignal: Bool)
+            }
+            let (samples, continuation) = AsyncStream<Sample>.makeStream()
+            defer { continuation.finish() }
+            for stream in streams {
+                let source = try #require(stream.source as? any ScriptMediaRawFrameSource)
+                _ = source.addRawFrameHandler { frame in
+                    switch frame {
+                    case .video(let video):
+                        continuation.yield(.video(width: CVPixelBufferGetWidth(video.pixelBuffer)))
+                    case .audio(let pcm, _):
+                        continuation.yield(
+                            .audio(rate: Int(pcm.sampleRate), hasSignal: pcm.samples.contains { $0 != 0 })
+                        )
+                    }
+                }
+            }
+            var width: Int?
+            var rate: Int?
+            for await sample in samples {
+                switch sample {
+                case .video(let value): width = value
+                case .audio(let value, let hasSignal):
+                    rate = value
+                    #expect(hasSignal)
+                }
+                if width != nil, rate != nil { break }
+            }
+            #expect(width == 640)
+            #expect(rate == 48_000)
+        }
+    }
+#endif

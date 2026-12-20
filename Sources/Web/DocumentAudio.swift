@@ -7,6 +7,8 @@ import Networking
 final class AudioElement {
     let node: Node
     var muted: Bool
+    /// Shell-only route identifier. It is never reflected as a DOM attribute.
+    var outputRoutingID: String?
     var ended = false
     var paused = true
 
@@ -169,6 +171,15 @@ final class DocumentAudio {
         updatePlaying()
     }
 
+    /// Route an element's resource playback. The caller has already checked
+    /// that the opaque web device ID is user-permitted for this document.
+    func setOutputRoutingID(_ routingID: String?, for element: AudioElement) throws {
+        if let player = track(for: element)?.player {
+            try player.setOutputDevice(routingID)
+        }
+        element.outputRoutingID = routingID
+    }
+
     func updatePlaying() {
         let active =
             video?.hasAudibleTrack == true
@@ -285,6 +296,13 @@ final class DocumentAudio {
             if let data {
                 track.player = try? makeOutput(data) { [inbox] success in
                     inbox.post((id, .finished(success)), at: now())
+                }
+                if let player = track.player {
+                    do {
+                        try player.setOutputDevice(element.outputRoutingID)
+                    } catch {
+                        track.player = nil
+                    }
                 }
             }
         case .finished(let success):

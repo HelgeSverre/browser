@@ -12,6 +12,7 @@ final class ScriptRTCMediaBridge {
         let inboundSink: ScriptMediaIncomingFrameSink?
         private let lock = NSLock()
         private var encoder: RTCTrackEncoder?
+        private var needsKeyFrame = true
         private var audioDecoder: RTCTrackDecoder?
         private var h264Decoder: RTCTrackDecoder?
         private var h264Assembler: RTCH264AccessUnitAssembler?
@@ -40,15 +41,20 @@ final class ScriptRTCMediaBridge {
             }
         }
 
+        func requestKeyFrame() {
+            lock.withLock { needsKeyFrame = true }
+        }
+
         func encode(_ raw: RTCTrackRawFrame) {
             lock.lock()
             defer { lock.unlock() }
             do {
                 if encoder == nil { encoder = try Self.makeEncoder(for: raw, codec: codec) }
-                try encoder?.encode(raw) { [weak self] result in
+                try encoder?.encode(raw, forceKeyFrame: needsKeyFrame) { [weak self] result in
                     guard let self, case .success(let encoded) = result else { return }
                     self.send(encoded)
                 }
+                needsKeyFrame = false
             } catch {
                 // Codec errors are local media failures. The transport remains
                 // valid for later frames (for example after a capture format change).
@@ -107,7 +113,10 @@ final class ScriptRTCMediaBridge {
             case .video(let accessUnit):
                 let timestamp = Self.videoTimestamp(accessUnit.timestamp)
                 let duration = accessUnit.duration.map(Self.videoTimestamp)
-                for (index, nalUnit) in accessUnit.nalUnits.enumerated() {
+                // VideoToolbox returns the SPS/PPS separately. Send them in-band
+                // before the picture so the receiver can initialize its decoder.
+                let units = accessUnit.parameterSets + accessUnit.nalUnits
+                for (index, nalUnit) in units.enumerated() {
                     transport.submit(
                         .sendMedia(
                             mid: mid,
@@ -115,7 +124,7 @@ final class ScriptRTCMediaBridge {
                                 timestamp: timestamp,
                                 duration: duration,
                                 payload: nalUnit,
-                                marker: index == accessUnit.nalUnits.count - 1
+                                marker: index == units.count - 1
                             )
                         )
                     )
@@ -184,6 +193,7 @@ final class ScriptRTCMediaBridge {
 
     private let transport: PeerTransport
     private var endpoints: [String: Endpoint] = [:]
+    private var activeMids: Set<String> = []
     private var outgoingTracks: [String: (track: ScriptMediaTrack, owner: JSObject)] = [:]
 
     init(transport: PeerTransport) { self.transport = transport }
@@ -219,16 +229,38 @@ final class ScriptRTCMediaBridge {
         if sends, let senderObject = sender.wrapperObject,
             let senderTrack = sender.trackObject?.hostState as? ScriptMediaTrack
         {
-            senderTrack.setOutgoingFrameHandler(for: senderObject) { [weak endpoint] raw in
-                endpoint?.encode(raw)
-            }
             outgoingTracks[mid] = (senderTrack, senderObject)
+            if activeMids.contains(mid) { startSending(mid: mid) }
+        }
+    }
+
+    // Starting the encoder before the transport is active loses the first
+    // random-access picture. Retain the track across transport restarts.
+    func transportStateChanged(mid: String, state: PeerTransport.MediaState) {
+        switch state {
+        case .active:
+            guard endpoints[mid] != nil, activeMids.insert(mid).inserted else { return }
+            startSending(mid: mid)
+        case .stopped:
+            activeMids.remove(mid)
+            if let outgoing = outgoingTracks[mid] {
+                outgoing.track.removeOutgoingFrameHandler(for: outgoing.owner)
+            }
+        }
+    }
+
+    private func startSending(mid: String) {
+        guard let outgoing = outgoingTracks[mid], let endpoint = endpoints[mid] else { return }
+        endpoint.requestKeyFrame()
+        outgoing.track.setOutgoingFrameHandler(for: outgoing.owner) { [weak endpoint] raw in
+            endpoint?.encode(raw)
         }
     }
 
     func receive(_ frame: RTPFrame, mid: String) { endpoints[mid]?.receive(frame) }
 
     func remove(mid: String, sender: ScriptRTCRtpSender?, receiver: ScriptRTCRtpReceiver?) {
+        activeMids.remove(mid)
         if let outgoing = outgoingTracks.removeValue(forKey: mid) {
             outgoing.track.removeOutgoingFrameHandler(for: outgoing.owner)
         } else if let senderObject = sender?.wrapperObject,

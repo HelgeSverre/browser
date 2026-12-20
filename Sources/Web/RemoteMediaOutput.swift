@@ -5,6 +5,7 @@ import WebRTC
 protocol DocumentLiveAudioOutput: AnyObject {
     var muted: Bool { get set }
     var playing: Bool { get }
+    func setOutputDevice(_ routingID: String?) throws
     func stop()
 }
 
@@ -19,6 +20,7 @@ final class RemoteAudioOutput: @unchecked Sendable, DocumentLiveAudioOutput {
     private var isMuted = false
     private var isPlaying = false
     private var isStopped = false
+    private var outputRoutingID: String?
 
     init(stateChanged: @escaping @Sendable () -> Void) { self.stateChanged = stateChanged }
 
@@ -31,6 +33,21 @@ final class RemoteAudioOutput: @unchecked Sendable, DocumentLiveAudioOutput {
     }
 
     var playing: Bool { state.withLock { isPlaying } }
+
+    func setOutputDevice(_ routingID: String?) throws {
+        try queue.sync {
+            guard !state.withLock({ isStopped }) else { throw ScriptAudioOutputError.notReadable }
+            if outputRoutingID == routingID { return }
+            // AVAudioEngine binds a device on start. Recreate the graph before
+            // accepting another frame so output is genuinely rerouted.
+            player?.stop()
+            engine?.stop()
+            player = nil
+            engine = nil
+            outputFormat = nil
+            outputRoutingID = routingID
+        }
+    }
 
     func enqueue(_ frame: RTCPCMFrame) {
         queue.async { [weak self] in self?.enqueueOnAudioQueue(frame) }
@@ -87,7 +104,10 @@ final class RemoteAudioOutput: @unchecked Sendable, DocumentLiveAudioOutput {
         let player = AVAudioPlayerNode()
         engine.attach(player)
         engine.connect(player, to: engine.mainMixerNode, format: format)
-        do { try engine.start() } catch { return false }
+        do {
+            try AudioOutputDevice.route(outputRoutingID, on: engine.outputNode)
+            try engine.start()
+        } catch { return false }
         self.engine = engine
         self.player = player
         outputFormat = format

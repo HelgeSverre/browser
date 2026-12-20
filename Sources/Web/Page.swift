@@ -653,14 +653,14 @@ public final class Page {
     private var imageProvider: LayoutEngine.ImageProvider {
         { [weak self, responsiveImages, mediaPreferences] node, viewport in
             if node.tag == "video" {
+                if let stream = self?.scripts?.mediaPresentation.image(for: node) {
+                    return (stream, nil)
+                }
                 let poster = node.imageSource.flatMap { self?.images[$0] }
                 return (self?.scripts?.video.image(for: node, poster: poster) ?? poster, nil)
             }
             if node.tag == "object" {
                 return (self?.inlineFrames[ObjectIdentifier(node)]?.image, nil)
-            }
-            if node.tag == "video", let image = self?.scripts?.mediaPresentation.image(for: node) {
-                return (image, nil)
             }
             let image = responsiveImages[ObjectIdentifier(node)]
             guard node.parent?.tag == "picture" else { return (image, nil) }
@@ -1960,7 +1960,7 @@ public final class Page {
         if let scripts {
             scripts.fetches.observe(wake)
             scripts.rtcConnections.observe { wake.yield() }
-            scripts.mediaCapturePermissions.observe { wake.yield() }
+            for queue in scripts.mediaRequests { queue.observe { wake.yield() } }
             scripts.mediaPresentation.observe { wake.yield() }
             scripts.windowDocument.inbox.observe { wake.yield() }
             scripts.storageEvents.observe { wake.yield() }

@@ -11,6 +11,7 @@ import WebRTC
 private final class ScriptVideoPresentationSurface: @unchecked Sendable {
     private let lock = NSLock()
     private let imageContext = CIContext(options: nil)
+    private var paused = true
     private var image: CGImage?
     private var pendingPresentation = false
     private var lastPresentedSize: CGSize?
@@ -22,10 +23,12 @@ private final class ScriptVideoPresentationSurface: @unchecked Sendable {
 
     func receive(_ frame: RTCTrackRawFrame) {
         guard case .video(let video) = frame,
+            lock.withLock({ !paused || image == nil }),
             let image = makeImage(from: video.pixelBuffer)
         else { return }
 
         let shouldNotify = lock.withLock {
+            guard !paused || self.image == nil else { return false }
             self.image = image
             guard !pendingPresentation else { return false }
             pendingPresentation = true
@@ -43,8 +46,20 @@ private final class ScriptVideoPresentationSurface: @unchecked Sendable {
         }
     }
 
+    func setPaused(_ value: Bool) {
+        lock.withLock { paused = value }
+    }
+
     func decodedImage() -> DecodedImage? {
-        lock.withLock { image.map(DecodedImage.init) }
+        guard let bitmap = lock.withLock({ image }) else { return nil }
+        var decoded = DecodedImage(bitmap)
+        // A new frame already wakes the document. Retained display lists
+        // must sample its current pixels without polling between frames.
+        decoded.videoFrame = { [weak self] _ in
+            guard let self else { return (nil, false) }
+            return (self.lock.withLock { self.image }, false)
+        }
+        return decoded
     }
 
     func close() {
@@ -61,57 +76,88 @@ private final class ScriptVideoPresentationSurface: @unchecked Sendable {
     }
 }
 
-/// Keeps `HTMLVideoElement.srcObject` bindings and presents remote video without
-/// allowing a codec callback to access JavaScript or the DOM.
+/// Keeps `HTMLVideoElement.srcObject` bindings and presents decoded remote and
+/// locally-produced video without allowing a media callback to access
+/// JavaScript or the DOM.
 final class ScriptMediaPresentation: @unchecked Sendable {
     private final class Binding {
+        let node: Node
         let tracks: [ScriptMediaTrack]
+        let hasAudio: Bool
         let surface: ScriptVideoPresentationSurface
+        var metadataLoaded = false
+        var playbackStartedAt: ContinuousClock.Instant?
+        var elapsedPlaybackTime = 0.0
+        var timeUpdate: ContinuousClock.Instant?
+        var canAutoplay = true
+        var playPromises: [JSHostPromise] = []
 
-        init(tracks: [ScriptMediaTrack], surface: ScriptVideoPresentationSurface) {
+        init(
+            node: Node,
+            tracks: [ScriptMediaTrack],
+            hasAudio: Bool,
+            surface: ScriptVideoPresentationSurface
+        ) {
+            self.node = node
             self.tracks = tracks
+            self.hasAudio = hasAudio
             self.surface = surface
         }
     }
 
-    private struct FrameNotification: Sendable {
-        let nodeID: ObjectIdentifier
+    private enum Notification: Sendable {
+        case frame(ObjectIdentifier)
+        case event(ObjectIdentifier, String)
     }
 
     private let now: @Sendable () -> ContinuousClock.Instant
     private let sourceObjectSlot = JSHostSlot("media srcObject")
-    private var inbox = DocumentInbox<FrameNotification>()
+    private var inbox = DocumentInbox<Notification>()
     private var bindings: [ObjectIdentifier: Binding] = [:]
 
     init(now: @escaping @Sendable () -> ContinuousClock.Instant) {
         self.now = now
     }
 
-    var nextDeadline: ContinuousClock.Instant? { inbox.nextDeadline }
+    var nextDeadline: ContinuousClock.Instant? {
+        var deadline = inbox.nextDeadline
+        for binding in bindings.values {
+            if let timeUpdate = binding.timeUpdate {
+                deadline = min(deadline ?? timeUpdate, timeUpdate)
+            }
+        }
+        return deadline
+    }
 
     func observe(_ wake: @escaping @Sendable () -> Void) {
         inbox.observe(wake)
     }
 
     func bind(node: Node, element: JSObject, to streamValue: JSValue) throws {
-        detach(node: node)
         guard case .object(let streamObject) = streamValue,
             let stream = streamObject.hostState as? ScriptMediaStream
         else {
             throw JSError.type("HTMLMediaElement.srcObject must be a MediaStream or null")
         }
 
+        detach(node: node)
         let nodeID = ObjectIdentifier(node)
         let surface = ScriptVideoPresentationSurface { [weak self] in
             guard let self else { return }
-            self.inbox.post(FrameNotification(nodeID: nodeID), at: self.now())
+            self.inbox.post(.frame(nodeID), at: self.now())
         }
-        let tracks = stream.tracks.compactMap { $0.hostState as? ScriptMediaTrack }.filter {
+        let allTracks = stream.tracks.compactMap { $0.hostState as? ScriptMediaTrack }
+        let tracks = allTracks.filter {
             $0.kind == .video
         }
-        let binding = Binding(tracks: tracks, surface: surface)
+        let binding = Binding(
+            node: node,
+            tracks: tracks,
+            hasAudio: allTracks.contains { $0.kind == .audio },
+            surface: surface
+        )
         for track in tracks {
-            track.addIncomingFrameHandler(for: binding) { [weak surface] frame in
+            track.addPresentationFrameHandler(for: binding) { [weak surface] frame in
                 surface?.receive(frame)
             }
         }
@@ -134,9 +180,13 @@ final class ScriptMediaPresentation: @unchecked Sendable {
             if let element { sourceObjectSlot[element] = nil }
             return
         }
-        for track in binding.tracks { track.removeIncomingFrameHandler(for: binding) }
+        for track in binding.tracks { track.removePresentationFrameHandler(for: binding) }
         binding.surface.close()
-        inbox.removeAll { $0.nodeID == nodeID }
+        inbox.removeAll {
+            switch $0 {
+            case .frame(let pendingNodeID), .event(let pendingNodeID, _): pendingNodeID == nodeID
+            }
+        }
         if let element { sourceObjectSlot[element] = nil }
     }
 
@@ -156,26 +206,183 @@ final class ScriptMediaPresentation: @unchecked Sendable {
         sourceObjectSlot[element] ?? .null
     }
 
+    func isBound(to node: Node) -> Bool { bindings[ObjectIdentifier(node)] != nil }
+
+    func currentTime(for node: Node) -> Double? {
+        guard let binding = bindings[ObjectIdentifier(node)] else { return nil }
+        return elapsedTime(for: binding, at: now())
+    }
+
+    func play(node: Node, in bridge: ScriptBridge) throws -> JSValue? {
+        guard let binding = bindings[ObjectIdentifier(node)] else { return nil }
+        let element = bridge.video.element(for: node)
+        let promise = try bridge.context.makePromise()
+        guard allowsAutoplay(for: binding, element: element, in: bridge) else {
+            try bridge.context.reject(
+                promise,
+                because: JSHostException("NotAllowedError", "User input required")
+            )
+            return promise.value
+        }
+        binding.canAutoplay = false
+        if element.paused {
+            element.paused = false
+            element.ended = false
+            post(.event(ObjectIdentifier(node), "play"))
+            if element.readyState < 2 {
+                post(.event(ObjectIdentifier(node), "waiting"))
+            } else {
+                try startTimelineIfPossible(for: binding, element: element, in: bridge)
+            }
+        }
+        if binding.playbackStartedAt == nil {
+            binding.playPromises.append(promise)
+        } else {
+            try bridge.context.resolve(promise, with: .undefined)
+        }
+        return promise.value
+    }
+
+    func pause(node: Node, in bridge: ScriptBridge) throws -> Bool {
+        guard let binding = bindings[ObjectIdentifier(node)] else { return false }
+        let element = bridge.video.element(for: node)
+        binding.canAutoplay = false
+        guard !element.paused else { return true }
+        binding.elapsedPlaybackTime = elapsedTime(for: binding, at: now())
+        binding.playbackStartedAt = nil
+        binding.timeUpdate = nil
+        element.paused = true
+        binding.surface.setPaused(true)
+        try rejectPendingPlayPromises(for: binding, in: bridge.context)
+        post(.event(ObjectIdentifier(node), "timeupdate"))
+        post(.event(ObjectIdentifier(node), "pause"))
+        return true
+    }
+
+    /// Mirrors `DocumentVideo.reconcile(in:)` for source-backed live media.
+    /// Attribute mutations and insertion can make muted autoplay eligible after
+    /// the stream was first assigned, so this is intentionally revisited at
+    /// every document checkpoint.
+    func reconcile(in bridge: ScriptBridge) throws {
+        for binding in bindings.values {
+            let node = binding.node
+            let element = bridge.video.element(for: node)
+            guard binding.canAutoplay,
+                element.paused,
+                node.root(composed: true) === bridge.document,
+                node["autoplay"] != nil,
+                allowsAutoplay(for: binding, element: element, in: bridge)
+            else { continue }
+            binding.canAutoplay = false
+            element.paused = false
+            element.ended = false
+            post(.event(ObjectIdentifier(node), "play"))
+            if element.readyState < 2 {
+                post(.event(ObjectIdentifier(node), "waiting"))
+            } else {
+                try startTimelineIfPossible(for: binding, element: element, in: bridge)
+            }
+        }
+    }
+
     /// Called only by the document executor. Returns whether a new natural
     /// size needs layout rather than merely repainting the latest frame.
-    func deliver(before deadline: ContinuousClock.Instant?) -> (didPresent: Bool, sizeChanged: Bool) {
+    func deliver(before deadline: ContinuousClock.Instant?, in bridge: ScriptBridge) throws
+        -> (didPresent: Bool, sizeChanged: Bool)
+    {
         var didPresent = false
         var sizeChanged = false
         while let notification = inbox.take(before: deadline)?.message {
-            guard let binding = bindings[notification.nodeID] else { continue }
-            didPresent = true
-            sizeChanged = binding.surface.takePresentation() || sizeChanged
+            switch notification {
+            case .event(let nodeID, let name):
+                guard let binding = bindings[nodeID] else { continue }
+                try binding.node.dispatchEvent(DOMEvent(type: name))
+            case .frame(let nodeID):
+                guard let binding = bindings[nodeID] else { continue }
+                didPresent = true
+                let changed = binding.surface.takePresentation()
+                sizeChanged = changed || sizeChanged
+                guard let image = binding.surface.decodedImage() else { continue }
+                let element = bridge.video.element(for: binding.node)
+                if element.naturalSize != image.naturalSize {
+                    element.naturalSize = image.naturalSize
+                    sizeChanged = true
+                }
+                if !binding.metadataLoaded {
+                    binding.metadataLoaded = true
+                    element.networkState = 1
+                    element.readyState = 4
+                    for event in ["loadedmetadata", "loadeddata", "canplay", "canplaythrough"] {
+                        post(.event(nodeID, event))
+                    }
+                }
+                try startTimelineIfPossible(for: binding, element: element, in: bridge)
+            }
+        }
+        let now = self.now()
+        for binding in bindings.values {
+            guard let timeUpdate = binding.timeUpdate, timeUpdate <= now else { continue }
+            binding.timeUpdate = now + .milliseconds(250)
+            try binding.node.dispatchEvent(DOMEvent(type: "timeupdate"))
+            break
         }
         return (didPresent, sizeChanged)
     }
 
     func close() {
         for binding in bindings.values {
-            for track in binding.tracks { track.removeIncomingFrameHandler(for: binding) }
+            for track in binding.tracks { track.removePresentationFrameHandler(for: binding) }
             binding.surface.close()
         }
         bindings.removeAll()
         inbox = DocumentInbox()
+    }
+
+    private func post(_ notification: Notification) {
+        inbox.post(notification, at: now())
+    }
+
+    private func startTimelineIfPossible(
+        for binding: Binding,
+        element: VideoElement,
+        in bridge: ScriptBridge
+    ) throws {
+        guard !element.paused, element.readyState >= 2, binding.playbackStartedAt == nil else { return }
+        binding.surface.setPaused(false)
+        binding.playbackStartedAt = now()
+        binding.timeUpdate = now() + .milliseconds(250)
+        post(.event(ObjectIdentifier(binding.node), "playing"))
+        let promises = binding.playPromises
+        binding.playPromises.removeAll()
+        for promise in promises { try bridge.context.resolve(promise, with: .undefined) }
+    }
+
+    private func elapsedTime(for binding: Binding, at instant: ContinuousClock.Instant) -> Double {
+        guard let start = binding.playbackStartedAt else { return binding.elapsedPlaybackTime }
+        let elapsed = start.duration(to: instant).components
+        return binding.elapsedPlaybackTime + Double(elapsed.seconds)
+            + Double(elapsed.attoseconds) / 1_000_000_000_000_000_000
+    }
+
+    private func rejectPendingPlayPromises(for binding: Binding, in context: JSContext) throws {
+        let promises = binding.playPromises
+        binding.playPromises.removeAll()
+        for promise in promises {
+            try context.reject(promise, because: JSHostException("AbortError", "Playback interrupted"))
+        }
+    }
+
+    private func allowsAutoplay(
+        for binding: Binding,
+        element: VideoElement,
+        in bridge: ScriptBridge
+    ) -> Bool {
+        // Live call playback may start while this document is actually
+        // capturing. A prior permission grant alone is insufficient.
+        if !binding.hasAudio || !bridge.activeInputLeases.allObjects.isEmpty {
+            return bridge.video.allowsSilentAutoplay(in: bridge)
+        }
+        return bridge.video.allowsPlayback(of: element, in: bridge)
     }
 }
 
@@ -183,7 +390,10 @@ extension ScriptBridge {
     func installVideo(on object: JSObject, node: Node) {
         object.defineThrowingAccessor(
             "srcObject",
-            getter: { [weak self] in self?.mediaPresentation.sourceObject(for: object) ?? .null },
+            getter: { [weak self, weak object] in
+                guard let object else { return .null }
+                return self?.mediaPresentation.sourceObject(for: object) ?? .null
+            },
             setter: { [weak self, weak object] value in
                 guard let self, let object else { return }
                 switch value {
@@ -192,6 +402,7 @@ extension ScriptBridge {
                 default:
                     try self.mediaPresentation.bind(node: node, element: object, to: value)
                 }
+                try self.video.load(self.video.element(for: node), in: self)
                 self.needsLayout = true
             }
         )

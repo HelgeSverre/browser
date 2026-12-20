@@ -8,7 +8,8 @@ import WebRTC
 /// A per-tab, per-origin gate between the Media Capture API and macOS devices.
 /// Grants last only while a capture source remains live. Stopping every track,
 /// or navigating the tab, revokes the tab's grant and stops its hardware input.
-final class BrowserMediaCapture: @unchecked Sendable, ScriptMediaCaptureProvider {
+final class BrowserMediaCapture: @unchecked Sendable, ScriptMediaCaptureProvider, ScriptDisplayCaptureProvider
+{
     private enum Decision { case prompt, granted, denied }
 
     private final class PermissionResult: @unchecked Sendable {
@@ -36,6 +37,8 @@ final class BrowserMediaCapture: @unchecked Sendable, ScriptMediaCaptureProvider
         }
     }
 
+    private let display = BrowserDisplayCapture()
+    private let audioOutput: BrowserAudioOutput
     private weak var tab: BrowserTab?
     private let lock = NSLock()
     private var decisions: [String: [ScriptMediaCaptureKind: Decision]] = [:]
@@ -43,7 +46,17 @@ final class BrowserMediaCapture: @unchecked Sendable, ScriptMediaCaptureProvider
     private var sources: [UUID: NativeCaptureSource] = [:]
     private var inputIDs: [String: [String: String]] = [:]
 
-    @MainActor init(tab: BrowserTab) { self.tab = tab }
+    @MainActor init(tab: BrowserTab) {
+        self.tab = tab
+        audioOutput = BrowserAudioOutput(tab: tab)
+    }
+
+    func requestDisplayCapture(
+        origin: String,
+        completion: @escaping @Sendable (Result<ScriptDisplayCaptureResult, any Error>) -> Void
+    ) {
+        display.requestDisplayCapture(origin: origin, completion: completion)
+    }
 
     func permissionState(for kind: ScriptMediaCaptureKind, origin: String) -> String {
         let decision = lock.withLock { decisions[origin]?[kind] ?? .prompt }
@@ -177,6 +190,8 @@ final class BrowserMediaCapture: @unchecked Sendable, ScriptMediaCaptureProvider
     /// Ends any active source and forgets the tab-local decisions. The tab calls
     /// this before a document is replaced so a later origin always asks again.
     func revokeAll() {
+        display.cancelAll()
+        audioOutput.revokeAll()
         let live = lock.withLock { () -> [NativeCaptureSource] in
             let live = Array(sources.values)
             sources.removeAll()
@@ -306,6 +321,30 @@ final class BrowserMediaCapture: @unchecked Sendable, ScriptMediaCaptureProvider
         case (false, false): "media inputs"
         }
     }
+}
+
+extension BrowserMediaCapture: ScriptAudioOutputProvider {
+    func audioOutputs(for origin: String) -> [ScriptAudioOutputDevice] {
+        audioOutput.audioOutputs(for: origin)
+    }
+
+    func requestAudioOutput(
+        for origin: String,
+        requestedDeviceID: String?,
+        completion: @escaping @Sendable (Result<ScriptAudioOutputDevice, any Error>) -> Void
+    ) {
+        audioOutput.requestAudioOutput(
+            for: origin,
+            requestedDeviceID: requestedDeviceID,
+            completion: completion
+        )
+    }
+
+    func routeAudioOutput(deviceID: String, origin: String) throws -> String {
+        try audioOutput.routeAudioOutput(deviceID: deviceID, origin: origin)
+    }
+
+    func revokeAudioOutputs(for origin: String) { audioOutput.revokeAll() }
 }
 
 /// Keep the device's rational endpoints. For instance, a duration of 1/30 s

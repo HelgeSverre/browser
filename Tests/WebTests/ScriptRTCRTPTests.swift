@@ -208,28 +208,36 @@ struct ScriptRTCRTPTests {
                 <script>
                 (async () => {
                   const sender = new RTCPeerConnection();
+                  const shared = new MediaStream();
+                  const options = { direction: "sendonly", streams: [shared] };
+                  sender.addTransceiver("audio", options);
+                  sender.addTransceiver("video", options);
                   sender.addTransceiver("audio", { direction: "sendonly" });
-                  sender.addTransceiver("video", { direction: "sendonly" });
                   const offer = await sender.createOffer();
 
                   const receiver = new RTCPeerConnection();
                   const received = [];
-                  receiver.ontrack = event => received.push([
-                    event.track.kind,
-                    event.track === event.receiver.track,
-                    event.transceiver.receiver === event.receiver,
-                    event.streams.length
-                  ].join(":"));
+                  let first;
+                  receiver.ontrack = event => {
+                    const stream = event.streams[0];
+                    if (stream && !first) first = stream;
+                    received.push([
+                      event.track.kind,
+                      event.track === event.receiver.track,
+                      event.transceiver.receiver === event.receiver,
+                      stream ? stream === first && stream.id === shared.id && stream.getTracks().length === 2 : 0
+                    ].join(":"));
+                  };
                   await receiver.setRemoteDescription(offer);
 
                   const transceivers = receiver.getTransceivers();
                   const tracks = receiver.getReceivers().map(item => item.track);
                   document.title = [
-                    transceivers.length === 2,
-                    tracks.length === 2,
+                    transceivers.length === 3,
+                    tracks.length === 3,
                     tracks[0] !== null && tracks[1] !== null,
                     transceivers.every(item => item.direction === "recvonly" && item.mid !== null),
-                    received.slice().sort().join(",") === "audio:true:true:0,video:true:true:0",
+                    received.slice().sort().join(",") === "audio:true:true:0,audio:true:true:true,video:true:true:true",
                     tracks[0] === receiver.getReceivers()[0].track,
                     tracks[1] === receiver.getReceivers()[1].track
                   ].join(",");
@@ -381,6 +389,12 @@ struct ScriptRTCRTPTests {
             sends: true,
             receives: false
         )
+        #expect(source.handlers.isEmpty)
+        bridge.transportStateChanged(mid: "0", state: .active)
+        #expect(source.handlers.count == 1)
+        bridge.transportStateChanged(mid: "0", state: .stopped)
+        #expect(source.handlers.isEmpty)
+        bridge.transportStateChanged(mid: "0", state: .active)
         #expect(source.handlers.count == 1)
     }
 
