@@ -17,6 +17,7 @@ final class EventInterfaces {
     private let installTrusted: (JSObject) -> Void
     private let detail = JSHostSlot("detail")
     private let timeStamp = JSHostSlot("timeStamp")
+    private var currentEvent: JSValue = .undefined
     private let target = JSHostSlot("target")
     let controllerSignalSlot = JSHostSlot("signal")
     private let messageFields: MessageEventFields
@@ -91,8 +92,14 @@ final class EventInterfaces {
     private(set) lazy var listeners = ScriptEventListeners(context: context) {
         [weak self] listener, event, handler in
         guard let self else { return }
-        defer { afterCallback() }
         let object = wrap(event)
+        // DOM inner invoke preserves the previous event for listeners in a shadow tree.
+        let previous = currentEvent
+        if !event.currentTargetInShadowTree { currentEvent = .object(object) }
+        defer {
+            afterCallback()
+            currentEvent = previous
+        }
         do {
             let receiver = wrapTarget(event.currentTarget, of: object)
             var legacy: [JSValue]?
@@ -138,6 +145,11 @@ final class EventInterfaces {
         _ = errorPrototype
         _ = promiseRejectionPrototype
         if isWindow {
+            context.globalObject.defineThrowingAccessor(
+                "event",
+                getter: { [weak self] in self?.currentEvent ?? .undefined },
+                setter: { [weak context] value in context?.setGlobal("event", value: value) }
+            )
             _ = formDataPrototype
             _ = submitPrototype
             _ = hashChangePrototype

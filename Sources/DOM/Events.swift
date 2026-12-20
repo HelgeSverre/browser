@@ -61,6 +61,7 @@ private struct EventPathItem {
     let target: DOMEventTarget
     let related: DOMEventTarget?
     let atTarget: Bool
+    let inShadowTree: Bool
     let closedRoot: Bool
     let closedSlot: Bool
 
@@ -257,6 +258,7 @@ public final class DOMEvent {
 
     public fileprivate(set) var target: DOMEventTarget?
     public fileprivate(set) var currentTarget: DOMEventTarget?
+    package fileprivate(set) var currentTargetInShadowTree = false
     public fileprivate(set) var eventPhase: DOMEventPhase = .none
     public private(set) var defaultPrevented = false
 
@@ -380,11 +382,13 @@ public class DOMEventTarget {
         var target = targetOverride ?? self
         var adjusted: DOMEventTarget? = related?.retargeted(against: self) ?? event.relatedTarget
         var current: DOMEventTarget? = self
+        var tree = originRoot
         var previous: Node?
         while let observer = current {
             let node = observer as? Node
             let slot = previous?.assignedSlot === observer
             if slot || previous?.shadowOptions != nil {
+                tree = node?.root(composed: false)
                 if let origin { target = origin.retargeted(against: observer) }
                 if let related { adjusted = related.retargeted(against: observer) }
             }
@@ -403,8 +407,9 @@ public class DOMEventTarget {
                     target: target,
                     related: adjusted,
                     atTarget: atTarget,
+                    inShadowTree: tree?.shadowOptions != nil,
                     closedRoot: node?.shadowOptions?.mode == .closed,
-                    closedSlot: slot && node?.root(composed: false).shadowOptions?.mode == .closed
+                    closedSlot: slot && tree?.shadowOptions?.mode == .closed
                 )
             )
             previous = node
@@ -509,6 +514,7 @@ public class DOMEventTarget {
             event.path = []
             event.dispatchObjects = []
             event.currentTarget = nil
+            event.currentTargetInShadowTree = false
             event.eventPhase = .none
             event.propagationStopped = false
             event.immediatePropagationStopped = false
@@ -532,6 +538,7 @@ public class DOMEventTarget {
         // also mark removals in any active snapshot, including nested dispatch.
         guard !event.propagationStopped, let snapshot = eventListeners[event.type] else { return }
         event.currentTarget = self
+        event.currentTargetInShadowTree = item.inShadowTree
         event.eventPhase = item.atTarget ? .atTarget : (capture ? .capturing : .bubbling)
         var removedOnce = false
         for listener in snapshot where listener.options.capture == capture && !listener.token.removed {
