@@ -164,6 +164,77 @@ import Testing
         #expect(controllingPair.remote.endpoint == controlledPair.local.endpoint)
     }
 
+    @Test func controlledAgentConvergesOnTheHighestPriorityRestartNomination() async throws {
+        let loopback = ICEEndpoint(host: .ipv4(0x7F00_0001), port: 0)
+        let sockets = try [UDPDatagramSocket(bind: loopback), UDPDatagramSocket(bind: loopback)]
+        let candidates = try await candidates(for: sockets, prefix: "controlled-restart")
+        let remoteSocket = try UDPDatagramSocket(bind: loopback)
+        let remoteEndpoint = try await remoteSocket.localEndpoint
+        let agent = ICEAgent(
+            localCredentials: .init(usernameFragment: "initial", password: "initial-password"),
+            role: .controlled,
+            tieBreaker: 1
+        )
+        defer {
+            Task {
+                await agent.close()
+                await remoteSocket.close()
+            }
+        }
+
+        for (socket, candidate) in zip(sockets, candidates) {
+            try await agent.addLocalTransport(socket, candidate: candidate)
+        }
+        let initialRemoteCredentials = ICECredentials(
+            usernameFragment: "initial-remote",
+            password: "initial-remote-password"
+        )
+        try await agent.setRemoteCredentials(initialRemoteCredentials)
+        let initialSelection = Task { await selectedPair(from: agent.events) }
+        let initialRequest = try nominationRequest(
+            localCredentials: .init(usernameFragment: "initial", password: "initial-password"),
+            remoteCredentials: initialRemoteCredentials
+        )
+        try await remoteSocket.send(initialRequest, to: candidates[1].endpoint)
+        let initialPair = try #require(
+            try await withinOneSecond { await initialSelection.value }
+        )
+        #expect(initialPair.local == candidates[1])
+        #expect(initialPair.remote.endpoint == remoteEndpoint)
+
+        try await agent.restart(
+            localCredentials: .init(usernameFragment: "restart", password: "restart-password"),
+            role: .controlled
+        )
+        let remoteCredentials = ICECredentials(
+            usernameFragment: "remote",
+            password: "remote-password"
+        )
+        try await agent.setRemoteCredentials(remoteCredentials)
+
+        let selections = Task { await selectedPairs(count: 2, from: agent.events) }
+        let lowerFirst = try nominationRequest(
+            localCredentials: .init(usernameFragment: "restart", password: "restart-password"),
+            remoteCredentials: remoteCredentials
+        )
+        try await remoteSocket.send(lowerFirst, to: candidates[1].endpoint)
+
+        let higherSecond = try nominationRequest(
+            localCredentials: .init(usernameFragment: "restart", password: "restart-password"),
+            remoteCredentials: remoteCredentials
+        )
+        try await remoteSocket.send(higherSecond, to: candidates[0].endpoint)
+
+        let nominated = try await withinOneSecond { await selections.value }
+        #expect(nominated.map(\.local) == [candidates[1], candidates[0]])
+        #expect(nominated.allSatisfy { $0.remote.endpoint == remoteEndpoint })
+
+        let payload = Data([0x52, 0x53, 0x54])
+        let delivered = Task { await selectedDatagram(from: agent.events) }
+        try await remoteSocket.send(payload, to: candidates[0].endpoint)
+        #expect(try await withinOneSecond { await delivered.value } == payload)
+    }
+
     private func candidates(for sockets: [UDPDatagramSocket], prefix: String) async throws -> [ICECandidate] {
         var candidates: [ICECandidate] = []
         for (index, socket) in sockets.enumerated() {
@@ -185,4 +256,58 @@ import Testing
         }
         return nil
     }
+
+    private func selectedPairs(count: Int, from events: AsyncStream<ICEEvent>) async -> [ICECandidatePair] {
+        var pairs: [ICECandidatePair] = []
+        for await event in events {
+            if case .selectedPair(let pair) = event {
+                pairs.append(pair)
+                if pairs.count == count { return pairs }
+            }
+        }
+        return pairs
+    }
+
+    private func selectedDatagram(from events: AsyncStream<ICEEvent>) async -> Data? {
+        for await event in events {
+            if case .datagram(let payload, _) = event { return payload }
+        }
+        return nil
+    }
+
+    private func nominationRequest(
+        localCredentials: ICECredentials,
+        remoteCredentials: ICECredentials
+    ) throws -> Data {
+        let request = STUNMessage.bindingRequest(
+            transactionID: STUNTransactionID(),
+            username: "\(localCredentials.usernameFragment):\(remoteCredentials.usernameFragment)",
+            integrityKey: Data(localCredentials.password.utf8),
+            useCandidate: true,
+            priority: 2_130_706_431,
+            iceControlling: 10,
+            iceControlled: nil
+        )
+        return try request.encoded(
+            integrityKey: Data(localCredentials.password.utf8),
+            includeFingerprint: true
+        )
+    }
+
+    private func withinOneSecond<Value: Sendable>(
+        _ operation: @escaping @Sendable () async -> Value
+    ) async throws -> Value {
+        try await withThrowingTaskGroup(of: Value.self) { group in
+            group.addTask { await operation() }
+            group.addTask {
+                try await Task.sleep(for: .seconds(1))
+                throw UDPTestError.timeout
+            }
+            let value = try await group.next()!
+            group.cancelAll()
+            return value
+        }
+    }
+
+    private enum UDPTestError: Error { case timeout }
 }
