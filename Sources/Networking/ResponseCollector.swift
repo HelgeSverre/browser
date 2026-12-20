@@ -234,6 +234,7 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         guard !data.isEmpty else { return }
+        var delivery: (CheckedContinuation<Data?, Error>, Data)?
         let failure = transfer.withLock { state -> Error? in
             guard !state.closed else { return nil }
             if let written = state.writer?.append(data) {
@@ -250,7 +251,7 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
             guard streaming else { return nil }
             if let reader = state.reader {
                 state.reader = nil
-                reader.resume(returning: state.read())
+                delivery = (reader, state.read())
             }
             // Allow one extra read ahead. The next read resumes the transport.
             if !state.suspended && state.body.count >= 2 * Self.chunkSize {
@@ -259,6 +260,9 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
             }
             return nil
         }
+        // Resuming needs the Swift task's status lock. Cancellation can hold
+        // that lock while entering finish(), which takes the transfer lock.
+        if let (reader, chunk) = delivery { reader.resume(returning: chunk) }
         if let failure {
             finish(dataTask, error: failure)
             dataTask.cancel()

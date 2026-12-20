@@ -208,11 +208,16 @@ final class BrowserSessionTests: XCTestCase {
     func testCancellingAReadOrDroppingAnUnreadBodyStopsTheTransport() async throws {
         let session = BrowserSession(configuration: configuration())
         let url = URL(string: "https://example.test/")!
-        StubURLProtocol.stream = { transport in transport.send(200) }
-        for read in [true, false] {
+        enum Phase { case unread, waiting, receiving }
+        for phase in [Phase.unread, .waiting, .receiving] {
+            let (events, sender) = AsyncStream<Delivery>.makeStream()
+            StubURLProtocol.stream = { transport in
+                transport.send(200)
+                if phase == .receiving { sender.yield(Delivery(transport: transport)) }
+            }
             let stopped = XCTestExpectation(description: "transport canceled")
             StubURLProtocol.stopped = { stopped.fulfill() }
-            if read {
+            if phase != .unread {
                 let stream = try await session.fetchScriptStream(url, from: url)
                 let reading = XCTestExpectation(description: "waiting for first bytes")
                 let task = Task {
@@ -220,10 +225,20 @@ final class BrowserSessionTests: XCTestCase {
                     return try await stream.next()
                 }
                 await fulfillment(of: [reading], timeout: 2)
+                let chunk = Data([1, 2])
+                if phase == .receiving {
+                    var iterator = events.makeAsyncIterator()
+                    let delivery = await iterator.next()
+                    try XCTUnwrap(delivery).transport.chunk(chunk)
+                }
                 task.cancel()
                 switch await task.result {
                 case .failure(let error): XCTAssertTrue(error is CancellationError)
-                case .success: XCTFail("A canceled read must fail")
+                case .success(let bytes):
+                    // If delivery won the race, cancel the rest of the body.
+                    XCTAssertEqual(phase, .receiving)
+                    XCTAssertEqual(bytes, chunk)
+                    stream.cancel()
                 }
             } else {
                 _ = try await session.fetchScriptStream(url, from: url)
