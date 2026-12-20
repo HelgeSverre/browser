@@ -5,14 +5,15 @@ import Networking
 /// The requested element and each embedding frame occupy their document's
 /// top layer. The root page's fullscreen state drives the native window.
 final class DocumentFullscreen {
+    /// Parser scripts can query support before a navigation commits. The
+    /// document's permissions policy is already known at that point.
     func isAvailable(in bridge: ScriptBridge) -> Bool {
-        guard bridge.windowDocument.window.active === bridge.windowDocument,
-            bridge.policy.network?.clientHints.policy?.allowsFeature("fullscreen") != false
-        else { return false }
-        guard let page = bridge.frames?.page else {
-            return bridge.windowDocument.window.parent == nil
-        }
-        guard page.document === bridge.document else { return false }
+        !bridge.isClosed && bridge.policy.network?.clientHints.policy?.allowsFeature("fullscreen") != false
+    }
+
+    /// Actually presenting content also requires the entire frame chain to
+    /// be active, connected and committed.
+    private func isFullyActive(_ page: Page) -> Bool {
         var current = page
         while current.windowDocument.window.active === current.windowDocument {
             guard let frame = current.embeddingFrame else {
@@ -28,7 +29,8 @@ final class DocumentFullscreen {
 
     func request(_ element: Node, in bridge: ScriptBridge) throws -> JSValue {
         let promise = try bridge.context.makePromise()
-        guard let page = bridge.frames?.page, isAvailable(in: bridge),
+        guard let page = bridge.frames?.page, page.document === bridge.document,
+            isAvailable(in: bridge), isFullyActive(page),
             element.nodeDocument === bridge.document,
             element.root(composed: true) === bridge.document,
             !element.isHTMLDialog

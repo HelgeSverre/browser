@@ -94,6 +94,10 @@ import Testing
     }
 
     @Test func documentFullscreenMembersAreInheritedAndInactiveDocumentsAreDisabled() async throws {
+        // A windowed navigation runs the parser before committing the new
+        // document to its existing browsing context.
+        var root = InlineFrameContext.root
+        root.window = WindowIdentity()
         let page = Page(
             html: """
                 <script>
@@ -112,7 +116,10 @@ import Testing
                 parsed.exitFullscreen().catch(error => document.title += '/' + error.name);
                 </script>
                 """,
-            url: origin
+            url: origin,
+            scripting: true,
+            navigationContext: .sameSite,
+            inlineFrameContext: root
         )
         defer { page.close() }
         try await page.prepare(session: BrowserSession())
