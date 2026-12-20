@@ -345,6 +345,17 @@ public struct DCEPChannelManager: Sendable {
         return [.reset(streamID: streamID)]
     }
 
+    /// Ends every channel when its SCTP association reaches a terminal state.
+    /// An association-wide shutdown has no per-stream reset exchange to drive
+    /// `streamDidReset`, but every script-visible data channel still closes.
+    public mutating func associationDidClose() -> [DCEPAction] {
+        let streams = channels.keys.sorted()
+        channels.removeAll()
+        sentOpenStreamIDs.removeAll()
+        associationIsEstablished = false
+        return streams.map { .closed(streamID: $0) }
+    }
+
     private mutating func receiveDCEP(streamID: UInt16, payload: Data) -> [DCEPAction] {
         do {
             switch try DCEPCodec.decode(payload) {
