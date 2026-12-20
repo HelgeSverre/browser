@@ -848,6 +848,10 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         let owned = channels
         channels.removeAll()
         mediaBridge.close(rtpState.transceivers)
+        // Closing a peer connection stops every still-live transceiver. The
+        // wrappers remain observable through getTransceivers(), but their
+        // direction and current direction are inactive from this point.
+        for transceiver in rtpState.transceivers { transceiver.stop() }
         for box in owned { box.channel?.closeFromPeerConnection() }
         discardTransport()
     }
@@ -1019,14 +1023,10 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             break
 
         case .error:
-            if iceConnectionState != .failed {
-                iceConnectionState = .failed
-                try events.dispatch(DOMEvent(type: "iceconnectionstatechange"), on: peerObject)
-            }
-            if connectionState != .failed {
-                connectionState = .failed
-                try events.dispatch(DOMEvent(type: "connectionstatechange"), on: peerObject)
-            }
+            // A diagnostic can come from any layer (for example, a rejected
+            // candidate or a DTLS alert). Typed state events are the source
+            // of truth for the ICE and aggregate connection state machines.
+            break
         }
     }
 
