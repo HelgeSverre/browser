@@ -162,6 +162,9 @@ final class ScriptRTCRtpSender: JSReferenceHolder {
 }
 
 final class ScriptRTCRtpReceiver: JSReferenceHolder {
+    // A locally created receiver may have a negotiated MID before the
+    // remote description first supplies a track, even for streamless media.
+    var receivingRemoteTrack = false
     let kind: String
     private(set) var trackObject: JSObject?
     private(set) var streamObjects: [JSObject]

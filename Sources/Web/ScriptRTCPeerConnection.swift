@@ -877,9 +877,10 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             // A remotely offered SCTP association remains part of subsequent
             // offers even when this peer has not created a local channel yet.
             hasDataChannel = hasDataChannel || description.media.contains { $0.kind == .application }
-            if type == "offer" {
+            if type == "offer" || type == "answer" || type == "pranswer" {
                 try materializeRemoteReceivers(
                     from: description,
+                    isOffer: type == "offer",
                     on: peerObject,
                     in: context,
                     events: events
@@ -1560,6 +1561,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
     /// only Sendable encoded frames with `PeerTransport`.
     private func materializeRemoteReceivers(
         from description: RTCSDPDocument,
+        isOffer: Bool,
         on peerObject: JSObject,
         in context: JSContext,
         events: EventInterfaces
@@ -1580,20 +1582,27 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             case .video: kind = "video"
             case .application, .unknown: continue
             }
-            guard section.port != 0, let mid = section.mid,
+            guard let mid = section.mid else { continue }
+            let associated = rtpState.transceivers.first { $0.mid == mid }
+            guard section.port != 0,
                 section.direction == .sendOnly || section.direction == .sendRecv
-            else { continue }
+            else {
+                associated?.receiver.receivingRemoteTrack = false
+                continue
+            }
 
             let transceiver: ScriptRTCRtpTransceiver
             let transceiverObject: JSObject
-            let isNewRemoteAssociation: Bool
-            if let existing = rtpState.transceivers.first(where: {
-                $0.mid == mid || ($0.mid == nil && $0.kind == kind)
-            }), let object = existing.wrapperObject {
+            if let existing = associated
+                ?? rtpState.transceivers.first(where: {
+                    isOffer && $0.mid == nil && $0.kind == kind && !$0.stopped
+                }), let object = existing.wrapperObject
+            {
+                guard !existing.stopped, existing.kind == kind else { continue }
                 transceiver = existing
                 transceiverObject = object
-                isNewRemoteAssociation = existing.mid != mid
             } else {
+                guard isOffer else { continue }
                 transceiverObject = try ScriptRTCRtpBindings.makeTransceiver(
                     kind: kind,
                     localTrack: nil,
@@ -1613,10 +1622,9 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
                     throw JSError.host("Remote RTCRtpTransceiver was not installed")
                 }
                 transceiver = state
-                isNewRemoteAssociation = true
             }
             transceiver.updateNegotiated(mid: mid, currentDirection: transceiver.currentDirection)
-            guard isNewRemoteAssociation else { continue }
+            guard !transceiver.receiver.receivingRemoteTrack else { continue }
             guard let track = transceiver.receiver.trackObject,
                 let receiver = transceiver.receiver.wrapperObject
             else { continue }
@@ -1637,6 +1645,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
                 }
             }
             transceiver.receiver.setTrack(track, streams: streams)
+            transceiver.receiver.receivingRemoteTrack = true
             pending.append((receiver, track, streams, transceiverObject))
         }
         for (receiver, track, streams, transceiverObject) in pending {

@@ -138,6 +138,8 @@ struct ScriptRTCRTPTests {
                   const offerer = new RTCPeerConnection();
                   const answerer = new RTCPeerConnection();
                   const transceiver = offerer.addTransceiver("audio");
+                  const arrivals = [];
+                  offerer.ontrack = event => arrivals.push(event.track);
                   const offer = await offerer.createOffer();
                   await offerer.setLocalDescription(offer);
                   await answerer.setRemoteDescription(offer);
@@ -150,7 +152,8 @@ struct ScriptRTCRTPTests {
                   await offerer.setRemoteDescription(answer);
                   document.title = [
                     transceiver.currentDirection === "recvonly",
-                    answerer.getTransceivers()[0].currentDirection === "sendonly"
+                    answerer.getTransceivers()[0].currentDirection === "sendonly",
+                    arrivals.length === 1 && arrivals[0] === transceiver.receiver.track
                   ].join(",");
                   offerer.close();
                   answerer.close();
@@ -161,7 +164,7 @@ struct ScriptRTCRTPTests {
         )
         defer { page.close() }
         try await page.prepare(session: BrowserSession())
-        #expect(page.title == "true,true")
+        #expect(page.title == "true,true,true")
         #expect(page.diagnostics.isEmpty)
     }
 
