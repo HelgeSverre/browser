@@ -80,14 +80,20 @@ def summarize(manifest, output):
     random.Random(1401).shuffle(jobs)
     with (output / "results.jsonl").open() as f:
         groups = reconcile(jobs, map(json.loads, f))
+    data = []
     with (output / "categories.csv").open("w", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["suite", "category", *FIELDS])
         for (kind, category), counts in sorted(groups.items()):
             values = metrics(counts)
-            writer.writerow([kind, category, *(values[field] for field in FIELDS)])
+            row = [kind, category, *(values[field] for field in FIELDS)]
+            writer.writerow(row)
+            data.append(dict(zip(["suite", "category", *FIELDS], row, strict=True)))
             if category == "ALL":
                 print(kind, dict(values))
+    template = Path(__file__).with_name("categories.html").read_text()
+    payload = json.dumps(data).replace("<", r"\u003c")
+    (output / "categories.html").write_text(template.replace("/*DATA*/[]", payload))
     return groups
 
 

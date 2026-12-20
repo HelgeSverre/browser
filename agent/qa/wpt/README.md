@@ -36,7 +36,7 @@ seconds) plus one second for process communication and cleanup.
 
 The controller shuffles manifest entries deterministically and appends one
 record per entry to results.jsonl. The summary validates the entry ID, URL,
-suite and counts before writing categories.csv. Each suite has an ALL row and
+suite and counts before writing the searchable categories.html and categories.csv. Each suite has an ALL row and
 one row per top-level WPT directory. Keep the suites separate.
 
 - entries includes skips and pending jobs. attempted excludes both.
