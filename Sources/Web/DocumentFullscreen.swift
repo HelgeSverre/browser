@@ -8,20 +8,45 @@ final class DocumentFullscreen {
     /// Only a windowed root waits for native presentation. Each participating
     /// document runs its callbacks on its own event loop after layout settles.
     private var presented: Bool?
-    private var waiting: [() -> Void] = []
+    private var waitingResolutions: [() -> Void] = []
+    private var waitingMediaChanges: [() -> Void] = []
+    private var waitingEvents: [() -> Void] = []
     private var pending: [(String, Node)] = []
+
+    /// Viewport changes during a native transition must be delivered after the
+    /// request promise has resolved, so a handler installed by that promise can
+    /// observe the resize.
+    private(set) var waitsForViewport = false
 
     func didLayoutViewport(isFullscreen: Bool, requested: Bool) {
         presented = isFullscreen
-        guard isFullscreen == requested, !waiting.isEmpty else { return }
-        let callbacks = waiting
-        waiting.removeAll()
-        for callback in callbacks { callback() }
+        guard isFullscreen == requested, waitsForViewport else { return }
+        waitsForViewport = false
+        let resolutions = waitingResolutions
+        let mediaChanges = waitingMediaChanges
+        let events = waitingEvents
+        waitingResolutions.removeAll()
+        waitingMediaChanges.removeAll()
+        waitingEvents.removeAll()
+        for callback in resolutions { callback() }
+        for callback in mediaChanges { callback() }
+        for callback in events { callback() }
     }
 
     func close() {
-        waiting.removeAll()
+        waitingResolutions.removeAll()
+        waitingMediaChanges.removeAll()
+        waitingEvents.removeAll()
         pending.removeAll()
+        waitsForViewport = false
+    }
+
+    func queueMediaChangesAfterResolution(_ callback: @escaping () -> Void) {
+        guard waitsForViewport else {
+            callback()
+            return
+        }
+        waitingMediaChanges.append(callback)
     }
 
     /// Parser scripts can query support before a navigation commits. The
@@ -148,10 +173,13 @@ final class DocumentFullscreen {
         resolving promise: JSHostPromise?,
         for bridge: ScriptBridge?
     ) throws {
-        let wait = presented.map { $0 != root.isFullscreen } ?? false
+        // A reversal can match the previously presented state while an earlier
+        // request still awaits layout. Keep both resolutions in request order.
+        let wait = waitsForViewport || presented.map { $0 != root.isFullscreen } == true
+        if wait { waitsForViewport = true }
         if let promise, let bridge {
             if wait {
-                waiting.append { [weak bridge] in
+                waitingResolutions.append { [weak bridge] in
                     guard let bridge, !bridge.isClosed else { return }
                     bridge.timers.queueTask(for: bridge.document) { context in
                         try context.resolve(promise, with: .undefined)
@@ -167,7 +195,7 @@ final class DocumentFullscreen {
                 guard let scripts, !scripts.isClosed else { return }
                 scripts.fullscreen.enqueue("fullscreenchange", target: target, in: scripts)
             }
-            if wait { waiting.append(notify) } else { notify() }
+            if wait { waitingEvents.append(notify) } else { notify() }
         }
     }
 

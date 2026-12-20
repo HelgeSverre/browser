@@ -203,13 +203,32 @@ public final class Node: DOMEventTarget {
     package var submitForm: ((Node, FormSubmissionTrigger) -> Void)?
     package var compilePattern: ((DOMString) -> ((DOMString) -> Bool)?)?
     package var isAbsoluteURL: ((String) -> Bool)?
+    private var customElementDefined = false
+
+    /// DOM #concept-element-defined. Built-in elements are defined, while autonomous
+    /// custom elements become defined only after their upgrade succeeds.
+    package var matchesDefinedPseudoClass: Bool {
+        guard isElement else { return false }
+        guard namespace == .html, Self.isValidCustomElementName(tag) else { return true }
+        return customElementDefined
+    }
+
+    package func markCustomElementDefined() {
+        guard !customElementDefined else { return }
+        customElementDefined = true
+        invalidateSelectorState()
+    }
+
+    private func invalidateSelectorState(requiresLayout: Bool = true) {
+        guard let document = nodeDocument, root(composed: true) === document else { return }
+        document.selectorRevision &+= 1
+        document.selectorStateDidChange?(requiresLayout)
+    }
 
     // Tentative activation must already be visible to synchronous style and
     // geometry reads. Only committed changes invalidate the retained layout.
     package func formControlStateChanged(committed: Bool = true) {
-        guard let document = nodeDocument, root(composed: true) === document else { return }
-        document.selectorRevision &+= 1
-        document.selectorStateDidChange?(committed)
+        invalidateSelectorState(requiresLayout: committed)
     }
 
     package var userActionState: UserActionState = [] {

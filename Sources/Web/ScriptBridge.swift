@@ -157,8 +157,16 @@ final class ScriptBridge {
         "animationstart", "animationiteration", "animationend", "animationcancel",
         "transitionrun", "transitionstart", "transitionend", "transitioncancel",
     ]
+    private final class PendingMediaUpdate {
+        weak var fullscreen: DocumentFullscreen?
+
+        init(fullscreen: DocumentFullscreen? = nil) {
+            self.fullscreen = fullscreen
+        }
+    }
+
     private var mediaQueryLists: [ScriptMediaQueryList] = []
-    private var mediaUpdateQueued = false
+    private var pendingMediaUpdate: PendingMediaUpdate?
     private var resizeFrom: CGSize?
     private var reportingError = false
     private var hasOpaqueScript = false
@@ -832,6 +840,8 @@ final class ScriptBridge {
         scrollDeadline = nil
         eventListeners.removeAll()
         mediaQueryLists.removeAll()
+        pendingMediaUpdate = nil
+        resizeFrom = nil
         if document.documentWindow === windowTarget {
             document.documentWindow = nil
             document.didAdoptElement = nil
@@ -897,7 +907,11 @@ final class ScriptBridge {
 
     /// Coalesce changes until the document gets a turn. Even without event
     /// listeners the commit can select new images for this viewport or scale.
-    func mediaEnvironmentDidChange(resizedFrom previous: CGSize?, preferences: MediaPreferences? = nil) {
+    func mediaEnvironmentDidChange(
+        resizedFrom previous: CGSize?,
+        preferences: MediaPreferences? = nil,
+        pendingFullscreen: DocumentFullscreen? = nil
+    ) {
         let width = viewportWidth
         if previous?.width != CGFloat(width) || preferences != nil {
             if let preferences { currentMediaPreferences = preferences }
@@ -906,18 +920,55 @@ final class ScriptBridge {
                 list.update(width: width, preferences: preferences, emulatedType: type)
             }
         }
-        if resizeFrom == nil, eventListeners.observes("resize") { resizeFrom = previous }
-        guard !mediaUpdateQueued else { return }
+        if resizeFrom == nil, eventListeners.observes("resize") || pendingFullscreen != nil {
+            resizeFrom = previous
+        }
+        if let pending = pendingMediaUpdate {
+            if let pendingFullscreen, pending.fullscreen !== pendingFullscreen {
+                let update = PendingMediaUpdate(fullscreen: pendingFullscreen)
+                pendingMediaUpdate = update
+                queueMediaChanges(for: update)
+            }
+            return
+        }
         guard
             resizeFrom != nil || mediaQueryLists.contains(where: \.hasChange)
                 || imageRequests.hasResponsiveImages
         else { return }
-        mediaUpdateQueued = true
-        timers.queueTask(for: document) { [weak self] _ in self?.dispatchMediaChanges() }
+        let update = PendingMediaUpdate(fullscreen: pendingFullscreen)
+        pendingMediaUpdate = update
+        queueMediaChanges(for: update)
     }
 
-    private func dispatchMediaChanges() {
-        mediaUpdateQueued = false
+    private func queueMediaChanges(for update: PendingMediaUpdate) {
+        let queue = { [weak self, weak update] in
+            guard let self, let update, !self.isClosed, self.pendingMediaUpdate === update else { return }
+            self.timers.queueTask(for: self.document) { [weak self, weak update] _ in
+                guard let update else { return }
+                self?.dispatchMediaChanges(for: update)
+            }
+        }
+        if let pendingFullscreen = update.fullscreen {
+            pendingFullscreen.queueMediaChangesAfterResolution { [weak update, weak pendingFullscreen] in
+                guard let update, let pendingFullscreen, update.fullscreen === pendingFullscreen else {
+                    return
+                }
+                update.fullscreen = nil
+                queue()
+            }
+        } else {
+            queue()
+        }
+    }
+
+    private func dispatchMediaChanges(for update: PendingMediaUpdate) {
+        guard pendingMediaUpdate === update else { return }
+        if let pendingFullscreen = frames?.page?.fullscreenViewportTransition {
+            update.fullscreen = pendingFullscreen
+            queueMediaChanges(for: update)
+            return
+        }
+        pendingMediaUpdate = nil
         let previous = resizeFrom
         resizeFrom = nil
         let changed = mediaQueryLists.filter { $0.takeChange() }
@@ -1065,16 +1116,6 @@ final class ScriptBridge {
         }
         guard node.isElement else { return .object(object) }
         if node.isStyleSheetOwner {
-            if node.namespace == .html {
-                object.defineThrowingAccessor(
-                    "innerText",
-                    getter: { .domString(node.domTextContent) },
-                    setter: { [weak self] value in
-                        guard let self else { return }
-                        try setTextContent(context.domString(value), on: node)
-                    }
-                )
-            }
             installStyleSheet(on: object, node: node)
         }
         if node.namespace == .html, node.tag == "audio" { installAudio(on: object, node: node) }
@@ -1125,6 +1166,17 @@ final class ScriptBridge {
 
     /// HTML §3.2.6: global attributes exposed by `HTMLElement.prototype`.
     func installHTMLElementReflection(on interface: JSHostInterface) {
+        interface.accessor(
+            "innerText",
+            get: { [weak self] receiver in
+                guard let self else { return .undefined }
+                return .domString(try innerText(of: htmlElement(receiver)))
+            },
+            set: { [weak self] receiver, value in
+                guard let self else { return }
+                try setInnerText(value, on: htmlElement(receiver))
+            }
+        )
         for name in ["title", "lang"] {
             interface.accessor(
                 name,

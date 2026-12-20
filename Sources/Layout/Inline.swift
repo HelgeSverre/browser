@@ -20,6 +20,19 @@ private func startsTextFragment(_ left: InlineText?, _ right: InlineText?) -> Bo
     return false
 }
 
+package func textTransform(_ text: String, style: String) -> String {
+    guard !style.isEmpty, style != "none" else { return text }
+    switch style.lowercased() {
+    case "uppercase": return text.uppercased()
+    case "lowercase": return text.lowercased()
+    case "capitalize":
+        return text.split(whereSeparator: \.isWhitespace).map { word in
+            word.prefix(1).uppercased() + word.dropFirst()
+        }.joined(separator: " ")
+    default: return text
+    }
+}
+
 extension Engine {
     /// Measure lines without soft breaks, as for max-content or nowrap. Defer a collapsed
     /// space until the next run, including across inline element boundaries.
@@ -373,19 +386,6 @@ extension Engine {
             collapse: box["white-space-collapse"],
             wrapMode: box["text-wrap-mode"]
         )
-    }
-
-    func textTransform(_ text: String, style: String) -> String {
-        guard !style.isEmpty, style != "none" else { return text }
-        switch style.lowercased() {
-        case "uppercase": return text.uppercased()
-        case "lowercase": return text.lowercased()
-        case "capitalize":
-            return text.split(whereSeparator: \.isWhitespace).map { word in
-                word.prefix(1).uppercased() + word.dropFirst()
-            }.joined(separator: " ")
-        default: return text
-        }
     }
 
     private func singleRunWidth(_ text: String, box: Box, spacing: TextSpacing) -> Double? {

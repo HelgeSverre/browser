@@ -252,7 +252,7 @@ public struct StyleSheet: Sendable {
         preferences: MediaPreferences = .init(),
         unsupported: ((String, Int, Int) -> Void)? = nil
     ) -> ParsedAuthorStyleSheet {
-        var parser = CSSParser(css, viewportWidth: viewportWidth)
+        let parser = CSSParser(css, viewportWidth: viewportWidth)
         parser.preferences = preferences
         if let unsupported {
             // Walk the normalized input once, up to the last reported property.
@@ -276,7 +276,11 @@ public struct StyleSheet: Sendable {
         }
         var layers = LayerRegistry()
         let parsed = parser.parse(origin: .author, layers: &layers)
-        return ParsedAuthorStyleSheet(parsed: parsed, layers: layers.entries)
+        return ParsedAuthorStyleSheet(
+            parsed: parsed,
+            layers: layers.entries,
+            usesDisplayMode: parser.usesDisplayMode
+        )
     }
 
     /// Include images in media and interaction rules which can become active
@@ -1741,6 +1745,7 @@ struct ParsedStyleSheet: Sendable {
 package struct ParsedAuthorStyleSheet: Sendable {
     fileprivate let parsed: ParsedStyleSheet
     fileprivate let layers: [LayerRegistry.Entry]
+    package let usesDisplayMode: Bool
 
     /// Bind resource references when attaching a sheet, without changing CSSOM text.
     package func resolvingFontSources(_ resolve: (String) -> String) -> Self {
@@ -1749,7 +1754,7 @@ package struct ParsedAuthorStyleSheet: Sendable {
         for index in result.fontFaces.indices {
             result.fontFaces[index].source = resolve(parsed.fontFaces[index].source)
         }
-        return Self(parsed: result, layers: layers)
+        return Self(parsed: result, layers: layers, usesDisplayMode: usesDisplayMode)
     }
 
     /// Layer IDs are local to this parse. Replay declarations in source order, including

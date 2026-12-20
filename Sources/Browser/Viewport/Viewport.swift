@@ -1280,16 +1280,22 @@ final class Viewport: NSView, NSMenuItemValidation {
             pending = active == request && scrollUpdate?.latest == nil ? nil : request
             return
         }
+        if changingFullscreen {
+            // AppKit reports transient bounds while changing fullscreen. Keep
+            // the latest document work for the settled viewport.
+            pending = request
+            return
+        }
         if frameData?.request == request {
             pending = nil
             return
         }
-        guard pending != request else { return }
+        guard pending != request || drawing == nil else { return }
         pending = request
         guard drawing == nil else { return }
         drawing = Task { [weak self] in
             guard let self else { return }
-            while let request = pending {
+            while !changingFullscreen, let request = pending {
                 pending = nil
                 active = request
                 let update = ScrollUpdate(from: frameData, to: request)

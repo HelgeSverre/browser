@@ -20,6 +20,8 @@ import Web
                   document.body.append(fallback);
                   customElements.upgrade(document);
                   if (calls === 2 && fallback instanceof HTMLUnknownElement &&
+                      !document.querySelector("x-fail").matches(":defined") &&
+                      !fallback.matches(":defined") &&
                       document.createElement("blink") instanceof HTMLUnknownElement &&
                       document.createElement("unlisted") instanceof HTMLUnknownElement &&
                       Object.getPrototypeOf(document.createElement("x-pending")) === HTMLElement.prototype &&
@@ -55,6 +57,52 @@ import Web
         try await page.prepare(session: BrowserSession())
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "resolved")
+    }
+
+    @Test func definedSelectorsRestyleCustomElementsAfterUpgrade() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  body { margin: 0 }
+                  #under { position: fixed; left: 0; top: 0; width: 40px; height: 40px }
+                  x-panel:not(:defined) { display: none }
+                  x-panel:defined {
+                    display: block; position: fixed; z-index: 1;
+                    left: 0; top: 0; width: 40px; height: 40px
+                  }
+                </style>
+                <button id=under></button><x-panel id=host></x-panel>
+                <script>
+                  const host = document.getElementById("host");
+                  const unresolved = document.createElement("x-pending");
+                  const shadowHost = document.createElement("div");
+                  const shadow = shadowHost.attachShadow({mode: "open"});
+                  const shadowed = document.createElement("x-panel");
+                  shadow.append(shadowed);
+                  document.body.append(shadowHost);
+                  const before = !host.matches(":defined") && !unresolved.matches(":defined") &&
+                    !shadowed.matches(":defined") &&
+                    document.createElement("div").matches(":defined") &&
+                    getComputedStyle(host).display === "none" &&
+                    document.elementFromPoint(10, 10)?.id === "under";
+                  customElements.define("x-panel", class extends HTMLElement {});
+                  const after = host.matches(":defined") &&
+                    document.createElement("x-panel").matches(":defined") &&
+                    shadowed.matches(":defined") &&
+                    getComputedStyle(host).display === "block" &&
+                    document.elementFromPoint(10, 10) === host;
+                  document.title = before && after ? "defined" : "pending";
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 80, height: 80))
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "defined")
     }
 
     @Test func attributesExposeOrderedLiveNodesWithoutShadowingMapMembers() async throws {

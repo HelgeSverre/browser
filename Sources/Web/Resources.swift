@@ -56,7 +56,7 @@ struct Resources: Sendable {
             }
             return URL(string: encoded, encodingInvalidCharacters: false)
         }
-        return URL(string: reference, relativeTo: base)?.absoluteURL
+        return URLRecord.resolve(reference, relativeTo: base)
     }
 
     /// A link discovered before an opt-in can select a different response
@@ -286,7 +286,7 @@ struct Resources: Sendable {
         policy: ScriptPolicy,
         blob: BlobURLStore.Blob? = nil
     ) async throws -> Response {
-        guard !path.isEmpty, let url = URL(string: path, relativeTo: base)?.absoluteURL else {
+        guard !path.isEmpty, let url = Self.resolve(path, relativeTo: base) else {
             throw URLError(.badURL)
         }
         let response: Response
