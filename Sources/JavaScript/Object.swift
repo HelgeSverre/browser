@@ -188,7 +188,6 @@ public final class JSObject: CustomStringConvertible {
     }
     var nativeError: NativeError?
     var realm: JSRealm?
-    var realmEntry: Int = -1
     /// Intrinsic prototypes are retained by the interpreter, so releasing a
     /// reference to one cannot trigger nested object destruction.
     var isIntrinsicPrototype = false
@@ -630,7 +629,6 @@ public final class JSObject: CustomStringConvertible {
     }
 
     deinit {
-        realm?.unregister(self)
         // Most objects only hold script references in their properties
         // and callable. Move just those fields through the constant-depth
         // release queue. Primitive data needs no queue entry at all.
@@ -1266,8 +1264,6 @@ final class JSScope {
     }
     var bindings = FastStringMap<JSString, Binding>()
     var registeredInRealm = false
-    var realm: JSRealm?
-    var realmEntry: Int = -1
     /// Intrinsic prototypes are retained by the interpreter, so releasing a
     /// reference to one cannot trigger nested object destruction.
     var isIntrinsicPrototype = false
@@ -1321,7 +1317,6 @@ final class JSScope {
     }
 
     deinit {
-        realm?.unregister(self)
         // A chain of closures nests scopes as deeply as objects. See `JSRelease`.
         if let remains = Remains(taking: self) { JSRelease.discard(consume remains) }
     }
