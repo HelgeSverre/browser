@@ -287,6 +287,36 @@ struct AutomationLaunchTests {
             #expect(cleared.isEmpty)
         }
 
+        @Test func keepsMediaCapturePromptForCDPNavigation() async throws {
+            let browser = AutomationLaunchTests.makeTestBrowser()
+            defer { for tab in browser.tabs { tab.close() } }
+
+            let tab = browser.openTab()
+            let adapter = BrowserAutomationAdapter(browser: browser)
+            let targetId = tab.id.raw.uuidString
+            #expect(
+                tab.automationMediaCapture.permissionState(for: .video, origin: "https://example.test")
+                    == "prompt"
+            )
+
+            _ = try await adapter.navigate(
+                targetId: targetId,
+                url: "https://capture.example.test/",
+                frameId: nil,
+                waitUntil: .complete
+            )
+            let result = try await adapter.evaluate(
+                targetId: targetId,
+                frameId: nil,
+                expression: "navigator.permissions.query({ name: 'camera' }).then(status => status.state)",
+                awaitPromise: true,
+                returnByValue: true,
+                objectGroup: nil
+            )
+            #expect(result.exceptionDetails == nil)
+            #expect(result.result.value == .string("prompt"))
+        }
+
         @Test func tracksAndTraversesNavigationHistory() async throws {
             let browser = AutomationLaunchTests.makeTestBrowser()
             defer { for tab in browser.tabs { tab.close() } }
