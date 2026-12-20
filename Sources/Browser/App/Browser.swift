@@ -91,7 +91,7 @@ final class Browser: NSObject, NSApplicationDelegate {
         let launchOptions = AutomationLaunchOptions.parse(arguments)
         let location = profileLocation(
             arguments: arguments,
-            bundleIdentifier: Bundle.main.bundleIdentifier,
+            bundleIdentifier: launchOptions.headless ? nil : Bundle.main.bundleIdentifier,
             applicationSupport: FileManager.default.urls(
                 for: .applicationSupportDirectory,
                 in: .userDomainMask
@@ -100,9 +100,7 @@ final class Browser: NSObject, NSApplicationDelegate {
         )
         let profile = UserProfile(location: location)
         if launchOptions.headless {
-            withExtendedLifetime(profile) {
-                runHeadless(options: launchOptions, session: makeSession(profile: profile))
-            }
+            runHeadless(options: launchOptions, profile: profile)
         }
         let app = NSApplication.shared
         let delegate = Browser(
@@ -117,7 +115,12 @@ final class Browser: NSObject, NSApplicationDelegate {
 
     private static func makeSession(profile: UserProfile) -> BrowserSession {
         let snapshot = profile.openSnapshot("cookies", default: [Cookie]())
-        return BrowserSession(savedCookies: snapshot.value, writeCookies: snapshot.write)
+        return BrowserSession(
+            storageDirectory: profile.storageDirectory,
+            isReadOnly: profile.isReadOnly,
+            savedCookies: snapshot.value,
+            writeCookies: snapshot.write
+        )
     }
 
     private nonisolated static func writeStderr(_ line: String) {
@@ -134,9 +137,10 @@ final class Browser: NSObject, NSApplicationDelegate {
         return "https://\(trimmed)"
     }
 
-    private nonisolated static func runHeadless(options: AutomationLaunchOptions, session: BrowserSession)
-        -> Never
-    {
+    private static func runHeadless(options: AutomationLaunchOptions, profile: UserProfile) -> Never {
+        let defaultSession = makeSession(profile: profile)
+        let storageDirectory = profile.storageDirectory
+        let isReadOnly = profile.isReadOnly
         let (shutdownStream, shutdownContinuation) = AsyncStream<Bool>.makeStream()
         let signalQueue = DispatchQueue(label: "browser.headless.signals")
         signal(SIGTERM, SIG_IGN)
@@ -150,7 +154,13 @@ final class Browser: NSObject, NSApplicationDelegate {
 
         Task.detached {
             let viewport = options.windowSize ?? CGSize(width: 1280, height: 800)
-            let host = HeadlessBrowserHost(defaultViewport: viewport, defaultSession: session)
+            let host = HeadlessBrowserHost(
+                defaultViewport: viewport,
+                defaultSession: defaultSession,
+                sessionFactory: {
+                    BrowserSession(storageDirectory: storageDirectory, isReadOnly: isReadOnly)
+                }
+            )
             let hostEvents = await host.events()
             let closeWatcher = Task {
                 for await _ in hostEvents {}
@@ -212,6 +222,7 @@ final class Browser: NSObject, NSApplicationDelegate {
                 await server.stop()
             }
             await host.closeBrowser()
+            await profile.flush()
             sigterm.cancel()
             sigint.cancel()
             exit(0)

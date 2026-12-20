@@ -1,0 +1,2315 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IndexedDB Harness</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f7f9;
+    --surface: #ffffff;
+    --border: #dcdfe4;
+    --text: #1c2128;
+    --muted: #59636e;
+    --pass-bg: #e6f4ea;
+    --pass-fg: #137333;
+    --fail-bg: #fce8e6;
+    --fail-fg: #b3261e;
+    --run-bg: #e8f0fe;
+    --run-fg: #1a56db;
+    --accent: #1a56db;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111418;
+      --surface: #181c22;
+      --border: #2e343d;
+      --text: #e6edf3;
+      --muted: #9198a1;
+      --pass-bg: #132a1c;
+      --pass-fg: #66d98a;
+      --fail-bg: #321616;
+      --fail-fg: #f28b82;
+      --run-bg: #152544;
+      --run-fg: #7fb2ff;
+      --accent: #539bf5;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 24px;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.45 var(--sans);
+  }
+  .wrap {
+    max-width: 1120px;
+    margin: 0 auto;
+  }
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  h1 {
+    margin: 0;
+    font-size: 22px;
+    font-weight: 650;
+  }
+  .subtitle {
+    margin: 4px 0 0;
+    color: var(--muted);
+    font-size: 13px;
+  }
+  .nav {
+    font-size: 13px;
+  }
+  .nav a {
+    color: var(--accent);
+    text-decoration: none;
+  }
+  .nav a:hover { text-decoration: underline; }
+  .summary {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px;
+    margin-bottom: 16px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 16px;
+    justify-content: space-between;
+  }
+  .metrics {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 20px;
+  }
+  .metric {
+    display: flex;
+    flex-direction: column;
+    min-width: 64px;
+  }
+  .metric-label {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+  }
+  .metric-value {
+    font: 600 20px/1.2 var(--mono);
+  }
+  .metric-value.pass { color: var(--pass-fg); }
+  .metric-value.fail { color: var(--fail-fg); }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font: 600 12px/1 var(--mono);
+    letter-spacing: 0.03em;
+    background: var(--run-bg);
+    color: var(--run-fg);
+  }
+  .badge.pass { background: var(--pass-bg); color: var(--pass-fg); }
+  .badge.fail { background: var(--fail-bg); color: var(--fail-fg); }
+  .controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  button {
+    appearance: none;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    border-radius: 7px;
+    padding: 7px 12px;
+    font: 500 13px/1 var(--sans);
+    cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); }
+  button.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+  button.primary:disabled {
+    opacity: 0.6;
+    cursor: default;
+  }
+  button.active {
+    border-color: var(--accent);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .table-wrap {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+  thead th {
+    text-align: left;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+    background: var(--bg);
+  }
+  tbody td {
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+  tbody tr:last-child td { border-bottom: none; }
+  tbody tr.hidden { display: none; }
+  .col-idx { width: 42px; color: var(--muted); font-family: var(--mono); }
+  .col-group { width: 210px; color: var(--muted); }
+  .col-status { width: 78px; }
+  .col-time { width: 72px; text-align: right; font-family: var(--mono); color: var(--muted); }
+  .pill {
+    display: inline-block;
+    padding: 2px 7px;
+    border-radius: 5px;
+    font: 600 11px/1.3 var(--mono);
+  }
+  .pill.pass { background: var(--pass-bg); color: var(--pass-fg); }
+  .pill.fail { background: var(--fail-bg); color: var(--fail-fg); }
+  .pill.pending { background: var(--run-bg); color: var(--run-fg); }
+  .err {
+    margin-top: 4px;
+    font: 12px/1.4 var(--mono);
+    color: var(--fail-fg);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .group-row td {
+    background: var(--bg);
+    font-weight: 600;
+    font-size: 12px;
+    color: var(--muted);
+    padding: 6px 12px;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>IndexedDB Test Harness</h1>
+      <p class="subtitle">W3C IndexedDB 3.0 compliance and neutral real-world usage patterns (promise-db, kv-store, table-query, worker sharing)</p>
+    </div>
+    <div class="nav"><a href="index.html">Back to QA links</a></div>
+  </header>
+
+  <section class="summary" aria-label="Test summary">
+    <div class="metrics">
+      <div><span id="status-badge" class="badge">RUNNING</span></div>
+      <div class="metric"><span class="metric-label">Passed</span><span id="count-pass" class="metric-value pass">0</span></div>
+      <div class="metric"><span class="metric-label">Failed</span><span id="count-fail" class="metric-value fail">0</span></div>
+      <div class="metric"><span class="metric-label">Total</span><span id="count-total" class="metric-value">0</span></div>
+      <div class="metric"><span class="metric-label">Duration</span><span id="duration" class="metric-value">0ms</span></div>
+    </div>
+    <div class="controls">
+      <button id="filter-all" type="button" class="active">All</button>
+      <button id="filter-fail" type="button">Failed</button>
+      <button id="filter-pass" type="button">Passed</button>
+      <button id="run-btn" type="button" class="primary">Run All Tests</button>
+    </div>
+  </section>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th class="col-idx">#</th>
+          <th class="col-group">Group</th>
+          <th>Test</th>
+          <th class="col-status">Status</th>
+          <th class="col-time">Time</th>
+        </tr>
+      </thead>
+      <tbody id="results-body"></tbody>
+    </table>
+  </div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var TEST_TIMEOUT_MS = 5000;
+  var dbSequence = 0;
+  var activeFilter = "all";
+  var running = false;
+
+  // --- Assertions ---
+
+  function fail(message) {
+    throw new Error(message);
+  }
+
+  function assert(condition, message) {
+    if (!condition) {
+      fail(message || "Assertion failed");
+    }
+  }
+
+  function formatValue(val) {
+    if (val === undefined) return "undefined";
+    if (val === null) return "null";
+    if (typeof val === "number") {
+      if (Object.is(val, -0)) return "-0";
+      return String(val);
+    }
+    if (typeof val === "string") return JSON.stringify(val);
+    if (val instanceof Date) return "Date(" + (isNaN(val.getTime()) ? "Invalid" : val.getTime()) + ")";
+    if (val instanceof Uint8Array) return "Uint8Array([" + Array.prototype.join.call(val, ",") + "])";
+    if (val instanceof ArrayBuffer) return "ArrayBuffer(" + val.byteLength + ")";
+    try {
+      return JSON.stringify(val);
+    } catch (_) {
+      return String(val);
+    }
+  }
+
+  function assertEqual(actual, expected, label) {
+    var same = actual === expected || (Number.isNaN(actual) && Number.isNaN(expected));
+    if (!same) {
+      fail((label ? label + ": " : "") + "expected " + formatValue(expected) + ", got " + formatValue(actual));
+    }
+  }
+
+  function assertDeepEqual(actual, expected, label) {
+    var prefix = label ? label + ": " : "";
+    if (actual === expected || (Number.isNaN(actual) && Number.isNaN(expected))) {
+      return;
+    }
+    if (actual === null || expected === null || typeof actual !== "object" || typeof expected !== "object") {
+      fail(prefix + "expected " + formatValue(expected) + ", got " + formatValue(actual));
+    }
+    if (actual instanceof Date && expected instanceof Date) {
+      assertEqual(actual.getTime(), expected.getTime(), prefix + "Date.getTime()");
+      return;
+    }
+    if (actual instanceof RegExp && expected instanceof RegExp) {
+      assertEqual(actual.source, expected.source, prefix + "RegExp.source");
+      assertEqual(actual.flags, expected.flags, prefix + "RegExp.flags");
+      return;
+    }
+    if (actual instanceof ArrayBuffer && expected instanceof ArrayBuffer) {
+      assertDeepEqual(new Uint8Array(actual), new Uint8Array(expected), prefix + "ArrayBuffer");
+      return;
+    }
+    if (actual instanceof Uint8Array && expected instanceof Uint8Array) {
+      assertEqual(actual.byteLength, expected.byteLength, prefix + "Uint8Array.byteLength");
+      for (var bi = 0; bi < actual.byteLength; bi++) {
+        assertEqual(actual[bi], expected[bi], prefix + "byte[" + bi + "]");
+      }
+      return;
+    }
+    if (Array.isArray(actual) || Array.isArray(expected)) {
+      assert(Array.isArray(actual) && Array.isArray(expected), prefix + "expected array match");
+      assertEqual(actual.length, expected.length, prefix + "array.length");
+      for (var ai = 0; ai < actual.length; ai++) {
+        assertDeepEqual(actual[ai], expected[ai], prefix + "[" + ai + "]");
+      }
+      return;
+    }
+    var aKeys = Object.keys(actual).sort();
+    var eKeys = Object.keys(expected).sort();
+    assertDeepEqual(aKeys, eKeys, prefix + "keys");
+    for (var ki = 0; ki < aKeys.length; ki++) {
+      var k = aKeys[ki];
+      assertDeepEqual(actual[k], expected[k], prefix + "." + k);
+    }
+  }
+
+  function assertThrowsName(fn, expectedName, label) {
+    var threw = false;
+    try {
+      fn();
+    } catch (err) {
+      threw = true;
+      var actualName = err && err.name ? err.name : String(err);
+      if (actualName !== expectedName) {
+        fail((label ? label + ": " : "") + "expected error " + expectedName + ", got " + actualName + " (" + (err && err.message ? err.message : "") + ")");
+      }
+    }
+    if (!threw) {
+      fail((label ? label + ": " : "") + "expected " + expectedName + " to be thrown, but nothing threw");
+    }
+  }
+
+  function assertThrowsTypeError(fn, label) {
+    assertThrowsName(fn, "TypeError", label);
+  }
+
+  function assertDOMErrorName(err, expectedName, label) {
+    var actualName = err && err.name ? err.name : String(err);
+    assertEqual(actualName, expectedName, (label ? label + " " : "") + "DOMException.name");
+  }
+
+  function requireIDB() {
+    if (typeof indexedDB === "undefined" || indexedDB === null) {
+      fail("indexedDB is not defined on globalThis");
+    }
+    return indexedDB;
+  }
+
+  function uniqueDbName(prefix) {
+    dbSequence += 1;
+    return "idb-qa-" + prefix + "-" + Date.now() + "-" + dbSequence;
+  }
+
+  // --- Promise / lifecycle helpers ---
+
+  function reqToPromise(req) {
+    return new Promise(function (resolve, reject) {
+      req.onsuccess = function () { resolve(req.result); };
+      req.onerror = function () { reject(req.error || new Error("IDBRequest failed")); };
+    });
+  }
+
+  function txDone(tx) {
+    return new Promise(function (resolve, reject) {
+      tx.oncomplete = function () { resolve(); };
+      tx.onabort = function () { reject(tx.error || new Error("Transaction aborted")); };
+      tx.onerror = function () { /* onabort fires if unhandled */ };
+    });
+  }
+
+  function openDb(name, version, onUpgrade) {
+    var idb = requireIDB();
+    return new Promise(function (resolve, reject) {
+      var req = version === undefined ? idb.open(name) : idb.open(name, version);
+      req.onupgradeneeded = function (event) {
+        if (onUpgrade) {
+          onUpgrade(req.result, event, req.transaction);
+        }
+      };
+      req.onsuccess = function () { resolve(req.result); };
+      req.onerror = function () { reject(req.error || new Error("open failed")); };
+      req.onblocked = function () { reject(new Error("open blocked for " + name)); };
+    });
+  }
+
+  function deleteDb(name) {
+    var idb = requireIDB();
+    return new Promise(function (resolve, reject) {
+      var req = idb.deleteDatabase(name);
+      req.onsuccess = function () { resolve(req.result); };
+      req.onerror = function () { reject(req.error || new Error("deleteDatabase failed")); };
+      req.onblocked = function () { reject(new Error("deleteDatabase blocked for " + name)); };
+    });
+  }
+
+  function withDb(name, version, onUpgrade, body) {
+    var dbRef = null;
+    return openDb(name, version, onUpgrade)
+      .then(function (db) {
+        dbRef = db;
+        return body(db);
+      })
+      .finally(function () {
+        return safeCleanup([name], [dbRef]);
+      });
+  }
+
+  function safeClose(db) {
+    if (db) {
+      try { db.close(); } catch (_) {}
+    }
+  }
+
+  function safeCleanup(names, dbs) {
+    for (var i = 0; i < (dbs || []).length; i++) {
+      safeClose(dbs[i]);
+    }
+    var chain = Promise.resolve();
+    for (var j = 0; j < (names || []).length; j++) {
+      (function (dbName) {
+        chain = chain.then(function () {
+          if (typeof indexedDB === "undefined" || !indexedDB) return;
+          return new Promise(function (resolve) {
+            var settled = false;
+            var timer = setTimeout(function () {
+              if (!settled) { settled = true; resolve(); }
+            }, 500);
+            try {
+              var req = indexedDB.deleteDatabase(dbName);
+              req.onsuccess = req.onerror = req.onblocked = function () {
+                if (!settled) {
+                  settled = true;
+                  clearTimeout(timer);
+                  resolve();
+                }
+              };
+            } catch (_) {
+              if (!settled) {
+                settled = true;
+                clearTimeout(timer);
+                resolve();
+              }
+            }
+          });
+        });
+      })(names[j]);
+    }
+    return chain;
+  }
+
+  function collectCursor(source, range, direction, mapper) {
+    return new Promise(function (resolve, reject) {
+      var out = [];
+      var req = source.openCursor(range, direction);
+      req.onerror = function () { reject(req.error || new Error("openCursor failed")); };
+      req.onsuccess = function () {
+        var cursor = req.result;
+        if (!cursor) {
+          resolve(out);
+          return;
+        }
+        out.push(mapper ? mapper(cursor) : { key: cursor.key, primaryKey: cursor.primaryKey, value: cursor.value });
+        cursor.continue();
+      };
+    });
+  }
+
+  function collectKeyCursor(source, range, direction) {
+    return new Promise(function (resolve, reject) {
+      var out = [];
+      var req = source.openKeyCursor(range, direction);
+      req.onerror = function () { reject(req.error || new Error("openKeyCursor failed")); };
+      req.onsuccess = function () {
+        var cursor = req.result;
+        if (!cursor) {
+          resolve(out);
+          return;
+        }
+        out.push({ key: cursor.key, primaryKey: cursor.primaryKey, isCursorWithValue: cursor instanceof IDBCursorWithValue, hasValueProp: "value" in cursor });
+        cursor.continue();
+      };
+    });
+  }
+
+  function withTimeout(promise, ms, name) {
+    if (typeof setTimeout !== "function") {
+      return Promise.resolve(promise);
+    }
+    return new Promise(function (resolve, reject) {
+      var done = false;
+      var timer = setTimeout(function () {
+        if (!done) {
+          done = true;
+          reject(new Error("Timed out after " + ms + "ms in: " + name));
+        }
+      }, ms);
+      Promise.resolve(promise).then(
+        function (val) {
+          if (!done) {
+            done = true;
+            clearTimeout(timer);
+            resolve(val);
+          }
+        },
+        function (err) {
+          if (!done) {
+            done = true;
+            clearTimeout(timer);
+            reject(err);
+          }
+        }
+      );
+    });
+  }
+
+  function stringListToArray(list) {
+    var out = [];
+    for (var i = 0; i < list.length; i++) {
+      out.push(list.item(i));
+    }
+    return out;
+  }
+
+  // --- Test registry ---
+
+  var tests = [];
+  function test(group, name, fn) {
+    tests.push({ group: group, name: name, fn: fn });
+  }
+
+  // =========================================================================
+  // Group 1: Surface & Interface Checks
+  // =========================================================================
+  var G1 = "Surface & Interface Checks";
+
+  test(G1, "indexedDB global & IDBFactory prototype", function () {
+    var idb = requireIDB();
+    assertEqual(typeof idb, "object", "typeof indexedDB");
+    assertEqual(typeof IDBFactory, "function", "typeof IDBFactory");
+    assert(idb instanceof IDBFactory, "indexedDB instanceof IDBFactory");
+    assertEqual(Object.getPrototypeOf(idb), IDBFactory.prototype, "proto === IDBFactory.prototype");
+    if (typeof self !== "undefined") {
+      assertEqual(self.indexedDB, idb, "self.indexedDB === indexedDB");
+    }
+    assertEqual(typeof IDBFactory.prototype.open, "function", "open");
+    assertEqual(typeof IDBFactory.prototype.deleteDatabase, "function", "deleteDatabase");
+    assertEqual(typeof IDBFactory.prototype.databases, "function", "databases");
+    assertEqual(typeof IDBFactory.prototype.cmp, "function", "cmp");
+  });
+
+  test(G1, "Interface globals & EventTarget inheritance", function () {
+    requireIDB();
+    var names = [
+      "IDBFactory",
+      "IDBDatabase",
+      "IDBObjectStore",
+      "IDBIndex",
+      "IDBTransaction",
+      "IDBRequest",
+      "IDBOpenDBRequest",
+      "IDBCursor",
+      "IDBCursorWithValue",
+      "IDBKeyRange",
+      "IDBVersionChangeEvent",
+      "DOMStringList"
+    ];
+    for (var i = 0; i < names.length; i++) {
+      var n = names[i];
+      assertEqual(typeof globalThis[n], "function", "global " + n);
+    }
+    assertEqual(Object.getPrototypeOf(IDBDatabase.prototype), EventTarget.prototype, "IDBDatabase -> EventTarget");
+    assertEqual(Object.getPrototypeOf(IDBTransaction.prototype), EventTarget.prototype, "IDBTransaction -> EventTarget");
+    assertEqual(Object.getPrototypeOf(IDBRequest.prototype), EventTarget.prototype, "IDBRequest -> EventTarget");
+    assertEqual(Object.getPrototypeOf(IDBOpenDBRequest.prototype), IDBRequest.prototype, "IDBOpenDBRequest -> IDBRequest");
+    assertEqual(Object.getPrototypeOf(IDBCursorWithValue.prototype), IDBCursor.prototype, "IDBCursorWithValue -> IDBCursor");
+    assertEqual(Object.getPrototypeOf(IDBVersionChangeEvent.prototype), Event.prototype, "IDBVersionChangeEvent -> Event");
+  });
+
+  test(G1, "Illegal constructors throw TypeError & IDBVersionChangeEvent constructs", function () {
+    requireIDB();
+    var illegal = [
+      IDBFactory,
+      IDBDatabase,
+      IDBObjectStore,
+      IDBIndex,
+      IDBTransaction,
+      IDBRequest,
+      IDBOpenDBRequest,
+      IDBCursor,
+      IDBCursorWithValue,
+      IDBKeyRange,
+      DOMStringList
+    ];
+    for (var i = 0; i < illegal.length; i++) {
+      var Ctor = illegal[i];
+      assertThrowsTypeError(function () { new Ctor(); }, "new " + Ctor.name + "()");
+    }
+    var evDefault = new IDBVersionChangeEvent("versionchange");
+    assertEqual(evDefault.type, "versionchange", "default event type");
+    assertEqual(evDefault.oldVersion, 0, "default oldVersion");
+    assertEqual(evDefault.newVersion, null, "default newVersion");
+    var evInit = new IDBVersionChangeEvent("upgradeneeded", { oldVersion: 2, newVersion: 5 });
+    assertEqual(evInit.type, "upgradeneeded", "init event type");
+    assertEqual(evInit.oldVersion, 2, "init oldVersion");
+    assertEqual(evInit.newVersion, 5, "init newVersion");
+  });
+
+  test(G1, "Receiver brand checks throw TypeError", function () {
+    requireIDB();
+    var fake = {};
+    assertThrowsTypeError(function () { IDBFactory.prototype.cmp.call(fake, 1, 2); }, "IDBFactory.cmp");
+    assertThrowsTypeError(function () { IDBFactory.prototype.open.call(fake, "db"); }, "IDBFactory.open");
+    assertThrowsTypeError(function () { IDBKeyRange.prototype.includes.call(fake, 1); }, "IDBKeyRange.includes");
+    assertThrowsTypeError(function () { DOMStringList.prototype.contains.call(fake, "a"); }, "DOMStringList.contains");
+
+    var getterChecks = [
+      [IDBDatabase.prototype, "name"],
+      [IDBObjectStore.prototype, "name"],
+      [IDBIndex.prototype, "name"],
+      [IDBTransaction.prototype, "mode"],
+      [IDBRequest.prototype, "readyState"],
+      [IDBCursor.prototype, "direction"]
+    ];
+    for (var i = 0; i < getterChecks.length; i++) {
+      var proto = getterChecks[i][0];
+      var prop = getterChecks[i][1];
+      var desc = Object.getOwnPropertyDescriptor(proto, prop);
+      assert(desc && typeof desc.get === "function", "getter exists for " + prop);
+      assertThrowsTypeError(function () { desc.get.call(fake); }, prop + " brand check");
+    }
+  });
+
+  test(G1, "indexedDB.cmp() total ordering (number, Date, UTF-16 string, binary, Array)", function () {
+    var idb = requireIDB();
+    assertEqual(idb.cmp(-Infinity, -1), -1, "-Inf < -1");
+    assertEqual(idb.cmp(-0, 0), 0, "-0 === 0");
+    assertEqual(idb.cmp(0, 1), -1, "0 < 1");
+    assertEqual(idb.cmp(1, Infinity), -1, "1 < Inf");
+    assertEqual(idb.cmp(Infinity, new Date(0)), -1, "number < Date");
+    assertEqual(idb.cmp(new Date(0), new Date(1000)), -1, "Date(0) < Date(1000)");
+    assertEqual(idb.cmp(new Date(42), new Date(42)), 0, "Date equality");
+    assertEqual(idb.cmp(new Date(1e15), ""), -1, "Date < string");
+    assertEqual(idb.cmp("", "A"), -1, "empty < 'A'");
+    assertEqual(idb.cmp("A", "a"), -1, "'A' < 'a'");
+    assertEqual(idb.cmp("a", "ab"), -1, "'a' < 'ab'");
+    // UTF-16 code unit ordering: U+1F600 is surrogate pair (0xD83D, 0xDE00) < U+FF00 (0xFF00).
+    assertEqual(idb.cmp("\uD83D\uDE00", "\uFF00"), -1, "UTF-16 surrogate < U+FF00");
+    assertEqual(idb.cmp("zzz", new Uint8Array([])), -1, "string < binary");
+    assertEqual(idb.cmp(new Uint8Array([1]), new Uint8Array([1, 0])), -1, "binary prefix");
+    assertEqual(idb.cmp(new Uint8Array([127]), new Uint8Array([128])), -1, "binary unsigned 127 < 128");
+    assertEqual(idb.cmp(new Uint8Array([128]), new Uint8Array([255])), -1, "binary unsigned 128 < 255");
+    assertEqual(idb.cmp(new Uint8Array([1, 2]), new Uint8Array([1, 2]).buffer), 0, "Uint8Array === ArrayBuffer");
+    assertEqual(idb.cmp(new Uint8Array([255]), []), -1, "binary < Array");
+    assertEqual(idb.cmp([], [0]), -1, "[] < [0]");
+    assertEqual(idb.cmp([1, "a"], [1, "b"]), -1, "[1,'a'] < [1,'b']");
+    assertEqual(idb.cmp([1], [1, 2]), -1, "[1] < [1,2]");
+    assertEqual(idb.cmp([[1]], [[2]]), -1, "[[1]] < [[2]]");
+    assertEqual(idb.cmp([1, new Date(0)], [1, "a"]), -1, "[1,Date] < [1,string]");
+    assertEqual(idb.cmp([1, "a"], [1, new Date(0)]), 1, "[1,string] > [1,Date]");
+  });
+
+  test(G1, "indexedDB.cmp() rejects invalid keys with DataError", function () {
+    var idb = requireIDB();
+    var cyclic = [];
+    cyclic.push(cyclic);
+    var sparse = [];
+    sparse[1] = "x";
+    var invalid = [NaN, undefined, null, true, {}, new Date(NaN), cyclic, sparse, [1, NaN], ["ok", undefined]];
+    for (var i = 0; i < invalid.length; i++) {
+      var bad = invalid[i];
+      assertThrowsName(function () { idb.cmp(bad, 1); }, "DataError", "invalid key index " + i);
+      assertThrowsName(function () { idb.cmp(1, bad); }, "DataError", "invalid key rhs index " + i);
+    }
+    assertThrowsTypeError(function () { idb.cmp(1); }, "cmp with 1 arg");
+  });
+
+  // =========================================================================
+  // Group 2: KeyRange & KeyPath
+  // =========================================================================
+  var G2 = "KeyRange & KeyPath";
+
+  test(G2, "IDBKeyRange only/lowerBound/upperBound/bound & includes()", function () {
+    requireIDB();
+    var only = IDBKeyRange.only(5);
+    assertEqual(only.lower, 5, "only.lower");
+    assertEqual(only.upper, 5, "only.upper");
+    assertEqual(only.lowerOpen, false, "only.lowerOpen");
+    assertEqual(only.upperOpen, false, "only.upperOpen");
+    assert(only.includes(5), "only.includes(5)");
+    assert(!only.includes(4) && !only.includes(6), "only excludes neighbors");
+
+    var lb = IDBKeyRange.lowerBound(5);
+    assertEqual(lb.lower, 5, "lb.lower");
+    assertEqual(lb.upper, undefined, "lb.upper");
+    assertEqual(lb.lowerOpen, false, "lb.lowerOpen");
+    assertEqual(lb.upperOpen, true, "lb.upperOpen");
+    assert(!lb.includes(4) && lb.includes(5) && lb.includes(6) && lb.includes("a"), "lb includes");
+
+    var lbOpen = IDBKeyRange.lowerBound(5, true);
+    assertEqual(lbOpen.lowerOpen, true, "lbOpen.lowerOpen");
+    assert(!lbOpen.includes(5) && lbOpen.includes(5.001), "lbOpen excludes 5");
+
+    var ub = IDBKeyRange.upperBound(5);
+    assertEqual(ub.lower, undefined, "ub.lower");
+    assertEqual(ub.upper, 5, "ub.upper");
+    assertEqual(ub.lowerOpen, true, "ub.lowerOpen");
+    assertEqual(ub.upperOpen, false, "ub.upperOpen");
+    assert(ub.includes(-Infinity) && ub.includes(5) && !ub.includes(6), "ub includes");
+
+    var ubOpen = IDBKeyRange.upperBound(5, true);
+    assertEqual(ubOpen.upperOpen, true, "ubOpen.upperOpen");
+    assert(!ubOpen.includes(5) && ubOpen.includes(4.999), "ubOpen excludes 5");
+
+    var b = IDBKeyRange.bound(2, 5, true, false);
+    assert(!b.includes(2) && b.includes(3) && b.includes(5) && !b.includes(6), "bound(2,5,true,false)");
+
+    var pt = IDBKeyRange.bound(5, 5, false, false);
+    assert(pt.includes(5) && !pt.includes(4), "closed single-point bound");
+
+    assertThrowsName(function () { b.includes(NaN); }, "DataError", "includes(NaN)");
+  });
+
+  test(G2, "IDBKeyRange rejects invalid bounds with DataError", function () {
+    requireIDB();
+    assertThrowsName(function () { IDBKeyRange.bound(5, 2); }, "DataError", "lower > upper");
+    assertThrowsName(function () { IDBKeyRange.bound(5, 5, true, false); }, "DataError", "equal lowerOpen");
+    assertThrowsName(function () { IDBKeyRange.bound(5, 5, false, true); }, "DataError", "equal upperOpen");
+    assertThrowsName(function () { IDBKeyRange.bound(5, 5, true, true); }, "DataError", "equal both open");
+    assertThrowsName(function () { IDBKeyRange.bound("a", 1); }, "DataError", "cross-type reversed");
+    assertThrowsName(function () { IDBKeyRange.only(NaN); }, "DataError", "only(NaN)");
+    assertThrowsName(function () { IDBKeyRange.lowerBound(undefined); }, "DataError", "lowerBound(undefined)");
+    assertThrowsName(function () { IDBKeyRange.upperBound({}); }, "DataError", "upperBound({})");
+    assertThrowsName(function () { IDBKeyRange.bound(1, NaN); }, "DataError", "bound(1, NaN)");
+  });
+
+  test(G2, "Inline, nested dotted, and compound array keyPaths", async function () {
+    var name = uniqueDbName("keypath");
+    await withDb(name, 1, function (db) {
+      db.createObjectStore("inline", { keyPath: "id" });
+      db.createObjectStore("nested", { keyPath: "meta.id" });
+      db.createObjectStore("compound", { keyPath: ["org", "seq"] });
+      assertThrowsName(function () { db.createObjectStore("bad1", { keyPath: "bad-ident" }); }, "SyntaxError", "invalid identifier");
+      assertThrowsName(function () { db.createObjectStore("bad2", { keyPath: ["a", "bad ident"] }); }, "SyntaxError", "invalid array segment");
+      assertThrowsName(function () { db.createObjectStore("bad3", { keyPath: [] }); }, "SyntaxError", "empty array keyPath");
+      assertThrowsName(function () { db.createObjectStore("bad4", { keyPath: ["a", "b"], autoIncrement: true }); }, "InvalidAccessError", "compound + autoIncrement");
+      assertThrowsName(function () { db.createObjectStore("bad5", { keyPath: "", autoIncrement: true }); }, "InvalidAccessError", "empty keyPath + autoIncrement");
+    }, async function (db) {
+      var tx = db.transaction(["inline", "nested", "compound"], "readwrite");
+      var sInline = tx.objectStore("inline");
+      var sNested = tx.objectStore("nested");
+      var sCompound = tx.objectStore("compound");
+
+      assertEqual(sInline.keyPath, "id", "inline keyPath");
+      assertEqual(sNested.keyPath, "meta.id", "nested keyPath");
+      assertDeepEqual(sCompound.keyPath, ["org", "seq"], "compound keyPath");
+
+      sInline.put({ id: "k1", v: 1 });
+      sNested.put({ meta: { id: 42 }, v: "nested-val" });
+      sCompound.put({ org: "alpha", seq: 7, label: "first" });
+
+      assertThrowsName(function () { sInline.put({ missing: true }); }, "DataError", "missing inline keyPath");
+      await txDone(tx);
+
+      var rtx = db.transaction(["inline", "nested", "compound"], "readonly");
+      var r1 = await reqToPromise(rtx.objectStore("inline").get("k1"));
+      var r2 = await reqToPromise(rtx.objectStore("nested").get(42));
+      var r3 = await reqToPromise(rtx.objectStore("compound").get(["alpha", 7]));
+      await txDone(rtx);
+
+      assertEqual(r1.v, 1, "inline fetch");
+      assertEqual(r2.v, "nested-val", "nested fetch");
+      assertEqual(r3.label, "first", "compound fetch");
+    });
+  });
+
+  test(G2, "autoIncrement key generation, injection, and 2^53 overflow", async function () {
+    var name = uniqueDbName("autoinc");
+    await withDb(name, 1, function (db) {
+      db.createObjectStore("ool", { autoIncrement: true });
+      db.createObjectStore("inline", { keyPath: "id", autoIncrement: true });
+      db.createObjectStore("nested", { keyPath: "meta.id", autoIncrement: true });
+    }, async function (db) {
+      var tx = db.transaction(["ool", "inline", "nested"], "readwrite");
+      var ool = tx.objectStore("ool");
+      var inl = tx.objectStore("inline");
+      var nes = tx.objectStore("nested");
+
+      assertEqual(await reqToPromise(ool.add("a")), 1, "ool 1");
+      assertEqual(await reqToPromise(ool.add("b")), 2, "ool 2");
+      assertEqual(await reqToPromise(ool.add("c", 10)), 10, "ool jump 10");
+      assertEqual(await reqToPromise(ool.add("d")), 11, "ool 11");
+      assertEqual(await reqToPromise(ool.add("str", "non-numeric")), "non-numeric", "ool non-numeric key");
+      assertEqual(await reqToPromise(ool.add("e")), 12, "ool still 12 after string key");
+
+      assertEqual(await reqToPromise(inl.add({ name: "first" })), 1, "inline gen 1");
+      assertEqual(await reqToPromise(inl.add({ id: 5, name: "jump" })), 5, "inline jump 5");
+      assertEqual(await reqToPromise(inl.add({ name: "next" })), 6, "inline gen 6");
+      var rec1 = await reqToPromise(inl.get(1));
+      assertEqual(rec1.id, 1, "injected inline key");
+      assertEqual(rec1.name, "first", "injected inline payload");
+
+      assertEqual(await reqToPromise(nes.add({ label: "n1" })), 1, "nested gen 1");
+      var nrec = await reqToPromise(nes.get(1));
+      assertEqual(nrec.meta.id, 1, "injected nested key");
+      assertEqual(nrec.label, "n1", "injected nested payload");
+
+      // Key generator overflow past 2^53.
+      var maxKey = 9007199254740992;
+      assertEqual(await reqToPromise(ool.add("at-max", maxKey)), maxKey, "explicit 2^53");
+      var overflowErr = await new Promise(function (resolve) {
+        var req = ool.add("past-max");
+        req.onsuccess = function () { resolve(null); };
+        req.onerror = function (event) {
+          event.preventDefault();
+          resolve(req.error);
+        };
+      });
+      assert(overflowErr !== null, "overflow should fail with ConstraintError");
+      assertDOMErrorName(overflowErr, "ConstraintError", "overflow");
+      await txDone(tx);
+    });
+  });
+
+  // =========================================================================
+  // Group 3: Database Lifecycle & Upgrades
+  // =========================================================================
+  var G3 = "Database Lifecycle & Upgrades";
+
+  test(G3, "open(), onupgradeneeded, and IDBVersionChangeEvent", async function () {
+    var name = uniqueDbName("lifecycle");
+    var db = null;
+    try {
+      assertThrowsTypeError(function () { indexedDB.open(name, 0); }, "open version 0");
+
+      var ev1 = null;
+      db = await openDb(name, 1, function (upgradeDb, event) {
+        ev1 = event;
+        assert(event instanceof IDBVersionChangeEvent, "upgradeneeded is IDBVersionChangeEvent");
+        assertEqual(event.oldVersion, 0, "v1 oldVersion");
+        assertEqual(event.newVersion, 1, "v1 newVersion");
+        assertEqual(upgradeDb.version, 1, "upgradeDb.version");
+        assertEqual(upgradeDb.name, name, "upgradeDb.name");
+        upgradeDb.createObjectStore("s1");
+      });
+      assert(ev1 !== null, "upgradeneeded fired for v1");
+      assertEqual(db.version, 1, "db.version === 1");
+      assert(db.objectStoreNames instanceof DOMStringList, "objectStoreNames is DOMStringList");
+      safeClose(db);
+
+      var ev2 = null;
+      db = await openDb(name, 2, function (upgradeDb, event) {
+        ev2 = event;
+        assertEqual(event.oldVersion, 1, "v2 oldVersion");
+        assertEqual(event.newVersion, 2, "v2 newVersion");
+        upgradeDb.createObjectStore("s2");
+      });
+      assert(ev2 !== null, "upgradeneeded fired for v2");
+      assertEqual(db.version, 2, "db.version === 2");
+      safeClose(db);
+
+      var ev3 = null;
+      db = await openDb(name, undefined, function (_d, event) { ev3 = event; });
+      assertEqual(ev3, null, "no upgradeneeded when version omitted");
+      assertEqual(db.version, 2, "reopened at current version 2");
+    } finally {
+      await safeCleanup([name], [db]);
+    }
+  });
+
+  test(G3, "create/delete stores & indexes, DOMStringList ordering & errors", async function () {
+    var name = uniqueDbName("schema");
+    await withDb(name, 1, function (db) {
+      var sB = db.createObjectStore("b");
+      db.createObjectStore("a");
+      db.createObjectStore("Z");
+
+      assertDeepEqual(stringListToArray(db.objectStoreNames), ["Z", "a", "b"], "store names UTF-16 sorted");
+      assertEqual(db.objectStoreNames.length, 3, "length");
+      assert(db.objectStoreNames.contains("a"), "contains('a')");
+      assert(!db.objectStoreNames.contains("missing"), "!contains('missing')");
+      assertEqual(db.objectStoreNames.item(99), null, "item out of bounds returns null");
+      assertEqual(db.objectStoreNames[1], "a", "indexed getter");
+      assertDeepEqual(Array.from(db.objectStoreNames), ["Z", "a", "b"], "DOMStringList iterable");
+
+      assertThrowsName(function () { db.createObjectStore("a"); }, "ConstraintError", "duplicate store");
+      assertThrowsName(function () { db.deleteObjectStore("nope"); }, "NotFoundError", "delete missing store");
+
+      sB.createIndex("beta", "b");
+      sB.createIndex("alpha", "a");
+      sB.createIndex("Gamma", "g");
+      assertDeepEqual(stringListToArray(sB.indexNames), ["Gamma", "alpha", "beta"], "index names UTF-16 sorted");
+      assertThrowsName(function () { sB.createIndex("alpha", "a"); }, "ConstraintError", "duplicate index");
+      assertThrowsName(function () { sB.deleteIndex("nope"); }, "NotFoundError", "delete missing index");
+
+      sB.deleteIndex("beta");
+      assertDeepEqual(stringListToArray(sB.indexNames), ["Gamma", "alpha"], "after deleteIndex");
+      db.deleteObjectStore("Z");
+      assertDeepEqual(stringListToArray(db.objectStoreNames), ["a", "b"], "after deleteObjectStore");
+    }, async function (db) {
+      assertThrowsName(function () { db.createObjectStore("outside"); }, "InvalidStateError", "createObjectStore outside upgrade");
+      var tx = db.transaction(["b"], "readwrite");
+      var store = tx.objectStore("b");
+      assertThrowsName(function () { store.createIndex("late", "x"); }, "InvalidStateError", "createIndex outside upgrade");
+      await txDone(tx);
+    });
+  });
+
+  test(G3, "VersionError on downgrade", async function () {
+    var name = uniqueDbName("version-err");
+    var db = null;
+    try {
+      db = await openDb(name, 3, function (u) { u.createObjectStore("s"); });
+      safeClose(db);
+      db = null;
+
+      var caught = null;
+      try {
+        db = await openDb(name, 2);
+      } catch (err) {
+        caught = err;
+      }
+      assert(caught !== null, "expected downgrade error");
+      assertDOMErrorName(caught, "VersionError", "downgrade");
+    } finally {
+      await safeCleanup([name], [db]);
+    }
+  });
+
+  test(G3, "deleteDatabase() and versionchange event on open connection", async function () {
+    var name = uniqueDbName("vc-delete");
+    var db1 = null;
+    var db2 = null;
+    try {
+      db1 = await openDb(name, 1, function (u) { u.createObjectStore("s1"); });
+      var vcEvents = [];
+      db1.onversionchange = function (event) {
+        vcEvents.push({ oldVersion: event.oldVersion, newVersion: event.newVersion, isVCEvent: event instanceof IDBVersionChangeEvent });
+        db1.close();
+      };
+
+      db2 = await openDb(name, 2, function (u) { u.createObjectStore("s2"); });
+      assertEqual(vcEvents.length, 1, "upgrade versionchange count");
+      assertEqual(vcEvents[0].oldVersion, 1, "upgrade vc oldVersion");
+      assertEqual(vcEvents[0].newVersion, 2, "upgrade vc newVersion");
+      assert(vcEvents[0].isVCEvent, "vc event is IDBVersionChangeEvent");
+
+      var delVcEvents = [];
+      db2.onversionchange = function (event) {
+        delVcEvents.push({ oldVersion: event.oldVersion, newVersion: event.newVersion });
+        db2.close();
+      };
+      var delResult = await deleteDb(name);
+      assertEqual(delResult, undefined, "deleteDatabase resolves undefined");
+      assertEqual(delVcEvents.length, 1, "delete versionchange count");
+      assertEqual(delVcEvents[0].oldVersion, 2, "delete vc oldVersion");
+      assertEqual(delVcEvents[0].newVersion, null, "delete vc newVersion");
+
+      db1 = await openDb(name);
+      assertEqual(db1.version, 1, "recreated db version is 1");
+      assertEqual(db1.objectStoreNames.length, 0, "recreated db has no stores");
+    } finally {
+      await safeCleanup([name], [db1, db2]);
+    }
+  });
+
+  test(G3, "indexedDB.databases() enumerates & updates after deleteDatabase()", async function () {
+    var nameA = uniqueDbName("list-a");
+    var nameB = uniqueDbName("list-b");
+    var dbA = null;
+    var dbB = null;
+    try {
+      dbA = await openDb(nameA, 1, function (u) { u.createObjectStore("a"); });
+      dbB = await openDb(nameB, 4, function (u) { u.createObjectStore("b"); });
+      safeClose(dbA);
+      safeClose(dbB);
+      dbA = null;
+      dbB = null;
+
+      var list = await indexedDB.databases();
+      assert(Array.isArray(list), "databases() returns array");
+      var entryA = list.find(function (item) { return item.name === nameA; });
+      var entryB = list.find(function (item) { return item.name === nameB; });
+      assert(entryA && entryA.version === 1, "entryA version 1");
+      assert(entryB && entryB.version === 4, "entryB version 4");
+
+      await deleteDb(nameA);
+      var afterList = await indexedDB.databases();
+      assert(!afterList.some(function (item) { return item.name === nameA; }), "nameA removed after delete");
+      assert(afterList.some(function (item) { return item.name === nameB; }), "nameB still present");
+    } finally {
+      await safeCleanup([nameA, nameB], [dbA, dbB]);
+    }
+  });
+
+  // =========================================================================
+  // Group 4: CRUD & Structured Cloning
+  // =========================================================================
+  var G4 = "CRUD & Structured Cloning";
+
+  test(G4, "add, put, get, getKey, delete, clear, count", async function () {
+    var name = uniqueDbName("crud");
+    await withDb(name, 1, function (db) {
+      db.createObjectStore("items", { keyPath: "id" });
+    }, async function (db) {
+      var tx = db.transaction(["items"], "readwrite");
+      var s = tx.objectStore("items");
+
+      assertEqual(await reqToPromise(s.add({ id: 1, v: "one" })), 1, "add 1");
+      assertEqual(await reqToPromise(s.add({ id: 2, v: "two" })), 2, "add 2");
+      assertEqual(await reqToPromise(s.put({ id: 3, v: "three" })), 3, "put insert 3");
+      assertEqual(await reqToPromise(s.put({ id: 2, v: "TWO" })), 2, "put overwrite 2");
+
+      var dupErr = await new Promise(function (resolve) {
+        var req = s.add({ id: 1, v: "dup" });
+        req.onsuccess = function () { resolve(null); };
+        req.onerror = function (event) {
+          event.preventDefault();
+          resolve(req.error);
+        };
+      });
+      assert(dupErr !== null, "duplicate add fails");
+      assertDOMErrorName(dupErr, "ConstraintError", "duplicate add");
+
+      assertDeepEqual(await reqToPromise(s.get(2)), { id: 2, v: "TWO" }, "get(2)");
+      assertEqual(await reqToPromise(s.get(99)), undefined, "get missing");
+      assertEqual(await reqToPromise(s.getKey(IDBKeyRange.lowerBound(2))), 2, "getKey range");
+      assertEqual(await reqToPromise(s.getKey(99)), undefined, "getKey missing");
+      assertEqual(await reqToPromise(s.count()), 3, "count all");
+      assertEqual(await reqToPromise(s.count(IDBKeyRange.bound(2, 3))), 2, "count range");
+      assertEqual(await reqToPromise(s.count(1)), 1, "count single key");
+
+      await reqToPromise(s.delete(1));
+      assertEqual(await reqToPromise(s.count()), 2, "count after delete(1)");
+      await reqToPromise(s.delete(IDBKeyRange.bound(2, 2)));
+      assertEqual(await reqToPromise(s.count()), 1, "count after delete(range)");
+      await reqToPromise(s.clear());
+      assertEqual(await reqToPromise(s.count()), 0, "count after clear()");
+      await txDone(tx);
+    });
+  });
+
+  test(G4, "getAll & getAllKeys with range and count", async function () {
+    var name = uniqueDbName("getall");
+    await withDb(name, 1, function (db) {
+      db.createObjectStore("nums", { keyPath: "id" });
+    }, async function (db) {
+      var wtx = db.transaction(["nums"], "readwrite");
+      var ws = wtx.objectStore("nums");
+      for (var i = 1; i <= 10; i++) {
+        ws.put({ id: i, sq: i * i });
+      }
+      await txDone(wtx);
+
+      var rtx = db.transaction(["nums"], "readonly");
+      var rs = rtx.objectStore("nums");
+      var all = await reqToPromise(rs.getAll());
+      assertEqual(all.length, 10, "getAll()");
+      assertEqual(all[0].id, 1, "first");
+      assertEqual(all[9].id, 10, "last");
+
+      var ranged = await reqToPromise(rs.getAll(IDBKeyRange.bound(3, 8)));
+      assertDeepEqual(ranged.map(function (r) { return r.id; }), [3, 4, 5, 6, 7, 8], "getAll(range)");
+
+      var capped = await reqToPromise(rs.getAll(IDBKeyRange.bound(3, 8), 3));
+      assertDeepEqual(capped.map(function (r) { return r.id; }), [3, 4, 5], "getAll(range, 3)");
+
+      var unboundedZero = await reqToPromise(rs.getAll(IDBKeyRange.bound(7, 10), 0));
+      assertDeepEqual(unboundedZero.map(function (r) { return r.id; }), [7, 8, 9, 10], "getAll(range, 0)");
+
+      var allKeys = await reqToPromise(rs.getAllKeys());
+      assertDeepEqual(allKeys, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], "getAllKeys()");
+
+      var rangeKeys = await reqToPromise(rs.getAllKeys(IDBKeyRange.bound(4, 9), 2));
+      assertDeepEqual(rangeKeys, [4, 5], "getAllKeys(range, 2)");
+      await txDone(rtx);
+    });
+  });
+
+  test(G4, "Structured clone round-trip (nested, cyclic, Date, Map, Set, RegExp, Uint8Array, ArrayBuffer)", async function () {
+    var name = uniqueDbName("clone");
+    await withDb(name, 1, function (db) {
+      db.createObjectStore("objs");
+    }, async function (db) {
+      var shared = { tag: "shared" };
+      var buf = new ArrayBuffer(4);
+      new Uint8Array(buf).set([10, 20, 30, 40]);
+      var payload = {
+        nested: { arr: [1, "two", true, null, undefined], negZero: -0 },
+        sharedA: shared,
+        sharedB: shared,
+        date: new Date(1700000000123),
+        map: new Map([["k1", 100], ["k2", { inside: true }]]),
+        set: new Set(["alpha", 42]),
+        regex: /hello\d+/gi,
+        bytes: new Uint8Array([0, 127, 128, 255]),
+        buffer: buf
+      };
+      payload.self = payload;
+
+      var wtx = db.transaction(["objs"], "readwrite");
+      await reqToPromise(wtx.objectStore("objs").put(payload, "sample"));
+      await txDone(wtx);
+
+      var rtx = db.transaction(["objs"], "readonly");
+      var out = await reqToPromise(rtx.objectStore("objs").get("sample"));
+      await txDone(rtx);
+
+      assertEqual(out.self, out, "cyclic self reference");
+      assertEqual(out.sharedA, out.sharedB, "shared reference identity");
+      assertEqual(out.sharedA.tag, "shared", "shared value");
+      assertDeepEqual(out.nested.arr, [1, "two", true, null, undefined], "nested array");
+      assert(Object.is(out.nested.negZero, -0), "preserves -0");
+      assert(out.date instanceof Date, "Date instanceof");
+      assertEqual(out.date.getTime(), 1700000000123, "Date value");
+      assert(out.map instanceof Map, "Map instanceof");
+      assertEqual(out.map.get("k1"), 100, "Map entry 1");
+      assertDeepEqual(out.map.get("k2"), { inside: true }, "Map entry 2");
+      assert(out.set instanceof Set, "Set instanceof");
+      assert(out.set.has("alpha") && out.set.has(42) && out.set.size === 2, "Set entries");
+      assert(out.regex instanceof RegExp, "RegExp instanceof");
+      assertEqual(out.regex.source, "hello\\d+", "RegExp source");
+      assertEqual(out.regex.flags, "gi", "RegExp flags");
+      assert(out.bytes instanceof Uint8Array, "Uint8Array instanceof");
+      assertDeepEqual(out.bytes, new Uint8Array([0, 127, 128, 255]), "Uint8Array bytes");
+      assert(out.buffer instanceof ArrayBuffer, "ArrayBuffer instanceof");
+      assertDeepEqual(new Uint8Array(out.buffer), new Uint8Array([10, 20, 30, 40]), "ArrayBuffer bytes");
+    });
+  });
+
+  test(G4, "Structured clone round-trip for Blob", async function () {
+    var name = uniqueDbName("clone-blob");
+    await withDb(name, 1, function (db) {
+      db.createObjectStore("blobs");
+    }, async function (db) {
+      var original = new Blob(["hello indexeddb"], { type: "text/plain" });
+      var wtx = db.transaction(["blobs"], "readwrite");
+      await reqToPromise(wtx.objectStore("blobs").put({ doc: original }, "b1"));
+      await txDone(wtx);
+
+      var rtx = db.transaction(["blobs"], "readonly");
+      var out = await reqToPromise(rtx.objectStore("blobs").get("b1"));
+      await txDone(rtx);
+
+      assert(out.doc instanceof Blob, "Blob instanceof");
+      assertEqual(out.doc.type, "text/plain", "Blob.type");
+      assertEqual(out.doc.size, 15, "Blob.size");
+      var text = await out.doc.text();
+      assertEqual(text, "hello indexeddb", "Blob.text()");
+    });
+  });
+
+  // =========================================================================
+  // Group 5: Indexes & Cursors
+  // =========================================================================
+  var G5 = "Indexes & Cursors";
+
+  test(G5, "Unique index enforces uniqueness & rolls back failing upgrade", async function () {
+    var name = uniqueDbName("unique-idx");
+    await withDb(name, 1, function (db) {
+      var s = db.createObjectStore("users", { keyPath: "id" });
+      s.createIndex("byEmail", "email", { unique: true });
+    }, async function (db) {
+      var tx = db.transaction(["users"], "readwrite");
+      var s = tx.objectStore("users");
+      await reqToPromise(s.add({ id: 1, email: "a@local.test" }));
+      await reqToPromise(s.add({ id: 2, email: "b@local.test" }));
+      // Self-overwrite keeps same unique key.
+      await reqToPromise(s.put({ id: 1, email: "a@local.test", updated: true }));
+
+      var err = await new Promise(function (resolve) {
+        var req = s.add({ id: 3, email: "a@local.test" });
+        req.onsuccess = function () { resolve(null); };
+        req.onerror = function (event) {
+          event.preventDefault();
+          resolve(req.error);
+        };
+      });
+      assert(err !== null, "duplicate unique index must fail");
+      assertDOMErrorName(err, "ConstraintError", "unique index duplicate");
+      assertEqual(await reqToPromise(s.get(3)), undefined, "rejected record not persisted");
+      await txDone(tx);
+
+      // Adding a non-unique duplicate field, then failing a v2 unique index creation must abort & roll back.
+      var tx2 = db.transaction(["users"], "readwrite");
+      await reqToPromise(tx2.objectStore("users").put({ id: 1, email: "a@local.test", code: "dup" }));
+      await reqToPromise(tx2.objectStore("users").put({ id: 2, email: "b@local.test", code: "dup" }));
+      await txDone(tx2);
+      safeClose(db);
+
+      var txAbortErr = null;
+      var openErr = null;
+      var abortedDb = null;
+      try {
+        abortedDb = await new Promise(function (resolve, reject) {
+          var req = indexedDB.open(name, 2);
+          req.onupgradeneeded = function () {
+            var utx = req.transaction;
+            utx.onabort = function () {
+              txAbortErr = utx.error;
+            };
+            var uStore = utx.objectStore("users");
+            uStore.createIndex("byCode", "code", { unique: true });
+          };
+          req.onsuccess = function () { resolve(req.result); };
+          req.onerror = function () { reject(req.error); };
+        });
+      } catch (e) {
+        openErr = e;
+      } finally {
+        safeClose(abortedDb);
+      }
+      assert(openErr !== null, "unique index over duplicates must abort upgrade");
+      assertDOMErrorName(txAbortErr || openErr, "ConstraintError", "upgrade unique index");
+
+      var reopened = await openDb(name);
+      try {
+        assertEqual(reopened.version, 1, "version stayed at 1 after aborted v2");
+        var checkTx = reopened.transaction(["users"], "readonly");
+        assert(!checkTx.objectStore("users").indexNames.contains("byCode"), "byCode rolled back");
+        await txDone(checkTx);
+      } finally {
+        safeClose(reopened);
+      }
+    });
+  });
+
+  test(G5, "multiEntry array index deduplicates per record & skips invalid items", async function () {
+    var name = uniqueDbName("multientry");
+    await withDb(name, 1, function (db) {
+      var s = db.createObjectStore("notes", { keyPath: "id" });
+      s.createIndex("byTag", "tags", { multiEntry: true });
+      s.createIndex("byUniqueTag", "utag", { multiEntry: true, unique: true });
+      assertThrowsName(function () { s.createIndex("badMulti", ["a", "b"], { multiEntry: true }); }, "InvalidAccessError", "multiEntry + array keyPath");
+    }, async function (db) {
+      var tx = db.transaction(["notes"], "readwrite");
+      var s = tx.objectStore("notes");
+      await reqToPromise(s.put({ id: 1, tags: ["red", "blue", "red"], utag: ["u1", "u1"] }));
+      await reqToPromise(s.put({ id: 2, tags: ["blue", "green"], utag: ["u2"] }));
+      await reqToPromise(s.put({ id: 3, tags: "green" }));
+      await reqToPromise(s.put({ id: 4, tags: [null, "red"] }));
+
+      var dupErr = await new Promise(function (resolve) {
+        var req = s.put({ id: 5, tags: [], utag: ["u1"] });
+        req.onsuccess = function () { resolve(null); };
+        req.onerror = function (event) {
+          event.preventDefault();
+          resolve(req.error);
+        };
+      });
+      assert(dupErr !== null, "multiEntry unique cross-record duplicate");
+      assertDOMErrorName(dupErr, "ConstraintError", "multiEntry unique");
+      await txDone(tx);
+
+      var rtx = db.transaction(["notes"], "readonly");
+      var idx = rtx.objectStore("notes").index("byTag");
+      assertDeepEqual(await reqToPromise(idx.getAllKeys("blue")), [1, 2], "blue keys");
+      assertDeepEqual(await reqToPromise(idx.getAllKeys("green")), [2, 3], "green keys");
+      assertDeepEqual(await reqToPromise(idx.getAllKeys("red")), [1, 4], "red keys (deduped + invalid skipped)");
+      assertEqual(await reqToPromise(idx.count("red")), 2, "red count");
+      await txDone(rtx);
+    });
+  });
+
+  test(G5, "Index query methods (get, getKey, getAll, getAllKeys, count)", async function () {
+    var name = uniqueDbName("index-queries");
+    await withDb(name, 1, function (db) {
+      var s = db.createObjectStore("docs", { keyPath: "id" });
+      s.createIndex("byGroup", "group");
+    }, async function (db) {
+      var wtx = db.transaction(["docs"], "readwrite");
+      var ws = wtx.objectStore("docs");
+      var seed = [
+        { id: 10, group: "b", title: "b-10" },
+        { id: 2, group: "a", title: "a-2" },
+        { id: 5, group: "b", title: "b-5" },
+        { id: 8, group: "c", title: "c-8" },
+        { id: 1, group: "b", title: "b-1" }
+      ];
+      for (var i = 0; i < seed.length; i++) ws.put(seed[i]);
+      await txDone(wtx);
+
+      var rtx = db.transaction(["docs"], "readonly");
+      var idx = rtx.objectStore("docs").index("byGroup");
+      assertDeepEqual(await reqToPromise(idx.get("b")), { id: 1, group: "b", title: "b-1" }, "index.get picks lowest primaryKey");
+      assertEqual(await reqToPromise(idx.getKey("b")), 1, "index.getKey");
+      assertEqual(await reqToPromise(idx.getKey(IDBKeyRange.lowerBound("c"))), 8, "index.getKey range");
+      assertDeepEqual((await reqToPromise(idx.getAll("b"))).map(function (r) { return r.id; }), [1, 5, 10], "index.getAll('b')");
+      assertDeepEqual(await reqToPromise(idx.getAllKeys(IDBKeyRange.bound("a", "b"), 3)), [2, 1, 5], "index.getAllKeys range+count");
+      assertEqual(await reqToPromise(idx.count("b")), 3, "index.count('b')");
+      assertEqual(await reqToPromise(idx.count(IDBKeyRange.lowerBound("b"))), 4, "index.count range");
+      await txDone(rtx);
+    });
+  });
+
+  test(G5, "openCursor & openKeyCursor across all 4 directions", async function () {
+    var name = uniqueDbName("cursors-dir");
+    await withDb(name, 1, function (db) {
+      var s = db.createObjectStore("rows", { keyPath: "id" });
+      s.createIndex("byScore", "score");
+    }, async function (db) {
+      var wtx = db.transaction(["rows"], "readwrite");
+      var ws = wtx.objectStore("rows");
+      ws.put({ id: 1, score: 10 });
+      ws.put({ id: 2, score: 10 });
+      ws.put({ id: 3, score: 20 });
+      ws.put({ id: 4, score: 20 });
+      ws.put({ id: 5, score: 30 });
+      await txDone(wtx);
+
+      var rtx = db.transaction(["rows"], "readonly");
+      var idx = rtx.objectStore("rows").index("byScore");
+      var pairs = function (c) { return [c.key, c.primaryKey]; };
+
+      assertDeepEqual(await collectCursor(idx, null, "next", pairs), [[10, 1], [10, 2], [20, 3], [20, 4], [30, 5]], "next");
+      assertDeepEqual(await collectCursor(idx, null, "nextunique", pairs), [[10, 1], [20, 3], [30, 5]], "nextunique");
+      assertDeepEqual(await collectCursor(idx, null, "prev", pairs), [[30, 5], [20, 4], [20, 3], [10, 2], [10, 1]], "prev");
+      assertDeepEqual(await collectCursor(idx, null, "prevunique", pairs), [[30, 5], [20, 3], [10, 1]], "prevunique");
+
+      var keyRows = await collectKeyCursor(idx, null, "nextunique");
+      assertDeepEqual(keyRows.map(function (r) { return [r.key, r.primaryKey]; }), [[10, 1], [20, 3], [30, 5]], "openKeyCursor pairs");
+      assert(!keyRows[0].isCursorWithValue, "keyCursor not IDBCursorWithValue");
+      assert(!keyRows[0].hasValueProp, "keyCursor has no value property");
+
+      var valRows = await collectCursor(idx, null, "next", function (c) { return c instanceof IDBCursorWithValue; });
+      assert(valRows[0] === true, "openCursor yields IDBCursorWithValue");
+      await txDone(rtx);
+    });
+  });
+
+  test(G5, "cursor.continue(), continuePrimaryKey(), and advance()", async function () {
+    var name = uniqueDbName("cursors-nav");
+    await withDb(name, 1, function (db) {
+      var s = db.createObjectStore("rows", { keyPath: "id" });
+      s.createIndex("byScore", "score");
+    }, async function (db) {
+      var wtx = db.transaction(["rows"], "readwrite");
+      var ws = wtx.objectStore("rows");
+      [[1, 10], [2, 10], [3, 20], [4, 20], [5, 30], [6, 40]].forEach(function (p) {
+        ws.put({ id: p[0], score: p[1] });
+      });
+      await txDone(wtx);
+
+      var rtx = db.transaction(["rows"], "readonly");
+      var store = rtx.objectStore("rows");
+      var idx = store.index("byScore");
+
+      // continue(key) on index
+      var jumpOut = await new Promise(function (resolve, reject) {
+        var out = [];
+        var jumped = false;
+        var req = idx.openCursor();
+        req.onerror = function () { reject(req.error); };
+        req.onsuccess = function () {
+          var c = req.result;
+          if (!c) return resolve(out);
+          out.push([c.key, c.primaryKey]);
+          if (!jumped) {
+            jumped = true;
+            c.continue(30);
+          } else {
+            c.continue();
+          }
+        };
+      });
+      assertDeepEqual(jumpOut, [[10, 1], [30, 5], [40, 6]], "continue(key)");
+
+      // continuePrimaryKey(key, primaryKey) on index
+      var cpkOut = await new Promise(function (resolve, reject) {
+        var out = [];
+        var jumped = false;
+        var req = idx.openCursor();
+        req.onerror = function () { reject(req.error); };
+        req.onsuccess = function () {
+          var c = req.result;
+          if (!c) return resolve(out);
+          out.push([c.key, c.primaryKey]);
+          if (!jumped) {
+            jumped = true;
+            c.continuePrimaryKey(20, 4);
+          } else {
+            c.continue();
+          }
+        };
+      });
+      assertDeepEqual(cpkOut, [[10, 1], [20, 4], [30, 5], [40, 6]], "continuePrimaryKey(20, 4)");
+
+      // continuePrimaryKey throws InvalidAccessError on object store cursor
+      var cpkStoreErr = await new Promise(function (resolve) {
+        var req = store.openCursor();
+        req.onsuccess = function () {
+          try {
+            req.result.continuePrimaryKey(2, 2);
+            resolve(null);
+          } catch (e) {
+            resolve(e);
+          }
+        };
+        req.onerror = function () { resolve(req.error); };
+      });
+      assertDOMErrorName(cpkStoreErr, "InvalidAccessError", "continuePrimaryKey on store");
+
+      // advance(count) and advance(0) TypeError
+      var advOut = await new Promise(function (resolve, reject) {
+        var out = [];
+        var req = store.openCursor();
+        req.onerror = function () { reject(req.error); };
+        req.onsuccess = function () {
+          var c = req.result;
+          if (!c) return resolve(out);
+          assertThrowsTypeError(function () { c.advance(0); }, "advance(0)");
+          out.push(c.key);
+          c.advance(2);
+        };
+      });
+      assertDeepEqual(advOut, [1, 3, 5], "advance(2)");
+      await txDone(rtx);
+    });
+  });
+
+  test(G5, "cursor.update() and cursor.delete() with mode/type guards", async function () {
+    var name = uniqueDbName("cursors-mut");
+    await withDb(name, 1, function (db) {
+      db.createObjectStore("items", { keyPath: "id" });
+    }, async function (db) {
+      var wtx = db.transaction(["items"], "readwrite");
+      var ws = wtx.objectStore("items");
+      ws.put({ id: 1, v: 10 });
+      ws.put({ id: 2, v: 20 });
+      ws.put({ id: 3, v: 30 });
+      await txDone(wtx);
+
+      // Update & delete via readwrite cursor
+      var mtx = db.transaction(["items"], "readwrite");
+      await new Promise(function (resolve, reject) {
+        var req = mtx.objectStore("items").openCursor();
+        req.onerror = function () { reject(req.error); };
+        req.onsuccess = function () {
+          var c = req.result;
+          if (!c) return resolve();
+          if (c.key === 1) {
+            c.update({ id: 1, v: 100 });
+          } else if (c.key === 2) {
+            c.delete();
+          }
+          c.continue();
+        };
+      });
+      await txDone(mtx);
+
+      var rtx = db.transaction(["items"], "readonly");
+      var rs = rtx.objectStore("items");
+      assertDeepEqual(await reqToPromise(rs.getAll()), [{ id: 1, v: 100 }, { id: 3, v: 30 }], "post update/delete");
+
+      var roErr = await new Promise(function (resolve) {
+        var req = rs.openCursor();
+        req.onsuccess = function () {
+          try {
+            req.result.update({ id: 1, v: 999 });
+            resolve(null);
+          } catch (e) {
+            resolve(e);
+          }
+        };
+        req.onerror = function () { resolve(req.error); };
+      });
+      assertDOMErrorName(roErr, "ReadOnlyError", "cursor.update in readonly");
+
+      var roDelErr = await new Promise(function (resolve) {
+        var req = rs.openCursor();
+        req.onsuccess = function () {
+          try {
+            req.result.delete();
+            resolve(null);
+          } catch (e) {
+            resolve(e);
+          }
+        };
+        req.onerror = function () { resolve(req.error); };
+      });
+      assertDOMErrorName(roDelErr, "ReadOnlyError", "cursor.delete in readonly");
+      await txDone(rtx);
+
+      var ktx = db.transaction(["items"], "readwrite");
+      var keyCurErr = await new Promise(function (resolve) {
+        var req = ktx.objectStore("items").openKeyCursor();
+        req.onsuccess = function () {
+          try {
+            req.result.update({ id: 1, v: 5 });
+            resolve(null);
+          } catch (e) {
+            resolve(e);
+          }
+        };
+        req.onerror = function () { resolve(req.error); };
+      });
+      assertDOMErrorName(keyCurErr, "InvalidStateError", "key cursor update");
+      await txDone(ktx);
+    });
+  });
+
+  // =========================================================================
+  // Group 6: Transactions & Rollback
+  // =========================================================================
+  var G6 = "Transactions & Rollback";
+
+  test(G6, "readonly transaction rejects writes with ReadOnlyError & validates args", async function () {
+    var name = uniqueDbName("tx-ro");
+    await withDb(name, 1, function (db) {
+      db.createObjectStore("s", { keyPath: "id" });
+    }, async function (db) {
+      assertThrowsName(function () { db.transaction([]); }, "InvalidAccessError", "empty storeNames");
+      assertThrowsName(function () { db.transaction(["missing"]); }, "NotFoundError", "missing storeName");
+      assertThrowsTypeError(function () { db.transaction(["s"], "bogus"); }, "invalid mode");
+
+      var tx = db.transaction(["s"], "readonly");
+      assertEqual(tx.mode, "readonly", "mode");
+      var s = tx.objectStore("s");
+      assertThrowsName(function () { s.put({ id: 1 }); }, "ReadOnlyError", "put");
+      assertThrowsName(function () { s.add({ id: 1 }); }, "ReadOnlyError", "add");
+      assertThrowsName(function () { s.delete(1); }, "ReadOnlyError", "delete");
+      assertThrowsName(function () { s.clear(); }, "ReadOnlyError", "clear");
+      await txDone(tx);
+    });
+  });
+
+  test(G6, "TransactionInactiveError after async turn", async function () {
+    var name = uniqueDbName("tx-inactive");
+    await withDb(name, 1, function (db) {
+      db.createObjectStore("s", { keyPath: "id" });
+    }, async function (db) {
+      var tx = db.transaction(["s"], "readwrite");
+      var s = tx.objectStore("s");
+      await new Promise(function (resolve) { setTimeout(resolve, 0); });
+      assertThrowsName(function () { s.get(1); }, "TransactionInactiveError", "get after setTimeout(0)");
+      assertThrowsName(function () { s.put({ id: 1 }); }, "TransactionInactiveError", "put after setTimeout(0)");
+    });
+  });
+
+  test(G6, "Explicit tx.abort() rolls back writes", async function () {
+    var name = uniqueDbName("tx-abort");
+    await withDb(name, 1, function (db) {
+      db.createObjectStore("s", { keyPath: "id" });
+    }, async function (db) {
+      var seedTx = db.transaction(["s"], "readwrite");
+      seedTx.objectStore("s").put({ id: 1, val: "before" });
+      await txDone(seedTx);
+
+      var aborted = false;
+      var abortError = "unset";
+      var tx = db.transaction(["s"], "readwrite");
+      var s = tx.objectStore("s");
+      var pAbort = new Promise(function (resolve) {
+        tx.onabort = function () {
+          aborted = true;
+          abortError = tx.error;
+          resolve();
+        };
+      });
+      await reqToPromise(s.put({ id: 1, val: "after" }));
+      await reqToPromise(s.add({ id: 2, val: "temp" }));
+      tx.abort();
+      await pAbort;
+
+      assert(aborted, "onabort fired");
+      assertEqual(abortError, null, "explicit abort leaves tx.error === null");
+
+      var rtx = db.transaction(["s"], "readonly");
+      var rs = rtx.objectStore("s");
+      assertDeepEqual(await reqToPromise(rs.get(1)), { id: 1, val: "before" }, "record 1 rolled back");
+      assertEqual(await reqToPromise(rs.get(2)), undefined, "record 2 rolled back");
+      await txDone(rtx);
+    });
+  });
+
+  test(G6, "Aborted versionchange rolls back schema & data mutations", async function () {
+    var name = uniqueDbName("vc-abort");
+    var db = null;
+    try {
+      db = await openDb(name, 1, function (u) {
+        var s = u.createObjectStore("items", { keyPath: "id" });
+        s.put({ id: 1, v: "v1" });
+      });
+      safeClose(db);
+      db = null;
+
+      var upgradeErr = null;
+      try {
+        db = await openDb(name, 2, function (u, _ev, tx) {
+          u.createObjectStore("extra");
+          var s = tx.objectStore("items");
+          s.createIndex("byV", "v");
+          s.put({ id: 2, v: "v2" });
+          tx.abort();
+        });
+      } catch (err) {
+        upgradeErr = err;
+      }
+      assert(upgradeErr !== null, "aborted versionchange rejects open");
+      assertDOMErrorName(upgradeErr, "AbortError", "aborted versionchange");
+
+      db = await openDb(name);
+      assertEqual(db.version, 1, "version restored to 1");
+      assert(!db.objectStoreNames.contains("extra"), "extra store rolled back");
+      var rtx = db.transaction(["items"], "readonly");
+      var rs = rtx.objectStore("items");
+      assert(!rs.indexNames.contains("byV"), "byV index rolled back");
+      assertDeepEqual(await reqToPromise(rs.get(1)), { id: 1, v: "v1" }, "v1 record intact");
+      assertEqual(await reqToPromise(rs.get(2)), undefined, "v2 record rolled back");
+      await txDone(rtx);
+    } finally {
+      await safeCleanup([name], [db]);
+    }
+  });
+
+  test(G6, "Uncaught request error aborts tx vs preventDefault() keeps it alive", async function () {
+    var name = uniqueDbName("tx-bubble");
+    await withDb(name, 1, function (db) {
+      db.createObjectStore("s", { keyPath: "id" });
+    }, async function (db) {
+      var seedTx = db.transaction(["s"], "readwrite");
+      seedTx.objectStore("s").put({ id: 1, v: "initial" });
+      await txDone(seedTx);
+
+      // Part A: uncaught ConstraintError aborts tx and rolls back prior put(2).
+      var txA = db.transaction(["s"], "readwrite");
+      var sA = txA.objectStore("s");
+      sA.put({ id: 2, v: "should-rollback" });
+      sA.add({ id: 1, v: "dup" });
+      var errA = null;
+      await new Promise(function (resolve) {
+        txA.onabort = function () { errA = txA.error; resolve(); };
+        txA.oncomplete = function () { resolve(); };
+      });
+      assert(errA !== null, "txA must abort");
+      assertDOMErrorName(errA, "ConstraintError", "txA abort reason");
+
+      var checkA = db.transaction(["s"], "readonly");
+      assertEqual(await reqToPromise(checkA.objectStore("s").get(2)), undefined, "record 2 rolled back in Part A");
+      await txDone(checkA);
+
+      // Part B: event.preventDefault() prevents abort so tx commits.
+      var txB = db.transaction(["s"], "readwrite");
+      var sB = txB.objectStore("s");
+      sB.put({ id: 2, v: "should-commit" });
+      var dupReq = sB.add({ id: 1, v: "dup" });
+      dupReq.onerror = function (event) {
+        event.preventDefault();
+      };
+      sB.put({ id: 3, v: "after-caught" });
+      await txDone(txB);
+
+      var checkB = db.transaction(["s"], "readonly");
+      var cs = checkB.objectStore("s");
+      assertDeepEqual(await reqToPromise(cs.get(1)), { id: 1, v: "initial" }, "Part B record 1");
+      assertDeepEqual(await reqToPromise(cs.get(2)), { id: 2, v: "should-commit" }, "Part B record 2");
+      assertDeepEqual(await reqToPromise(cs.get(3)), { id: 3, v: "after-caught" }, "Part B record 3");
+      await txDone(checkB);
+    });
+  });
+
+  test(G6, "tx.commit() flushes & commits transaction", async function () {
+    var name = uniqueDbName("tx-commit");
+    await withDb(name, 1, function (db) {
+      db.createObjectStore("s", { keyPath: "id" });
+    }, async function (db) {
+      var tx = db.transaction(["s"], "readwrite");
+      assertEqual(typeof tx.commit, "function", "typeof tx.commit");
+      var s = tx.objectStore("s");
+      var done = txDone(tx);
+      s.put({ id: 1, v: "committed" });
+      tx.commit();
+      assertThrowsName(function () { s.put({ id: 2, v: "late" }); }, "TransactionInactiveError", "write after commit()");
+      await done;
+
+      var rtx = db.transaction(["s"], "readonly");
+      assertDeepEqual(await reqToPromise(rtx.objectStore("s").get(1)), { id: 1, v: "committed" }, "committed record readable");
+      assertEqual(await reqToPromise(rtx.objectStore("s").get(2)), undefined, "late record absent");
+      await txDone(rtx);
+    });
+  });
+
+  // =========================================================================
+  // Group 7: Real-World Library Patterns (Self-Authored Neutral Testbed)
+  // =========================================================================
+  var G7 = "Real-World Library Patterns";
+
+  test(G7, "promise-db: promise wrapper & multi-store atomic transfer", async function () {
+    var name = uniqueDbName("promise-db");
+    await withDb(name, 1, function (db) {
+      db.createObjectStore("accounts", { keyPath: "id" });
+      db.createObjectStore("ledger", { keyPath: "seq", autoIncrement: true });
+    }, async function (db) {
+      // Minimal promise-wrapped database helper.
+      var helper = {
+        runTx: function (stores, mode, fn) {
+          var tx = db.transaction(stores, mode);
+          var done = txDone(tx);
+          return Promise.resolve()
+            .then(function () { return fn(tx); })
+            .then(
+              function (result) { return done.then(function () { return result; }); },
+              function (err) {
+                try { tx.abort(); } catch (_) {}
+                return done.catch(function () {}).then(function () { throw err; });
+              }
+            );
+        }
+      };
+
+      await helper.runTx(["accounts"], "readwrite", async function (tx) {
+        var accts = tx.objectStore("accounts");
+        await reqToPromise(accts.put({ id: "checking", balance: 100 }));
+        await reqToPromise(accts.put({ id: "savings", balance: 50 }));
+      });
+
+      async function transfer(fromId, toId, amount) {
+        return helper.runTx(["accounts", "ledger"], "readwrite", async function (tx) {
+          var accts = tx.objectStore("accounts");
+          var ledger = tx.objectStore("ledger");
+          var from = await reqToPromise(accts.get(fromId));
+          var to = await reqToPromise(accts.get(toId));
+          from.balance -= amount;
+          await reqToPromise(accts.put(from));
+          if (from.balance < 0) {
+            throw new Error("insufficient funds");
+          }
+          to.balance += amount;
+          await reqToPromise(accts.put(to));
+          await reqToPromise(ledger.add({ from: fromId, to: toId, amount: amount }));
+        });
+      }
+
+      await transfer("checking", "savings", 30);
+      var afterOk = await helper.runTx(["accounts", "ledger"], "readonly", async function (tx) {
+        return {
+          checking: (await reqToPromise(tx.objectStore("accounts").get("checking"))).balance,
+          savings: (await reqToPromise(tx.objectStore("accounts").get("savings"))).balance,
+          entries: await reqToPromise(tx.objectStore("ledger").count())
+        };
+      });
+      assertDeepEqual(afterOk, { checking: 70, savings: 80, entries: 1 }, "after valid transfer");
+
+      var failedMsg = null;
+      try {
+        await transfer("checking", "savings", 500);
+      } catch (e) {
+        failedMsg = e.message;
+      }
+      assertEqual(failedMsg, "insufficient funds", "overdraft rejected");
+
+      var afterFail = await helper.runTx(["accounts", "ledger"], "readonly", async function (tx) {
+        return {
+          checking: (await reqToPromise(tx.objectStore("accounts").get("checking"))).balance,
+          savings: (await reqToPromise(tx.objectStore("accounts").get("savings"))).balance,
+          entries: await reqToPromise(tx.objectStore("ledger").count())
+        };
+      });
+      assertDeepEqual(afterFail, { checking: 70, savings: 80, entries: 1 }, "atomic rollback after failed transfer");
+    });
+  });
+
+  test(G7, "kv-store: async key-value store with mixed value types", async function () {
+    var name = uniqueDbName("kv-store");
+    await withDb(name, 1, function (db) {
+      db.createObjectStore("entries");
+    }, async function (db) {
+      var kv = {
+        setItem: function (key, value) {
+          var tx = db.transaction(["entries"], "readwrite");
+          var done = txDone(tx);
+          var req = reqToPromise(tx.objectStore("entries").put(value, key));
+          return Promise.all([req, done]).then(function () { return undefined; });
+        },
+        getItem: function (key) {
+          var tx = db.transaction(["entries"], "readonly");
+          return reqToPromise(tx.objectStore("entries").get(key));
+        },
+        removeItem: function (key) {
+          var tx = db.transaction(["entries"], "readwrite");
+          var done = txDone(tx);
+          var req = reqToPromise(tx.objectStore("entries").delete(key));
+          return Promise.all([req, done]).then(function () { return undefined; });
+        },
+        keys: function () {
+          var tx = db.transaction(["entries"], "readonly");
+          return reqToPromise(tx.objectStore("entries").getAllKeys());
+        },
+        length: function () {
+          var tx = db.transaction(["entries"], "readonly");
+          return reqToPromise(tx.objectStore("entries").count());
+        },
+        clear: function () {
+          var tx = db.transaction(["entries"], "readwrite");
+          var done = txDone(tx);
+          var req = reqToPromise(tx.objectStore("entries").clear());
+          return Promise.all([req, done]).then(function () { return undefined; });
+        },
+        iterate: function (cb) {
+          return new Promise(function (resolve, reject) {
+            var tx = db.transaction(["entries"], "readonly");
+            tx.onabort = function () { reject(tx.error || new Error("iterate aborted")); };
+            var req = tx.objectStore("entries").openCursor();
+            var i = 0;
+            req.onerror = function () { reject(req.error); };
+            req.onsuccess = function () {
+              var c = req.result;
+              if (!c) return resolve(undefined);
+              var stop = cb(c.value, c.key, i++);
+              if (stop !== undefined) return resolve(stop);
+              c.continue();
+            };
+          });
+        }
+      };
+
+      await kv.setItem("s", "text-value");
+      await kv.setItem("n", 123.45);
+      await kv.setItem("o", { nested: { ok: true }, list: [1, 2] });
+      await kv.setItem("bin", new Uint8Array([9, 8, 7]));
+      await kv.setItem("blob", new Blob(["kv-blob"], { type: "text/plain" }));
+
+      assertEqual(await kv.length(), 5, "length === 5");
+      assertDeepEqual(await kv.keys(), ["bin", "blob", "n", "o", "s"], "sorted keys");
+      assertEqual(await kv.getItem("s"), "text-value", "string");
+      assertEqual(await kv.getItem("n"), 123.45, "number");
+      assertDeepEqual(await kv.getItem("o"), { nested: { ok: true }, list: [1, 2] }, "object");
+      assertDeepEqual(await kv.getItem("bin"), new Uint8Array([9, 8, 7]), "Uint8Array");
+      assertEqual(await (await kv.getItem("blob")).text(), "kv-blob", "Blob");
+
+      var seen = [];
+      var stopped = await kv.iterate(function (_v, k) {
+        seen.push(k);
+        if (k === "n") return "stopped-at-n";
+        return undefined;
+      });
+      assertEqual(stopped, "stopped-at-n", "iterate early exit");
+      assertDeepEqual(seen, ["bin", "blob", "n"], "visited prefix");
+
+      await kv.removeItem("n");
+      assertEqual(await kv.length(), 4, "length after removeItem");
+      await kv.clear();
+      assertEqual(await kv.length(), 0, "length after clear");
+    });
+  });
+
+  test(G7, "table-query: v1 -> v2 (backfill) -> v3 schema migration", async function () {
+    var name = uniqueDbName("table-migrate");
+    var db = null;
+    try {
+      db = await openDb(name, 1, function (u) {
+        var s = u.createObjectStore("items", { keyPath: "id" });
+        s.put({ id: 1, category: "Books", price: 12 });
+        s.put({ id: 2, category: "Music", price: 20 });
+        s.put({ id: 3, category: "Books", price: 35 });
+      });
+      safeClose(db);
+
+      // v2: add secondary index and backfill existing rows inside upgradeneeded.
+      db = await openDb(name, 2, function (_u, _ev, tx) {
+        var s = tx.objectStore("items");
+        s.createIndex("byCategory", "category");
+        var req = s.openCursor();
+        req.onsuccess = function () {
+          var c = req.result;
+          if (!c) return;
+          var row = c.value;
+          row.category = row.category.toLowerCase();
+          row.tier = row.price >= 20 ? "premium" : "standard";
+          row.slug = "item-" + row.id;
+          c.update(row);
+          c.continue();
+        };
+      });
+      safeClose(db);
+
+      // v3: add compound index and unique index over backfilled fields.
+      db = await openDb(name, 3, function (_u, _ev, tx) {
+        var s = tx.objectStore("items");
+        s.createIndex("byCategoryPrice", ["category", "price"]);
+        s.createIndex("bySlug", "slug", { unique: true });
+      });
+
+      var rtx = db.transaction(["items"], "readonly");
+      var s = rtx.objectStore("items");
+      var books = await reqToPromise(s.index("byCategory").getAll("books"));
+      assertDeepEqual(books.map(function (r) { return [r.id, r.tier]; }), [[1, "standard"], [3, "premium"]], "v2 backfill indexed");
+
+      var bySlug = await reqToPromise(s.index("bySlug").get("item-2"));
+      assertEqual(bySlug.price, 20, "v3 unique slug lookup");
+      assertEqual(bySlug.tier, "premium", "v2 backfill preserved");
+
+      var cp = await reqToPromise(s.index("byCategoryPrice").getAll(IDBKeyRange.bound(["books", 10], ["books", 40])));
+      assertDeepEqual(cp.map(function (r) { return r.id; }), [1, 3], "v3 compound range query");
+      await txDone(rtx);
+    } finally {
+      await safeCleanup([name], [db]);
+    }
+  });
+
+  test(G7, "table-query: ranged queries, paginated cursor advance(), & atomic batch rollback", async function () {
+    var name = uniqueDbName("table-query");
+    await withDb(name, 1, function (db) {
+      var s = db.createObjectStore("products", { keyPath: "id" });
+      s.createIndex("byCategoryPrice", ["category", "price"]);
+      s.createIndex("bySlug", "slug", { unique: true });
+    }, async function (db) {
+      var wtx = db.transaction(["products"], "readwrite");
+      var ws = wtx.objectStore("products");
+      var rows = [
+        { id: 1, category: "alpha", price: 5, slug: "p1" },
+        { id: 2, category: "alpha", price: 15, slug: "p2" },
+        { id: 3, category: "alpha", price: 25, slug: "p3" },
+        { id: 4, category: "beta", price: 8, slug: "p4" },
+        { id: 5, category: "beta", price: 12, slug: "p5" },
+        { id: 6, category: "beta", price: 22, slug: "p6" },
+        { id: 7, category: "beta", price: 38, slug: "p7" },
+        { id: 8, category: "beta", price: 55, slug: "p8" },
+        { id: 9, category: "gamma", price: 10, slug: "p9" },
+        { id: 10, category: "gamma", price: 20, slug: "p10" },
+        { id: 11, category: "gamma", price: 30, slug: "p11" },
+        { id: 12, category: "gamma", price: 40, slug: "p12" }
+      ];
+      for (var i = 0; i < rows.length; i++) ws.put(rows[i]);
+      await txDone(wtx);
+
+      // Ranged compound index query
+      var rtx = db.transaction(["products"], "readonly");
+      var matched = await reqToPromise(
+        rtx.objectStore("products").index("byCategoryPrice").getAll(IDBKeyRange.bound(["beta", 10], ["beta", 40]))
+      );
+      assertDeepEqual(matched.map(function (r) { return r.id; }), [5, 6, 7], "compound range beta 10..40");
+      await txDone(rtx);
+
+      // Paginated scan with advance(offset)
+      function fetchPage(offset, limit) {
+        return new Promise(function (resolve, reject) {
+          var page = [];
+          var skipped = offset === 0;
+          var ptx = db.transaction(["products"], "readonly");
+          var req = ptx.objectStore("products").openCursor();
+          req.onerror = function () { reject(req.error); };
+          req.onsuccess = function () {
+            var c = req.result;
+            if (!c) return resolve(page);
+            if (!skipped) {
+              skipped = true;
+              c.advance(offset);
+              return;
+            }
+            page.push(c.value.id);
+            if (page.length >= limit) {
+              return resolve(page);
+            }
+            c.continue();
+          };
+        });
+      }
+
+      var combined = [];
+      for (var p = 0; p < 4; p++) {
+        var pg = await fetchPage(p * 3, 3);
+        assertEqual(pg.length, 3, "page " + p + " size");
+        combined = combined.concat(pg);
+      }
+      assertDeepEqual(combined, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], "paginated union");
+
+      // Atomic batch write rollback when 2nd item collides on unique index
+      var btx = db.transaction(["products"], "readwrite");
+      var bs = btx.objectStore("products");
+      bs.put({ id: 101, category: "alpha", price: 1, slug: "new-1" });
+      bs.put({ id: 102, category: "alpha", price: 2, slug: "p5" }); // collides with id 5
+      bs.put({ id: 103, category: "alpha", price: 3, slug: "new-3" });
+      var batchErr = null;
+      await new Promise(function (resolve) {
+        btx.onabort = function () { batchErr = btx.error; resolve(); };
+        btx.oncomplete = function () { resolve(); };
+      });
+      assert(batchErr !== null, "batch write must abort");
+      assertDOMErrorName(batchErr, "ConstraintError", "batch collision");
+
+      var verifyTx = db.transaction(["products"], "readonly");
+      assertEqual(await reqToPromise(verifyTx.objectStore("products").count()), 12, "batch rolled back cleanly");
+      assertEqual(await reqToPromise(verifyTx.objectStore("products").get(101)), undefined, "item 101 absent");
+      await txDone(verifyTx);
+    });
+  });
+
+  // =========================================================================
+  // Group 8: DedicatedWorker IndexedDB Sharing
+  // =========================================================================
+  var G8 = "DedicatedWorker IndexedDB Sharing";
+
+  test(G8, "DedicatedWorker writes & Window reads shared database", async function () {
+    requireIDB();
+    if (typeof Worker === "undefined") {
+      fail("Worker is not defined on globalThis");
+    }
+    if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
+      fail("URL.createObjectURL is not available for blob Worker");
+    }
+
+    var name = uniqueDbName("worker-share");
+    var db = null;
+    var worker = null;
+    var blobUrl = null;
+    try {
+      db = await openDb(name, 1, function (u) {
+        u.createObjectStore("shared", { keyPath: "id" });
+      });
+      var wtx = db.transaction(["shared"], "readwrite");
+      await reqToPromise(wtx.objectStore("shared").put({ id: "from-window", payload: 1 }));
+      await txDone(wtx);
+      safeClose(db);
+      db = null;
+
+      var workerSource = [
+        "self.onmessage = function (ev) {",
+        "  var dbName = ev.data.dbName;",
+        "  if (typeof indexedDB === 'undefined' || !indexedDB) {",
+        "    self.postMessage({ ok: false, error: 'indexedDB missing in Worker' });",
+        "    return;",
+        "  }",
+        "  var req = indexedDB.open(dbName);",
+        "  req.onerror = function () {",
+        "    self.postMessage({ ok: false, error: 'Worker open failed: ' + (req.error ? req.error.name : 'unknown') });",
+        "  };",
+        "  req.onsuccess = function () {",
+        "    var wdb = req.result;",
+        "    var tx = wdb.transaction(['shared'], 'readwrite');",
+        "    var store = tx.objectStore('shared');",
+        "    var getReq = store.get('from-window');",
+        "    getReq.onsuccess = function () {",
+        "      var seen = getReq.result ? getReq.result.payload : null;",
+        "      store.put({ id: 'from-worker', payload: 2, seen: seen });",
+        "    };",
+        "    tx.oncomplete = function () {",
+        "      wdb.close();",
+        "      self.postMessage({ ok: true });",
+        "    };",
+        "    tx.onabort = function () {",
+        "      var msg = tx.error ? tx.error.name + ': ' + tx.error.message : 'aborted';",
+        "      wdb.close();",
+        "      self.postMessage({ ok: false, error: msg });",
+        "    };",
+        "  };",
+        "};"
+      ].join("\n");
+
+      blobUrl = URL.createObjectURL(new Blob([workerSource], { type: "text/javascript" }));
+      worker = new Worker(blobUrl);
+
+      var reply = await new Promise(function (resolve, reject) {
+        worker.onmessage = function (ev) { resolve(ev.data); };
+        worker.onerror = function (err) { reject(new Error(err.message || "Worker error")); };
+        worker.postMessage({ dbName: name });
+      });
+      assert(reply && reply.ok === true, "Worker failed: " + (reply ? reply.error : "no response"));
+
+      worker.terminate();
+      worker = null;
+
+      db = await openDb(name);
+      var rtx = db.transaction(["shared"], "readonly");
+      var rec = await reqToPromise(rtx.objectStore("shared").get("from-worker"));
+      await txDone(rtx);
+
+      assertDeepEqual(rec, { id: "from-worker", payload: 2, seen: 1 }, "Window reads Worker record");
+    } finally {
+      if (worker) {
+        try { worker.terminate(); } catch (_) {}
+      }
+      if (blobUrl && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+        try { URL.revokeObjectURL(blobUrl); } catch (_) {}
+      }
+      await safeCleanup([name], [db]);
+    }
+  });
+
+  // --- UI rendering ---
+
+  function hasDOM() {
+    return typeof document !== "undefined" && document && typeof document.getElementById === "function";
+  }
+
+  function applyFilter() {
+    if (!hasDOM()) return;
+    var rows = document.querySelectorAll("#results-body tr[data-status]");
+    for (var i = 0; i < rows.length; i++) {
+      var st = rows[i].getAttribute("data-status");
+      var show = activeFilter === "all" || st === activeFilter;
+      rows[i].classList.toggle("hidden", !show);
+    }
+    var btnAll = document.getElementById("filter-all");
+    var btnFail = document.getElementById("filter-fail");
+    var btnPass = document.getElementById("filter-pass");
+    if (btnAll) btnAll.classList.toggle("active", activeFilter === "all");
+    if (btnFail) btnFail.classList.toggle("active", activeFilter === "fail");
+    if (btnPass) btnPass.classList.toggle("active", activeFilter === "pass");
+  }
+
+  function renderInitialTable() {
+    if (!hasDOM()) return;
+    var tbody = document.getElementById("results-body");
+    if (!tbody) return;
+    tbody.textContent = "";
+    var lastGroup = null;
+    for (var i = 0; i < tests.length; i++) {
+      var t = tests[i];
+      if (t.group !== lastGroup) {
+        lastGroup = t.group;
+        var gr = document.createElement("tr");
+        gr.className = "group-row";
+        var gd = document.createElement("td");
+        gd.colSpan = 5;
+        gd.textContent = t.group;
+        gr.appendChild(gd);
+        tbody.appendChild(gr);
+      }
+      var tr = document.createElement("tr");
+      tr.id = "test-row-" + i;
+      tr.setAttribute("data-status", "pending");
+
+      var tdIdx = document.createElement("td");
+      tdIdx.className = "col-idx";
+      tdIdx.textContent = String(i + 1);
+
+      var tdGroup = document.createElement("td");
+      tdGroup.className = "col-group";
+      tdGroup.textContent = t.group;
+
+      var tdName = document.createElement("td");
+      var nameDiv = document.createElement("div");
+      nameDiv.textContent = t.name;
+      tdName.appendChild(nameDiv);
+
+      var tdStatus = document.createElement("td");
+      tdStatus.className = "col-status";
+      var pill = document.createElement("span");
+      pill.className = "pill pending";
+      pill.textContent = "...";
+      tdStatus.appendChild(pill);
+
+      var tdTime = document.createElement("td");
+      tdTime.className = "col-time";
+      tdTime.textContent = "-";
+
+      tr.appendChild(tdIdx);
+      tr.appendChild(tdGroup);
+      tr.appendChild(tdName);
+      tr.appendChild(tdStatus);
+      tr.appendChild(tdTime);
+      tbody.appendChild(tr);
+    }
+  }
+
+  function updateRow(index, passed, durationMs, errorText) {
+    if (!hasDOM()) return;
+    var tr = document.getElementById("test-row-" + index);
+    if (!tr) return;
+    tr.setAttribute("data-status", passed ? "pass" : "fail");
+    var pill = tr.querySelector(".pill");
+    if (pill) {
+      pill.className = "pill " + (passed ? "pass" : "fail");
+      pill.textContent = passed ? "PASS" : "FAIL";
+    }
+    var tdTime = tr.querySelector(".col-time");
+    if (tdTime) tdTime.textContent = durationMs + "ms";
+    var tdName = tr.children[2];
+    if (tdName && !passed && errorText) {
+      var errDiv = document.createElement("div");
+      errDiv.className = "err";
+      errDiv.textContent = errorText;
+      tdName.appendChild(errDiv);
+    }
+    if (activeFilter !== "all" && tr.getAttribute("data-status") !== activeFilter) {
+      tr.classList.add("hidden");
+    }
+  }
+
+  function updateSummary(passed, failed, total, elapsedMs, done) {
+    if (!hasDOM()) return;
+    var elPass = document.getElementById("count-pass");
+    var elFail = document.getElementById("count-fail");
+    var elTotal = document.getElementById("count-total");
+    var elDur = document.getElementById("duration");
+    var badge = document.getElementById("status-badge");
+    if (elPass) elPass.textContent = String(passed);
+    if (elFail) elFail.textContent = String(failed);
+    if (elTotal) elTotal.textContent = String(total);
+    if (elDur) elDur.textContent = elapsedMs + "ms";
+    if (badge) {
+      if (!done) {
+        badge.className = "badge";
+        badge.textContent = "RUNNING";
+      } else if (failed === 0) {
+        badge.className = "badge pass";
+        badge.textContent = "PASS";
+      } else {
+        badge.className = "badge fail";
+        badge.textContent = "FAIL";
+      }
+    }
+  }
+
+  function formatSingleLine(text) {
+    return String(text || "").replace(/\s+/g, " ").trim().slice(0, 140);
+  }
+
+  async function runAllTests() {
+    if (running) return window.__idbHarnessDone;
+    running = true;
+    var runBtn = hasDOM() ? document.getElementById("run-btn") : null;
+    if (runBtn) runBtn.disabled = true;
+
+    renderInitialTable();
+    var total = tests.length;
+    var passed = 0;
+    var failed = 0;
+    var failures = [];
+    var suiteStart = Date.now();
+    updateSummary(0, 0, total, 0, false);
+
+    for (var i = 0; i < total; i++) {
+      var t = tests[i];
+      var tStart = Date.now();
+      try {
+        await withTimeout(Promise.resolve().then(t.fn), TEST_TIMEOUT_MS, t.name);
+        var okMs = Date.now() - tStart;
+        passed += 1;
+        updateRow(i, true, okMs, "");
+      } catch (err) {
+        var failMs = Date.now() - tStart;
+        var msg = err && err.message ? err.message : String(err);
+        if (err && err.name && err.name !== "Error" && msg.indexOf(err.name) !== 0) {
+          msg = err.name + ": " + msg;
+        }
+        failed += 1;
+        failures.push({ name: t.group + " > " + t.name, error: msg });
+        updateRow(i, false, failMs, msg);
+      }
+      updateSummary(passed, failed, total, Date.now() - suiteStart, false);
+    }
+
+    var elapsed = Date.now() - suiteStart;
+    updateSummary(passed, failed, total, elapsed, true);
+
+    var summary = { passed: passed, failed: failed, total: total, failures: failures };
+    if (hasDOM()) {
+      if (failed === 0) {
+        document.title = "idb-harness:PASS:" + passed + "/" + total;
+      } else {
+        var first = failures[0];
+        var firstSummary = formatSingleLine(first.name + " - " + first.error);
+        document.title = "idb-harness:FAIL:" + failed + "/" + total + ":" + firstSummary;
+      }
+    }
+    if (runBtn) runBtn.disabled = false;
+    running = false;
+    return summary;
+  }
+
+  function startRun() {
+    var promise = runAllTests();
+    globalThis.__idbHarnessDone = promise;
+    if (typeof window !== "undefined") {
+      window.__idbHarnessDone = promise;
+    }
+    return promise;
+  }
+
+  if (hasDOM()) {
+    var runBtn = document.getElementById("run-btn");
+    if (runBtn) runBtn.addEventListener("click", function () { startRun(); });
+    var btnAll = document.getElementById("filter-all");
+    var btnFail = document.getElementById("filter-fail");
+    var btnPass = document.getElementById("filter-pass");
+    if (btnAll) btnAll.addEventListener("click", function () { activeFilter = "all"; applyFilter(); });
+    if (btnFail) btnFail.addEventListener("click", function () { activeFilter = "fail"; applyFilter(); });
+    if (btnPass) btnPass.addEventListener("click", function () { activeFilter = "pass"; applyFilter(); });
+  }
+
+  startRun();
+})();
+</script>
+</body>
+</html>

@@ -7,6 +7,14 @@ final class ScriptBlob: JSImmutableClone {
     let type: String
     private let file: FileInfo?
     var name: String? { file?.name }
+    var fileLastModified: Double? { file?.lastModified }
+
+    static func restored(bytes: Data, type: String, name: String?, lastModified: Double?) -> ScriptBlob {
+        if let name {
+            return ScriptBlob(bytes: bytes, type: type, name: name, lastModified: lastModified)
+        }
+        return ScriptBlob(bytes: bytes, type: type)
+    }
 
     struct Prototypes {
         let blob: JSObject

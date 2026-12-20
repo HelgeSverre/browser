@@ -103,19 +103,30 @@ extension ScriptBridge {
         }
     }
 
+    /// Live document collections (HTML §3.1.5), each filtering descendants in tree order.
     func installDocumentScripts(_ prototype: JSHostInterface) {
-        let cache = JSHostSlot("scripts")
-        prototype.getter("scripts") { [weak self] receiver in
-            guard let self, case .object(let object) = receiver else {
-                throw JSError.type("Expected a Document")
+        let collections: [(String, (Node) -> Bool)] = [
+            ("scripts", { $0.tag == "script" }),
+            ("images", { $0.tag == "img" }),
+            ("embeds", { $0.tag == "embed" }),
+            ("plugins", { $0.tag == "embed" }),
+            ("links", { ($0.tag == "a" || $0.tag == "area") && $0["href"] != nil }),
+            ("anchors", { $0.tag == "a" && $0["name"] != nil }),
+        ]
+        for (name, matches) in collections {
+            let cache = JSHostSlot(name)
+            prototype.getter(name) { [weak self] receiver in
+                guard let self, case .object(let object) = receiver else {
+                    throw JSError.type("Expected a Document")
+                }
+                let document = try wrappedParent(receiver, as: .document)
+                if let collection = cache[object] { return collection }
+                let collection = makeCollection(owner: object) {
+                    document.descendants.filter { $0.namespace == .html && matches($0) }
+                }
+                cache[object] = collection
+                return collection
             }
-            let document = try wrappedParent(receiver, as: .document)
-            if let scripts = cache[object] { return scripts }
-            let scripts = makeCollection(owner: object) {
-                document.descendants.filter { $0.namespace == .html && $0.tag == "script" }
-            }
-            cache[object] = scripts
-            return scripts
         }
     }
 
@@ -231,6 +242,7 @@ extension ScriptBridge {
             return .string(try wrappedParent(receiver, as: .document).contentType.rawValue)
         }
         installNodeFactories(on: prototype)
+        installDocumentStreams(on: prototype)
         prototype.method("importNode", length: 1) { [weak self] receiver, arguments in
             guard let self else { return .undefined }
             let owner = try wrappedParent(receiver, as: .document)

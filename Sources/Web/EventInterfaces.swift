@@ -40,6 +40,10 @@ final class EventInterfaces {
         keyOptions: [.weakMemory, .objectPointerPersonality],
         valueOptions: .weakMemory
     )
+    private let targetWrappers = NSMapTable<DOMEventTarget, JSObject>(
+        keyOptions: [.weakMemory, .objectPointerPersonality],
+        valueOptions: .weakMemory
+    )
     var wrapNode: (DOMEventTarget?) -> JSValue = { _ in .null }
     var scrollOffset: () -> CGPoint = { .zero }
     var targetOrigin: (Node) -> CGPoint? = { _ in nil }
@@ -155,10 +159,17 @@ final class EventInterfaces {
         }
     }
 
+    func registerTarget(_ object: JSObject, for endpoint: DOMEventTarget) {
+        targetWrappers.setObject(object, forKey: endpoint)
+    }
+
     private func wrapTarget(_ endpoint: DOMEventTarget?, of object: JSObject) -> JSValue {
         guard let endpoint else { return .null }
         if case .object(let source)? = target[object], source.eventTarget === endpoint {
             return .object(source)
+        }
+        if let registered = targetWrappers.object(forKey: endpoint) {
+            return .object(registered)
         }
         return wrapNode(endpoint)
     }
@@ -502,17 +513,29 @@ final class EventInterfaces {
     }
 
     func createEvent(_ name: String) throws -> JSValue {
-        let custom: Bool
+        enum Interface { case event, custom, ui }
+        let interface: Interface
         switch name.lowercased() {
-        case "event", "events", "htmlevents": custom = false
-        case "customevent": custom = true
+        case "event", "events", "htmlevents": interface = .event
+        case "customevent": interface = .custom
+        case "uievent", "uievents": interface = .ui
         default: throw JSHostException("NotSupportedError", "Unsupported event interface")
         }
         let event = DOMEvent(type: "")
         event.initialized = false
         event.isTrusted = false
-        let object = context.makeHostObject(prototype: custom ? customPrototype : eventPrototype)
-        if custom { detail[object] = .null }
+        let prototype =
+            switch interface {
+            case .event: eventPrototype
+            case .custom: customPrototype
+            case .ui: uiPrototype
+            }
+        let object = context.makeHostObject(prototype: prototype)
+        switch interface {
+        case .event: break
+        case .custom: detail[object] = .null
+        case .ui: try uiFields.initializeLegacy(object, in: context, view: .null, detail: .undefined)
+        }
         bind(object, to: event)
         return .object(object)
     }
@@ -700,7 +723,9 @@ final class EventInterfaces {
             case "PointerEvent": uiFields.installPointer(on: interface, in: context)
             case "WheelEvent": uiFields.installWheel(on: interface)
             case "CompositionEvent": uiFields.installComposition(on: interface)
-            default: uiFields.install(on: interface)
+            default:
+                uiFields.install(on: interface)
+                if name == "UIEvent" { installLegacyUIInit(on: interface) }
             }
             return interface.prototype
         }
@@ -848,6 +873,25 @@ final class EventInterfaces {
             installEventMembers(interface)
         }
         return interface.prototype
+    }
+
+    /// UI Events legacy `initUIEvent(type, bubbles, cancelable, view, detail)`.
+    private func installLegacyUIInit(on interface: JSHostInterface) {
+        interface.method("initUIEvent", length: 1) { [weak self] receiver, arguments in
+            let event = try Self.event(receiver)
+            guard let self, case .object(let object) = receiver, uiFields.isUIEvent(object),
+                let first = arguments.first
+            else {
+                throw JSError.type("Invalid event initialization")
+            }
+            let type = try context.string(first)
+            guard !event.dispatching else { return .undefined }
+            func argument(_ index: Int) -> JSValue { arguments.dropFirst(index).first ?? .undefined }
+            try uiFields.initializeLegacy(object, in: context, view: argument(3), detail: argument(4))
+            event.initialize(type: type, bubbles: argument(1).isTruthy, cancelable: argument(2).isTruthy)
+            target[object] = nil
+            return .undefined
+        }
     }
 
     private static func detailValue(_ value: JSValue) -> JSValue {

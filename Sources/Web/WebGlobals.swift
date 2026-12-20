@@ -68,6 +68,7 @@ enum WebGlobals {
         ScriptAbortSignal.installTimeout(in: context, events: events, timers: timers)
         ScriptScheduler.install(in: context, events: events, timers: timers)
         ScriptFileReader.install(in: context, events: events, timers: timers, isWindow: isWindow)
+        ScriptIndexedDB.install(in: context, events: events, timers: timers)
         ScriptNotifications.install(
             in: context,
             events: events,

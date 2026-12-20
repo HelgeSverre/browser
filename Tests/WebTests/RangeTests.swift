@@ -227,6 +227,48 @@ import Testing
         )
     }
 
+    @Test func documentLevelBoundariesAcceptCommentsAndRejectInvalidChildren() async throws {
+        try await check(
+            "",
+            """
+            const doc = document.implementation.createHTMLDocument("t");
+            const c = doc.createComment("c");
+            const r = doc.createRange();
+            r.setStart(doc, 0);
+            r.collapse(true);
+            r.insertNode(c);
+            check(doc.firstChild === c && r.startContainer === doc && r.endOffset === 1, "comment inserted at document start");
+            r.setEnd(doc, 2);
+            check(rejects("HierarchyRequestError", () => r.insertNode(doc.createElement("b"))), "second element");
+            const cc = doc.createComment("abc");
+            doc.body.append(cc, doc.createComment("def"));
+            r.setStart(cc, 1);
+            r.setEnd(cc.nextSibling, 2);
+            check(rejects("InvalidStateError", () => r.surroundContents(doc.createElement("a"))), "partial comments");
+            check(r.toString() === "", "comments contribute no text");
+            r.selectNodeContents(doc);
+            check(r.toString() === "t", "only the title text");
+            """
+        )
+    }
+
+    @Test func trailingWhitespaceAfterRootElementStaysOutOfTheDocumentRange() async throws {
+        try await check(
+            "",
+            """
+            const doc = new DOMParser().parseFromString("<!DOCTYPE html><html><body>Hi</body></html>\\n", "text/html");
+            check([...doc.childNodes].every(n => n.nodeType !== 3), "no Text child of Document");
+            const r = doc.createRange();
+            r.selectNodeContents(doc);
+            check(r.toString() === "Hi\\n", "whitespace is body text: " + JSON.stringify(r.toString()));
+            r.setStart(doc, 0);
+            r.collapse(true);
+            r.insertNode(doc.createComment("x"));
+            check(doc.firstChild.nodeType === 8, "comment inserted before doctype");
+            """
+        )
+    }
+
     @Test func contextualFragmentAndClientRects() async throws {
         try await check(
             "<style>#box { width: 120px; height: 40px; }</style><div id=box>sample</div>",

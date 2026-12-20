@@ -126,6 +126,8 @@ private indirect enum MediaConditionExpression: Sendable {
     case orientation(Bool?)  // true = portrait, false = landscape, nil = boolean presence
     case aspectRatio(numerator: Double, denominator: Double, comparison: MediaComparison, reversed: Bool)
     case hasAspectRatio
+    /// A device capability with a fixed integer value, such as `color`.
+    case capability(actual: Double, value: Double, MediaComparison, reversed: Bool)
     case negated(MediaConditionExpression)
     case conjunction(MediaConditionExpression, MediaConditionExpression)
     case disjunction(MediaConditionExpression, MediaConditionExpression)
@@ -158,6 +160,9 @@ private indirect enum MediaConditionExpression: Sendable {
         case .hasAspectRatio:
             guard let height else { return .unknown }
             return width > 0 && height > 0 ? .true : .false
+        case .capability(let actual, let value, let comparison, let reversed):
+            return (reversed ? comparison.matches(value, actual) : comparison.matches(actual, value))
+                ? .true : .false
         case .negated(let expression):
             return expression.evaluate(width: width, height: height).negated()
         case .conjunction(let lhs, let rhs):
@@ -299,8 +304,41 @@ private struct MediaQueryParser {
         }
     }
 
+    /// Media Queries §6: a headless document renders to an 8-bit-per-component
+    /// colour display without a colour lookup table or a monochrome mode.
+    private static let capabilities: [String: Double] = ["color": 8, "color-index": 0, "monochrome": 0]
+
+    /// Splits `min-`/`max-` prefixes from a capability feature name.
+    private func capability(_ name: String) -> (actual: Double, comparison: MediaComparison)? {
+        if let actual = Self.capabilities[name] { return (actual, .equal) }
+        if name.hasPrefix("min-"), let actual = Self.capabilities[String(name.dropFirst(4))] {
+            return (actual, .greaterThanOrEqual)
+        }
+        if name.hasPrefix("max-"), let actual = Self.capabilities[String(name.dropFirst(4))] {
+            return (actual, .lessThanOrEqual)
+        }
+        return nil
+    }
+
+    private func mediaInteger(_ source: String) -> Double? {
+        guard let number = cssNumber(source.trimmingCharacters(in: .whitespacesAndNewlines)),
+            number >= 0, number == number.rounded()
+        else { return nil }
+        return number
+    }
+
     private func feature(name: String, value: String) -> MediaConditionExpression {
+        if let (actual, comparison) = capability(name) {
+            guard let integer = mediaInteger(value) else { return .constant(.unknown) }
+            return .capability(actual: actual, value: integer, comparison, reversed: false)
+        }
         switch name {
+        case "grid":
+            guard let integer = mediaInteger(value), integer <= 1 else { return .constant(.unknown) }
+            return .capability(actual: 0, value: integer, .equal, reversed: false)
+        case "scan":
+            guard value == "progressive" || value == "interlace" else { return .constant(.unknown) }
+            return .constant(value == "progressive" ? .true : .false)
         case "min-width":
             guard let length = mediaLength(value) else { return .constant(.unknown) }
             return .width(length, .greaterThanOrEqual, false)
@@ -376,6 +414,10 @@ private struct MediaQueryParser {
         case "hover", "any-hover", "pointer", "any-pointer", "prefers-color-scheme": return .constant(.true)
         case "prefers-contrast": return .constant(preferences.increasedContrast ? .true : .false)
         case "forced-colors": return .constant(.false)
+        case "color", "color-index", "monochrome":
+            return .capability(actual: Self.capabilities[name] ?? 0, value: 0, .greaterThan, reversed: false)
+        case "grid": return .constant(.false)
+        case "scan": return .constant(.true)
         case "prefers-reduced-motion", "prefers-reduced-transparency":
             return feature(name: name, value: "reduce")
         default: return .constant(.unknown)
@@ -398,6 +440,11 @@ private struct MediaQueryParser {
         case "aspect-ratio":
             guard let (n, d) = parseMediaRatio(value) else { return .constant(.unknown) }
             return .aspectRatio(numerator: n, denominator: d, comparison: comparison, reversed: reversed)
+        case "color", "color-index", "monochrome":
+            guard let integer = mediaInteger(value), let actual = Self.capabilities[name] else {
+                return .constant(.unknown)
+            }
+            return .capability(actual: actual, value: integer, comparison, reversed: reversed)
         default:
             return .constant(.unknown)
         }
@@ -419,6 +466,14 @@ private struct MediaQueryParser {
             guard let lower = mediaLength(lowerValue), let upper = mediaLength(upperValue)
             else { return .constant(.unknown) }
             return .conjunction(.height(lower, lowerComparison, true), .height(upper, upperComparison, false))
+        case "color", "color-index", "monochrome":
+            guard let lower = mediaInteger(lowerValue), let upper = mediaInteger(upperValue),
+                let actual = Self.capabilities[name]
+            else { return .constant(.unknown) }
+            return .conjunction(
+                .capability(actual: actual, value: lower, lowerComparison, reversed: true),
+                .capability(actual: actual, value: upper, upperComparison, reversed: false)
+            )
         case "aspect-ratio":
             guard let lower = parseMediaRatio(lowerValue), let upper = parseMediaRatio(upperValue)
             else { return .constant(.unknown) }

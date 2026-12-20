@@ -86,12 +86,24 @@ package enum JSStructuredCloneNode: Sendable, Equatable {
 
     case array(length: Int, properties: [JSStructuredCloneProperty])
     case object(properties: [JSStructuredCloneProperty])
+    case map([JSStructuredCloneMapEntry])
+    case set([JSStructuredCloneValue])
     case date(Double)
     case regExp(source: JSString, flags: String)
     case arrayBuffer([UInt8])
     case hostObject(JSHostClone)
     case hostTransfer(Int)
     case view(ViewKind, buffer: Int, byteOffset: Int, byteLength: Int)
+}
+
+package struct JSStructuredCloneMapEntry: Sendable, Equatable {
+    package let key: JSStructuredCloneValue
+    package let value: JSStructuredCloneValue
+
+    package init(key: JSStructuredCloneValue, value: JSStructuredCloneValue) {
+        self.key = key
+        self.value = value
+    }
 }
 
 package struct JSStructuredCloneProperty: Sendable, Equatable {
@@ -213,10 +225,18 @@ final class JSStructuredCloneSerializer {
     // Keep each source alive until serialization ends. A later getter can drop
     // all other references and return a new object at the same address.
     private final class Record {
+        enum CollectionKind {
+            case map
+            case set
+        }
         let source: JSObject
         let length: Int?
         var remaining: ArraySlice<JSString>
         var properties: [JSStructuredCloneProperty] = []
+        var collectionKind: CollectionKind?
+        var remainingEntries: ArraySlice<(key: JSValue, value: JSValue)> = []
+        var mapEntries: [JSStructuredCloneMapEntry] = []
+        var setValues: [JSStructuredCloneValue] = []
         var intrinsic: JSStructuredCloneNode?
 
         init(source: JSObject, keys: [JSString] = [], intrinsic: JSStructuredCloneNode? = nil) {
@@ -226,8 +246,23 @@ final class JSStructuredCloneSerializer {
             self.intrinsic = intrinsic
         }
 
+        init(source: JSObject, collectionKind: CollectionKind, entries: [(key: JSValue, value: JSValue)]) {
+            self.source = source
+            length = nil
+            remaining = []
+            self.collectionKind = collectionKind
+            self.remainingEntries = entries[...]
+            self.intrinsic = nil
+        }
+
         var node: JSStructuredCloneNode {
             if let intrinsic { return intrinsic }
+            if let collectionKind {
+                switch collectionKind {
+                case .map: return .map(mapEntries)
+                case .set: return .set(setValues)
+                }
+            }
             if let length { return .array(length: length, properties: properties) }
             return .object(properties: properties)
         }
@@ -285,6 +320,22 @@ final class JSStructuredCloneSerializer {
         // Visit getters depth first without consuming the worker's native stack.
         // Snapshot enumerability once, then recheck only ownership before reading.
         while let record = pending.last {
+            if let collectionKind = record.collectionKind {
+                guard let entry = record.remainingEntries.popFirst() else {
+                    pending.removeLast()
+                    continue
+                }
+                switch collectionKind {
+                case .map:
+                    let key = try encode(entry.key)
+                    let value = try encode(entry.value)
+                    record.mapEntries.append(.init(key: key, value: value))
+                case .set:
+                    let value = try encode(entry.key)
+                    record.setValues.append(value)
+                }
+                continue
+            }
             guard let name = record.remaining.popFirst() else {
                 pending.removeLast()
                 continue
@@ -414,6 +465,19 @@ final class JSStructuredCloneSerializer {
                 host = JSHostClone(state: source.structuredCloneMetadata, references: references)
             } else if let state = object.hostState as? any JSImmutableClone {
                 host = JSHostClone(state: state, references: [])
+            } else if let collection = object.collection {
+                let entries = collection.liveEntries
+                guard entries.count <= limits.maximumProperties - propertyCount else {
+                    throw JSStructuredCloneError.maximumPropertyCountExceeded
+                }
+                propertyCount += entries.count
+                let record = Record(
+                    source: object,
+                    collectionKind: collection.isSet ? .set : .map,
+                    entries: entries
+                )
+                pending.append(record)
+                return try register(record)
             } else {
                 let prototype = interpreter.prototype(of: object)
                 guard prototype == nil || prototype === interpreter.objectPrototype else {
@@ -491,6 +555,14 @@ struct JSStructuredCloneReconstructor {
                 objects.append(array)
             case .object:
                 objects.append(interpreter.makeObject())
+            case .map:
+                let object = interpreter.makeObject(prototype: interpreter.mapPrototype)
+                object.collection = JSCollection(isSet: false)
+                objects.append(object)
+            case .set:
+                let object = interpreter.makeObject(prototype: interpreter.setPrototype)
+                object.collection = JSCollection(isSet: true)
+                objects.append(object)
             case .date(let time):
                 objects.append(interpreter.makeDate(time: time))
             case .regExp(let source, let flags):
@@ -524,16 +596,32 @@ struct JSStructuredCloneReconstructor {
         }
 
         for (index, node) in clone.nodes.enumerated() {
-            let properties: [JSStructuredCloneProperty]
             switch node {
-            case .array(_, let values), .object(let values): properties = values
-            case .date, .regExp, .arrayBuffer, .hostObject, .hostTransfer, .view: continue
-            }
-            for property in properties {
-                objects[index].defineOwn(
-                    .string(property.name),
-                    JSProperty(slot: .data(try value(property.value, objects: objects)))
-                )
+            case .array(_, let values), .object(let values):
+                for property in values {
+                    objects[index].defineOwn(
+                        .string(property.name),
+                        JSProperty(slot: .data(try value(property.value, objects: objects)))
+                    )
+                }
+            case .map(let entries):
+                guard let collection = objects[index].collection, !collection.isSet else {
+                    throw JSStructuredCloneError.invalidGraph
+                }
+                for entry in entries {
+                    let key = try value(entry.key, objects: objects)
+                    let val = try value(entry.value, objects: objects)
+                    collection.set(key, val)
+                }
+            case .set(let values):
+                guard let collection = objects[index].collection, collection.isSet else {
+                    throw JSStructuredCloneError.invalidGraph
+                }
+                for item in values {
+                    collection.add(try value(item, objects: objects))
+                }
+            case .date, .regExp, .arrayBuffer, .hostObject, .hostTransfer, .view:
+                continue
             }
         }
         return try value(clone.root, objects: objects)
@@ -590,6 +678,17 @@ struct JSStructuredCloneReconstructor {
             case .object(let values):
                 length = nil
                 properties = values
+            case .map(let entries):
+                for entry in entries {
+                    try validate(entry.key)
+                    try validate(entry.value)
+                }
+                continue
+            case .set(let values):
+                for item in values {
+                    try validate(item)
+                }
+                continue
             }
             var names: Set<JSString> = []
             for property in properties {

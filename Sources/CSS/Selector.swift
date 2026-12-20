@@ -651,6 +651,7 @@ private enum Condition: Sendable {
     case has([Selector])
     case nth(Int64, Int64, reversed: Bool, sameType: Bool)
     case dir(String)
+    case lang([String])
     case pseudo(String)
     case never
 
@@ -711,6 +712,9 @@ private enum Condition: Sendable {
         case .dir(let expected):
             guard expected == "ltr" || expected == "rtl" else { return false }
             return htmlDirectionality(of: node) == expected
+        case .lang(let ranges):
+            guard let language = contentLanguage(of: node) else { return false }
+            return ranges.contains { languageRange($0, matches: language) }
         case .pseudo(let name):
             switch name {
             case "scope":
@@ -719,7 +723,9 @@ private enum Condition: Sendable {
             case "root": return node.parent?.tag == "#document"
             case "link", "any-link":
                 return (node.tag == "a" || node.tag == "area") && node.attributeList["href"] != nil
-            case "empty": return !node.children.contains { $0.tag != "#comment" }
+            case "empty":
+                // Selectors §3.6.5.1: only elements and non-zero-length text affect emptiness.
+                return !node.children.contains { !$0.isCharacterData || ($0.isText && !$0.data.isEmpty) }
             case "only-child": return node.isOnlyElementChild
             case "only-of-type": return node.isOnlyElementOfType
             case "checked":
@@ -952,7 +958,12 @@ private struct SelectorParser {
                             attributeNames.insert("dir")
                             part.conditions.append(.dir(direction))
                             part.addSpecificity(100)
-                        } else if ["lang", "state", "nth-col", "nth-last-col"].contains(name) {
+                        } else if name == "lang" {
+                            guard let ranges = parseLangArgument(argument) else { return [] }
+                            attributeNames.formUnion(["lang", "xml:lang"])
+                            part.conditions.append(.lang(ranges))
+                            part.addSpecificity(100)
+                        } else if ["state", "nth-col", "nth-last-col"].contains(name) {
                             guard !argument.trimmingASCIIWhitespaceSlice().isEmpty else {
                                 return []
                             }
@@ -1187,6 +1198,31 @@ private struct SelectorParser {
         return quote == nil ? String(input[start..<index]) : nil
     }
 
+    /// Selectors §3.3.3: a comma-separated list of language ranges, each an
+    /// identifier (possibly with a `*` wildcard subtag) or a string.
+    private func parseLangArgument(_ argument: String) -> [String]? {
+        var ranges = [String]()
+        for item in CSSComponentScanner.splitTopLevel(argument, separator: ",", keepEmptyLast: true) {
+            let text = item.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let first = text.first else { return nil }
+            if first == "\"" || first == "'" {
+                guard text.count >= 2, text.last == first else { return nil }
+                let body = text.dropFirst().dropLast()
+                guard !body.isEmpty, !body.contains(first), !body.contains("\\") else { return nil }
+                ranges.append(body.lowercased())
+                continue
+            }
+            let allowed = text.unicodeScalars.allSatisfy {
+                $0.isASCII
+                    && ($0.properties.isAlphabetic || ("0"..."9").contains(Character($0)) || $0 == "-"
+                        || $0 == "*")
+            }
+            guard allowed else { return nil }
+            ranges.append(text.lowercased())
+        }
+        return ranges.isEmpty ? nil : ranges
+    }
+
     private func parseDirArgument(_ argument: String) -> String? {
         var parser = SelectorParser(input: Array(argument), depth: depth + 1, allowsHas: false)
         parser.skipWhitespace()
@@ -1232,6 +1268,46 @@ private struct SelectorParser {
         guard pseudoClasses.contains(name), !partDisallowedPseudoClasses.contains(name) else { return nil }
         return (.pseudo(name), 100)
     }
+}
+
+private let xmlLangAttribute = QualifiedName("lang", namespace: QualifiedName.xml, prefix: "xml")
+
+/// HTML §3.2.6.2: the language is that of the nearest inclusive ancestor in the
+/// flat tree with an XML-namespace `xml:lang` attribute or (on HTML elements) `lang`.
+private func contentLanguage(of node: Node) -> String? {
+    var current: Node? = node
+    while let element = current, element.isElement {
+        if let value = element.attributeList[xmlLangAttribute] {
+            return value.lowercased()
+        }
+        if element.namespace == .html, let value = element.attributeList["lang"] {
+            return value.lowercased()
+        }
+        current = element.flatTreeParent ?? element.parent
+    }
+    return nil
+}
+
+/// RFC 4647 §3.3.2 extended filtering; both arguments are lowercased.
+private func languageRange(_ range: String, matches language: String) -> Bool {
+    guard !range.isEmpty, !language.isEmpty else { return false }
+    let wanted = range.split(separator: "-", omittingEmptySubsequences: false)
+    let actual = language.split(separator: "-", omittingEmptySubsequences: false)
+    guard wanted[0] == "*" || wanted[0] == actual[0] else { return false }
+    var index = 1
+    for subtag in wanted.dropFirst() {
+        if subtag == "*" { continue }
+        while true {
+            guard index < actual.count else { return false }
+            if actual[index] == subtag {
+                index += 1
+                break
+            }
+            if actual[index].count == 1 { return false }
+            index += 1
+        }
+    }
+    return true
 }
 
 /// HTML Living Standard §3.2.6.5: directionality is determined by the nearest

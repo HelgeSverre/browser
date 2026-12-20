@@ -329,6 +329,15 @@ final class SoftwarePass {
             case .group(let bounds, let effects, let commands):
                 let visible = bounds.intersection(currentClipCSS())
                 guard effects.opacity > 0, !visible.isEmpty, !visible.isNull else { continue }
+                if let direct = effects.directShadows(for: commands) {
+                    let origin = clips.allSatisfy({ $0 == .integral }) ? bitmapOrigin : nil
+                    for shadow in direct where shadow.color.w > 0 {
+                        let replayed = commands.map { $0.asShadow(shadow) }
+                        try paint(replayed, in: context, bitmapOrigin: origin, plainLayer: plainLayer)
+                    }
+                    contextDirty = true
+                    continue
+                }
                 contextDirty = true
                 // The outer clip applies fractional coverage once, at composite time.
                 let allocation = pixelRect(visible, scale: scale).integral

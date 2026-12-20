@@ -12,6 +12,40 @@ extension Node {
     }
 }
 
+extension ScriptBridge {
+    /// A same-origin frame's document is styled and laid out by the frame's
+    /// page, even when a script in this realm changes it.
+    private func framePage(rendering node: Node) -> Page? {
+        guard node.nodeDocument !== document else { return nil }
+        return frames?.owner(of: node)
+    }
+
+    func authorSheets(for node: Node) -> DocumentStyleSheets {
+        framePage(rendering: node)?.authorSheets ?? authorSheets
+    }
+
+    /// Invalidate this realm and the realm that renders `node`.
+    func invalidateLayout(rendering node: Node) {
+        needsLayout = true
+        guard let page = framePage(rendering: node) else { return }
+        if let realm = page.scripts, realm !== self {
+            realm.needsLayout = true
+        } else {
+            page.authorSheets.invalidate()
+        }
+    }
+
+    /// Clear CSSOM rule edits and cached sheet wrappers when a `<style>` element's text changes.
+    func resetStyleElementRules(for style: Node) {
+        let id = ObjectIdentifier(style)
+        authorSheets(for: style).resetRules(in: style)
+        styleSheetObjects[id] = nil
+        if let realm = framePage(rendering: style)?.scripts, realm !== self {
+            realm.styleSheetObjects[id] = nil
+        }
+    }
+}
+
 /// The author sources seen by scripts and layout. Parser-inserted sheets become
 /// available in order. Script-inserted styles belong to the tree immediately.
 final class DocumentStyleSheets {

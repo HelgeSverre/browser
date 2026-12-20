@@ -64,6 +64,11 @@ public enum ProfileLocation: Sendable, Equatable {
         return store
     }
 
+    package var storageDirectory: URL? { files?.directory }
+
+    /// Whether the profile could not acquire its exclusive lock and must not modify files on disk.
+    public var isReadOnly: Bool { files?.isReadOnly ?? false }
+
     /// Opens a profile file for a store that owns its value on another actor. The writer saves
     /// a complete snapshot synchronously through the same lock and atomic replacement as other stores.
     package func openSnapshot<Value: Codable & Sendable>(

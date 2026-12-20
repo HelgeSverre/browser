@@ -1559,7 +1559,7 @@ let inheritedProperties = svgPaintProperties.union([
     "accent-color", "color", "cursor", "pointer-events", "direction", "font-family", "font-size",
     "font-style",
     "font-variant",
-    "font-weight", "font-width", "letter-spacing", "line-height", "text-align", "text-indent",
+    "font-weight", "font-width", "letter-spacing", "line-height", "text-align", "text-indent", "text-shadow",
     "text-transform", "visibility", "white-space-collapse", "text-wrap-mode", "text-wrap-style",
     "text-underline-offset", "text-underline-position",
     "word-spacing", "word-break", "overflow-wrap",

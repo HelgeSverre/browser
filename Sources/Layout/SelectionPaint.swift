@@ -64,6 +64,9 @@ final class SelectionPaint {
             var bounds = CGRect.null
             for command in commands {
                 switch command {
+                case .group(_, let effects, _) where effects.paintsOnlyShadows:
+                    // Text shadows repeat runs that are counted where they paint.
+                    painted.append(command.offset(origin))
                 case .group(let groupBounds, let effects, let children):
                     let content = paint(children, grouped: true)
                     bounds = bounds.union(content.backgroundBounds)

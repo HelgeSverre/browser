@@ -1546,38 +1546,6 @@ extension JSInterpreter {
                 {
                     return value
                 }
-                var result: JSValue = .undefined
-                var found = false
-                _ = try holder.withBinding(named: identifier) { binding in
-                    found = true
-                    guard binding.initialized else {
-                        throw JSError.reference("cannot access '\(identifier.name)' before initialization")
-                    }
-                    let oldValue = binding.value
-                    let old: JSValue
-                    let new: JSValue
-                    if case .number(let number) = oldValue {
-                        old = oldValue
-                        new = .number(number + delta)
-                    } else {
-                        old = try toNumeric(oldValue)
-                        if case .bigInt(let integer) = old {
-                            new = .bigInt(try integer.adding(delta > 0 ? .one : -.one))
-                        } else {
-                            new = .number(try toNumber(old) + delta)
-                        }
-                    }
-                    guard binding.mutable else {
-                        if binding.throwsOnAssignment || strict {
-                            throw JSError.type("assignment to constant variable '\(identifier.name)'")
-                        }
-                        result = prefix ? new : old
-                        return
-                    }
-                    binding.value = new
-                    result = prefix ? new : old
-                }
-                if found { return result }
             } else if !holder.isWith, let objectRaw = holder.objectRaw {
                 let object = Unmanaged<JSObject>.fromOpaque(objectRaw).takeUnretainedValue()
                 if let oldValue = object.fastOwnDataValue(identifier),
