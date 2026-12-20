@@ -5,11 +5,13 @@ let userAgentCSS = """
     dialog { display:block; position:absolute; inset-inline-start:0; inset-inline-end:0; width:fit-content; height:fit-content; margin:auto; border:solid; padding:1em; background-color:white; color:black }
     dialog:not([open]) { display:none }
     dialog:modal { position:fixed; inset:0; max-width:calc(100% - 6px - 2em); max-height:calc(100% - 6px - 2em); overflow:auto }
-    :fullscreen { position:fixed !important; inset:0 !important; margin:0 !important; box-sizing:border-box !important; width:100% !important; height:100% !important }
+    :not(:root):fullscreen { position:fixed !important; inset:0 !important; margin:0 !important; box-sizing:border-box !important; min-width:0 !important; max-width:none !important; min-height:0 !important; max-height:none !important; width:100% !important; height:100% !important; transform:none !important; object-fit:contain }
     video { object-fit:contain }
-    :fullscreen::backdrop { background-color:black }
+    iframe:fullscreen { border:none !important; padding:0 !important }
+    :not(:root):fullscreen::backdrop { background-color:black }
     ::backdrop { display:block; position:fixed; inset:0 }
     dialog::backdrop { background-color:rgba(0,0,0,0.1) }
+    [hidden]:not(embed) { display:none }
     input[type=hidden i] { display:none !important }
     slot { display:contents }
     [dir=ltr i] { direction:ltr }

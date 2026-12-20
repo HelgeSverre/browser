@@ -246,6 +246,60 @@ struct FontLoadingAndHitTestTests {
         )
     }
 
+    @Test("the hidden attribute removes an overlay unless author display overrides it")
+    func hiddenOverlayHitTesting() async throws {
+        let page = Page(
+            html: """
+                <!doctype html>
+                <html>
+                  <body style="margin: 0">
+                    <button id="under" style="position: fixed; left: 10px; top: 10px; width: 80px; height: 40px">Under</button>
+                    <div id="hidden" hidden style="position: fixed; z-index: 2; left: 0; top: 0; width: 100px; height: 60px"></div>
+                    <button id="under-override" style="position: fixed; left: 110px; top: 10px; width: 80px; height: 40px">Under override</button>
+                    <div id="author-visible" hidden style="display: block; position: fixed; z-index: 2; left: 100px; top: 0; width: 100px; height: 60px"></div>
+                    <button id="under-toggle" style="position: fixed; left: 210px; top: 10px; width: 80px; height: 40px">Under toggle</button>
+                    <div id="toggle" style="position: fixed; z-index: 2; left: 200px; top: 0; width: 100px; height: 60px"></div>
+                    <script>
+                      const hidden = document.getElementById("hidden");
+                      const reflected = document.createElement("div");
+                      document.body.appendChild(reflected);
+                      reflected.hidden = "UNTIL-FOUND";
+                      const untilFound = reflected.hidden === "until-found" &&
+                        reflected.getAttribute("hidden") === "until-found";
+                      const clears = [false, 0, null, "", NaN].every(value => {
+                        reflected.hidden = true;
+                        reflected.hidden = value;
+                        return !reflected.hidden && !reflected.hasAttribute("hidden");
+                      });
+                      document.title = [
+                        getComputedStyle(hidden).display,
+                        document.elementFromPoint(50, 30)?.id,
+                        document.elementFromPoint(150, 30)?.id,
+                        untilFound,
+                        clears
+                      ].join("|");
+                      setTimeout(() => {
+                        document.getElementById("toggle").hidden = true;
+                        document.title += "|" + document.elementFromPoint(250, 30)?.id;
+                      }, 0);
+                    </script>
+                  </body>
+                </html>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(
+            session: session,
+            viewport: .init(size: CGSize(width: 320, height: 100))
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "none|under|author-visible|true|true")
+        _ = try await page.runDueTask(session: session)
+        #expect(page.title == "none|under|author-visible|true|true|under-toggle")
+    }
+
     @Test("Element.scrollIntoView handles start, end, center, nearest, bounds, and scroll containers")
     func scrollIntoViewBehavior() async throws {
         let page = Page(

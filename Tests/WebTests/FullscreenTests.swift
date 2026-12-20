@@ -8,6 +8,26 @@ import Testing
 @Suite struct FullscreenTests {
     private let origin = URL(string: "https://fullscreen.test/")!
 
+    private func requestFullscreen(
+        using button: Node,
+        in document: Node,
+        page: Page,
+        session: BrowserSession
+    ) async throws {
+        _ = try await page.runDueTask(
+            session: session,
+            input: DocumentInput(
+                documentID: ObjectIdentifier(document),
+                action: .pointer(
+                    .down,
+                    target: ObjectIdentifier(button),
+                    focus: nil,
+                    mouse: MouseEventDetails()
+                )
+            )
+        )
+    }
+
     @Test func requestAndEscapeExitFollowATrustedPointer() async throws {
         let page = Page(
             html: """
@@ -30,16 +50,7 @@ import Testing
         let session = BrowserSession()
         try await page.prepare(session: session)
         let button = try #require(page.document.descendants.first { $0["id"] == "activate" })
-        let input = DocumentInput(
-            documentID: ObjectIdentifier(page.document),
-            action: .pointer(
-                .down,
-                target: ObjectIdentifier(button),
-                focus: nil,
-                mouse: MouseEventDetails()
-            )
-        )
-        _ = try await page.runDueTask(session: session, input: input)
+        try await requestFullscreen(using: button, in: page.document, page: page, session: session)
         #expect(page.title == "true/true/entered")
 
         let exit = try await page.runDueTask(
@@ -100,18 +111,7 @@ import Testing
         let child = frame.page
         let button = try #require(child.document.descendants.first { $0["id"] == "activate" })
 
-        _ = try await page.runDueTask(
-            session: session,
-            input: DocumentInput(
-                documentID: ObjectIdentifier(child.document),
-                action: .pointer(
-                    .down,
-                    target: ObjectIdentifier(button),
-                    focus: nil,
-                    mouse: MouseEventDetails()
-                )
-            )
-        )
+        try await requestFullscreen(using: button, in: child.document, page: page, session: session)
 
         #expect(child.title == "true")
         #expect(page.document.fullscreenElement === frame.element)
@@ -149,18 +149,7 @@ import Testing
         let child = try #require(page.inlineFrames.values.first?.page)
         let button = try #require(child.document.descendants.first { $0["id"] == "activate" })
 
-        _ = try await page.runDueTask(
-            session: session,
-            input: DocumentInput(
-                documentID: ObjectIdentifier(child.document),
-                action: .pointer(
-                    .down,
-                    target: ObjectIdentifier(button),
-                    focus: nil,
-                    mouse: MouseEventDetails()
-                )
-            )
-        )
+        try await requestFullscreen(using: button, in: child.document, page: page, session: session)
         #expect(child.title == "InvalidStateError")
         #expect(page.document.fullscreenElement == nil)
     }
@@ -182,21 +171,105 @@ import Testing
         let target = try #require(page.document.descendants.first { $0["id"] == "target" })
         let button = try #require(page.document.descendants.first { $0["id"] == "activate" })
 
-        _ = try await page.runDueTask(
-            session: session,
-            input: DocumentInput(
-                documentID: ObjectIdentifier(page.document),
-                action: .pointer(
-                    .down,
-                    target: ObjectIdentifier(button),
-                    focus: nil,
-                    mouse: MouseEventDetails()
-                )
-            )
-        )
+        try await requestFullscreen(using: button, in: page.document, page: page, session: session)
         #expect(page.document.fullscreenElement === target)
         #expect(target.parent?.remove(target) == true)
         #expect(page.document.fullscreenElement == nil)
         #expect(page.document.topLayerElements.isEmpty)
+    }
+
+    @Test func documentElementFullscreenTracksEachViewport() async throws {
+        let page = Page(
+            html: """
+                <style>html,body,video { width:100%; height:100%; margin:0 }</style>
+                <video id=video></video><button id=activate>Start</button>
+                <script>
+                document.getElementById('activate').addEventListener('mousedown', () =>
+                    document.documentElement.requestFullscreen().then(() =>
+                        document.title = String(document.fullscreenElement === document.documentElement)));
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let html = try #require(page.document.children.first { $0.tag == "html" })
+        let video = try #require(page.document.descendants.first { $0["id"] == "video" })
+        let button = try #require(page.document.descendants.first { $0["id"] == "activate" })
+
+        try await requestFullscreen(using: button, in: page.document, page: page, session: session)
+        #expect(page.title == "true")
+
+        for viewport in [CGSize(width: 320, height: 180), CGSize(width: 640, height: 360)] {
+            let result = page.layout(viewport: viewport)
+            #expect(result.frames[ObjectIdentifier(html)] == CGRect(origin: .zero, size: viewport))
+            let frame = try #require(result.frames[ObjectIdentifier(video)])
+            #expect(frame.width > 0 && frame.height > 0)
+        }
+    }
+
+    @Test func nonRootFullscreenOverridesSizingTransformsAndFrameChrome() async throws {
+        let page = Page(
+            html: """
+                <style>
+                #target {
+                    min-width:500px; max-width:20px; min-height:400px; max-height:10px;
+                    transform:translate(40px, 30px); border:9px solid red; padding:7px;
+                }
+                </style>
+                <iframe id=target></iframe><button id=activate>Start</button>
+                <script>
+                const target = document.getElementById('target');
+                const zero = value => value === '0' || value === '0px';
+                document.getElementById('activate').addEventListener('mousedown', () =>
+                    target.requestFullscreen().then(() => {
+                        const style = getComputedStyle(target);
+                        document.title = String(
+                            zero(style.minWidth) && style.maxWidth === 'none' &&
+                            zero(style.minHeight) && style.maxHeight === 'none' &&
+                            style.transform === 'none' && style.borderTopStyle === 'none' &&
+                            zero(style.paddingTop));
+                    }));
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let target = try #require(page.document.descendants.first { $0["id"] == "target" })
+        let button = try #require(page.document.descendants.first { $0["id"] == "activate" })
+
+        try await requestFullscreen(using: button, in: page.document, page: page, session: session)
+        #expect(page.title == "true")
+        let result = page.layout(viewport: CGSize(width: 320, height: 180))
+        #expect(result.frames[ObjectIdentifier(target)] == CGRect(x: 0, y: 0, width: 320, height: 180))
+    }
+
+    @Test func documentElementFullscreenPreservesRootAuthorGeometry() async throws {
+        let page = Page(
+            html: """
+                <style>html { width:70%; height:60%; margin:5px; transform:translate(19px, 13px) }</style>
+                <button id=activate>Start</button>
+                <script>
+                document.getElementById('activate').addEventListener('mousedown', () =>
+                    document.documentElement.requestFullscreen().then(() => {
+                        const style = getComputedStyle(document.documentElement);
+                        document.title = String(
+                            style.width === '70%' && style.height === '60%' && style.marginTop === '5px' &&
+                            style.transform === 'matrix(1, 0, 0, 1, 19, 13)');
+                    }));
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let button = try #require(page.document.descendants.first { $0["id"] == "activate" })
+
+        try await requestFullscreen(using: button, in: page.document, page: page, session: session)
+        #expect(page.title == "true")
     }
 }

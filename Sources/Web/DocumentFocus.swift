@@ -150,7 +150,7 @@ final class DocumentFocus {
         var pending = Array(dialog.flatTreeChildren.reversed())
         while let node = pending.popLast() {
             guard node.isElement else { continue }
-            if node["inert"] != nil || node["hidden"] != nil { continue }
+            if node["inert"] != nil { continue }
             if node.isHTMLDialog, node["open"] == nil { continue }
             if node["autofocus"] != nil, accepts(node) {
                 return node

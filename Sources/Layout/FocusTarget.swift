@@ -394,7 +394,7 @@ struct InteractionGeometry {
         var focusID: ObjectIdentifier?
         var current: Node? = node
         while let candidate = current {
-            if candidate["inert"] != nil || candidate["hidden"] != nil { return nil }
+            if candidate["inert"] != nil { return nil }
             if linkHref == nil, candidate.tag == "a", !candidate.isBlockedByModalDialog {
                 linkHref = candidate["href"]
             }

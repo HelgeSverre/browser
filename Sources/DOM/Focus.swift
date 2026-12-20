@@ -85,7 +85,7 @@ extension Node {
         var current: Node? = self
         var previous: Node?
         while let ancestor = current {
-            if ancestor["inert"] != nil || ancestor["hidden"] != nil { return true }
+            if ancestor["inert"] != nil { return true }
             if ancestor !== self, ancestor.tag == "details", ancestor["open"] == nil,
                 ancestor.children.first(where: { $0.tag == "summary" }) !== previous
             {

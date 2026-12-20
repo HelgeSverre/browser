@@ -294,7 +294,7 @@ public final class Page {
             for ancestor in node.flatTreeElementAncestors.reversed() {
                 parentStyle = inherited
                 inherited = sheet.style(for: ancestor, inheriting: inherited)
-                if hiddenRoot == nil, inherited["display"] == "none" || ancestor["hidden"] != nil {
+                if hiddenRoot == nil, inherited["display"] == "none" {
                     hiddenRoot = ancestor
                 }
             }

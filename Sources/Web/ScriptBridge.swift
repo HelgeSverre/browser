@@ -1068,15 +1068,16 @@ final class ScriptBridge {
         return .object(object)
     }
 
-    /// HTML §3.2.6: `title` and `lang` reflect on `HTMLElement.prototype`.
-    func installHTMLElementReflection(on interface: JSHostInterface) {
-        func htmlElement(_ receiver: JSValue) throws -> Node {
-            let node = try wrappedElement(from: receiver)
-            guard node.namespace == .html else {
-                throw JSError.type("Expected an HTMLElement")
-            }
-            return node
+    private func htmlElement(_ receiver: JSValue) throws -> Node {
+        let node = try wrappedElement(from: receiver)
+        guard node.namespace == .html else {
+            throw JSError.type("Expected an HTMLElement")
         }
+        return node
+    }
+
+    /// HTML §3.2.6: global attributes exposed by `HTMLElement.prototype`.
+    func installHTMLElementReflection(on interface: JSHostInterface) {
         for name in ["title", "lang"] {
             interface.accessor(
                 name,
@@ -1092,6 +1093,27 @@ final class ScriptBridge {
                 }
             )
         }
+        interface.accessor(
+            "hidden",
+            get: { [weak self] receiver in
+                guard let self else { return .undefined }
+                let value = try htmlElement(receiver)["hidden"]
+                if value?.asciiLowercased == "until-found" { return .string("until-found") }
+                return .boolean(value != nil)
+            },
+            set: { [weak self] receiver, value in
+                guard let self else { return }
+                let node = try htmlElement(receiver)
+                if case .string(let text) = value, text.text.asciiLowercased == "until-found" {
+                    node.setAttribute("hidden", value: "until-found")
+                } else if value.isTruthy {
+                    node.setAttribute("hidden", value: "")
+                } else {
+                    node.removeAttribute("hidden")
+                }
+                attributeDidChange("hidden", on: node)
+            }
+        )
     }
 }
 

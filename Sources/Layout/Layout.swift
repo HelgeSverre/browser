@@ -1592,7 +1592,7 @@ final class Engine {
             let siblings = contentChildren.count > 1 ? SiblingStyles() : nil
             for child in contentChildren
             where !["#comment", "head", "meta", "link", "style", "script", "template", "title", "base"]
-                .contains(child.tag) && child["hidden"] == nil
+                .contains(child.tag)
             {
                 let item = build(child, parent: box, siblings: siblings)
                 if item.display == "none" {

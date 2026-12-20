@@ -511,15 +511,30 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
 
     func windowDidEnterFullScreen(_ notification: Notification) {
         changingPageFullscreen = false
+        refreshFullscreenViewport()
     }
 
     func windowDidExitFullScreen(_ notification: Notification) {
         let changedByPage = changingPageFullscreen
         changingPageFullscreen = false
-        guard !changedByPage, shown?.isFullscreen == true else { return }
+        if changedByPage {
+            refreshFullscreenViewport()
+            return
+        }
+        guard shown?.isFullscreen == true else { return }
         pageOwnsNativeFullscreen = false
         chrome?.pageFullscreen = false
+        refreshFullscreenViewport()
         shown?.viewport.exitFullscreenFromShell()
+    }
+
+    /// Native fullscreen transitions temporarily resize AppKit's content
+    /// hierarchy. Re-layout after its settled callbacks so the web viewport
+    /// receives the final nonzero bounds rather than retaining transition
+    /// geometry.
+    private func refreshFullscreenViewport() {
+        chrome?.needsLayout = true
+        chrome?.layoutSubtreeIfNeeded()
     }
 
     func window(
