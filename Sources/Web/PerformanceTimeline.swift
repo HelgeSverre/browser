@@ -34,6 +34,7 @@ final class PerformanceTimeline {
         private let responseStatus: Int
         private let contentType: String
         private let contentEncoding: String
+        private let renderBlocking: Bool
 
         /// Keep network completion time even when the document consumes a
         /// deferred script or commits a prepared frame much later.
@@ -42,6 +43,7 @@ final class PerformanceTimeline {
             response: Response,
             client: URL,
             clock: PerformanceClock,
+            renderBlocking: Bool = false,
             opaqueClient: Bool = false
         ) {
             guard let request = response.timingRequestURL, request.isWebAddress,
@@ -56,6 +58,7 @@ final class PerformanceTimeline {
                 fallbackStart: fetch.fetchStart,
                 fallbackEnd: fetch.responseEnd,
                 decodedSize: response.data.count,
+                renderBlocking: renderBlocking,
                 opaqueClient: opaqueClient
             )
         }
@@ -69,10 +72,12 @@ final class PerformanceTimeline {
             fallbackStart: ContinuousClock.Instant,
             fallbackEnd: ContinuousClock.Instant,
             decodedSize: Int,
+            renderBlocking: Bool = false,
             opaqueClient: Bool = false
         ) {
             name = String(requestURL.absoluteString.prefix { $0 != "#" })
             self.initiatorType = initiatorType
+            self.renderBlocking = renderBlocking
             let fetch = response.navigationTiming
             let fetchStartTime = clock.timestamp(at: fetch?.fetchStart ?? fallbackStart)
             let endInstant =
@@ -208,7 +213,7 @@ final class PerformanceTimeline {
             case "encodedBodySize": return .number(encodedBodySize)
             case "decodedBodySize": return .number(decodedBodySize)
             case "responseStatus": return .number(Double(responseStatus))
-            case "renderBlockingStatus": return .string("non-blocking")
+            case "renderBlockingStatus": return .string(renderBlocking ? "blocking" : "non-blocking")
             case "contentType": return .string(contentType)
             case "contentEncoding": return .string(contentEncoding)
             case "workerMatchedSourceType", "workerFinalSourceType": return .string("")

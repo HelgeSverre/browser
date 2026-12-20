@@ -81,6 +81,7 @@ struct Resources: Sendable {
                 try await load(
                     request.url,
                     inspector: network?.source(.styleSheet, from: base),
+                    collectTiming: true,
                     hints: settings[request.settings]
                 )
             }
@@ -219,6 +220,7 @@ struct Resources: Sendable {
             inspector: inspector,
             policy: boundary,
             credentials: target.isWebAddress ? credentials : nil,
+            collectTiming: kind == .styleSheet,
             referrer: referrer,
             hints: hints
         )
