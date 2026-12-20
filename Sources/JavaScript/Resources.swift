@@ -40,6 +40,7 @@ extension JSInterpreter {
         if let message { object.defineOwn("message", .hidden(.string(message))) }
         object.defineOwn("error", .hidden(error))
         object.defineOwn("suppressed", .hidden(suppressed))
+        captureStack(on: object, name: "SuppressedError")
         return object
     }
 

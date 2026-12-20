@@ -282,6 +282,7 @@ final class JSInterpreter {
         let error = makeObject(prototype: nativeErrorPrototypes[type] ?? errorPrototype, kind: .error)
         error.nativeError = JSObject.NativeError(rawValue: type)
         error.defineOwn("message", .hidden(.string(message)))
+        captureStack(on: error, name: type, unwinding: true)
         return error
     }
 
@@ -577,7 +578,8 @@ final class JSInterpreter {
         }
         var current: JSObject? = object
         while let holder = current {
-            if let value = holder.fastOwnDataValue(key) { return value }
+            // The receiver's data fast path already ran. A single descriptor
+            // lookup per prototype also handles misses and accessors.
             if let proxy = holder.proxy { return try get(proxy: proxy, key, receiver: receiver) }
             if let property = holder.ownProperty(key) {
                 switch property.slot {

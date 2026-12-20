@@ -301,7 +301,9 @@ final class InlineFrameDocument {
     }
 
     func paint(viewport: CGSize, scale: Double, scrollbarStyle: ScrollbarStyle) -> LayoutResult {
-        if let layout {
+        // A parent script can invalidate the child's geometry without running
+        // a child task. Never republish that stale tree on the next paint.
+        if let layout, page.clientGeometry?.hasPresentedLayout == true {
             layout.resize(to: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
         } else {
             layout = page.makeLayout(viewport: viewport, scale: scale, scrollbarStyle: scrollbarStyle)

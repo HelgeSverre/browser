@@ -16,6 +16,7 @@ final class ScriptFetches {
         let method: FetchMethod
         let headers: AuthorRequestHeaders
         let cacheMode: FetchCacheMode
+        let noCORS: Bool
         let credentials: ScriptCredentials
         let policy: ResourceRequestPolicy
         let clientHints: ClientHintContext?
@@ -372,6 +373,7 @@ final class ScriptFetches {
         credentials: ScriptCredentials,
         policy: ScriptPolicy,
         sameOriginOnly: Bool = false,
+        noCORS: Bool = false,
         initiatorType: String? = nil,
         context: JSContext
     ) -> Int {
@@ -419,8 +421,9 @@ final class ScriptFetches {
                 method: method,
                 headers: headers,
                 cacheMode: cacheMode,
+                noCORS: noCORS,
                 credentials: credentials,
-                policy: policy.connectionPolicy(sameOriginOnly: sameOriginOnly),
+                policy: policy.connectionPolicy(sameOriginOnly: sameOriginOnly, noCORS: noCORS),
                 clientHints: policy.network?.clientHints,
                 inspector: inspector,
                 notifyChunks: notifyChunks,
@@ -459,6 +462,7 @@ final class ScriptFetches {
                 method: .post(body),
                 headers: headers,
                 cacheMode: .default,
+                noCORS: false,
                 credentials: .include,
                 policy: policy.connectionPolicy(sameOriginOnly: false),
                 clientHints: policy.network?.clientHints,
@@ -566,11 +570,12 @@ final class ScriptFetches {
                         method: request.method,
                         headers: request.headers,
                         cacheMode: request.cacheMode,
+                        noCORS: request.noCORS,
                         inspector: request.inspector,
                         clientHints: request.clientHints
                     )
                     try Task.checkCancellation()
-                    let content: Body? = if request.method == .head { nil } else { body }
+                    let content = request.method == .head || stream.head.isOpaque ? nil : body
                     inbox.post(Reply(id: request.id, delivery: .head(stream.head, content)), at: now())
                     var receivedBytes = 0
                     while let chunk = try await stream.next() {
@@ -579,7 +584,7 @@ final class ScriptFetches {
                         }
                         receivedBytes += chunk.count
                         // One outstanding notification per body, even for tiny wire fragments.
-                        if body.append(chunk), request.notifyChunks {
+                        if content?.append(chunk) == true, request.notifyChunks {
                             inbox.post(Reply(id: request.id, delivery: .progress(body)), at: now())
                         }
                     }
