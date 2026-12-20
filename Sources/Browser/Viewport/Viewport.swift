@@ -46,6 +46,11 @@ final class Viewport: NSView, NSMenuItemValidation {
     var onLink: (URL, LinkDisposition) -> Void = { _, _ in }
     var onDocumentUpdate: (Page.TaskUpdate) -> Void = { _ in }
     var onFullscreenChange: (Bool) -> Void = { _ in }
+    var changingFullscreen = false {
+        didSet {
+            if oldValue && !changingFullscreen { requestFrame() }
+        }
+    }
     var onBack: () -> Void = {}
     var onForward: () -> Void = {}
     var onFocusExit: () -> Void = {}
@@ -1235,7 +1240,8 @@ final class Viewport: NSView, NSMenuItemValidation {
             preferences: clientHintPreferences,
             zoom: zoom,
             revision: revision,
-            search: search
+            search: search,
+            presentedFullscreen: changingFullscreen ? nil : (frameData?.isFullscreen ?? false)
         )
     }
 
@@ -1507,7 +1513,13 @@ final class Viewport: NSView, NSMenuItemValidation {
         animation = frame.animation.map { ($0, frame.request) }
         frame.animation = nil
         frameData = frame
-        if fullscreenChanged { onFullscreenChange(frame.isFullscreen) }
+        if fullscreenChanged {
+            onFullscreenChange(frame.isFullscreen)
+            // The window may already be fullscreen and never send another resize.
+            if !changingFullscreen, frame.request.presentedFullscreen != frame.isFullscreen {
+                requestFrame()
+            }
+        }
         updateAnimationLink()
         if wasMarked && !hasMarkedText() { inputContext?.discardMarkedText() }
         if let change = frame.focus, frame.request.revision == revision { applyFocus(change) }

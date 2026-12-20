@@ -539,6 +539,7 @@ public final class Page {
         cssImageRevision = nil
         attemptedCSSImages.removeAll()
         audio.close()
+        fullscreen.close()
         computedStyles.removeAll()
         hiddenStyleRoots.removeAll()
         selectedFiles.removeAll()

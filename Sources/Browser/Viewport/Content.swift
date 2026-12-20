@@ -19,6 +19,9 @@ struct FrameRequest: Sendable, Equatable {
     var revealSearch = false
     var selectionPalette: SelectionPalette = .fallback
     var revealTarget: ObjectIdentifier?
+    /// The fullscreen state for which the window finished resizing.
+    /// Transitional sizes and offscreen renders have no settled state.
+    var presentedFullscreen: Bool?
 
     var cssSize: CGSize { zoom.cssSize(for: size) }
     var rasterScale: Double { scale * zoom.factor }
@@ -528,6 +531,9 @@ actor Content {
         }
         result.highlight(matches, scroll: offset)
         let focusTargets = page.compositedFocusTargets(in: result)
+        if let settled = request.presentedFullscreen {
+            page.fullscreenViewportDidSettle(settled)
+        }
         paintedLayout = layout
         var completed = request
         completed.scroll = offset

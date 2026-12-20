@@ -48,6 +48,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     /// document, rather than the browser's existing window command.
     private var pageOwnsNativeFullscreen = false
     private var changingPageFullscreen = false
+    private weak var transitioningViewport: Viewport?
     /// Retain the window's last occlusion notification across tab switches.
     /// Losing keyboard focus alone leaves document visibility unchanged.
     var occlusionState: NSWindow.OcclusionState = [] {
@@ -510,8 +511,10 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     }
 
     func windowDidEnterFullScreen(_ notification: Notification) {
+        let changedByPage = changingPageFullscreen
         changingPageFullscreen = false
         refreshFullscreenViewport()
+        if changedByPage { updateFullscreenPresentation() }
     }
 
     func windowDidExitFullScreen(_ notification: Notification) {
@@ -519,6 +522,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         changingPageFullscreen = false
         if changedByPage {
             refreshFullscreenViewport()
+            updateFullscreenPresentation()
             return
         }
         guard shown?.isFullscreen == true else { return }
@@ -535,6 +539,20 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     private func refreshFullscreenViewport() {
         chrome?.needsLayout = true
         chrome?.layoutSubtreeIfNeeded()
+        transitioningViewport?.changingFullscreen = false
+        transitioningViewport = nil
+    }
+
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) {
+        changingPageFullscreen = false
+        pageOwnsNativeFullscreen = false
+        refreshFullscreenViewport()
+        if shown?.isFullscreen == true { shown?.viewport.exitFullscreenFromShell() }
+    }
+
+    func windowDidFailToExitFullScreen(_ window: NSWindow) {
+        changingPageFullscreen = false
+        refreshFullscreenViewport()
     }
 
     func window(
@@ -554,8 +572,6 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         if active {
             guard !window.styleMask.contains(.fullScreen), !changingPageFullscreen else { return }
             pageOwnsNativeFullscreen = true
-            changingPageFullscreen = true
-            window.toggleFullScreen(nil)
         } else {
             guard pageOwnsNativeFullscreen, window.styleMask.contains(.fullScreen), !changingPageFullscreen
             else {
@@ -563,9 +579,11 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
                 return
             }
             pageOwnsNativeFullscreen = false
-            changingPageFullscreen = true
-            window.toggleFullScreen(nil)
         }
+        changingPageFullscreen = true
+        transitioningViewport = shown?.viewport
+        transitioningViewport?.changingFullscreen = true
+        window.toggleFullScreen(nil)
     }
 
     /// Tab past the toolbar enters the selected page at its first or last control.

@@ -5,6 +5,25 @@ import Networking
 /// The requested element and each embedding frame occupy their document's
 /// top layer. The root page's fullscreen state drives the native window.
 final class DocumentFullscreen {
+    /// Only a windowed root waits for native presentation. Each participating
+    /// document runs its callbacks on its own event loop after layout settles.
+    private var presented: Bool?
+    private var waiting: [() -> Void] = []
+    private var pending: [(String, Node)] = []
+
+    func didLayoutViewport(isFullscreen: Bool, requested: Bool) {
+        presented = isFullscreen
+        guard isFullscreen == requested, !waiting.isEmpty else { return }
+        let callbacks = waiting
+        waiting.removeAll()
+        for callback in callbacks { callback() }
+    }
+
+    func close() {
+        waiting.removeAll()
+        pending.removeAll()
+    }
+
     /// Parser scripts can query support before a navigation commits. The
     /// document's permissions policy is already known at that point.
     func isAvailable(in bridge: ScriptBridge) -> Bool {
@@ -63,7 +82,7 @@ final class DocumentFullscreen {
         }
 
         // Finish the entire transition before a change handler can observe it.
-        var changed: [Node] = []
+        var changed: [(Page, Node)] = []
         for (owner, target) in chain.reversed() {
             if let previous = owner.document.fullscreenElement {
                 if previous === target { continue }
@@ -72,17 +91,19 @@ final class DocumentFullscreen {
                 }
             }
             set(target, on: owner)
-            changed.append(target)
+            changed.append((owner, target))
         }
-        try dispatchChanges(changed)
-        try bridge.context.resolve(promise, with: .undefined)
+        try current.fullscreen.finish(changed, in: current, resolving: promise, for: bridge)
         return promise.value
     }
 
     func exit(in bridge: ScriptBridge) throws -> JSValue {
         let promise = try bridge.context.makePromise()
-        if let page = bridge.frames?.page { _ = try exitForUserInput(in: page) }
-        try bridge.context.resolve(promise, with: .undefined)
+        if let page = bridge.frames?.page, page.isFullscreen {
+            try exit(page, resolving: promise, for: bridge)
+        } else {
+            try bridge.context.resolve(promise, with: .undefined)
+        }
         return promise.value
     }
 
@@ -90,16 +111,20 @@ final class DocumentFullscreen {
     /// Escape must also work when the top document has no scripts of its own.
     func exitForUserInput(in page: Page) throws -> Bool {
         guard page.isFullscreen else { return false }
+        try exit(page, resolving: nil, for: nil)
+        return true
+    }
+
+    private func exit(_ page: Page, resolving promise: JSHostPromise?, for bridge: ScriptBridge?) throws {
         var root = page
         while let frame = root.embeddingFrame, let parent = frame.parent,
             parent.document.fullscreenElement === frame.element
         {
             root = parent
         }
-        var changed: [Node] = []
+        var changed: [(Page, Node)] = []
         clear(root, changed: &changed)
-        try dispatchChanges(changed)
-        return true
+        try root.fullscreen.finish(changed, in: root, resolving: promise, for: bridge)
     }
 
     private func set(_ element: Node?, on page: Page) {
@@ -108,18 +133,60 @@ final class DocumentFullscreen {
         page.scripts?.needsPaint = true
     }
 
-    private func clear(_ page: Page, changed: inout [Node]) {
+    private func clear(_ page: Page, changed: inout [(Page, Node)]) {
         var current: Page? = page
         while let owner = current, let target = owner.document.fullscreenElement {
             current = owner.inlineFrames[ObjectIdentifier(target)]?.page
             set(nil, on: owner)
-            changed.append(target)
+            changed.append((owner, target))
         }
     }
 
-    private func dispatchChanges(_ targets: [Node]) throws {
-        for target in targets {
-            try target.dispatchEvent(DOMEvent(type: "fullscreenchange", bubbles: true))
+    private func finish(
+        _ changed: [(Page, Node)],
+        in root: Page,
+        resolving promise: JSHostPromise?,
+        for bridge: ScriptBridge?
+    ) throws {
+        let wait = presented.map { $0 != root.isFullscreen } ?? false
+        if let promise, let bridge {
+            if wait {
+                waiting.append { [weak bridge] in
+                    guard let bridge, !bridge.isClosed else { return }
+                    bridge.timers.queueTask(for: bridge.document) { context in
+                        try context.resolve(promise, with: .undefined)
+                    }
+                }
+            } else {
+                try bridge.context.resolve(promise, with: .undefined)
+            }
+        }
+        for (owner, target) in changed {
+            guard let scripts = owner.scripts else { continue }
+            let notify = { [weak scripts] in
+                guard let scripts, !scripts.isClosed else { return }
+                scripts.fullscreen.enqueue("fullscreenchange", target: target, in: scripts)
+            }
+            if wait { waiting.append(notify) } else { notify() }
+        }
+    }
+
+    /// Deliver the ordered set after the request's microtask checkpoint.
+    /// A detached or adopted element no longer has a path to this document.
+    private func enqueue(_ type: String, target: Node, in bridge: ScriptBridge) {
+        guard !pending.contains(where: { $0.0 == type && $0.1 === target }) else { return }
+        pending.append((type, target))
+        guard pending.count == 1 else { return }
+        bridge.timers.queueTask(for: bridge.document) { [weak self, weak document = bridge.document] _ in
+            guard let self, let document else { return }
+            let events = pending
+            pending.removeAll()
+            for (type, element) in events {
+                let target = element.root(composed: true) === document ? element : document
+                let event = DOMEvent(type: type, bubbles: true)
+                event.composed = true
+                try target.dispatchEvent(event)
+            }
         }
     }
 
@@ -131,6 +198,13 @@ final class DocumentFullscreen {
         in bridge: ScriptBridge
     ) throws {
         try bridge.context.reject(promise, because: JSHostException(name, message))
-        try target.dispatchEvent(DOMEvent(type: "fullscreenerror", bubbles: true))
+        enqueue("fullscreenerror", target: target, in: bridge)
+    }
+}
+
+extension Page {
+    /// The shell calls this after laying out a settled native content view.
+    package func fullscreenViewportDidSettle(_ presented: Bool) {
+        fullscreen.didLayoutViewport(isFullscreen: presented, requested: isFullscreen)
     }
 }

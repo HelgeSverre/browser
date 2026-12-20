@@ -36,12 +36,15 @@ import Testing
                 const target = document.getElementById("target");
                 const activate = document.getElementById("activate");
                 const events = [];
-                document.addEventListener("fullscreenchange", () =>
-                    events.push(document.fullscreenElement === target ? "entered" : "exited"));
                 document.addEventListener("keydown", () => events.push("key"));
-                activate.addEventListener("mousedown", () => target.requestFullscreen().then(() => {
-                    document.title = [document.fullscreenEnabled, document.fullscreenElement === target, events].join("/");
-                }));
+                activate.addEventListener("mousedown", () => {
+                    const request = target.requestFullscreen();
+                    document.addEventListener("fullscreenchange", event => {
+                        events.push(document.fullscreenElement === target ? "entered" : "exited");
+                        document.title = [event.bubbles, event.composed, events].join("/");
+                    });
+                    request.then(() => events.push("resolved"));
+                });
                 </script>
                 """,
             url: origin
@@ -51,7 +54,8 @@ import Testing
         try await page.prepare(session: session)
         let button = try #require(page.document.descendants.first { $0["id"] == "activate" })
         try await requestFullscreen(using: button, in: page.document, page: page, session: session)
-        #expect(page.title == "true/true/entered")
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(page.title == "true/true/resolved,entered")
 
         let exit = try await page.runDueTask(
             session: session,
@@ -63,12 +67,8 @@ import Testing
         #expect(exit?.canceled == true)
         #expect(exit?.handledKeyboardActivation == true)
         #expect(page.document.fullscreenElement == nil)
-        _ = try await page.evaluateConsole(
-            "document.title = [document.fullscreenElement === null, events].join('/')",
-            in: page.console,
-            session: session
-        )
-        #expect(page.title == "true/entered,exited")
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(page.title == "true/true/resolved,entered,exited")
         #expect(page.diagnostics.isEmpty)
     }
 
@@ -78,18 +78,24 @@ import Testing
                 <div id=target></div>
                 <script>
                 const target = document.getElementById("target");
-                let errorEvent = false;
-                document.addEventListener("fullscreenerror", () => errorEvent = true);
+                let rejection;
                 target.requestFullscreen().catch(error => {
-                    document.title = [error.name, errorEvent, document.fullscreenElement === null].join("/");
+                    rejection = error.name;
+                });
+                target.remove();
+                document.addEventListener("fullscreenerror", event => {
+                    document.title = [rejection, event.target === document, event.composed,
+                        document.fullscreenElement === null].join("/");
                 });
                 </script>
                 """,
             url: origin
         )
         defer { page.close() }
-        try await page.prepare(session: BrowserSession())
-        #expect(page.title == "NotAllowedError/true/true")
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(page.title == "NotAllowedError/true/true/true")
         #expect(page.diagnostics.isEmpty)
     }
 
@@ -218,9 +224,14 @@ import Testing
                 <style>html,body,video { width:100%; height:100%; margin:0 }</style>
                 <video id=video></video><button id=activate>Start</button>
                 <script>
+                const widths = [];
+                document.addEventListener('fullscreenchange', () => {
+                    widths.push(innerWidth);
+                    document.title = widths.join('/');
+                });
                 document.getElementById('activate').addEventListener('mousedown', () =>
                     document.documentElement.requestFullscreen().then(() =>
-                        document.title = String(document.fullscreenElement === document.documentElement)));
+                        widths.push(innerWidth)));
                 </script>
                 """,
             url: origin
@@ -232,15 +243,19 @@ import Testing
         let video = try #require(page.document.descendants.first { $0["id"] == "video" })
         let button = try #require(page.document.descendants.first { $0["id"] == "activate" })
 
+        _ = page.layout(viewport: CGSize(width: 240, height: 160))
+        page.fullscreenViewportDidSettle(false)
         try await requestFullscreen(using: button, in: page.document, page: page, session: session)
-        #expect(page.title == "true")
-
+        #expect(page.document.fullscreenElement === html)
         for viewport in [CGSize(width: 320, height: 180), CGSize(width: 640, height: 360)] {
             let result = page.layout(viewport: viewport)
             #expect(result.frames[ObjectIdentifier(html)] == CGRect(origin: .zero, size: viewport))
             let frame = try #require(result.frames[ObjectIdentifier(video)])
             #expect(frame.width > 0 && frame.height > 0)
         }
+        page.fullscreenViewportDidSettle(true)
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(page.title == "640/640")
     }
 
     @Test func nonRootFullscreenOverridesSizingTransformsAndFrameChrome() async throws {
