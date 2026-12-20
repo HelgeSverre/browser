@@ -270,6 +270,18 @@ enum ScriptWebRTC {
         }
     }
 
+    private static func optionalBooleanMember(
+        _ key: String,
+        in dictionary: JSValue?,
+        context: JSContext
+    ) throws -> Bool? {
+        guard let dictionary else { return nil }
+        switch try context.property(key, of: dictionary) {
+        case .undefined: return nil
+        case let value: return value.isTruthy
+        }
+    }
+
     private static func unsignedShort(_ value: JSValue, in context: JSContext) throws -> Int {
         let number = try context.number(value)
         guard number.isFinite else { return 0 }
@@ -1441,22 +1453,22 @@ enum ScriptWebRTC {
                     context: context,
                     default: false
                 )
-                let audio = try booleanMember(
+                let audio = try optionalBooleanMember(
                     "offerToReceiveAudio",
                     in: options,
-                    context: context,
-                    default: false
+                    context: context
                 )
-                let video = try booleanMember(
+                let video = try optionalBooleanMember(
                     "offerToReceiveVideo",
                     in: options,
-                    context: context,
-                    default: false
+                    context: context
                 )
                 let sdp = try connection.createOffer(
                     iceRestart: iceRestart,
                     offerToReceiveAudio: audio,
-                    offerToReceiveVideo: video
+                    offerToReceiveVideo: video,
+                    context: context,
+                    events: events
                 )
                 let result = try context.makeObject()
                 result["type"] = .string("offer")

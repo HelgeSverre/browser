@@ -235,7 +235,7 @@ final class ScriptRTCRtpTransceiver: JSReferenceHolder {
         self.direction = direction
     }
 
-    func setDirection(_ direction: String) throws {
+    func setDirection(_ direction: String, notifyPeer: Bool = true) throws {
         guard !stopped else {
             throw JSHostException("InvalidStateError", "RTCRtpTransceiver is stopped")
         }
@@ -244,7 +244,7 @@ final class ScriptRTCRtpTransceiver: JSReferenceHolder {
         }
         guard self.direction != direction else { return }
         self.direction = direction
-        peerState?.didMutate()
+        if notifyPeer { peerState?.didMutate() }
     }
 
     func updateNegotiated(mid: String?, currentDirection: String?) {
