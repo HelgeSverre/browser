@@ -1,3 +1,4 @@
+import AVFAudio
 import CoreVideo
 import Foundation
 import Networking
@@ -8,6 +9,31 @@ import WebRTC
 
 @Suite("Media Capture and Streams")
 struct MediaStreamTests {
+    @Test func remoteAudioRendersAcrossPacketBoundariesAndRecoversAfterSilence() throws {
+        let source = RemoteAudioBuffer()
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 3))
+        buffer.frameLength = 3
+        let buffers = UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList)
+        let channels = try #require(buffer.floatChannelData)
+        let packet = try RTCPCMFrame(
+            samples: [16_384, -16_384, -32_768, 0],
+            sampleRate: 48_000,
+            channelCount: 2
+        )
+        #expect(source.render(3, into: buffers) == 0)
+        source.enqueue(packet)
+        source.enqueue(packet)
+        #expect(source.render(3, into: buffers) == 3)
+        #expect(Array(UnsafeBufferPointer(start: channels[0], count: 3)) == [0.5, -1, 0.5])
+        #expect(Array(UnsafeBufferPointer(start: channels[1], count: 3)) == [-0.5, 0, -0.5])
+        #expect(source.render(3, into: buffers) == 1)
+        #expect(Array(UnsafeBufferPointer(start: channels[0], count: 3)) == [-1, 0, 0])
+        source.enqueue(packet)
+        #expect(source.render(3, into: buffers) == 2)
+        #expect(channels[1][0] == -0.5)
+    }
+
     private final class TestCaptureSource: ScriptMediaCaptureSource {
         private(set) var stopped = false
         var audioSettings: ScriptAudioSettings?
