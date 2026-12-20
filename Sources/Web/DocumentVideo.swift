@@ -11,24 +11,27 @@ import Synchronization
 private final class VideoSurface: Sendable {
     private struct State {
         var image: CGImage?
-        var playing = false
+        var acceptsPausedFrame = false
     }
 
     private let state = Mutex(State())
     private let copyFrame: @Sendable () -> CGImage?
+    private let playbackState: @Sendable () -> Bool
 
     init(_ player: any VideoPlayback) {
         copyFrame = player.frameSource
+        playbackState = player.playbackStateSource
     }
 
-    func setPlaying(_ playing: Bool) {
-        state.withLock { $0.playing = playing }
-    }
+    /// A seek establishes a new paused picture. Before that first seek or
+    /// native playback, retain the poster rather than exposing decoder preroll.
+    func allowPausedFrame() { state.withLock { $0.acceptsPausedFrame = true } }
 
     func sample() -> (CGImage?, Bool) {
-        state.withLock {
-            if let frame = copyFrame() { $0.image = frame }
-            return ($0.image, $0.playing)
+        let playing = playbackState()
+        return state.withLock {
+            if playing || $0.acceptsPausedFrame, let frame = copyFrame() { $0.image = frame }
+            return ($0.image, playing)
         }
     }
 
@@ -79,7 +82,6 @@ final class DocumentVideo {
         func stop() {
             timeUpdate = nil
             started = false
-            surface?.setPlaying(false)
             surface = nil
             if let source { mediaSources?.detach(source) }
             source = nil
@@ -116,8 +118,11 @@ final class DocumentVideo {
             track.element.naturalSize.width > 0, track.element.naturalSize.height > 0,
             let placeholder = VideoSurface.placeholder
         else { return poster }
-        if track.showingPoster, let poster { return poster }
-        var image = DecodedImage(bitmap: placeholder, naturalSize: track.element.naturalSize)
+        if track.showingPoster, track.element.paused, let poster { return poster }
+        var image = DecodedImage(
+            bitmap: poster?.bitmap ?? placeholder,
+            naturalSize: track.element.naturalSize
+        )
         image.videoFrame = { _ in surface.sample() }
         return image
     }
@@ -312,6 +317,11 @@ final class DocumentVideo {
         if element.ended { try seek(element, to: 0, in: bridge) }
         element.paused = false
         element.ended = false
+        if track.showingPoster {
+            bridge.needsLayout = true
+        } else {
+            bridge.needsPaint = true
+        }
         post(.dispatch("play"), for: track, in: bridge)
         if element.readyState < 3 { post(.dispatch("waiting"), for: track, in: bridge) }
         if element.readyState > 0, let player = element.player, !player.play() {
@@ -340,6 +350,7 @@ final class DocumentVideo {
         element.seeking = true
         if track.showingPoster { bridge.needsLayout = true }
         track.showingPoster = false
+        track.surface?.allowPausedFrame()
         post(.dispatch("seeking"), for: track, in: bridge)
         player.seek(to: element.pendingSeek ?? 0)
     }
@@ -406,7 +417,6 @@ final class DocumentVideo {
 
     private func setPlaying(_ value: Bool, _ track: Track, in bridge: ScriptBridge) {
         track.started = value
-        track.surface?.setPlaying(value)
         track.timeUpdate = value ? bridge.timers.now() + .milliseconds(250) : nil
         bridge.audio.updatePlaying()
         bridge.needsPaint = true

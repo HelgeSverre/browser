@@ -2,6 +2,7 @@ import CoreGraphics
 import DOM
 import Foundation
 import Networking
+import Synchronization
 import Testing
 
 @testable import Web
@@ -127,6 +128,99 @@ import Testing
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test func nativePlaybackArmsTheRetainedVideoBeforeItsPlayingEventRuns() async throws {
+        let page = Page(
+            html: """
+                <video muted autoplay src="clip.mp4" style="width: 32px"></video>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let output = RecordingVideo()
+        let bridge = try #require(page.scripts)
+        bridge.video.makeOutput = { _, _, _, callback in
+            output.notify = callback
+            return output
+        }
+
+        try await drain(page, session)
+        output.notify?(.ready(duration: 3, naturalSize: CGSize(width: 32, height: 16), hasAudio: false))
+
+        while !output.playing {
+            _ = try #require(try await page.runDueTask(session: session))
+        }
+
+        let sample = page.layout(viewport: CGSize(width: 80, height: 60)).displayList.sampled(at: .now)
+        #expect(sample.needsFrame)
+        #expect(sample.videoFrames.contains { $0 === Self.frame })
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func pausedVideoKeepsTheFallbackInsteadOfShowingNativePreroll() async throws {
+        let page = Page(
+            html: "<video src=\"clip.mp4\" style=\"width: 32px\"></video>",
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let output = RecordingVideo()
+        let bridge = try #require(page.scripts)
+        bridge.video.makeOutput = { _, _, _, callback in
+            output.notify = callback
+            return output
+        }
+
+        try await drain(page, session)
+        output.notify?(.ready(duration: 3, naturalSize: CGSize(width: 32, height: 16), hasAudio: false))
+        _ = try #require(try await page.runDueTask(session: session))
+
+        let video = try #require(page.document.descendants.first { $0.tag == "video" })
+        let layout = page.layout(viewport: CGSize(width: 80, height: 60))
+        #expect(layout.frames[ObjectIdentifier(video)]?.height == 16)
+        let sample = layout.displayList.sampled(at: .now)
+        #expect(!sample.videoFrames.isEmpty)
+        #expect(!output.playing)
+        #expect(!sample.needsFrame)
+        #expect(!sample.videoFrames.contains { $0 === Self.frame })
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func pausedSeekCanReplaceTheInitialFallbackFrame() async throws {
+        let page = Page(
+            html: """
+                <video src="clip.mp4" style="width: 32px"></video>
+                <script>
+                const video = document.querySelector("video");
+                document.onkeydown = () => { video.currentTime = 1; };
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let output = RecordingVideo()
+        let bridge = try #require(page.scripts)
+        bridge.video.makeOutput = { _, _, _, callback in
+            output.notify = callback
+            return output
+        }
+
+        try await drain(page, session)
+        output.notify?(.ready(duration: 3, naturalSize: CGSize(width: 32, height: 16), hasAudio: false))
+        _ = try #require(try await page.runDueTask(session: session))
+        try await activate(page, session)
+
+        let sample = page.layout(viewport: CGSize(width: 80, height: 60)).displayList.sampled(at: .now)
+        #expect(!output.playing)
+        #expect(!sample.needsFrame)
+        #expect(sample.videoFrames.contains { $0 === Self.frame })
+        #expect(page.diagnostics.isEmpty)
+    }
+
     private func activate(_ page: Page, _ session: BrowserSession) async throws {
         let input = DocumentInput(
             documentID: ObjectIdentifier(page.document),
@@ -140,9 +234,26 @@ import Testing
             _ = try #require(try await page.runDueTask(session: session))
         }
     }
+
+    fileprivate static let frame: CGImage = {
+        let context = CGContext(
+            data: nil,
+            width: 1,
+            height: 1,
+            bitsPerComponent: 8,
+            bytesPerRow: 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        )!
+        return context.makeImage()!
+    }()
 }
 
 private final class RecordingVideo: VideoPlayback {
+    private final class Flag: Sendable {
+        let value = Mutex(false)
+    }
+
     var notify: (@Sendable (VideoOutputEvent) -> Void)?
     var currentTime = 0.0
     var duration: Double? = 4
@@ -150,17 +261,22 @@ private final class RecordingVideo: VideoPlayback {
     var volume = 1.0
     var playbackRate = 1.0
     var buffered: [ClosedRange<Double>] = []
-    var playing = false
+    private let nativePlaying = Flag()
+    var playing: Bool { nativePlaying.value.withLock { $0 } }
     var stopped = false
-    var frameSource: @Sendable () -> CGImage? { { nil } }
-    func copyFrame() -> CGImage? { nil }
+    var playbackStateSource: @Sendable () -> Bool {
+        let flag = nativePlaying
+        return { flag.value.withLock { $0 } }
+    }
+    var frameSource: @Sendable () -> CGImage? { { VideoPlaybackTests.frame } }
+    func copyFrame() -> CGImage? { VideoPlaybackTests.frame }
 
     func play() -> Bool {
-        playing = true
+        nativePlaying.value.withLock { $0 = true }
         return true
     }
 
-    func pause() { playing = false }
+    func pause() { nativePlaying.value.withLock { $0 = false } }
 
     func seek(to seconds: Double) {
         currentTime = seconds
@@ -168,7 +284,7 @@ private final class RecordingVideo: VideoPlayback {
     }
 
     func stop() {
-        playing = false
+        nativePlaying.value.withLock { $0 = false }
         stopped = true
     }
 }

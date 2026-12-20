@@ -191,6 +191,7 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
     }
 
     var playing: Bool { serialized { running } }
+    var playbackStateSource: @Sendable () -> Bool { { [weak self] in self?.playing ?? false } }
     var frameSource: @Sendable () -> CGImage? { { [weak self] in self?.copyFrame() } }
 
     var buffered: [ClosedRange<Double>] { serialized { playableRanges() } }

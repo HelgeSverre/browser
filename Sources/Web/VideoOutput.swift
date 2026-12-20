@@ -27,6 +27,7 @@ protocol VideoPlayback: AnyObject {
     var playbackRate: Double { get set }
     var buffered: [ClosedRange<Double>] { get }
     var playing: Bool { get }
+    var playbackStateSource: @Sendable () -> Bool { get }
     var frameSource: @Sendable () -> CGImage? { get }
 
     @discardableResult
@@ -135,6 +136,8 @@ final class VideoOutput: NSObject, VideoPlayback, @unchecked Sendable {
     }
 
     var playing: Bool { !isStopped && player.timeControlStatus == .playing }
+
+    var playbackStateSource: @Sendable () -> Bool { { [weak self] in self?.playing ?? false } }
 
     var frameSource: @Sendable () -> CGImage? {
         { [weak self] in self?.copyFrame() }
