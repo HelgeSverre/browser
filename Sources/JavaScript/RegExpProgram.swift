@@ -321,10 +321,17 @@ struct JSRegExpProgram: Sendable {
         -> Bool
     {
         guard ignoreCase else { return members.contains(value) }
-        if value < 128, !flags.isUnicode, case .ranges = members {
-            // Only the other case of an ASCII letter canonicalizes like it.
-            let other =
-                (65...90).contains(value) ? value + 32 : (97...122).contains(value) ? value - 32 : value
+        if value < 128, !flags.isUnicode {
+            // Non-Unicode Canonicalize never maps a non-ASCII character to
+            // ASCII. Test the complete orbit without building case mappings.
+            let other: UInt32
+            switch value {
+            case 65...90: other = value + 32
+            case 97...122: other = value - 32
+            default: return members.contains(value)
+            }
+            // Intersections and subtractions require Unicode Sets mode.
+            // In legacy mode even a complemented escape is tested per variant.
             return members.contains(value) || members.contains(other)
         }
         return isFoldedMember(
