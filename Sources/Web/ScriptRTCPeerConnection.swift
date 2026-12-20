@@ -1008,11 +1008,23 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             connectionState = next
             try events.dispatch(DOMEvent(type: "connectionstatechange"), on: peerObject)
 
-        case .sctpState:
-            // The typed SCTP state is intentionally independent from the
-            // aggregate peer-connection state. Its binding is installed by
-            // the SCTP transport bridge.
-            break
+        case .sctpState(let state):
+            guard let sctpTransport else { return }
+            switch state {
+            case .connecting:
+                // `RTCSctpTransport` is created with this initial state.
+                break
+            case .connected(let maxChannels):
+                // This comes from SCTP's negotiated INIT/INIT_ACK stream
+                // capacities, not the aggregate peer connection state.
+                try sctpTransport.state.connected(
+                    maxChannels: maxChannels,
+                    on: sctpTransport.object,
+                    events: events
+                )
+            case .closed:
+                try sctpTransport.state.closed(on: sctpTransport.object, events: events)
+            }
 
         case .selectedPair(let pair):
             selectedCandidatePair = pair
