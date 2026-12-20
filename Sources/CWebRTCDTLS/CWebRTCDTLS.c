@@ -355,8 +355,8 @@ bool rtc_dtls_is_handshake_complete(const rtc_dtls_session_t *session) {
 }
 bool rtc_dtls_is_compatible_webrtc_alpn(const uint8_t *protocol,
                                         size_t protocol_length) {
-  // RFC 8833 section 2 requires an endpoint willing to accept `webrtc` to
-  // treat a peer that lacks ALPN support as having negotiated `webrtc`.
+  // RFC 8833 section 2 recommends that an endpoint willing to accept
+  // `webrtc` treat a peer that lacks ALPN support as having negotiated it.
   if (protocol_length == 0)
     return true;
   static const unsigned char web_rtc[] = {'w', 'e', 'b', 'r', 't', 'c'};
