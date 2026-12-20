@@ -64,6 +64,17 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
             var upper = end
             var last = ranges.count
             while last > 0, ranges[last - 1].lowerBound > upper { last -= 1 }
+            // Representations with different frame rates need not place the
+            // first picture of a segment exactly at the previous end. Keep
+            // displaying the previous picture until this one is due when
+            // the gap is shorter than one incoming frame. Audio stays exact.
+            if last > 0, ranges[last - 1].upperBound < start,
+                let format = sample.formatDescription,
+                CMFormatDescriptionGetMediaType(format) == kCMMediaType_Video,
+                ranges[last - 1].upperBound > (sample.presentationTimeStamp - sample.duration).seconds
+            {
+                lower = ranges[last - 1].upperBound
+            }
             var first = last
             while first > 0, ranges[first - 1].upperBound >= lower {
                 first -= 1

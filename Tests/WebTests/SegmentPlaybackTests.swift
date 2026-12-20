@@ -80,6 +80,38 @@ import VideoToolbox
         }
         #expect(frame != nil)
     }
+
+    @Test(arguments: [1, 2])
+    func aRateSwitchCanHoldTheLastPictureAcrossASubframeGap(gapTicks: Int) throws {
+        let samples = try compressedVideoSamples()
+        func retimed(_ sample: CMSampleBuffer, start: Int, duration: Int) throws -> CMSampleBuffer {
+            var timing = CMSampleTimingInfo(
+                duration: CMTime(value: Int64(duration), timescale: 48),
+                presentationTimeStamp: CMTime(value: Int64(start), timescale: 48),
+                decodeTimeStamp: .invalid
+            )
+            var copy: CMSampleBuffer?
+            let status = CMSampleBufferCreateCopyWithNewTiming(
+                allocator: kCFAllocatorDefault,
+                sampleBuffer: sample,
+                sampleTimingEntryCount: 1,
+                sampleTimingArray: &timing,
+                sampleBufferOut: &copy
+            )
+            try #require(status == noErr)
+            return try #require(copy)
+        }
+        let playback = SegmentPlayback { _ in }
+        defer { playback.stop() }
+        playback.playbackRate = 0
+        try playback.append([retimed(samples[0], start: 0, duration: 1)])
+        #expect(playback.play())
+        playback.seek(to: 1.0 / 48)
+        #expect(!playback.playing)
+        try playback.append([retimed(samples[1], start: 1 + gapTicks, duration: 2)])
+        #expect(playback.playing == (gapTicks < 2))
+        #expect(playback.buffered.count == (gapTicks < 2 ? 1 : 2))
+    }
 }
 
 private final class CompressedFrames {
