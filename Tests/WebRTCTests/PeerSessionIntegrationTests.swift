@@ -23,6 +23,23 @@ struct PeerSessionIntegrationTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
+    func trickleCandidateBeforeLocalDescriptionReachesTheNewICEGeneration() async throws {
+        let peers = try await startLoopbackPeers(
+            offerMedia: [.dataChannel(mid: "data")],
+            answerMedia: [.dataChannel(mid: "data")],
+            forwardTrickleBeforeLocalDescription: true
+        )
+        defer { peers.close() }
+
+        try await waitForLoopbackExchange(
+            events: peers.events,
+            offerer: peers.offerer,
+            answerer: peers.answerer,
+            channel: UUID()
+        )
+    }
+
+    @Test(.timeLimit(.minutes(1)))
     func independentPeersDeliverAuthenticatedRTPAndRTCPOverLoopback() async throws {
         let offererSSRC: UInt32 = 0x1000_0001
         let answererSSRC: UInt32 = 0x2000_0001
@@ -65,7 +82,8 @@ struct PeerSessionIntegrationTests {
 
     private func startLoopbackPeers(
         offerMedia: [RTCJSEPMedia],
-        answerMedia: [RTCJSEPMedia]
+        answerMedia: [RTCJSEPMedia],
+        forwardTrickleBeforeLocalDescription: Bool = false
     ) async throws -> LoopbackPeers {
         let offererIdentity = try RTCDTLSIdentity.makeEphemeral(validFor: .seconds(60))
         let answererIdentity = try RTCDTLSIdentity.makeEphemeral(validFor: .seconds(60))
@@ -73,6 +91,16 @@ struct PeerSessionIntegrationTests {
         let answerer = PeerTransport(identity: answererIdentity, interfacePolicy: .loopbackOnly)
         let relay = CandidateRelay()
         let (events, eventOutput) = AsyncStream<ObservedEvent>.makeStream()
+        let candidateSignal: AsyncStream<Void>?
+        let candidateSignalOutput: AsyncStream<Void>.Continuation?
+        if forwardTrickleBeforeLocalDescription {
+            let (stream, output) = AsyncStream<Void>.makeStream()
+            candidateSignal = stream
+            candidateSignalOutput = output
+        } else {
+            candidateSignal = nil
+            candidateSignalOutput = nil
+        }
 
         let offererObserver = observe(
             offerer.events,
@@ -80,6 +108,7 @@ struct PeerSessionIntegrationTests {
             signaling: answerer,
             signalingTarget: .answerer,
             relay: relay,
+            candidateSignal: candidateSignalOutput,
             output: eventOutput
         )
         let answererObserver = observe(
@@ -119,6 +148,14 @@ struct PeerSessionIntegrationTests {
         await relay.markReady(.offerer, transport: offerer)
 
         answerer.submit(.remoteDescription(sdp: offerSource, isOffer: true))
+        if let candidateSignal {
+            // The remote description is installed, but no local description
+            // exists yet. A normal trickle sender can deliver candidates in
+            // this interval.
+            await relay.markReady(.answerer, transport: answerer)
+            try await waitForCandidate(candidateSignal)
+            candidateSignalOutput?.finish()
+        }
         answerer.submit(
             .localDescription(sdp: answerSource, isOffer: false, servers: [], relayOnly: false)
         )
@@ -173,6 +210,7 @@ struct PeerSessionIntegrationTests {
         signaling target: PeerTransport,
         signalingTarget: PeerSide,
         relay: CandidateRelay,
+        candidateSignal: AsyncStream<Void>.Continuation? = nil,
         output: AsyncStream<ObservedEvent>.Continuation
     ) -> Task<Void, Never> {
         Task {
@@ -180,6 +218,7 @@ struct PeerSessionIntegrationTests {
                 switch event {
                 case .candidate(let source, _, _, _):
                     await relay.forward(.addCandidate(source), to: signalingTarget, transport: target)
+                    candidateSignal?.yield()
                 case .gatheringComplete:
                     await relay.forward(.addCandidate(nil), to: signalingTarget, transport: target)
                 default:
@@ -187,6 +226,21 @@ struct PeerSessionIntegrationTests {
                 }
                 output.yield(.init(side: side, event: event))
             }
+        }
+    }
+
+    private func waitForCandidate(_ signal: AsyncStream<Void>) async throws {
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                for await _ in signal { return }
+                throw LoopbackFailure.eventStreamEnded
+            }
+            group.addTask {
+                try await Task.sleep(for: .seconds(12))
+                throw LoopbackFailure.timedOut
+            }
+            _ = try await group.next()
+            group.cancelAll()
         }
     }
 

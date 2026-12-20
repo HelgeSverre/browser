@@ -22,6 +22,12 @@ actor PeerSession {
     private let mdnsPublisher = ICEMDNSPublisher()
     private var dtls: OpenSSLDTLSAssociation?
     private var dtlsEvents: Task<Void, Never>?
+    /// ICE selection becomes visible independently at each endpoint. A DTLS
+    /// client can therefore send its first flight before the selected peer has
+    /// run its own selection callback and created an association. Preserve
+    /// those ICE-selected-path datagrams in arrival order until `startDTLS`
+    /// has installed the association.
+    private var pendingDTLSDatagrams: [Data] = []
     private var dtlsRole: RTCDTLSRole?
     private var dtlsIsConnected = false
     private var sctp: SCTPAssociation?
@@ -31,6 +37,11 @@ actor PeerSession {
     private var hasReportedMissingDTLS = false
     private var localDescription: RTCSDPDocument?
     private var remoteDescription: RTCSDPDocument?
+    /// The Web API accepts trickle candidates after a remote description is
+    /// installed, even if this peer has not yet created its local ICE agent.
+    /// Keep their signaling order until the local description creates that
+    /// agent, then apply them to the matching remote description.
+    private var pendingRemoteCandidates: [String?] = []
     private var candidateMID = "0"
     private var candidateIndex = 0
     private var localUsernameFragment = ""
@@ -151,6 +162,11 @@ actor PeerSession {
             if let remoteDescription {
                 try await applyRemoteDescription(remoteDescription, to: agent)
             }
+            let pendingCandidates = pendingRemoteCandidates
+            pendingRemoteCandidates.removeAll()
+            for candidate in pendingCandidates {
+                await addRemoteCandidate(candidate)
+            }
             output.yield(.gathering)
             try await agent.startGathering(
                 options: ICEGatheringOptions(
@@ -175,6 +191,9 @@ actor PeerSession {
                 output.yield(.connectionState(.failed))
                 return
             }
+            // Candidates received before this description belong to an older
+            // remote generation and must not survive its replacement.
+            pendingRemoteCandidates.removeAll()
             remoteDescription = document
             if let ice {
                 try await applyRemoteDescription(document, to: ice)
@@ -200,6 +219,10 @@ actor PeerSession {
 
     private func addRemoteCandidate(_ source: String?) async {
         guard let ice else {
+            if remoteDescription != nil {
+                pendingRemoteCandidates.append(source)
+                return
+            }
             output.yield(.error("Cannot add an ICE candidate before setting a local description"))
             return
         }
@@ -337,7 +360,15 @@ actor PeerSession {
             dtlsRole = role
             listen(to: association)
             try await association.start()
+            let pendingDatagrams = pendingDTLSDatagrams
+            pendingDTLSDatagrams.removeAll()
+            for datagram in pendingDatagrams {
+                try await association.receiveDatagram(datagram)
+            }
         } catch {
+            // No later generation may inherit packets that were received for
+            // an association which could not be started.
+            pendingDTLSDatagrams.removeAll()
             reportDTLSFailure(error)
         }
     }
@@ -534,7 +565,7 @@ actor PeerSession {
         switch DatagramKind(datagram) {
         case .dtls:
             guard let dtls else {
-                reportUnavailableDTLS()
+                pendingDTLSDatagrams.append(datagram)
                 return
             }
             do {
@@ -951,13 +982,20 @@ actor PeerSession {
         // browser bridge. It must not tear down an established local transport.
         // A local rollback, however, abandons the gathering generation that
         // originated from the withdrawn local offer/pranswer.
-        guard local else { return }
+        guard local else {
+            // The script layer permits remote rollback only for a pending
+            // remote description. Any candidates queued for that pending
+            // generation must be discarded with it.
+            pendingRemoteCandidates.removeAll()
+            return
+        }
         await retireTransportGeneration()
         localDescription = nil
         localWasOffer = false
         candidateMID = "0"
         candidateIndex = 0
         localUsernameFragment = ""
+        pendingRemoteCandidates.removeAll()
         output.yield(.iceState(.new))
         output.yield(.connectionState(.new))
     }
@@ -980,6 +1018,7 @@ actor PeerSession {
         sctp = nil
         dcep = nil
         mediaBindings.removeAll()
+        pendingDTLSDatagrams.removeAll()
         hasReportedMissingDTLS = false
         streamByChannel.removeAll()
         channelByStream.removeAll()
@@ -990,6 +1029,7 @@ actor PeerSession {
         closed = true
         input.finish()
         await retireTransportGeneration()
+        pendingRemoteCandidates.removeAll()
         for identifier in pendingChannels.keys {
             output.yield(.channelClosed(identifier))
         }
