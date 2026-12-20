@@ -379,7 +379,7 @@ public actor ICEAgent {
         let localPreference = (host.priority >> 8) & 0xFFFF
         let priority = (localPreference << 8) | (UInt32(256) - UInt32(host.component))
         return ICECandidate(
-            foundation: "relay-\(host.foundation)-\(endpoint)",
+            foundation: ICEFoundation.make(["relay", host.foundation, endpoint.description]),
             component: host.component,
             priority: priority,
             endpoint: endpoint,
@@ -820,7 +820,7 @@ public actor ICEAgent {
             return candidate
         }
         let candidate = ICECandidate(
-            foundation: "prflx-\(endpoint)-\(component)",
+            foundation: ICEFoundation.make(["prflx", endpoint.description, String(component)]),
             component: component,
             priority: priority,
             endpoint: endpoint,
@@ -974,7 +974,9 @@ public actor ICEAgent {
             (UInt32(100) << 24) | (localPreference << 8)
             | (UInt32(256) - UInt32(transaction.local.component))
         let candidate = ICECandidate(
-            foundation: "srflx-\(transaction.local.foundation)-\(endpoint)",
+            foundation: ICEFoundation.make([
+                "srflx", transaction.local.foundation, endpoint.description,
+            ]),
             component: transaction.local.component,
             priority: priority,
             endpoint: endpoint,

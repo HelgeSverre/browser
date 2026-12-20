@@ -1688,6 +1688,13 @@ public final class Page {
     /// After preparation the page may still need document tasks before window.load.
     package var isLoadPending: Bool { scripts?.pendingLoad != nil }
 
+    /// Native document event sources may post a task after the JavaScript and
+    /// resource queues are briefly idle. Test drivers retain the document
+    /// executor while a peer connection remains registered for that reason.
+    package var hasActiveNativeEventSource: Bool {
+        scripts?.rtcConnections.hasActiveConnections == true
+    }
+
     /// Each active document gets its own task and microtask checkpoint. Keep
     /// the requested value with the task even if the tab switches back first.
     package func updateVisibility(hidden: Bool) {
