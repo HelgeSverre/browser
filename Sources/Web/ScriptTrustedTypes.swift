@@ -96,6 +96,12 @@ final class ScriptTrustedTypes {
             instance.reporting = { [weak reporting] in reporting }
         }
         instance.installInterfaces(in: context)
+        context.setEvalHooks(
+            codeForObject: { [weak instance] in instance?.unwrap(.object($0), as: .script) },
+            allowsCompilation: { [weak instance] source, trusted in
+                try instance?.allowsEval(source, trusted: trusted) ?? false
+            }
+        )
         return instance
     }
 
@@ -482,6 +488,34 @@ final class ScriptTrustedTypes {
         }
         reportSinkViolation(sink: sink, sample: stringValue, originalPolicy: originalPolicy)
         throw JSError.type("This document requires '\(kind.rawValue)' assignment.")
+    }
+
+    private func allowsEval(_ source: JSString, trusted: Bool) throws -> Bool {
+        if !trusted && policy().requiresTrustedTypesForScript {
+            // A default policy can approve eval but cannot rewrite its program.
+            do {
+                let checked = try enforceConverted(.script, sink: "eval", stringValue: source.text)
+                guard JSString(checked) == source else { return false }
+            } catch let error as JSError {
+                switch error {
+                case .budgetExceeded, .host: throw error
+                default: return false
+                }
+            } catch {
+                return false
+            }
+        }
+        return policy().allowsEval { originalPolicy, includeSample in
+            reporting()?.recordCSPViolation(
+                documentURL: documentURL(),
+                referrer: referrer(),
+                blockedURL: "eval",
+                effectiveDirective: "script-src",
+                originalPolicy: originalPolicy,
+                sample: includeSample ? String(source.text.prefix(Self.violationSampleLength)) : "",
+                disposition: "enforce"
+            )
+        }
     }
 
     private func reportPolicyViolation(policyName: String, originalPolicy: String) {

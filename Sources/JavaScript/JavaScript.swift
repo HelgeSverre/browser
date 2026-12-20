@@ -664,6 +664,18 @@ public final class JSContext {
         interpreter.globalObject.defineOwn(name, JSProperty(slot: .data(.object(function))))
     }
 
+    /// HostGetCodeForEval and the compilation check for direct and indirect eval.
+    /// Returning nil leaves the object untouched. The policy receives whether the
+    /// source came from a host-recognized object instead of a primitive string.
+    package func setEvalHooks(
+        codeForObject: @escaping (JSObject) -> String?,
+        allowsCompilation: @escaping (JSString, Bool) throws -> Bool
+    ) {
+        guard !invalidated else { return }
+        interpreter.getCodeForEval = codeForObject
+        interpreter.allowsEval = allowsCompilation
+    }
+
     /// Installs the embedding operation used by `import()` expressions in this realm.
     /// The resolver's result becomes the fulfilled value of the returned Promise.
     package func setDynamicImportHandler(_ handler: @escaping JSDynamicImportHandler) {

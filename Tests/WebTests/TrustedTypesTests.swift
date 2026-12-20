@@ -215,6 +215,63 @@ import Testing
         #expect(title == "ok")
     }
 
+    @Test func evalUsesTrustedScriptDataAndPreservesCallerScope() async throws {
+        let title = try await runPage(
+            """
+            <script>
+              const policy = trustedTypes.createPolicy("example", {
+                createScript: value => value, createHTML: value => value
+              });
+              globalThis.sampleNumber = 3;
+              const program = policy.createScript("sampleNumber * 2");
+              const ordinary = { toString() { throw new Error("unexpected conversion"); } };
+              const html = policy.createHTML("1 + 1");
+              function direct() {
+                const sampleNumber = 8;
+                return eval(program);
+              }
+              document.title = [
+                direct(), (0, eval)(program), eval(ordinary) === ordinary,
+                eval(html) === html, eval(trustedTypes.emptyScript) === undefined
+              ].join("/");
+            </script>
+            """
+        )
+        #expect(title == "16/6/true/true/true")
+    }
+
+    @Test func evalChecksTrustedTypesAndScriptPolicyBeforeCompiling() async throws {
+        let title = try await runPage(
+            """
+            <meta http-equiv="Content-Security-Policy"
+                  content="script-src 'unsafe-inline' 'trusted-types-eval'; require-trusted-types-for 'script'">
+            <script>
+              const results = [];
+              function run(code) {
+                try { results.push(eval(code)); }
+                catch (e) { results.push(e.name); }
+              }
+              const p = trustedTypes.createPolicy("source", { createScript: s => s });
+              run(p.createScript("2 + 3"));
+              run("2 + 3");
+              trustedTypes.createPolicy("default", {
+                createScript: (s, kind, sink) => sink === "eval" && kind === "TrustedScript" ? s.trim() : null
+              });
+              run("6 + 1");
+              run(" 6 + 1 ");
+              document.title = results.join("/");
+            </script>
+            <meta http-equiv="Content-Security-Policy"
+                  content="default-src 'none'; script-src-elem 'unsafe-inline'">
+            <script>
+              run(p.createScript("9"));
+              document.title = results.join("/");
+            </script>
+            """
+        )
+        #expect(title == "5/EvalError/7/EvalError/EvalError")
+    }
+
     @Test func dedicatedWorkerExposureAndBrandChecks() async throws {
         let worker = DedicatedWorkerRuntime()
         defer { worker.terminate() }
@@ -237,6 +294,7 @@ import Testing
                 createScript: (x) => x,
                 createScriptURL: (x) => x,
               });
+              if (eval(p.createScript("6 * 7")) !== 42) failures.push("eval");
               const h = p.createHTML("hi");
               if (!trustedTypes.isHTML(h) || String(h) !== "<p>hi</p>" || h.toJSON() !== "<p>hi</p>") {
                 failures.push("html-bad");

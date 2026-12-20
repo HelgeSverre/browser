@@ -123,6 +123,8 @@ final class JSInterpreter {
     var makeHostException: ((JSInterpreter, JSHostException) -> JSObject)?
     var hostFunctions: [JSString: ([JSValue]) throws -> JSValue] = [:]
     var dynamicImportHandler: JSDynamicImportHandler?
+    var getCodeForEval: ((JSObject) -> String?)?
+    var allowsEval: ((JSString, Bool) throws -> Bool)?
     /// A FIFO with a moving read index. Cleared slots release consumed callbacks and reactions eagerly;
     /// compaction only moves the remaining suffix after enough entries have been consumed.
     private var jobs: [JSJob?] = []
@@ -294,6 +296,8 @@ final class JSInterpreter {
         makeHostException = nil
         hostFunctions = [:]
         dynamicImportHandler = nil
+        getCodeForEval = nil
+        allowsEval = nil
         symbolRegistry = [:]
         clearKeptObjects()
         discardJobs()
@@ -2732,7 +2736,22 @@ final class JSInterpreter {
 
     /// `PerformEval`. `callerScope` is set for a direct call.
     func performEval(_ argument: JSValue, callerScope: JSScope?) throws -> JSValue {
-        guard case .string(let source) = argument else { return argument }
+        let source: JSString
+        let fromObject: Bool
+        switch argument {
+        case .string(let text):
+            source = text
+            fromObject = false
+        case .object(let object):
+            guard let text = getCodeForEval?(object) else { return argument }
+            source = JSString(text)
+            fromObject = true
+        default:
+            return argument
+        }
+        if try allowsEval?(source, fromObject) == false {
+            throw JSThrow(value: .object(makeError("EvalError", "String compilation blocked by policy")))
+        }
         let isDirect = callerScope != nil
         let program: JSProgramNode
         do {
