@@ -1,6 +1,6 @@
 /// Web IDL DOMString is a sequence of UTF-16 code units. Keep the native
 /// String fast path until a value contains an unpaired surrogate.
-package enum DOMString: Equatable, ExpressibleByStringLiteral {
+package enum DOMString: Hashable, ExpressibleByStringLiteral {
     case unicode(String)
     case unpaired([UInt16])
 

@@ -4,6 +4,39 @@ import Testing
 
 @Suite("ECMAScript source validation and embedding semantics")
 struct LanguageSemanticsTests {
+    @Test("regular expression search preserves sticky positions, Unicode and overridden flags")
+    func searchAndFlagOverrides() throws {
+        let source = """
+            const re = /k./iu, sticky = /b/y;
+            const match = re.exec("😀K!");
+            const first = sticky.exec("ab");
+            sticky.lastIndex = 1;
+            const second = sticky.exec("ab");
+            const before = re.flags;
+            Object.defineProperty(RegExp.prototype, "global", { get() { return this === re; } });
+            const after = re.flags;
+            Object.defineProperty(re, "unicode", { value: false });
+            [match.index, match[0], first === null, second.index, before, after, re.flags].join();
+            """
+        #expect(try JSContext().evaluate(source).description == "2,K!,true,1,iu,giu,gi")
+    }
+
+    @Test("constructors returning objects still observe this, new.target and prototype access")
+    func constructorReplacementObjects() throws {
+        let source = """
+            let events = "";
+            function Box(n) { return { read() { return n; } }; }
+            function Receiver() { return { read: () => this, target: new.target }; }
+            const other = new Proxy(function() {}, {
+              get(obj, key) { events += key; return obj[key]; }
+            });
+            const a = new Box(3), b = Reflect.construct(Box, [7], other);
+            const c = new Receiver();
+            [a.read(), b.read(), events, c.read() instanceof Receiver, c.target === Receiver].join();
+            """
+        #expect(try JSContext().evaluate(source).description == "3,7,prototype,true,true")
+    }
+
     @Test("update conversion can reenter the same lexical binding")
     func reentrantUpdateConversion() throws {
         for source in [
@@ -694,6 +727,38 @@ struct LanguageSemanticsTests {
             """
         )
         #expect(result.description == "2,function")
+    }
+
+    @Test func errorStackCapturesCreationAndUnwindingWithoutCallingGetters() throws {
+        let context = JSContext()
+        context.enableSourceTracking()
+        let result = try context.evaluate(
+            """
+            function create() { return new TypeError("sample"); }
+            function outer() { return create(); }
+            function fail() { return null.value; }
+            let reads = 0;
+            Object.defineProperty(TypeError.prototype, "name", {get() { reads++; }});
+            const error = outer();
+            let caught;
+            try { fail(); } catch (e) { caught = e.stack; }
+            const stack = error.stack;
+            const hidden = !Object.keys(error).includes("stack");
+            error.stack = "custom";
+            [stack?.includes("TypeError: sample"), stack?.includes("create (example.js:1:"),
+             stack?.includes("outer (example.js:2:"), caught?.includes("fail (example.js:3:"),
+             hidden, error.stack, reads].join();
+            """,
+            sourceName: "example.js"
+        )
+        #expect(result.description == "true,true,true,true,true,custom,0")
+
+        let muted = try context.evaluate(
+            "function hiddenCall() { return Error('quiet').stack; } hiddenCall()",
+            sourceName: "private.js",
+            sourceStart: .init(address: "private.js", redactErrors: true)
+        )
+        #expect(muted.description == "Error: quiet")
     }
 
     @Test("a suspended finally reports the throw that rejected the async function")

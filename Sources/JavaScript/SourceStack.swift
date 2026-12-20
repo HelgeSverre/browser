@@ -1,5 +1,5 @@
-/// Source data is for the embedding application's local inspector only. None
-/// of these records retain JavaScript values, source text or environments.
+/// Source records retain no JavaScript values, source text or environments.
+/// Script-visible traces must omit muted frames, including their function names.
 package struct JSSourcePosition: Sendable {
     package let address: String
     /// Embedder policy for this evaluation, independent of the display address.
@@ -140,6 +140,28 @@ extension JSContext {
 }
 
 extension JSInterpreter {
+    /// Snapshot at construction, before a later throw or a change to the error's
+    /// prototype. Reading own data slots avoids running user-defined getters.
+    func captureStack(on error: JSObject, name: String, unwinding: Bool = false) {
+        var text = name
+        if let message = error.dataString("message"), !message.isEmpty {
+            text += ": " + message
+        }
+        if let sourceStack {
+            let frames = unwinding ? sourceStack.unwinding ?? sourceStack.frames : sourceStack.frames
+            for frame in frames {
+                guard let position = frame.position, !position.redactErrors else { continue }
+                let location = "\(position.address):\(position.line):\(position.column)"
+                if let function = frame.functionName, !function.isEmpty {
+                    text += "\n    at \(function) (\(location))"
+                } else {
+                    text += "\n    at " + location
+                }
+            }
+        }
+        error.defineOwn("stack", .hidden(.string(text)))
+    }
+
     @inline(__always)
     func at<T>(_ position: JSSourcePosition?, _ operation: () throws -> T) rethrows -> T {
         guard let sourceStack, let position else { return try operation() }

@@ -538,6 +538,12 @@ public final class JSObject: CustomStringConvertible {
     /// Set for a proxy exotic object, which stores no properties of its own.
     var proxy: JSProxy?
 
+    /// Ordinary objects without exotic properties can resolve both hits and
+    /// misses directly in storage, including when visited as a prototype.
+    var hasOrdinaryStorage: Bool {
+        kind == .ordinary && proxy == nil && typedArray == nil && hostProperties == nil
+    }
+
     @inline(__always) func fastOwnDataValue(named name: String) -> JSValue? {
         guard kind == .ordinary, proxy == nil, typedArray == nil, hostOperations == nil else { return nil }
         return storage.withValueRead(name) { property -> JSValue? in
@@ -599,16 +605,6 @@ public final class JSObject: CustomStringConvertible {
         storage.containsPacked(packed)
     }
 
-    @inline(__always) func fastOwnDataValue(_ key: JSPropertyKey) -> JSValue? {
-        guard kind == .ordinary, proxy == nil, typedArray == nil, hostOperations == nil,
-            case .string(let name) = key
-        else { return nil }
-        return storage.withValueRead(name) { property -> JSValue? in
-            if case .data(let value) = property.pointee.slot { return value }
-            return nil
-        } ?? nil
-    }
-
     /// Definitive own-property existence for an ordinary object with no
     /// exotic storage. Nil when the ordinary property machinery must decide.
     @inline(__always) func fastContainsOwn(_ key: JSPropertyKey) -> Bool? {
@@ -637,7 +633,7 @@ public final class JSObject: CustomStringConvertible {
         realm?.unregister(self)
         // Primitive arrays cannot create recursive destruction chains, so
         // their references can be released directly without the drain queue.
-        if kind == .array, storage.isEmpty, symbolStorage.isEmpty, privateElements.isEmpty,
+        if kind == .array, symbolStorage.isEmpty, privateElements.isEmpty,
             mappedParameters.isEmpty, homeObject == nil, callable == nil, parameterScope == nil,
             hostState == nil, captures == nil, classElements == nil, iteration == nil,
             generator == nil, regExpIteration == nil, hostProperties == nil,
@@ -645,6 +641,7 @@ public final class JSObject: CustomStringConvertible {
             dataView == nil, collection == nil, weakCollection == nil, weakRef == nil,
             finalizationRegistry == nil, promise == nil, proxy == nil,
             prototype == nil || prototype!.isIntrinsicPrototype,
+            storage.hasOnlyPrimitiveData(),
             elements.allSatisfy({
                 if case .object = $0 { return false }
                 return true
@@ -654,7 +651,8 @@ public final class JSObject: CustomStringConvertible {
         }
         var primitiveIsObject = false
         if let primitive, case .object = primitive { primitiveIsObject = true }
-        if kind == .ordinary, elements.isEmpty, symbolStorage.isEmpty, privateElements.isEmpty,
+        if kind == .ordinary || kind == .date || kind == .regExp,
+            elements.isEmpty, symbolStorage.isEmpty, privateElements.isEmpty,
             mappedParameters.isEmpty, homeObject == nil, callable == nil, parameterScope == nil,
             hostState == nil, captures == nil, classElements == nil, iteration == nil,
             generator == nil, regExpIteration == nil, hostProperties == nil,

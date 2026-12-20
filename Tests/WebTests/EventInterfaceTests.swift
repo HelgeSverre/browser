@@ -22,6 +22,7 @@ import Testing
             legacy.initMessageEvent("next", true, false, payload);
             msg.data = null;
             failure.message = "changed";
+            !("event" in self) &&
             typeof InputEvent === "undefined" && typeof MouseEvent === "undefined" &&
               typeof ClipboardEvent === "undefined" && typeof DataTransfer === "undefined" &&
               typeof CompositionEvent === "undefined" && typeof KeyboardEvent === "undefined" &&
@@ -512,6 +513,37 @@ import Testing
         )
     }
 
+    @Test func windowEventFollowsNestedListenersAndCanBeReplaced() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <script>
+                  const seen = ['event' in window && window.event === undefined];
+                  document.addEventListener('inner', inner => seen.push(window.event === inner));
+                  onmessage = outer => {
+                    seen.push(window.event === outer);
+                    document.dispatchEvent(new Event('inner'));
+                    seen.push(window.event === outer);
+                    queueMicrotask(() => seen.push(window.event === outer));
+                    setTimeout(() => {
+                      seen.push(window.event === undefined);
+                      window.event = 'custom';
+                      document.dispatchEvent(new Event('inner'));
+                      document.title = seen.join() + '/' + window.event;
+                    }, 0);
+                  };
+                  postMessage('hello', '*');
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        while page.nextTaskDeadline != nil { _ = try await page.runDueTask(session: session) }
+        #expect(page.title == "true,true,true,true,true,true,false/custom")
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func nativeEventsKeepTheirPropertiesAndLoseTrustOnlyOnSuccessfulRedispatch() async throws {
         let page = Page(
             html: """
@@ -597,6 +629,7 @@ import Testing
                   function record(e) {
                     const outside = this === host;
                     const first = outside ? visible : inner;
+                    if (window.event !== (outside ? e : undefined)) log.push("wrong current event");
                     if (e.currentTarget === this && e.target === (outside ? host : inner) &&
                         e.srcElement === e.target && e.composedPath()[0] === first)
                       log.push((outside ? "host" : "root") + e.eventPhase);

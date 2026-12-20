@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// The mutation categories exposed by the DOM observer algorithms.
 package enum DOMMutationType: String {
@@ -97,6 +98,8 @@ package protocol DOMMutationObserver: AnyObject {
 
 /// A live target keeps its observer alive. The observer's node list is weak.
 package final class DOMMutationRegistration {
+    private static let liveCount = Atomic<Int>(0)
+    static var hasObservers: Bool { liveCount.load(ordering: .relaxed) > 0 }
     let observer: any DOMMutationObserver
     package weak var target: Node?
     var options: DOMMutationObserverOptions
@@ -112,7 +115,10 @@ package final class DOMMutationRegistration {
         self.target = target
         self.options = options
         self.source = source
+        Self.liveCount.add(1, ordering: .relaxed)
     }
+
+    deinit { Self.liveCount.subtract(1, ordering: .relaxed) }
 
     var isTransient: Bool { source != nil }
 }
@@ -150,6 +156,7 @@ extension Node {
     /// Preserves ancestor subtree registrations across a removal until their
     /// observer reaches the next delivery microtask.
     package func installTransientMutationRegistrations(from parent: Node) {
+        guard DOMMutationRegistration.hasObservers else { return }
         var ancestor: Node? = parent
         while let current = ancestor {
             for registration in current.mutationRegistrations where registration.options.subtree {
@@ -173,7 +180,9 @@ extension Node {
         }
     }
 
-    package func queueMutation(_ mutation: DOMMutation) {
+    package func queueMutation(_ makeMutation: @autoclosure () -> DOMMutation) {
+        guard DOMMutationRegistration.hasObservers else { return }
+        let mutation = makeMutation()
         var interested: [(observer: any DOMMutationObserver, oldValue: DOMString?)] = []
         var indexes: [ObjectIdentifier: Int] = [:]
         var ancestor: Node? = mutation.target

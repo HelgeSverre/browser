@@ -786,7 +786,6 @@ extension JSInterpreter {
             {
                 return value
             }
-            if let value = fastStaticBindingValue(identifier, in: scope) { return value }
             return try readIdentifier(identifier, in: scope)
         case .binary, .conditional, .sequence:
             return try evaluateControlExpression(expression, in: scope)
