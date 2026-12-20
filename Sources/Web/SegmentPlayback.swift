@@ -102,6 +102,9 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
     private var ended = false
     private var wantsPlay = false
     private var running = false
+    /// The end of the current continuous range, or the exact position held
+    /// while waiting for more samples. Only the feed queue consults it.
+    private var bufferBoundary: Double?
     private var rate = 1.0
 
     init(notify: @escaping @Sendable (VideoOutputEvent) -> Void) {
@@ -263,6 +266,7 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
         serialized {
             guard !stopped, wantsPlay else { return }
             wantsPlay = false
+            if running { bufferBoundary = nil }
             running = false
             synchronizer.rate = 0
             notify(.paused)
@@ -274,7 +278,9 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
             guard !stopped, seconds.isFinite else { return }
             let target = max(0, seconds)
             running = false
-            synchronizer.setRate(0, time: CMTime(seconds: target, preferredTimescale: 60_000))
+            // Test the requested sample time before the native clock rounds it.
+            bufferBoundary = target
+            holdClock(at: target)
             audioRenderer.flush()
             resetDecoder()
             audio.seek(to: target, video: false)
@@ -282,6 +288,10 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
             service()
             notify(.seeked)
         }
+    }
+
+    private func holdClock(at seconds: Double) {
+        synchronizer.setRate(0, time: CMTime(seconds: seconds, preferredTimescale: 1_000_000_000))
     }
 
     func stop() {
@@ -304,9 +314,14 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
     private func service() {
         guard !stopped else { return }
         var time = currentTime
+        // A delayed periodic callback must not skip over a gap. While stalled,
+        // compare against the original sample time even if the clock rounded it.
+        if let bufferBoundary {
+            time = running ? min(time, bufferBoundary) : bufferBoundary
+        }
         let ranges = playableRanges()
         if wantsPlay, time == 0, let start = ranges.first?.lowerBound, start > 0 {
-            synchronizer.setRate(0, time: CMTime(seconds: start, preferredTimescale: 60_000))
+            holdClock(at: start)
             time = start
         }
 
@@ -336,19 +351,22 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
         guard wantsPlay else { return }
         if ended, let end, time >= end {
             running = false
+            bufferBoundary = nil
             wantsPlay = false
-            synchronizer.setRate(0, time: CMTime(seconds: end, preferredTimescale: 60_000))
+            holdClock(at: end)
             notify(.ended)
             return
         }
-        let ready = ranges.contains { $0.contains(time) }
-        guard ready != running else { return }
-        running = ready
-        if ready {
+        if let available = ranges.first(where: { $0.lowerBound <= time && time < $0.upperBound }) {
+            bufferBoundary = available.upperBound
+            guard !running else { return }
+            running = true
             synchronizer.rate = Float(rate)
             notify(.playing)
-        } else {
-            synchronizer.rate = 0
+        } else if running {
+            running = false
+            bufferBoundary = time
+            holdClock(at: time)
             notify(.waiting)
         }
     }
