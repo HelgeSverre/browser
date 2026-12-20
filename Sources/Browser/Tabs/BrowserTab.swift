@@ -47,6 +47,9 @@ final class BrowserTab: Hashable {
         }
     }
     var current: URL? { history.current?.url }
+
+    /// The tab-local capture gate used by normal and automation navigation.
+    var automationMediaCapture: any ScriptMediaCaptureProvider { mediaCapture }
     var canGoBack: Bool { history.previous != nil }
     var canGoForward: Bool { history.next != nil }
     var canReload: Bool { current != nil && context?.isInitialBlank != true }

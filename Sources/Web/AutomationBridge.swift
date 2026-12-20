@@ -1609,6 +1609,7 @@ extension Page {
         viewport: LayoutViewport,
         preferences: ClientHintPreferences? = nil,
         networkLog: NetworkLog? = nil,
+        mediaCapture: (any ScriptMediaCaptureProvider)? = nil,
         waitingFor completion: LoadCompletion = .windowLoad(),
         automation: PageAutomationOptions = PageAutomationOptions(),
         isolation: isolated (any Actor)? = #isolation
@@ -1616,6 +1617,7 @@ extension Page {
         let scheme = url.scheme?.lowercased() ?? ""
         if url.absoluteString.lowercased() == "about:blank" || scheme == "about" {
             let page = Page(html: "", url: url, scripting: true)
+            page.mediaCapture = mediaCapture
             page.applyAutomationOptions(automation)
             var hints = ClientHintContext.navigation
             hints.preferences =
@@ -1640,6 +1642,7 @@ extension Page {
             }
             let html = String(decoding: decoded.data, as: UTF8.self)
             let page = Page(html: html, url: url, scripting: true)
+            page.mediaCapture = mediaCapture
             page.applyAutomationOptions(automation)
             var hints = ClientHintContext.navigation
             hints.preferences =
@@ -1673,6 +1676,7 @@ extension Page {
             preferences: preferences,
             networkLog: networkLog,
             history: NavigationHistory(),
+            mediaCapture: mediaCapture,
             waitingFor: completion,
             automation: automation,
             isolation: isolation
