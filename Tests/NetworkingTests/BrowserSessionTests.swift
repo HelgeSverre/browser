@@ -326,6 +326,52 @@ final class BrowserSessionTests: XCTestCase {
         }
     }
 
+    func testMediaRangeUsesSessionPolicyCookiesAndStreamsTheResponse() async throws {
+        let document = URL(string: "https://app.example.test/page")!
+        let start = URL(string: "https://media.example.test/start")!
+        let final = URL(string: "https://cdn.example.test/clip.mp4")!
+        let session = BrowserSession(configuration: configuration())
+        let requests = Mutex<[URLRequest]>([])
+        let checked = Mutex<[URL]>([])
+        StubURLProtocol.handler = { request in
+            requests.withLock { $0.append(request) }
+            if request.url == start { return response(start, 302, ["Location": final.absoluteString]) }
+            return response(
+                final,
+                206,
+                ["Content-Type": "video/mp4", "Content-Range": "bytes 2048-2051/4096"],
+                Data("clip".utf8)
+            )
+        }
+        await session.setDocumentCookie("session=value; SameSite=None; Secure", for: final)
+        let policy = ResourceRequestPolicy(
+            checkRequest: { url in
+                checked.withLock { $0.append(url) }
+                return true
+            },
+            checkResponse: { $0.status == 302 || $0.status == 206 }
+        )
+
+        let stream = try await session.fetchMediaRange(
+            start,
+            from: document,
+            requestPolicy: policy,
+            range: 2048..<4096
+        )
+        var bytes = Data()
+        while let chunk = try await stream.next() { bytes.append(chunk) }
+
+        XCTAssertEqual(stream.head.status, 206)
+        XCTAssertEqual(bytes, Data("clip".utf8))
+        XCTAssertEqual(checked.withLock(\.self), [start, final])
+        let sent = requests.withLock(\.self)
+        XCTAssertEqual(
+            sent.map { $0.value(forHTTPHeaderField: "Range") },
+            ["bytes=2048-4095", "bytes=2048-4095"]
+        )
+        XCTAssertEqual(sent.last?.value(forHTTPHeaderField: "Cookie"), "session=value")
+    }
+
     override func tearDown() {
         StubURLProtocol.handler = nil
         StubURLProtocol.stream = nil

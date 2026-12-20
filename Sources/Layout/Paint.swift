@@ -285,8 +285,8 @@ private final class PaintPass {
         // CSS Position 4 §Top Layer: paint top-layer boxes and their ::backdrop
         // pseudo-elements after the root stacking context in activation order,
         // free of any ancestor clips, transforms or effects.
-        for modal in root.node.openModalDialogs {
-            guard let topBox = engine.topLayerBoxes[ObjectIdentifier(modal)] else { continue }
+        for element in root.node.topLayerElements {
+            guard let topBox = engine.topLayerBoxes[ObjectIdentifier(element)] else { continue }
             if let backdrop = topBox.backdrop {
                 visit(
                     backdrop,
@@ -918,6 +918,13 @@ private final class PaintPass {
         viewport: CGRect
     ) {
         paintImage(box, rect: rect, content: content, in: space, viewport: viewport)
+        if box.node.tag == "video", box.node["controls"] != nil,
+            let state = engine.videoControlsProvider?(box.node)
+        {
+            result.displayList.commands.append(
+                contentsOf: videoControlsCommands(content: space.snapped(content), state: state)
+            )
+        }
         if let control = box.select, rect.intersects(viewport),
             let indicator = control.indicatorCommand(
                 in: bounds.inset(by: box.border),
@@ -995,15 +1002,21 @@ private final class PaintPass {
             let fitted = box.objectRect(image.naturalSize, in: content)
             let destination = space.snapped(fitted)
             let clip = space.snapped(content)
-            let sampling: BitmapSampling =
-                switch box["image-rendering"] {
-                case "pixelated": .pixelated
-                case "crisp-edges", "optimizespeed": .crispEdges
-                default: .auto
-                }
+            let sampling: BitmapSampling
+            if let videoFrame = image.videoFrame {
+                sampling = .video(videoFrame)
+            } else {
+                sampling =
+                    switch box["image-rendering"] {
+                    case "pixelated": .pixelated
+                    case "crisp-edges", "optimizespeed": .crispEdges
+                    default: .auto
+                    }
+            }
             // Resolve the crop from the fitted image's CSS pixel edges.
             // Keep the visible area on the same backing grid as its box.
-            if image.rasterize == nil, case .auto = sampling, !clip.contains(destination),
+            if image.rasterize == nil, image.videoFrame == nil, case .auto = sampling,
+                !clip.contains(destination),
                 let command = image.cropped(
                     in: space.map(fitted.snapped(to: 1)),
                     visible: destination.intersection(clip),

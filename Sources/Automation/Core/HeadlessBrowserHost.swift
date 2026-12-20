@@ -976,6 +976,15 @@ private actor HeadlessTarget {
     private var activeLoadTask: Task<Void, Error>?
     private var consoleTask: Task<Void, Never>?
     private var networkTask: Task<Void, Never>?
+    /// Keeps documents live after automation has committed a navigation. A
+    /// document can schedule timers, fetches, and child-frame commits long
+    /// after the command that created it returns.
+    private var documentTaskPump: Task<Void, Never>?
+    private var documentTaskPumpGeneration = 0
+    private var documentTaskPreloads: [String] = []
+    private var documentTaskPumpWake: AsyncStream<Void>.Continuation?
+    private var runsDocumentTask = false
+    private var documentTaskWaiters: [CheckedContinuation<Void, Never>] = []
 
     init(
         targetId: String,
@@ -1021,7 +1030,10 @@ private actor HeadlessTarget {
         page?.updateVisibility(hidden: false)
     }
 
-    func close() {
+    func close() async {
+        stopDocumentTaskPump()
+        await beginDocumentTask()
+        defer { endDocumentTask() }
         activeLoadTask?.cancel()
         activeLoadTask = nil
         consoleTask?.cancel()
@@ -1054,6 +1066,13 @@ private actor HeadlessTarget {
             throw AutomationError.invalidParams("Invalid URL: \(rawURL)")
         }
 
+        stopDocumentTaskPump()
+        await beginDocumentTask()
+        defer {
+            endDocumentTask()
+            signalDocumentTaskPump()
+        }
+        documentTaskPreloads = globalPreloads
         activeLoadTask?.cancel()
         let loaderId = "loader-\(nextLoaderID)"
         nextLoaderID += 1
@@ -1217,6 +1236,115 @@ private actor HeadlessTarget {
             targetId: targetId,
             eventBus: eventBus
         )
+        startDocumentTaskPump()
+    }
+
+    private func stopDocumentTaskPump() {
+        documentTaskPumpGeneration &+= 1
+        documentTaskPump?.cancel()
+        documentTaskPump = nil
+        documentTaskPumpWake?.finish()
+        documentTaskPumpWake = nil
+    }
+
+    private func beginDocumentTask() async {
+        guard !runsDocumentTask else {
+            await withCheckedContinuation { documentTaskWaiters.append($0) }
+            return
+        }
+        runsDocumentTask = true
+    }
+
+    private func endDocumentTask() {
+        if documentTaskWaiters.isEmpty {
+            runsDocumentTask = false
+        } else {
+            documentTaskWaiters.removeFirst().resume()
+        }
+    }
+
+    private func signalDocumentTaskPump() {
+        if let wake = documentTaskPumpWake {
+            wake.yield()
+        } else {
+            startDocumentTaskPump()
+        }
+    }
+
+    /// Observe before reading the deadline so a completion racing with the
+    /// wait either becomes visible in this turn or wakes the stream. The page
+    /// owns its queues, while this host owns the persistent event-loop task.
+    private func startDocumentTaskPump() {
+        guard page != nil else { return }
+        guard documentTaskPump == nil else {
+            documentTaskPumpWake?.yield()
+            return
+        }
+        documentTaskPumpGeneration &+= 1
+        let generation = documentTaskPumpGeneration
+        documentTaskPump = Task { [weak self] in
+            await self?.runDocumentTaskPump(generation: generation)
+        }
+    }
+
+    private func runDocumentTaskPump(generation: Int) async {
+        let (signals, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        documentTaskPumpWake = wake
+        defer {
+            wake.finish()
+            if generation == documentTaskPumpGeneration {
+                documentTaskPump = nil
+                documentTaskPumpWake = nil
+            }
+        }
+        var iterator = signals.makeAsyncIterator()
+
+        while !Task.isCancelled, generation == documentTaskPumpGeneration {
+            guard let current = page else { return }
+            let (deadline, fetching) = current.observeTasks(wake)
+            if let deadline, deadline <= .now {
+                do {
+                    await beginDocumentTask()
+                    guard !Task.isCancelled, generation == documentTaskPumpGeneration else {
+                        endDocumentTask()
+                        return
+                    }
+                    let update: Page.TaskUpdate?
+                    do {
+                        update = try await current.runDueTask(session: session)
+                    } catch {
+                        endDocumentTask()
+                        wake.yield()
+                        throw error
+                    }
+                    endDocumentTask()
+                    wake.yield()
+                    guard let update, page === current, generation == documentTaskPumpGeneration else {
+                        continue
+                    }
+                    try await handleTaskUpdateNavigation(update, globalPreloads: documentTaskPreloads)
+                } catch is CancellationError {
+                    return
+                } catch {
+                    // Page task failures are already reported to the document
+                    // console where possible. Stop this generation to avoid a
+                    // permanently ready task retrying without progress.
+                    return
+                }
+                continue
+            }
+            guard fetching || deadline != nil else { return }
+
+            let alarm = deadline.map { deadline in
+                Task {
+                    try await Task.sleep(until: deadline, clock: .continuous)
+                    wake.yield()
+                }
+            }
+            let receivedSignal: Void? = await iterator.next()
+            alarm?.cancel()
+            guard receivedSignal != nil else { return }
+        }
     }
 
     func reload(ignoreCache: Bool, globalPreloads: [String]) async throws {
@@ -1422,6 +1550,11 @@ private actor HeadlessTarget {
         objectGroup: String?
     ) async throws -> AutomationEvalResult {
         let targetPage = try resolveFramePage(frameId)
+        await beginDocumentTask()
+        defer {
+            endDocumentTask()
+            signalDocumentTaskPump()
+        }
         do {
             let result = try await targetPage.automationEvaluate(
                 expression: expression,
@@ -1446,6 +1579,11 @@ private actor HeadlessTarget {
         objectGroup: String?
     ) async throws -> AutomationEvalResult {
         let targetPage = try resolveFramePage(frameId)
+        await beginDocumentTask()
+        defer {
+            endDocumentTask()
+            signalDocumentTaskPump()
+        }
         let webArgs = arguments.map(Self.mapCallArgument)
         do {
             let result = try await targetPage.automationCallFunctionOn(
@@ -1762,6 +1900,11 @@ private actor HeadlessTarget {
             backendNodeId: backendNodeId,
             objectId: objectId
         )
+        await beginDocumentTask()
+        defer {
+            endDocumentTask()
+            signalDocumentTaskPump()
+        }
         _ = try await page.automationFocus(node: node, session: session)
     }
 
@@ -1785,6 +1928,11 @@ private actor HeadlessTarget {
             backendNodeId: backendNodeId,
             objectId: objectId
         )
+        await beginDocumentTask()
+        defer {
+            endDocumentTask()
+            signalDocumentTaskPump()
+        }
         do {
             try await page.automationSetFileInputFiles(files, on: node, session: session)
         } catch let error as WebAutomationError {
@@ -1920,48 +2068,60 @@ private actor HeadlessTarget {
 
     func dispatchMouseEvent(_ event: AutomationMouseEvent, globalPreloads: [String]) async throws {
         guard let page else { throw AutomationError.targetNotFound(targetId) }
+        await beginDocumentTask()
         let modifiers = Self.domModifiers(from: event.modifiers)
-        switch event.kind {
-        case .wheel:
-            let (_, newScroll) = try await page.automationDispatchWheel(
-                x: event.x,
-                y: event.y,
-                deltaX: event.deltaX,
-                deltaY: event.deltaY,
-                modifiers: modifiers,
-                viewport: viewport,
-                scroll: scrollOffset,
-                scale: scale,
-                session: session
-            )
-            scrollOffset = newScroll
-        case .moved, .pressed, .released:
-            let phase: AutomationPointerPhase =
-                switch event.kind {
-                case .moved: .move
-                case .pressed: .down
-                case .released: .up
-                case .wheel: .move
-                }
-            let update = try await page.automationDispatchPointer(
-                phase: phase,
-                x: event.x,
-                y: event.y,
-                button: event.button,
-                buttons: event.buttons,
-                clickCount: event.clickCount,
-                modifiers: modifiers,
-                viewport: viewport,
-                scroll: scrollOffset,
-                scale: scale,
-                session: session
-            )
-            try await handleTaskUpdateNavigation(update, globalPreloads: globalPreloads)
+        let update: Page.TaskUpdate?
+        do {
+            switch event.kind {
+            case .wheel:
+                let (result, newScroll) = try await page.automationDispatchWheel(
+                    x: event.x,
+                    y: event.y,
+                    deltaX: event.deltaX,
+                    deltaY: event.deltaY,
+                    modifiers: modifiers,
+                    viewport: viewport,
+                    scroll: scrollOffset,
+                    scale: scale,
+                    session: session
+                )
+                scrollOffset = newScroll
+                update = result
+            case .moved, .pressed, .released:
+                let phase: AutomationPointerPhase =
+                    switch event.kind {
+                    case .moved: .move
+                    case .pressed: .down
+                    case .released: .up
+                    case .wheel: .move
+                    }
+                update = try await page.automationDispatchPointer(
+                    phase: phase,
+                    x: event.x,
+                    y: event.y,
+                    button: event.button,
+                    buttons: event.buttons,
+                    clickCount: event.clickCount,
+                    modifiers: modifiers,
+                    viewport: viewport,
+                    scroll: scrollOffset,
+                    scale: scale,
+                    session: session
+                )
+            }
+        } catch {
+            endDocumentTask()
+            signalDocumentTaskPump()
+            throw error
         }
+        endDocumentTask()
+        signalDocumentTaskPump()
+        try await handleTaskUpdateNavigation(update, globalPreloads: globalPreloads)
     }
 
     func dispatchKeyEvent(_ event: AutomationKeyEvent, globalPreloads: [String]) async throws {
         guard let page else { throw AutomationError.targetNotFound(targetId) }
+        await beginDocumentTask()
         let kind: AutomationKeyKind =
             switch event.kind {
             case .rawKeyDown: .rawKeyDown
@@ -1969,21 +2129,35 @@ private actor HeadlessTarget {
             case .keyUp: .keyUp
             case .char: .char
             }
-        let update = try await page.automationDispatchKey(
-            kind: kind,
-            key: event.key,
-            code: event.code,
-            text: event.text,
-            windowsVirtualKeyCode: event.windowsVirtualKeyCode,
-            modifiers: Self.domModifiers(from: event.modifiers),
-            isRepeat: event.isRepeat,
-            session: session
-        )
+        let update: Page.TaskUpdate?
+        do {
+            update = try await page.automationDispatchKey(
+                kind: kind,
+                key: event.key,
+                code: event.code,
+                text: event.text,
+                windowsVirtualKeyCode: event.windowsVirtualKeyCode,
+                modifiers: Self.domModifiers(from: event.modifiers),
+                isRepeat: event.isRepeat,
+                session: session
+            )
+        } catch {
+            endDocumentTask()
+            signalDocumentTaskPump()
+            throw error
+        }
+        endDocumentTask()
+        signalDocumentTaskPump()
         try await handleTaskUpdateNavigation(update, globalPreloads: globalPreloads)
     }
 
     func insertText(_ text: String) async throws {
         guard let page else { throw AutomationError.targetNotFound(targetId) }
+        await beginDocumentTask()
+        defer {
+            endDocumentTask()
+            signalDocumentTaskPump()
+        }
         _ = try await page.automationInsertText(text, session: session)
     }
 

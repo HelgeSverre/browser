@@ -12,7 +12,10 @@ struct ScriptPolicy: Sendable {
     let isSecureContext: Bool
     private(set) var ancestorURLs: [URL]
     var opaqueOrigin = false
-    private let documentURL: URL
+    /// The media loader needs this as the trusted base for local sources and
+    /// as the subresource context for cookies, mixed-content checks and
+    /// redirects. It remains package-scoped to the web engine.
+    let documentURL: URL
     private var sourceLists: [CSPSourceList] = []
     private var attributeLists: [CSPSourceList] = []
     private var mediaLists: [CSPSourceList] = []
@@ -162,6 +165,21 @@ struct ScriptPolicy: Sendable {
     }
 
     var audioPolicy: ResourceRequestPolicy {
+        mediaPolicy(isVideo: false)
+    }
+
+    var videoPolicy: ResourceRequestPolicy {
+        mediaPolicy(isVideo: true)
+    }
+
+    func allowsMediaSource(_ url: URL) -> Bool {
+        url.scheme == "blob"
+            && mediaLists.allSatisfy {
+                $0.allowsExternal(url, documentURL: documentURL, resolvedBlob: true)
+            }
+    }
+
+    private func mediaPolicy(isVideo: Bool) -> ResourceRequestPolicy {
         ResourceRequestPolicy(
             checkRequest: { url in
                 guard url.user == nil, url.password == nil,
@@ -176,9 +194,11 @@ struct ScriptPolicy: Sendable {
                 guard matchesCSPOrigin(response.url, documentURL) || allowsEmbedding(response) else {
                     return false
                 }
-                return !(200..<300).contains(response.status)
-                    || response.mimeType?.hasPrefix("audio/") == true
-            }
+                guard (200..<300).contains(response.status) else { return true }
+                guard let type = response.mimeType else { return false }
+                return isVideo ? type.hasPrefix("video/") : type.hasPrefix("audio/")
+            },
+            documentURL: documentURL
         )
     }
 

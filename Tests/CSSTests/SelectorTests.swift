@@ -502,6 +502,43 @@ import Testing
         #expect(document.topModalDialog == nil)
     }
 
+    @Test func fullscreenPseudoClassAndTopLayerFollowConnectionAndActivationOrder() throws {
+        let document = Node.htmlDocument(title: nil)
+        let body = try #require(document.descendants.first { $0.tag == "body" })
+        let dialog = Node(tag: "dialog", attributes: ["open": ""])
+        let first = Node(tag: "div")
+        let second = Node(tag: "section")
+        body.append(dialog)
+        body.append(first)
+        body.append(second)
+        dialog.setModalDialog(true)
+
+        let fullscreen = try #require(ElementSelector(validating: ":fullscreen"))
+        #expect(!fullscreen.matches(first))
+        document.setFullscreenElement(first)
+        #expect(document.fullscreenElement === first)
+        #expect(fullscreen.matches(first))
+        #expect(
+            document.topLayerElements.map(ObjectIdentifier.init) == [
+                ObjectIdentifier(dialog), ObjectIdentifier(first),
+            ]
+        )
+
+        // A new request replaces the element and moves it to the top layer's end.
+        document.setFullscreenElement(second)
+        #expect(!fullscreen.matches(first))
+        #expect(fullscreen.matches(second))
+        #expect(
+            document.topLayerElements.map(ObjectIdentifier.init) == [
+                ObjectIdentifier(dialog), ObjectIdentifier(second),
+            ]
+        )
+
+        body.remove(second)
+        #expect(document.fullscreenElement == nil)
+        #expect(document.topLayerElements.map(ObjectIdentifier.init) == [ObjectIdentifier(dialog)])
+    }
+
     @Test func siblingSelectorsTrackAppendRemoveAndDirectChildrenMutations() {
         let parent = Node(tag: "div")
         let first = Node(tag: "p")

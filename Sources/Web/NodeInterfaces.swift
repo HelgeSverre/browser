@@ -140,6 +140,7 @@ struct NodeInterfaces {
             configure: { [attributes] interface in
                 bridge.installElementPrototype(on: interface)
                 bridge.installAssignedSlot(on: interface)
+                bridge.installFullscreen(on: interface)
                 attributes.install(onElement: interface, in: bridge)
             }
         )
@@ -214,6 +215,8 @@ struct NodeInterfaces {
                 case .webHTMLTableRowElement: bridge.installTableRowPrototype(interface)
                 case .webHTMLTableCellElement: bridge.installTableCellPrototype(interface)
                 case .webHTMLImageElement: bridge.installImagePrototype(interface)
+                case .webHTMLMediaElement: bridge.installVideoMediaPrototype(interface)
+                case .webHTMLVideoElement: bridge.installVideoPrototype(interface)
                 case .webHTMLButtonElement: bridge.installButtonPrototype(interface)
                 case .webHTMLDetailsElement: bridge.installDetailsPrototype(interface)
                 case .webHTMLDialogElement: bridge.installDialogPrototype(interface)

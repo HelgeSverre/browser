@@ -44,6 +44,10 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     var selectedTab: BrowserTab? { strip.selected.flatMap { tabs[$0] } }
     /// The tab whose viewport is visible. It differs from `selectedTab` only inside `present()`.
     private(set) var shown: BrowserTab?
+    /// Whether the current native fullscreen transition was initiated by a
+    /// document, rather than the browser's existing window command.
+    private var pageOwnsNativeFullscreen = false
+    private var changingPageFullscreen = false
     /// Retain the window's last occlusion notification across tab switches.
     /// Losing keyboard focus alone leaves document visibility unchanged.
     var occlusionState: NSWindow.OcclusionState = [] {
@@ -156,6 +160,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
             developer: developer.view
         )
         self.chrome = chrome
+        chrome.onExitFullscreen = { [weak self] in self?.shown?.viewport.exitFullscreenFromShell() }
         pages.overlay = linkStatus.pill
         developer.chrome = chrome
         placeBookmarks()
@@ -329,6 +334,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         guard next !== shown else { return }
         if let shown { conceal(shown) }
         shown = next
+        updateFullscreenPresentation()
         updateDocumentVisibility()
         developer.follow(next)
         guard let next else { return }
@@ -427,6 +433,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         if change == .title || change == .load || change == .audio || change == .icon { refreshStrip() }
         if change == .load { developer.network.updateRecording(for: tab) }
         if change == .page { showContent(of: tab) }
+        if change == .fullscreen, tab === shown { updateFullscreenPresentation() }
         if change == .title || change == .history { browser?.windowSession.record(self) }
         if tab === shown, change == .history { dismissFindBar() }
         guard tab === shown else { return }
@@ -442,7 +449,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         case .history: refreshControls()
         case .console: developer.follow(tab)
         case .page, .network: developer.followNetwork(of: tab)
-        case .audio, .icon: break
+        case .audio, .icon, .fullscreen: break
         }
     }
 
@@ -502,11 +509,48 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         if let shown, shown.page == nil { shown.viewport.windowDidBecomeKey() }
     }
 
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        changingPageFullscreen = false
+    }
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        let changedByPage = changingPageFullscreen
+        changingPageFullscreen = false
+        guard !changedByPage, shown?.isFullscreen == true else { return }
+        pageOwnsNativeFullscreen = false
+        chrome?.pageFullscreen = false
+        shown?.viewport.exitFullscreenFromShell()
+    }
+
     func window(
         _ window: NSWindow,
         willUseFullScreenPresentationOptions proposedOptions: NSApplication.PresentationOptions
     ) -> NSApplication.PresentationOptions {
         WindowChrome.fullScreenOptions
+    }
+
+    /// Keep a page's fullscreen session scoped to its selected tab. A browser
+    /// fullscreen session that predates the request remains under user control.
+    private func updateFullscreenPresentation() {
+        let active = shown?.isFullscreen == true && shown?.page == nil
+        chrome?.pageFullscreen = active
+        if active { linkStatus.hide() }
+        guard let window else { return }
+        if active {
+            guard !window.styleMask.contains(.fullScreen), !changingPageFullscreen else { return }
+            pageOwnsNativeFullscreen = true
+            changingPageFullscreen = true
+            window.toggleFullScreen(nil)
+        } else {
+            guard pageOwnsNativeFullscreen, window.styleMask.contains(.fullScreen), !changingPageFullscreen
+            else {
+                if !window.styleMask.contains(.fullScreen) { pageOwnsNativeFullscreen = false }
+                return
+            }
+            pageOwnsNativeFullscreen = false
+            changingPageFullscreen = true
+            window.toggleFullScreen(nil)
+        }
     }
 
     /// Tab past the toolbar enters the selected page at its first or last control.

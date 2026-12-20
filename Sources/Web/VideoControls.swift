@@ -1,0 +1,93 @@
+import CoreGraphics
+import DOM
+import Layout
+
+extension DocumentVideo {
+    /// A value snapshot for Layout. Calling this creates the element state when
+    /// controls are visible before preload or source selection begins.
+    func controlsState(for node: Node, in bridge: ScriptBridge? = nil) -> VideoControlsViewState? {
+        guard node.namespace == .html, node.tag == "video", node["controls"] != nil else { return nil }
+        let element = element(for: node)
+        let fullscreenAvailable =
+            bridge.map {
+                node.root(composed: true) === $0.document
+                    && $0.windowDocument.window.parent == nil
+                    && $0.document.fullscreenElement == nil
+            } ?? true
+        return VideoControlsViewState(
+            paused: element.paused,
+            muted: element.muted,
+            currentTime: element.currentTime,
+            duration: element.duration,
+            bufferedTime: element.buffered.last?.upperBound ?? 0,
+            canEnterFullscreen: fullscreenAvailable
+        )
+    }
+
+    func controlAction(for node: Node, key: String, in bridge: ScriptBridge) -> VideoControlAction? {
+        guard let state = controlsState(for: node, in: bridge) else { return nil }
+        let translated: String =
+            switch key {
+            case "Space": " "
+            case "KeyM": "m"
+            case "KeyF": "f"
+            default: key
+            }
+        return VideoControlsGeometry(
+            content: CGRect(x: 0, y: 0, width: 84, height: 36),
+            state: state
+        )?.action(forKey: translated)
+    }
+
+    /// Native media controls invoke the same HTML media operations as the
+    /// script-visible methods. The document input path has already dispatched
+    /// the associated pointer or keyboard event and supplied user activation.
+    @discardableResult
+    func performControl(_ action: VideoControlAction, for node: Node, in bridge: ScriptBridge) throws -> Bool
+    {
+        guard controlsState(for: node, in: bridge) != nil else { return false }
+        let element = element(for: node)
+        switch action {
+        case .togglePlayback:
+            if element.paused {
+                _ = try play(element, in: bridge)
+            } else {
+                try pause(element, in: bridge)
+            }
+        case .seek(let seconds):
+            try seek(element, to: seconds, in: bridge)
+        case .toggleMute:
+            element.muted.toggle()
+            applyVolume(element, in: bridge)
+        case .enterFullscreen:
+            guard node.root(composed: true) === bridge.document,
+                bridge.windowDocument.window.parent == nil,
+                bridge.document.fullscreenElement == nil
+            else { return false }
+            _ = try bridge.fullscreen.request(node, in: bridge)
+        }
+        return true
+    }
+}
+
+extension Page {
+    /// Connect the native painted control surface to the document executor.
+    /// The closures calculate a fresh control geometry from the current layout,
+    /// so an image metadata reflow cannot leave stale pointer targets behind.
+    func installVideoControls(_ bridge: ScriptBridge) {
+        interaction.videoControlAction = { [weak self, weak bridge] node, point in
+            guard let self, let bridge,
+                let state = bridge.video.controlsState(for: node, in: bridge),
+                let rect = self.clientGeometry?.box(for: node)?.rects.first,
+                let action = VideoControlsGeometry(content: rect, state: state)?.action(at: point)
+            else { return false }
+            return try bridge.video.performControl(action, for: node, in: bridge)
+        }
+        interaction.videoControlKey = { [weak bridge] node, details in
+            guard !details.modifiers.metaKey, !details.modifiers.ctrlKey, !details.modifiers.altKey,
+                let bridge, let action = bridge.video.controlAction(for: node, key: details.code, in: bridge)
+            else { return false }
+            return try bridge.video.performControl(action, for: node, in: bridge)
+        }
+    }
+}

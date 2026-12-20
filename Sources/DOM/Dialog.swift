@@ -95,11 +95,88 @@ extension Node {
         }
     }
 
+    /// The currently active top-layer elements, in activation order.
+    ///
+    /// A node must still be connected to this document and retain a state
+    /// which puts it in the top layer. Weak storage avoids retaining detached
+    /// DOM subtrees through the document.
+    package var topLayerElements: [Node] {
+        topLayerNodes.compactMap { entry in
+            guard let node = entry.node, node.root(composed: true) === self,
+                node.isModalDialog || node.isFullscreenElement
+            else { return nil }
+            return node
+        }
+    }
+
+    package var fullscreenElement: Node? {
+        guard let element = storedFullscreenElement,
+            element.isFullscreen && element.root(composed: true) === self
+        else { return nil }
+        return element
+    }
+
+    package var isFullscreenElement: Bool {
+        isFullscreen && nodeDocument?.fullscreenElement === self
+    }
+
+    /// Mark one connected element as this document's fullscreen element and
+    /// place it above existing top-layer entries. Passing nil exits fullscreen.
+    package func setFullscreenElement(_ element: Node?) {
+        guard tag == "#document" else { return }
+        let next = element.flatMap { $0.root(composed: true) === self ? $0 : nil }
+        let previous = storedFullscreenElement
+        guard previous !== next else {
+            if let next { pushTopLayer(next) }
+            return
+        }
+        previous?.isFullscreen = false
+        if let previous { removeTopLayer(previous) }
+        storedFullscreenElement = next
+        guard let next else {
+            selectorRevision &+= 1
+            selectorStateDidChange?(true)
+            return
+        }
+        next.isFullscreen = true
+        pushTopLayer(next)
+    }
+
+    func pushTopLayer(_ node: Node) {
+        guard tag == "#document" else { return }
+        topLayerNodes.removeAll { $0.node == nil || $0.node === node }
+        topLayerNodes.append(WeakNode(node: node))
+        selectorRevision &+= 1
+        selectorStateDidChange?(true)
+    }
+
+    func removeTopLayer(_ node: Node) {
+        guard tag == "#document" else { return }
+        let count = topLayerNodes.count
+        topLayerNodes.removeAll { $0.node == nil || $0.node === node }
+        if count != topLayerNodes.count {
+            selectorRevision &+= 1
+            selectorStateDidChange?(true)
+        }
+    }
+
+    func reconcileFullscreenElement() {
+        guard tag == "#document", storedFullscreenElement != nil else { return }
+        guard fullscreenElement != nil else {
+            let expired = storedFullscreenElement
+            expired?.isFullscreen = false
+            storedFullscreenElement = nil
+            topLayerNodes.removeAll { $0.node == nil || $0.node === expired }
+            selectorRevision &+= 1
+            selectorStateDidChange?(true)
+            return
+        }
+    }
+
     func pushModalDialog(_ dialog: Node) {
         modalDialogs.removeAll { $0.node == nil || $0.node === dialog }
         modalDialogs.append(WeakNode(node: dialog))
-        selectorRevision &+= 1
-        selectorStateDidChange?(true)
+        pushTopLayer(dialog)
     }
 
     func removeModalDialog(_ dialog: Node) {
@@ -113,28 +190,29 @@ extension Node {
             return false
         }
         if removed {
-            selectorRevision &+= 1
-            selectorStateDidChange?(true)
+            removeTopLayer(dialog)
         }
     }
 
     func reconcileModalDialogs() {
-        guard !modalDialogs.isEmpty else { return }
-        var changed = false
-        modalDialogs.removeAll { entry in
-            guard let node = entry.node else { return true }
-            if !node.isModalDialog || node.root(composed: true) !== self {
-                node.dialogState?.isModal = false
-                node.dialogState?.previouslyFocused = nil
-                changed = true
-                return true
+        if !modalDialogs.isEmpty {
+            var changed = false
+            modalDialogs.removeAll { entry in
+                guard let node = entry.node else { return true }
+                if !node.isModalDialog || node.root(composed: true) !== self {
+                    node.dialogState?.isModal = false
+                    node.dialogState?.previouslyFocused = nil
+                    changed = true
+                    return true
+                }
+                return false
             }
-            return false
+            if changed {
+                selectorRevision &+= 1
+                selectorStateDidChange?(true)
+            }
         }
-        if changed {
-            selectorRevision &+= 1
-            selectorStateDidChange?(true)
-        }
+        reconcileFullscreenElement()
     }
 
     /// HTML §4.11.4. A document's topmost modal dialog makes all nodes outside its

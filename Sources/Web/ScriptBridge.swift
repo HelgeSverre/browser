@@ -26,6 +26,9 @@ final class ScriptBridge {
     let authorSheets: DocumentStyleSheets
     let timers: ScriptTimers
     let audio: DocumentAudio
+    let video = DocumentVideo()
+    let mediaSources = ScriptMediaSource()
+    let fullscreen: DocumentFullscreen
     let animationFrames: ScriptAnimationFrames
     let idleCallbacks: ScriptIdleCallback
     private(set) var isClosed = false
@@ -198,6 +201,7 @@ final class ScriptBridge {
         focus: DocumentFocus,
         clipboard: ClipboardBackend = ClipboardBackend(),
         audio: DocumentAudio = DocumentAudio(),
+        fullscreen: DocumentFullscreen = DocumentFullscreen(),
         clientGeometry: ClientGeometry? = nil,
         screen: ScreenMetrics = ScreenMetrics(size: .zero),
         timeline: DocumentTimeline? = nil,
@@ -219,6 +223,8 @@ final class ScriptBridge {
         self.focus = focus
         self.clipboard = clipboard
         self.audio = audio
+        self.fullscreen = fullscreen
+        audio.video = video
         self.clientGeometry = clientGeometry
         self.screen = ScriptScreen(screen)
         self.computedStyle = computedStyle
@@ -255,6 +261,7 @@ final class ScriptBridge {
             fetches: fetches,
             timers: timers,
             isWindow: true,
+            mediaSources: mediaSources,
             activation: self.windowDocument.activation,
             isSecureContext: policy.isSecureContext,
             allowsHighEntropyValues: clientHintPolicy?.allowsHighEntropyValues ?? true,
@@ -306,6 +313,7 @@ final class ScriptBridge {
         _ = customElements
         _ = ranges
         selection.install(in: self)
+        mediaSources.install(in: self)
         ScriptBeacon.install(on: shared.navigator, in: self)
         if policy.isSecureContext {
             ScriptCookieStore.install(in: self)
@@ -500,6 +508,8 @@ final class ScriptBridge {
         if let ready = resizeObservers.deadline { deadline = min(deadline ?? ready, ready) }
         if let reply = fetches.nextDeadline { deadline = min(deadline ?? reply, reply) }
         if let event = audio.nextDeadline { deadline = min(deadline ?? event, event) }
+        if let event = video.nextDeadline { deadline = min(deadline ?? event, event) }
+        if let event = mediaSources.nextDeadline { deadline = min(deadline ?? event, event) }
         if let ready = history.nextDeadline { deadline = min(deadline ?? ready, ready) }
         if let ready = storageEvents.nextDeadline { deadline = min(deadline ?? ready, ready) }
         if let ready = clipboardChanges.nextDeadline { deadline = min(deadline ?? ready, ready) }
@@ -608,7 +618,14 @@ final class ScriptBridge {
         if try loader.deliver(before: timers.nextDeadline, now: timers.now(), execute: execute) {
             return
         }
-        if let event = audio.nextDeadline, event <= timers.now(),
+        if let event = mediaSources.nextDeadline, event <= timers.now(), event == next {
+            try mediaSources.deliver(in: self)
+        } else if let event = video.nextDeadline, event <= timers.now(),
+            event <= (timers.nextDeadline ?? event), event <= (fetches.nextDeadline ?? event),
+            event <= (audio.nextDeadline ?? event)
+        {
+            try video.deliver(in: self, session: session)
+        } else if let event = audio.nextDeadline, event <= timers.now(),
             event <= (timers.nextDeadline ?? event), event <= (fetches.nextDeadline ?? event)
         {
             try audio.deliver(in: self, session: session)
@@ -718,12 +735,14 @@ final class ScriptBridge {
         defer { if needsLayout { reconcileStyleLinks() } }
         do {
             if needsLayout { try audio.reconcile(in: context) }
+            try video.reconcile(in: self)
             while true {
                 let result = try context.withExceptionCapture { take in
                     try context.performMicrotaskCheckpoint { error in
                         if let value = take() { reportThrownValue(value) } else { reportException(error) }
                     }
                 }
+                if needsLayout { try video.reconcile(in: self) }
                 guard result.pendingJobs == 0, !pendingRejections.isEmpty else { break }
                 notifyAboutRejectedPromises()
             }
@@ -734,6 +753,8 @@ final class ScriptBridge {
 
     func close() {
         isClosed = true
+        video.close()
+        mediaSources.close()
         pendingScrolls.removeAll()
         scrollDeadline = nil
         eventListeners.removeAll()
@@ -975,6 +996,7 @@ final class ScriptBridge {
             installStyleSheet(on: object, node: node)
         }
         if node.namespace == .html, node.tag == "audio" { installAudio(on: object, node: node) }
+        if node.namespace == .html, node.tag == "video" { installVideo(on: object, node: node) }
         if node.htmlInterface == .webHTMLIFrameElement {
             for attribute in ["src", "srcdoc", "sandbox", "name"] {
                 if attribute == "srcdoc" {
@@ -1108,6 +1130,7 @@ extension ScriptBridge: JSHostObjectCache {
         eventListeners.visitActiveNodes(retainTree)
         animations.visitActiveNodes(retainTree)
         audio.visitActiveNodes(retainTree)
+        video.visitActiveNodes(retainTree)
         loader.visitPendingNodes(retainTree)
         imageRequests.visitPendingNodes(retainTree)
     }
@@ -1118,6 +1141,7 @@ extension ScriptBridge: JSHostObjectCache {
         objects[id] = nil
         attributeInterfaces.forget(node)
         canvases.forget(node)
+        video.forget(node, in: self)
         customElements.forget(node)
         imageRequests.forget(node)
         styleSheetObjects[id] = nil

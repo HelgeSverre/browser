@@ -79,6 +79,7 @@ extension ScriptBridge {
             referrer: node === document ? documentReferrer : (framePage?.documentReferrer ?? "")
         )
         implementation[object] = .object(instance)
+        installDocumentFullscreen(on: object, for: node)
         // A retained implementation can expose the same wrapper via a new doctype's ownerDocument.
         JSHostSlot("associated document")[instance] = .object(object)
         object.defineAccessor("domain") { .string(origin?.hostname ?? "") }

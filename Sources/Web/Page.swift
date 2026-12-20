@@ -46,6 +46,8 @@ public final class Page {
     let scriptingEnabled: Bool
     let interaction: DocumentInteraction
     let audio = DocumentAudio()
+    let fullscreen = DocumentFullscreen()
+    package var isFullscreen: Bool { document.fullscreenElement != nil }
     // Native observers can subscribe before script and frame loads start dispatching events.
     private(set) lazy var windowTarget = DOMEventTarget()
     private(set) var scripts: ScriptBridge?
@@ -609,8 +611,19 @@ public final class Page {
         }
     }
 
+    private var videoControlsProvider: LayoutEngine.VideoControlsProvider {
+        { [weak self] node in
+            guard let bridge = self?.scripts else { return nil }
+            return bridge.video.controlsState(for: node, in: bridge)
+        }
+    }
+
     private var imageProvider: LayoutEngine.ImageProvider {
         { [weak self, responsiveImages, mediaPreferences] node, viewport in
+            if node.tag == "video" {
+                let poster = node.imageSource.flatMap { self?.images[$0] }
+                return (self?.scripts?.video.image(for: node, poster: poster) ?? poster, nil)
+            }
             if node.tag == "object" {
                 return (self?.inlineFrames[ObjectIdentifier(node)]?.image, nil)
             }
@@ -646,7 +659,8 @@ public final class Page {
             scrollOffsets: scrollOffsets,
             visitedLink: visitedLink,
             imageProvider: imageProvider,
-            canvasProvider: canvasProvider
+            canvasProvider: canvasProvider,
+            videoControlsProvider: videoControlsProvider
         )
     }
 
@@ -1119,6 +1133,7 @@ public final class Page {
             && (!automationOptions.preloadScripts.isEmpty
                 || elements.contains {
                     ($0.tag == "script" && $0.scriptKind != nil) || ScriptBridge.hasContentHandler($0)
+                        || ($0.tag == "video" && $0.namespace == .html)
                 })
         var policy =
             inheritedPolicy
@@ -1213,6 +1228,7 @@ public final class Page {
         while let node = inserted.popLast() ?? original.next() {
             try Task.checkCancellation()
             bridge?.installContentHandlers(on: node)
+            if node.tag == "video", node.namespace == .html { _ = bridge?.video.element(for: node) }
             switch node.tag {
             case "style":
                 activateStyleSheet(node)
@@ -1507,6 +1523,7 @@ public final class Page {
             focus: interaction.focus,
             clipboard: clipboard,
             audio: audio,
+            fullscreen: fullscreen,
             clientGeometry: clientGeometry,
             screen: screenMetrics,
             timeline: timeline,
@@ -1535,6 +1552,7 @@ public final class Page {
         bridge.documentHidden = requestedHidden
         bridge.pointerCapture = interaction.pointerCapture
         bridge.frames = FrameAccess(page: self, session: session)
+        installVideoControls(bridge)
         func area(_ store: LocalStorage) -> LocalStorage.Area? {
             sandboxedOrigin ? nil : store.area(for: url, ancestors: inlineFrameContext.ancestorURLs)
         }
@@ -1853,11 +1871,13 @@ public final class Page {
             scripts.windowDocument.inbox.observe { wake.yield() }
             scripts.storageEvents.observe { wake.yield() }
             scripts.clipboardChanges.observe { wake.yield() }
+            scripts.mediaSources.observe(wake)
             scripts.workers?.observe(wake)
             let hasAudio = audio.observeTasks(wake)
+            let hasVideo = scripts.video.observeTasks(wake)
             fetching =
                 fetching || scripts.fetches.hasPending
-                || scripts.workers?.hasPending == true || hasAudio
+                || scripts.workers?.hasPending == true || hasAudio || hasVideo
             if waitForPaint {
                 scripts.scrollWake = wake
                 scripts.intersectionObservers.wake = wake
@@ -2137,6 +2157,13 @@ public final class Page {
         var imagesNeedLayout = false
         func runDirectTask() throws {
             if let input {
+                if case .key(let key, true) = input.action, key.key == "Escape", let scripts,
+                    try fullscreen.exitForUserInput(in: scripts)
+                {
+                    outcome.canceled = true
+                    outcome.handledKeyboardActivation = true
+                    return
+                }
                 audio.activated = input.action.activatesMedia
                 defer { audio.activated = false }
                 outcome = try handleInput(input)
@@ -2335,7 +2362,8 @@ public final class Page {
                 scrollOffsets: scrollOffsets,
                 visitedLink: visitedLink,
                 imageProvider: imageProvider,
-                canvasProvider: canvasProvider
+                canvasProvider: canvasProvider,
+                videoControlsProvider: videoControlsProvider
             )
         }
         // Defer initial font prefetch when unresolved `<object data>` elements exist so

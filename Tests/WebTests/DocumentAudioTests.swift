@@ -117,6 +117,50 @@ import Testing
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test func attachedFrameAudioUpdatesTheTabAndSharesItsMuteState() async throws {
+        let page = Page(
+            html: """
+                <iframe srcdoc="<audio src='clip.wav'></audio><script>
+                const sound = document.querySelector('audio');
+                document.addEventListener('keydown', () => sound.play());
+                </script>"></iframe>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        let session = makeSession()
+        try await page.prepare(session: session)
+        let frame = try #require(page.inlineFrames.values.first)
+        let output = TestOutput()
+        frame.page.audio.makeOutput = { data, _ in
+            #expect(data == wave)
+            return output
+        }
+        let states = Mutex<[String]>([])
+        page.observeAudio { playing, muted in
+            states.withLock { $0.append("\(playing)/\(muted)") }
+        }
+
+        try await pressKey(page, session, in: frame.page)
+        try await drainAudioTasks(page, session)
+        #expect(output.playing)
+        #expect(page.isPlayingAudio && page.isAudible)
+
+        page.toggleAudioMute()
+        #expect(page.isPlayingAudio && page.isAudioMuted && !page.isAudible)
+        #expect(output.muted)
+        page.toggleAudioMute()
+        #expect(!page.isAudioMuted && page.isAudible)
+        #expect(!output.muted)
+
+        frame.close()
+        #expect(!output.playing)
+        #expect(!page.isPlayingAudio && !page.isAudible)
+        #expect(
+            states.withLock { $0 } == ["false/false", "true/false", "true/true", "true/false", "false/false"]
+        )
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test(arguments: ["blocked", "redirect", "default", "mime", "missing", "corp"])
     func rejectedAudioNeverReachesTheDevice(_ path: String) async throws {
         let page = Page(
@@ -220,9 +264,10 @@ import Testing
         return BrowserSession(configuration: configuration)
     }
 
-    private func pressKey(_ page: Page, _ session: BrowserSession) async throws {
+    private func pressKey(_ page: Page, _ session: BrowserSession, in target: Page? = nil) async throws {
+        let target = target ?? page
         let input = DocumentInput(
-            documentID: ObjectIdentifier(page.document),
+            documentID: ObjectIdentifier(target.document),
             action: .key(KeyboardEventDetails(key: "Enter", code: "Enter"), down: true)
         )
         _ = try await page.runDueTask(session: session, input: input)

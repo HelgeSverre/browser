@@ -137,6 +137,11 @@ final class DocumentInteraction {
     let focus: DocumentFocus
     var notifyActivation: ((DocumentInput.Action) -> Void)?
     var requestCloseDialog: ((Node) throws -> Void)?
+    /// The page supplies native video-control behavior. Keeping this as a
+    /// callback means input dispatch stays independent from media decoding and
+    /// still sends the normal composed pointer and click events first.
+    var videoControlAction: ((Node, CGPoint) throws -> Bool)?
+    var videoControlKey: ((Node, KeyboardEventDetails) throws -> Bool)?
     let rangeInteraction = RangeInteraction()
     private var elements: [ObjectIdentifier: Node]?
     private var hovered: [Node] = []
@@ -310,6 +315,12 @@ final class DocumentInteraction {
                 result.handledKeyboardActivation = true
                 break
             }
+            if down, let focused, focused.tag == "video", focused["controls"] != nil,
+                try videoControlKey?(focused, details) == true
+            {
+                result.handledKeyboardActivation = true
+                break
+            }
             if down, !details.modifiers.metaKey, !details.modifiers.ctrlKey,
                 ["Space", "Enter", "NumpadEnter", "ArrowUp", "ArrowDown"].contains(details.code),
                 let focused, canPick(focused)
@@ -441,7 +452,14 @@ final class DocumentInteraction {
                             )
                         }
                     } else {
-                        result.link = try activate(common, mouse: mouse)
+                        let activation = try click(common, mouse: mouse)
+                        if activation.allowed, common.tag == "video",
+                            try videoControlAction?(common, CGPoint(x: mouse.clientX, y: mouse.clientY))
+                                == true
+                        {
+                            break
+                        }
+                        result.link = activation.link
                     }
                 }
             case .cancel:
@@ -514,19 +532,27 @@ final class DocumentInteraction {
         return pendingChanges
     }
 
-    private func activate(_ node: Node, mouse: MouseEventDetails) throws
-        -> (href: String, target: String?, opener: Bool)?
-    {
+    private func click(_ node: Node, mouse: MouseEventDetails) throws -> (
+        allowed: Bool, link: (href: String, target: String?, opener: Bool)?
+    ) {
         let link = node.flatTreeElementAncestors.first { $0.tag == "a" && $0["href"] != nil }
-        guard try send(mouse.button == 0 ? "click" : "auxclick", to: node, mouse: mouse),
-            let link, let href = link["href"], !link.excludedFromInteraction,
+        guard try send(mouse.button == 0 ? "click" : "auxclick", to: node, mouse: mouse) else {
+            return (false, nil)
+        }
+        guard let link, let href = link["href"], !link.excludedFromInteraction,
             link.flatTreeElementAncestors.last?.parent === document
-        else { return nil }
+        else { return (true, nil) }
         let relations = (link["rel"] ?? "").asciiLowercased.asciiWhitespaceCollapsed.split(separator: " ")
         let opener =
             relations.contains("opener") && !relations.contains("noopener")
             && !relations.contains("noreferrer")
-        return (href, link["target"], opener)
+        return (true, (href, link["target"], opener))
+    }
+
+    private func activate(_ node: Node, mouse: MouseEventDetails) throws
+        -> (href: String, target: String?, opener: Bool)?
+    {
+        try click(node, mouse: mouse).link
     }
 
     private func releasePress(cancelRange: Bool = true) {

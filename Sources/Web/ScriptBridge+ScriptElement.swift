@@ -158,6 +158,7 @@ extension ScriptBridge {
     }
 
     func prepareInsertedScript(_ node: Node) {
+        if node.tag == "video", node.namespace == .html { _ = video.element(for: node) }
         guard node.tag == "script", let script = node.prepareScript(in: document, parser: false)
         else { return }
         if case .importMap = script.kind {

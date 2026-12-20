@@ -149,6 +149,7 @@ final class InlineFrameDocument {
         page.activateWindow()
         page.updatePreferences(parent.displayPreferences)
         page.prepareInlineFrameDocument(inheriting: parent, element: element)
+        parent.audio.attachDescendant(page.audio)
     }
 
     private func canLoad(_ url: URL) -> Bool {
@@ -262,6 +263,7 @@ final class InlineFrameDocument {
             page.updateScreen(parent.screenMetrics)
             page.updatePreferences(parent.displayPreferences)
             page.updateVisibility(hidden: parent.visibility.hidden)
+            parent.audio.attachDescendant(page.audio)
             layout = nil
             painted = nil
             scroll = 0

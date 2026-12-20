@@ -913,8 +913,7 @@ extension Page {
                     exceptionDetails = bridge.context.takeExceptionDetails()
                 }
             }
-            try await commit(writes, using: bridge, session: session, isolation: isolation)
-            guard scripts === bridge else { throw CancellationError() }
+            try await commitAutomationTask(writes, using: bridge, session: session, isolation: isolation)
 
             if let error = syntaxOrHostError {
                 let details = bridge.automationExceptionDetails(
@@ -1012,8 +1011,7 @@ extension Page {
                     exceptionDetails = bridge.context.takeExceptionDetails()
                 }
             }
-            try await commit(writes, using: bridge, session: session, isolation: isolation)
-            guard scripts === bridge else { throw CancellationError() }
+            try await commitAutomationTask(writes, using: bridge, session: session, isolation: isolation)
 
             if thrownValue != nil || callError != nil {
                 let details = bridge.automationExceptionDetails(
@@ -1034,6 +1032,22 @@ extension Page {
                 timeout: timeout,
                 isolation: isolation
             )
+        }
+    }
+
+    /// Automation evaluation can mutate the live tree just like a timer or
+    /// input event. Begin any newly created frame navigations before handing
+    /// control back to the host event loop.
+    private func commitAutomationTask(
+        _ writes: [ScriptCookieWrite],
+        using bridge: ScriptBridge,
+        session: BrowserSession,
+        isolation: isolated (any Actor)?
+    ) async throws {
+        try await commit(writes, using: bridge, session: session, isolation: isolation)
+        guard scripts === bridge else { throw CancellationError() }
+        if bridge.needsLayout || !plannedSubmissions.isEmpty {
+            startFrameNavigations(using: session)
         }
     }
 

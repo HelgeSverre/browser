@@ -45,6 +45,7 @@ final class Viewport: NSView, NSMenuItemValidation {
 
     var onLink: (URL, LinkDisposition) -> Void = { _, _ in }
     var onDocumentUpdate: (Page.TaskUpdate) -> Void = { _ in }
+    var onFullscreenChange: (Bool) -> Void = { _ in }
     var onBack: () -> Void = {}
     var onForward: () -> Void = {}
     var onFocusExit: () -> Void = {}
@@ -317,6 +318,27 @@ final class Viewport: NSView, NSMenuItemValidation {
         guard content.visibility.hidden != hidden else { return }
         content.visibility.hidden = hidden
         enqueue(ViewportInput(action: .visibility(hidden: hidden)))
+    }
+
+    /// Leave document fullscreen after the system exits native fullscreen or
+    /// the shell's visible exit control is pressed. The synthetic Escape is
+    /// consumed before page key listeners run.
+    func exitFullscreenFromShell() {
+        guard hasPage, !inputPaused else { return }
+        let pauses = pauses
+        Task { [weak self, content] in
+            do {
+                guard let self,
+                    let update = try await content.exitFullscreenFromShell(),
+                    !Task.isCancelled, pauses == self.pauses
+                else { return }
+                apply(update)
+                wake?.yield()
+                resumePageTasks()
+            } catch {
+                if !Task.isCancelled { self?.onError(error) }
+            }
+        }
     }
 
     func resumePageTasks() {
@@ -1479,11 +1501,13 @@ final class Viewport: NSView, NSMenuItemValidation {
 
     private func present(_ frame: Frame, on drawable: (any CAMetalDrawable)?) {
         let previous = frameData?.request
+        let fullscreenChanged = frameData?.isFullscreen != frame.isFullscreen
         let wasMarked = hasMarkedText()
         var frame = frame
         animation = frame.animation.map { ($0, frame.request) }
         frame.animation = nil
         frameData = frame
+        if fullscreenChanged { onFullscreenChange(frame.isFullscreen) }
         updateAnimationLink()
         if wasMarked && !hasMarkedText() { inputContext?.discardMarkedText() }
         if let change = frame.focus, frame.request.revision == revision { applyFocus(change) }

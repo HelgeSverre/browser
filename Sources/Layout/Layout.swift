@@ -68,6 +68,7 @@ public final class LayoutEngine {
     package typealias CanvasProvider = (Node) -> (size: CGSize, bitmap: CGImage?)
     package typealias ImageDimensions = (width: String?, height: String?)
     package typealias ImageProvider = (Node, CGSize) -> (image: DecodedImage?, dimensions: ImageDimensions?)
+    package typealias VideoControlsProvider = (Node) -> VideoControlsViewState?
     package typealias EmbeddedContentProvider = (ObjectIdentifier, CGSize, Double, ScrollbarStyle) ->
         DisplayList?
 
@@ -200,6 +201,7 @@ public final class LayoutEngine {
         scrollOffsets: ElementScrollOffsets = ElementScrollOffsets(),
         imageProvider: ImageProvider? = nil,
         canvasProvider: CanvasProvider? = nil,
+        videoControlsProvider: VideoControlsProvider? = nil,
         embeddedContentProvider: EmbeddedContentProvider? = nil
     ) {
         let tree = PreparedLayout(
@@ -212,7 +214,8 @@ public final class LayoutEngine {
             scrollbarStyle: scrollbarStyle,
             scrollOffsets: scrollOffsets,
             imageProvider: imageProvider,
-            canvasProvider: canvasProvider
+            canvasProvider: canvasProvider,
+            videoControlsProvider: videoControlsProvider
         )
         self.init(tree, embeddedContentProvider: embeddedContentProvider)
     }
@@ -707,7 +710,7 @@ final class Box {
     // can change the outer display type but preserves the inner layout mode.
     enum Positioning { case `static`, relative, absolute, fixed, other }
     let positioning: Positioning
-    var isTopLayer: Bool { !isGenerated && node.isModalDialog }
+    var isTopLayer: Bool { !isGenerated && (node.isModalDialog || node.isFullscreenElement) }
     var backdrop: Box?
     private(set) lazy var isFlex = display.contains("flex")
     private(set) lazy var isGrid = display.contains("grid")
@@ -773,7 +776,8 @@ final class Box {
         node.tag == "iframe" || node.objectRepresentation == .document
     }
     var isReplaced: Bool {
-        image != nil || canvasSize != nil || autoSizes || node.tag == "svg" || embedsDocument
+        image != nil || canvasSize != nil || autoSizes || node.tag == "svg" || node.tag == "video"
+            || embedsDocument
     }
     var embeddedViewportSize: CGSize? {
         embedsDocument ? CGSize(width: 300, height: 150) : nil
@@ -783,6 +787,9 @@ final class Box {
         // HTML's size containment breaks the cycle between selecting the
         // resource and measuring the replaced element before it arrives.
         if autoSizes { return (CGSize(width: 300, height: 150), nil) }
+        // A video is replaced even before metadata and its first frame arrive.
+        // Its fallback object size reserves a stable surface for the player.
+        if node.tag == "video", image == nil { return (CGSize(width: 300, height: 150), nil) }
         if node.tag == "svg" { return SVGImage.inlineDimensions(node, lengths: lengths) }
         guard let size = canvasSize ?? image?.naturalSize else { return nil }
         let ratio: Double? = size.width > 0 && size.height > 0 ? size.width / size.height : nil
@@ -1075,7 +1082,7 @@ final class Box {
             word: resolvedSpacing("word-spacing")
         )
         let source =
-            node.tag == "img" || node.objectRepresentation == .image
+            node.tag == "img" || node.tag == "video" || node.objectRepresentation == .image
             ? engine.imageProvider?(node, engine.viewport) : nil
         // A selected source with either dimension replaces both img hints.
         // Author declarations still win independently on each axis.
@@ -1386,6 +1393,7 @@ final class Engine {
     var visitedLink: ((String) -> Bool)?
     var imageProvider: LayoutEngine.ImageProvider?
     var canvasProvider: LayoutEngine.CanvasProvider?
+    var videoControlsProvider: LayoutEngine.VideoControlsProvider?
     let scrollOffsets: ElementScrollOffsets
     private(set) var hasScrollContainers = false
     fileprivate(set) var hasQueryContainers = false

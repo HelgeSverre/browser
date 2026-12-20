@@ -1,0 +1,515 @@
+import CoreGraphics
+import DOM
+import Foundation
+import Graphics
+import JavaScript
+import Networking
+import Synchronization
+
+/// A retained paint list only needs the most recent picture and the native clock.
+/// It never holds a node, JS wrapper, or the document executor.
+private final class VideoSurface: Sendable {
+    private struct State {
+        var image: CGImage?
+        var playing = false
+    }
+
+    private let state = Mutex(State())
+    private let copyFrame: @Sendable () -> CGImage?
+
+    init(_ player: any VideoPlayback) {
+        copyFrame = player.frameSource
+    }
+
+    func setPlaying(_ playing: Bool) {
+        state.withLock { $0.playing = playing }
+    }
+
+    func sample() -> (CGImage?, Bool) {
+        state.withLock {
+            if let frame = copyFrame() { $0.image = frame }
+            return ($0.image, $0.playing)
+        }
+    }
+
+    static let placeholder: CGImage? = {
+        let context = CGContext(
+            data: nil,
+            width: 1,
+            height: 1,
+            bitsPerComponent: 8,
+            bytesPerRow: 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        )
+        return context?.makeImage()
+    }()
+}
+
+/// HTML media tasks run on the document executor. Every native callback is
+/// tagged with the load that created it, including callbacks racing a new src.
+final class DocumentVideo {
+    typealias OutputFactory = (
+        URL, BrowserSession, ResourceRequestPolicy, @escaping @Sendable (VideoOutputEvent) -> Void
+    ) throws -> any VideoPlayback
+
+    var makeOutput: OutputFactory = { url, session, policy, notify in
+        let resource = try VideoResource(url: url, session: session, policy: policy)
+        return VideoOutput(resource: resource, notify: notify)
+    }
+
+    private final class Track {
+        let element: VideoElement
+        var key: VideoElement.SourceKey?
+        var candidates = ArraySlice<(url: URL, source: JSObject?)>()
+        weak var mediaSources: ScriptMediaSource?
+        var source: JSObject?
+        var generation = 0
+        var promises: [JSHostPromise] = []
+        var surface: VideoSurface?
+        var timeUpdate: ContinuousClock.Instant?
+        var connected = false
+        var hasAudio = false
+        var started = false
+        var canAutoplay = true
+        var showingPoster = true
+
+        init(_ node: Node) { element = VideoElement(node) }
+
+        func stop() {
+            timeUpdate = nil
+            started = false
+            surface?.setPlaying(false)
+            surface = nil
+            if let source { mediaSources?.detach(source) }
+            source = nil
+            element.player?.stop()
+            element.player = nil
+        }
+    }
+
+    private enum Task: Sendable {
+        case select
+        case dispatch(String)
+        case output(VideoOutputEvent)
+    }
+
+    private typealias Message = (id: ObjectIdentifier, generation: Int, task: Task)
+    private let inbox = DocumentInbox<Message>()
+    private var tracks = [ObjectIdentifier: Track]()
+    private var generation = 0
+
+    private func track(for element: VideoElement) -> Track {
+        tracks[ObjectIdentifier(element.node)]!
+    }
+
+    func element(for node: Node) -> VideoElement {
+        let id = ObjectIdentifier(node)
+        if let track = tracks[id] { return track.element }
+        let track = Track(node)
+        tracks[id] = track
+        return track.element
+    }
+
+    func image(for node: Node, poster: DecodedImage?) -> DecodedImage? {
+        guard let track = tracks[ObjectIdentifier(node)], let surface = track.surface,
+            track.element.naturalSize.width > 0, track.element.naturalSize.height > 0,
+            let placeholder = VideoSurface.placeholder
+        else { return poster }
+        if track.showingPoster, let poster { return poster }
+        var image = DecodedImage(bitmap: placeholder, naturalSize: track.element.naturalSize)
+        image.videoFrame = { _ in surface.sample() }
+        return image
+    }
+
+    func observeTasks(_ wake: AsyncStream<Void>.Continuation) -> Bool {
+        inbox.observe { wake.yield() }
+        return tracks.values.contains {
+            $0.element.networkState == 2 || !$0.element.paused || $0.element.seeking
+        }
+    }
+
+    var nextDeadline: ContinuousClock.Instant? {
+        var deadline = inbox.nextDeadline
+        for track in tracks.values {
+            if let time = track.timeUpdate { deadline = min(deadline ?? time, time) }
+        }
+        return deadline
+    }
+
+    func visitActiveNodes(_ visit: (Node) -> Void) {
+        for track in tracks.values
+        where !track.element.paused || !track.promises.isEmpty
+            || track.element.networkState == 2 || track.element.seeking
+        {
+            visit(track.element.node)
+        }
+    }
+
+    func forget(_ node: Node, in bridge: ScriptBridge) {
+        guard node.tag == "video", node.root(composed: true) !== bridge.document else { return }
+        tracks.removeValue(forKey: ObjectIdentifier(node))?.stop()
+    }
+
+    func close() {
+        for track in tracks.values { track.stop() }
+        tracks.removeAll()
+        inbox.removeAll { _ in true }
+    }
+
+    var hasAudibleTrack: Bool {
+        tracks.values.contains {
+            $0.started && $0.hasAudio && !$0.element.muted && $0.element.volume > 0
+        }
+    }
+
+    func setTabMuted(_ muted: Bool) {
+        for track in tracks.values {
+            track.element.player?.muted = muted || track.element.muted
+        }
+    }
+
+    private func post(_ task: Task, for track: Track, in bridge: ScriptBridge) {
+        let message = (ObjectIdentifier(track.element.node), track.generation, task)
+        inbox.post(message, at: bridge.timers.now())
+    }
+
+    func applyVolume(_ element: VideoElement, in bridge: ScriptBridge) {
+        element.player?.muted = bridge.audio.muted || element.muted
+        element.player?.volume = element.volume
+        bridge.audio.updatePlaying()
+        post(.dispatch("volumechange"), for: track(for: element), in: bridge)
+    }
+
+    func applyRate(_ element: VideoElement, in bridge: ScriptBridge) {
+        element.player?.playbackRate = element.playbackRate
+        post(.dispatch("ratechange"), for: track(for: element), in: bridge)
+    }
+
+    private func allowedToPlay(_ element: VideoElement, in bridge: ScriptBridge) -> Bool {
+        if element.muted || element.volume == 0 || bridge.audio.activated
+            || bridge.windowDocument.activation.hasBeenActive
+        {
+            return true
+        }
+        // Activation belongs to the embedding document when the click itself
+        // creates a player frame. Cross-origin delegation must be explicit.
+        guard let frame = bridge.frames?.page?.embeddingFrame, let parent = frame.parent,
+            parent.windowDocument.activation.hasBeenActive
+        else { return false }
+        if parent.windowDocument.origin == bridge.windowDocument.origin { return true }
+        return frame.element["allow"]?.split(separator: ";").contains {
+            let tokens = $0.split(whereSeparator: { $0.isWhitespace })
+            return tokens.first == "autoplay" && (tokens.count == 1 || tokens.contains("*"))
+        } == true
+    }
+
+    func reconcile(in bridge: ScriptBridge) throws {
+        for track in tracks.values {
+            let element = track.element
+            let connected = element.node.root(composed: true) === bridge.document
+            if track.connected && !connected { try pause(element, in: bridge) }
+            track.connected = connected
+            if track.key != element.sourceKey {
+                try load(element, in: bridge)
+            }
+            if track.canAutoplay && connected && element.node["autoplay"] != nil
+                && allowedToPlay(element, in: bridge)
+            {
+                try start(track, in: bridge)
+            }
+        }
+    }
+
+    private func reject(_ track: Track, in context: JSContext, unsupported: Bool = false) throws {
+        let pending = track.promises
+        track.promises.removeAll()
+        for promise in pending {
+            let error =
+                unsupported
+                ? JSHostException("NotSupportedError", "No playable media source")
+                : JSHostException("AbortError", "Playback interrupted")
+            try context.reject(promise, because: error)
+        }
+    }
+
+    func load(_ element: VideoElement, in bridge: ScriptBridge) throws {
+        let track = track(for: element)
+        let previous = element.networkState
+        track.stop()
+        try reject(track, in: bridge.context)
+        generation &+= 1
+        track.generation = generation
+        track.key = element.sourceKey
+        track.canAutoplay = true
+        track.showingPoster = true
+        track.hasAudio = false
+        element.ended = false
+        element.paused = true
+        element.seeking = false
+        element.pendingSeek = nil
+        element.errorCode = nil
+        element.currentSrc = ""
+        element.readyState = 0
+        element.networkState = 0
+        element.duration = .nan
+        element.naturalSize = .zero
+        bridge.audio.updatePlaying()
+        if previous != 0 {
+            if previous == 2 { post(.dispatch("abort"), for: track, in: bridge) }
+            post(.dispatch("emptied"), for: track, in: bridge)
+            bridge.needsLayout = true
+        }
+        guard element.node["src"] != nil || element.node.children.contains(where: { $0.tag == "source" })
+        else { return }
+        let base = bridge.documentBaseURL.flatMap { URL(string: $0.href) } ?? bridge.location.url
+        track.candidates =
+            element.sources(relativeTo: base).map {
+                ($0, bridge.mediaSources.source(for: $0))
+            }[...]
+        if element.node["preload"]?.lowercased() == "none" && element.node["autoplay"] == nil {
+            element.networkState = 1
+            return
+        }
+        select(track, in: bridge)
+    }
+
+    private func select(_ track: Track, in bridge: ScriptBridge) {
+        track.element.networkState = 2
+        post(.dispatch("loadstart"), for: track, in: bridge)
+        post(.select, for: track, in: bridge)
+    }
+
+    func play(_ element: VideoElement, in bridge: ScriptBridge) throws -> JSValue {
+        let promise = try bridge.context.makePromise()
+        let track = track(for: element)
+        if track.key != element.sourceKey { try load(element, in: bridge) }
+        if !allowedToPlay(element, in: bridge) {
+            try bridge.context.reject(
+                promise,
+                because: JSHostException("NotAllowedError", "User input required")
+            )
+        } else if element.errorCode != nil {
+            try bridge.context.reject(
+                promise,
+                because: JSHostException("NotSupportedError", "Media unavailable")
+            )
+        } else if track.started {
+            try bridge.context.resolve(promise, with: .undefined)
+        } else {
+            track.promises.append(promise)
+            try start(track, in: bridge)
+        }
+        return promise.value
+    }
+
+    private func start(_ track: Track, in bridge: ScriptBridge) throws {
+        let element = track.element
+        track.canAutoplay = false
+        guard element.paused else { return }
+        if element.networkState == 1 && element.player == nil { select(track, in: bridge) }
+        if element.ended { try seek(element, to: 0, in: bridge) }
+        element.paused = false
+        element.ended = false
+        post(.dispatch("play"), for: track, in: bridge)
+        if element.readyState < 3 { post(.dispatch("waiting"), for: track, in: bridge) }
+        if element.readyState > 0, let player = element.player, !player.play() {
+            post(.output(.failed), for: track, in: bridge)
+        }
+    }
+
+    func pause(_ element: VideoElement, in bridge: ScriptBridge) throws {
+        let track = track(for: element)
+        track.canAutoplay = false
+        guard !element.paused else { return }
+        element.paused = true
+        element.player?.pause()
+        setPlaying(false, track, in: bridge)
+        try reject(track, in: bridge.context)
+        post(.dispatch("timeupdate"), for: track, in: bridge)
+        post(.dispatch("pause"), for: track, in: bridge)
+    }
+
+    func seek(_ element: VideoElement, to time: Double, in bridge: ScriptBridge) throws {
+        let track = track(for: element)
+        if track.key != element.sourceKey { try load(element, in: bridge) }
+        element.pendingSeek = max(0, element.duration.isFinite ? min(time, element.duration) : time)
+        guard let player = element.player, element.readyState >= 1 else { return }
+        element.ended = false
+        element.seeking = true
+        if track.showingPoster { bridge.needsLayout = true }
+        track.showingPoster = false
+        post(.dispatch("seeking"), for: track, in: bridge)
+        player.seek(to: element.pendingSeek ?? 0)
+    }
+
+    private func openNext(_ track: Track, in bridge: ScriptBridge, session: BrowserSession) throws {
+        let element = track.element
+        track.stop()
+        while let (url, source) = track.candidates.popFirst() {
+            element.currentSrc = url.absoluteString
+            let id = ObjectIdentifier(element.node)
+            let now = bridge.timers.now
+            let load = track.generation
+            let notify: @Sendable (VideoOutputEvent) -> Void = { [inbox] event in
+                inbox.post((id, load, .output(event)), at: now())
+            }
+            do {
+                let player: any VideoPlayback
+                if url.scheme == "blob" {
+                    guard bridge.policy.allowsMediaSource(url), let source,
+                        let attached = bridge.mediaSources.attach(source, notify: notify)
+                    else { continue }
+                    track.mediaSources = bridge.mediaSources
+                    track.source = source
+                    player = attached
+                } else {
+                    player = try makeOutput(url, session, bridge.policy.videoPolicy, notify)
+                }
+                element.player = player
+                track.surface = VideoSurface(player)
+                player.muted = bridge.audio.muted || element.muted
+                player.volume = element.volume
+                player.playbackRate = element.playbackRate
+                return
+            } catch {
+                continue
+            }
+        }
+        try fail(track, in: bridge)
+    }
+
+    private func fail(_ track: Track, in bridge: ScriptBridge) throws {
+        let element = track.element
+        track.stop()
+        element.networkState = 3
+        element.errorCode = element.readyState == 0 ? 4 : 3
+        element.paused = true
+        element.seeking = false
+        element.pendingSeek = nil
+        track.canAutoplay = false
+        bridge.audio.updatePlaying()
+        bridge.needsLayout = true
+        try reject(track, in: bridge.context, unsupported: true)
+        try element.node.dispatchEvent(DOMEvent(type: "error"))
+    }
+
+    private func setPlaying(_ value: Bool, _ track: Track, in bridge: ScriptBridge) {
+        track.started = value
+        track.surface?.setPlaying(value)
+        track.timeUpdate = value ? bridge.timers.now() + .milliseconds(250) : nil
+        bridge.audio.updatePlaying()
+        bridge.needsPaint = true
+    }
+
+    func deliver(in bridge: ScriptBridge, session: BrowserSession) throws {
+        let now = bridge.timers.now()
+        if let entry = inbox.take(before: now) {
+            let (id, load, task) = entry.message
+            guard let track = tracks[id], track.generation == load else { return }
+            switch task {
+            case .select:
+                try openNext(track, in: bridge, session: session)
+            case .dispatch(let name):
+                if track.element.node["controls"] != nil { bridge.needsPaint = true }
+                try track.element.node.dispatchEvent(DOMEvent(type: name))
+            case .output(let event):
+                try handle(event, for: track, in: bridge, session: session)
+            }
+            return
+        }
+        for track in tracks.values {
+            guard let due = track.timeUpdate, due <= now else { continue }
+            // Frame presentation is driven by the display link. Only HTML's
+            // lower-frequency timeupdate event and controls need a script turn.
+            track.timeUpdate = now + .milliseconds(250)
+            if track.element.node["controls"] != nil { bridge.needsPaint = true }
+            try track.element.node.dispatchEvent(DOMEvent(type: "timeupdate"))
+            return
+        }
+    }
+
+    private func handle(
+        _ event: VideoOutputEvent,
+        for track: Track,
+        in bridge: ScriptBridge,
+        session: BrowserSession
+    ) throws {
+        let element = track.element
+        guard let player = element.player else { return }
+        switch event {
+        case .ready(let duration, let size, let hasAudio):
+            let initial = element.readyState == 0
+            track.hasAudio = hasAudio
+            element.networkState = 1
+            if let duration, element.duration != duration {
+                element.duration = duration
+                post(.dispatch("durationchange"), for: track, in: bridge)
+            }
+            if size.width > 0, size.height > 0, size != element.naturalSize {
+                element.naturalSize = size
+                bridge.needsLayout = true
+                post(.dispatch("resize"), for: track, in: bridge)
+            }
+            element.readyState = 4
+            if initial {
+                for type in ["loadedmetadata", "loadeddata", "canplay", "canplaythrough"] {
+                    post(.dispatch(type), for: track, in: bridge)
+                }
+                if let position = element.pendingSeek { try seek(element, to: position, in: bridge) }
+                if !element.paused && !player.play() {
+                    post(.output(.failed), for: track, in: bridge)
+                }
+            }
+            bridge.audio.updatePlaying()
+            if !element.paused && player.playing && !track.started {
+                post(.output(.playing), for: track, in: bridge)
+            }
+        case .playing:
+            guard !element.paused, !track.started, element.readyState > 0 else { return }
+            if track.showingPoster {
+                track.showingPoster = false
+                bridge.needsLayout = true
+            }
+            element.readyState = 4
+            setPlaying(true, track, in: bridge)
+            let promises = track.promises
+            track.promises.removeAll()
+            try element.node.dispatchEvent(DOMEvent(type: "playing"))
+            for promise in promises { try bridge.context.resolve(promise, with: .undefined) }
+        case .waiting:
+            if track.started {
+                setPlaying(false, track, in: bridge)
+                element.readyState = 2
+                try element.node.dispatchEvent(DOMEvent(type: "waiting"))
+            }
+        case .paused:
+            if track.started { setPlaying(false, track, in: bridge) }
+        case .seeked:
+            guard element.seeking else { return }
+            element.seeking = false
+            element.pendingSeek = nil
+            bridge.needsPaint = true
+            post(.dispatch("timeupdate"), for: track, in: bridge)
+            post(.dispatch("seeked"), for: track, in: bridge)
+        case .ended:
+            guard !element.paused else { return }
+            if element.node["loop"] != nil {
+                try seek(element, to: 0, in: bridge)
+                player.play()
+            } else {
+                element.ended = true
+                try pause(element, in: bridge)
+                post(.dispatch("ended"), for: track, in: bridge)
+            }
+        case .failed:
+            if element.readyState == 0 && !track.candidates.isEmpty {
+                generation &+= 1
+                track.generation = generation
+                try openNext(track, in: bridge, session: session)
+            } else {
+                try fail(track, in: bridge)
+            }
+        }
+    }
+}
