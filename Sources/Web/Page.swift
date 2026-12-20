@@ -2191,11 +2191,23 @@ public final class Page {
     }
 
     private func handleInput(_ input: DocumentInput) throws -> DocumentInteraction.Result {
-        let result: DocumentInteraction.Result
+        var result: DocumentInteraction.Result
         if let scroll = input.presentedScroll, let clientGeometry {
             result = try clientGeometry.withPresentedScroll(scroll) { try interaction.handle(input) }
         } else {
             result = try interaction.handle(input)
+        }
+        if let direction = input.tabTraversal, !result.canceled, !result.handledKeyboardActivation,
+            let layout = clientGeometry?.interactionLayout()
+        {
+            let next = direction.nextTarget(
+                after: interaction.focus.focused.map(ObjectIdentifier.init),
+                in: layout.focusTargets,
+                tree: layout.programmaticFocusTargets
+            )
+            let moved = try interaction.handle(.focus(next?.id))
+            result.changes.formUnion(moved.changes)
+            result.handledKeyboardActivation = true
         }
         if !result.clipboardEntries.isEmpty {
             let representations: [ClipboardRepresentation] = result.clipboardEntries.map { entry in
