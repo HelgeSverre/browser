@@ -9,11 +9,17 @@ import WebRTC
 /// source directly.
 public protocol ScriptMediaCaptureSource: AnyObject {
     func stop()
+    var audioSettings: ScriptAudioSettings? { get }
+    func configureAudio(_ settings: ScriptAudioSettings) throws
     var videoSettings: ScriptVideoSettings? { get }
     func configureVideo(_ settings: ScriptVideoSettings) throws
 }
 
 extension ScriptMediaCaptureSource {
+    public var audioSettings: ScriptAudioSettings? { nil }
+    public func configureAudio(_ settings: ScriptAudioSettings) throws {
+        throw ScriptMediaCaptureError.notReadable
+    }
     public var videoSettings: ScriptVideoSettings? { nil }
     public func configureVideo(_ settings: ScriptVideoSettings) throws {
         throw ScriptMediaCaptureError.notReadable
@@ -49,6 +55,7 @@ private final class ScriptMediaCaptureLease {
     private var source: (any ScriptMediaCaptureSource)?
     private var holders: [String: MediaConstraints] = [:]
     var videoSettings: ScriptVideoSettings? { source?.videoSettings }
+    var audioSettings: ScriptAudioSettings? { source?.audioSettings }
 
     var rawFrameSource: (any ScriptMediaRawFrameSource)? {
         source as? any ScriptMediaRawFrameSource
@@ -56,11 +63,23 @@ private final class ScriptMediaCaptureLease {
 
     init(_ source: any ScriptMediaCaptureSource) { self.source = source }
 
-    func acquire(_ id: String, constraints: MediaConstraints) { holders[id] = constraints }
+    func acquire(_ track: ScriptMediaTrack) {
+        holders[track.id] = track.constraints
+        (source as? CanvasCaptureSource)?.tracks.add(track)
+    }
 
     func apply(_ constraints: MediaConstraints, to id: String, device: ScriptMediaDevice) throws {
         let sharing = holders.compactMap { $0.key == id ? nil : $0.value }
-        let selection = try constraints.select(from: [device], current: videoSettings, sharing: sharing)
+        let selection = try constraints.select(
+            from: [device],
+            current: videoSettings,
+            currentAudio: audioSettings,
+            sharing: sharing
+        )
+        if let audio = selection.audio, audio != audioSettings {
+            guard let source else { throw ScriptMediaCaptureError.notReadable }
+            try source.configureAudio(audio)
+        }
         if let video = selection.video, video != videoSettings {
             guard let source else { throw ScriptMediaCaptureError.notReadable }
             try source.configureVideo(video)
@@ -111,15 +130,21 @@ public struct ScriptMediaDevice: Sendable {
     public let groupID: String
     public let label: String
 
+    public let facingMode: ScriptFacingMode?
+    public let audioModes: [ScriptAudioSettings]
     public let videoModes: [ScriptVideoMode]
     public init(
         kind: ScriptMediaCaptureKind,
         deviceID: String,
         groupID: String,
         label: String,
-        videoModes: [ScriptVideoMode] = []
+        videoModes: [ScriptVideoMode] = [],
+        facingMode: ScriptFacingMode? = nil,
+        audioModes: [ScriptAudioSettings] = []
     ) {
         self.videoModes = videoModes
+        self.facingMode = facingMode
+        self.audioModes = audioModes
         self.kind = kind
         self.deviceID = deviceID
         self.groupID = groupID
@@ -293,6 +318,7 @@ final class ScriptMediaTrack: ScriptEventTarget {
     private(set) var ended = false
     private var owners = Set<ObjectIdentifier>()
     private var sourceLease: ScriptMediaCaptureLease?
+    var captureSource: (any ScriptMediaRawFrameSource)? { sourceLease?.rawFrameSource }
     private var remoteAudioOutput: RemoteAudioOutput?
     private weak var documentAudio: DocumentAudio?
     private var incomingFrameSink: ScriptMediaIncomingFrameSink?
@@ -315,13 +341,13 @@ final class ScriptMediaTrack: ScriptEventTarget {
         self.device = device
         self.constraints = constraints
         sourceLease = source.map(ScriptMediaCaptureLease.init)
-        sourceLease?.acquire(id, constraints: constraints)
         if kind == .audio, let documentAudio {
             let output = documentAudio.makeLiveOutput()
             remoteAudioOutput = output
             self.documentAudio = documentAudio
         }
         listeners = events.listeners.forSingleTarget()
+        sourceLease?.acquire(self)
     }
 
     private init(
@@ -337,8 +363,8 @@ final class ScriptMediaTrack: ScriptEventTarget {
         self.device = device
         self.constraints = constraints
         self.sourceLease = sourceLease
-        sourceLease?.acquire(id, constraints: constraints)
         listeners = events.listeners.forSingleTarget()
+        sourceLease?.acquire(self)
     }
 
     func visitReferences(_ graph: inout JSReferenceGraph) { listeners.visitReferences(&graph) }
@@ -360,6 +386,16 @@ final class ScriptMediaTrack: ScriptEventTarget {
         removeOutgoingFrameHandler(for: owner)
         owners.remove(ObjectIdentifier(owner))
     }
+    func setMuted(_ value: Bool, in bridge: ScriptBridge) {
+        guard !ended, muted != value else { return }
+        muted = value
+        guard let wrapperObject else { return }
+        bridge.timers.queueTask(for: wrapperObject) { [weak self, weak bridge, weak wrapperObject] _ in
+            guard let self, !ended, let wrapperObject else { return }
+            try bridge?.events.dispatch(DOMEvent(type: value ? "mute" : "unmute"), on: wrapperObject)
+        }
+    }
+
     func setEnabled(_ value: Bool) {
         enabled = value
         outputGate.setEnabled(value)
@@ -450,10 +486,16 @@ final class ScriptMediaTrack: ScriptEventTarget {
         if let device {
             result["deviceId"] = .string(device.deviceID)
             result["groupId"] = .string(device.groupID)
+            if let facing = device.facingMode { result["facingMode"] = .string(facing.rawValue) }
+        }
+        if kind == .audio {
+            sourceLease?.audioSettings?.writeSettings(to: result)
         }
         if kind == .video, let video = sourceLease?.videoSettings {
             result["resizeMode"] = .string("none")
-            result["aspectRatio"] = .number(Double(video.width) / Double(video.height))
+            if video.height > 0 {
+                result["aspectRatio"] = .number(Double(video.width) / Double(video.height))
+            }
             result["width"] = .number(Double(video.width))
             result["height"] = .number(Double(video.height))
             result["frameRate"] = .number(video.frameRate)
@@ -549,6 +591,11 @@ private final class ScriptMediaDeviceBox {
 /// W3C Media Capture and Streams bindings for secure Window realms. The shell
 /// must provide a capture provider before any hardware can be queried or opened.
 enum ScriptMedia {
+    static let canvasCaptureElementSlot = JSHostSlot("canvasCaptureElement")
+    private static let localTrackPrototype = JSHostSlot("localTrackPrototype")
+    private static let baseTrackPrototype = JSHostSlot("mediaTrackPrototype")
+    private static let baseStreamPrototype = JSHostSlot("mediaStreamPrototype")
+
     static func install(
         on navigator: Navigator.Installed,
         in bridge: ScriptBridge,
@@ -566,6 +613,10 @@ enum ScriptMedia {
             events: bridge.events,
             trackPrototype: trackPrototype
         )
+        baseTrackPrototype[context.globalObject] = .object(trackPrototype)
+        baseStreamPrototype[context.globalObject] = .object(streamPrototype)
+        bridge.canvases.installCaptureTrack(inheriting: trackPrototype)
+        ScriptWebAudio.install(in: bridge)
         installTrackEvent(in: context, events: bridge.events)
         let devicePrototypes = installDeviceInfo(in: context)
         let devices = installDevices(
@@ -624,12 +675,51 @@ enum ScriptMedia {
         return object
     }
 
+    static func makeLocalStream(
+        kind: ScriptMediaTrack.Kind,
+        source: any ScriptMediaCaptureSource,
+        in bridge: ScriptBridge,
+        trackPrototype: JSObject? = nil
+    ) throws -> JSObject {
+        let context = bridge.context
+        guard case .object(let base)? = baseTrackPrototype[context.globalObject] else {
+            throw JSError.host("MediaStreamTrack is unavailable in this realm")
+        }
+        let track = makeTrack(
+            kind: kind,
+            source: source,
+            prototype: trackPrototype ?? base,
+            context: context,
+            events: bridge.events
+        )
+        if let trackPrototype { localTrackPrototype[track] = .object(trackPrototype) }
+        return try makeStream(tracks: [track], in: context, events: bridge.events)
+    }
+
+    private static func cloneTrack(
+        _ object: JSObject,
+        track: ScriptMediaTrack,
+        base: JSObject,
+        context: JSContext,
+        events: EventInterfaces
+    ) -> JSObject {
+        let prototype: JSObject
+        if case .object(let subtype)? = localTrackPrototype[object] {
+            prototype = subtype
+        } else {
+            prototype = base
+        }
+        let copy = makeTrack(track.clone(events: events), prototype: prototype, context: context)
+        localTrackPrototype[copy] = localTrackPrototype[object]
+        canvasCaptureElementSlot[copy] = canvasCaptureElementSlot[object]
+        return copy
+    }
+
     /// Creates a receiver-owned remote track in the document's realm. The RTP
     /// layer owns the receiver and uses the returned wrapper in its reference
     /// graph for as long as the remote source remains associated.
     static func makeRemoteTrack(kind: ScriptMediaTrack.Kind, in bridge: ScriptBridge) throws -> JSObject {
-        guard case .object(let constructor)? = bridge.context.globalObject["MediaStreamTrack"],
-            case .object(let prototype)? = constructor["prototype"]
+        guard case .object(let prototype)? = baseTrackPrototype[bridge.context.globalObject]
         else {
             throw JSError.host("MediaStreamTrack is unavailable in this realm")
         }
@@ -647,23 +737,19 @@ enum ScriptMedia {
         in context: JSContext,
         events: EventInterfaces
     ) throws -> JSObject {
-        guard case .object(let constructor)? = context.globalObject["MediaStreamTrack"],
-            case .object(let prototype)? = constructor["prototype"]
+        guard case .object(let prototype)? = baseTrackPrototype[context.globalObject]
         else {
             throw JSError.host("MediaStreamTrack is unavailable in this realm")
         }
         return makeTrack(kind: kind, prototype: prototype, context: context, events: events)
     }
 
-    /// Creates a receiver-owned stream for an SDP `msid` association. The
-    /// receiver and track wrappers retain it through their normal JS graphs.
-    static func makeRemoteStream(
+    static func makeStream(
         tracks: [JSObject],
         in context: JSContext,
         events: EventInterfaces
     ) throws -> JSObject {
-        guard case .object(let constructor)? = context.globalObject["MediaStream"],
-            case .object(let prototype)? = constructor["prototype"]
+        guard case .object(let prototype)? = baseStreamPrototype[context.globalObject]
         else {
             throw JSError.host("MediaStream is unavailable in this realm")
         }
@@ -705,9 +791,15 @@ enum ScriptMedia {
             }
             interface.method("clone", length: 0) { [weak context, weak events] receiver, _ in
                 guard let context, let events else { throw JSError.host("Context closed") }
-                let track = try ScriptMediaTrack.require(receiver).1
+                let (object, track) = try ScriptMediaTrack.require(receiver)
                 return .object(
-                    makeTrack(track.clone(events: events), prototype: interface.prototype, context: context)
+                    cloneTrack(
+                        object,
+                        track: track,
+                        base: interface.prototype,
+                        context: context,
+                        events: events
+                    )
                 )
             }
             interface.method("stop", length: 0) { receiver, _ in
@@ -827,7 +919,13 @@ enum ScriptMedia {
             let stream = try ScriptMediaStream.require(receiver).1
             let tracks = try stream.tracks.map { object -> JSObject in
                 let track = try ScriptMediaTrack.require(.object(object)).1
-                return makeTrack(track.clone(events: events), prototype: trackPrototype, context: context)
+                return cloneTrack(
+                    object,
+                    track: track,
+                    base: trackPrototype,
+                    context: context,
+                    events: events
+                )
             }
             let copy = context.makeHostObject(prototype: interface.prototype)
             copy.hostState = ScriptMediaStream(tracks: tracks, events: events)
@@ -945,7 +1043,9 @@ enum ScriptMedia {
                         deviceID: device.deviceID,
                         groupID: group,
                         label: device.label,
-                        videoModes: device.videoModes
+                        videoModes: device.videoModes,
+                        facingMode: device.facingMode,
+                        audioModes: device.audioModes
                     )
                 }
             }
@@ -979,7 +1079,8 @@ enum ScriptMedia {
                 let result = try context.makeObject()
                 for property in [
                     "deviceId", "groupId", "width", "height", "frameRate", "aspectRatio", "resizeMode",
-                ] {
+                    "facingMode",
+                ] + AudioMediaConstraintSet.supportedConstraintNames {
                     result[property] = .boolean(true)
                 }
                 return .object(result)

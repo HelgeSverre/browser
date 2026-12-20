@@ -10,6 +10,8 @@ import WebRTC
 struct MediaStreamTests {
     private final class TestCaptureSource: ScriptMediaCaptureSource {
         private(set) var stopped = false
+        var audioSettings: ScriptAudioSettings?
+        func configureAudio(_ settings: ScriptAudioSettings) throws { audioSettings = settings }
         var videoSettings: ScriptVideoSettings?
         func configureVideo(_ settings: ScriptVideoSettings) throws { videoSettings = settings }
         func stop() { stopped = true }
@@ -40,7 +42,21 @@ struct MediaStreamTests {
                         deviceID: id,
                         groupID: "group-" + id,
                         label: "Test input",
-                        videoModes: kind == .video ? modes : []
+                        videoModes: kind == .video ? modes : [],
+                        facingMode: kind == .video ? (id == "first" ? .user : .environment) : nil,
+                        audioModes: kind == .audio
+                            ? [false, true].map { processed in
+                                ScriptAudioSettings(
+                                    sampleRate: id == "first" ? 44_100 : 48_000,
+                                    sampleSize: 16,
+                                    channelCount: 1,
+                                    latency: 0.01,
+                                    echoCancellation: processed,
+                                    autoGainControl: processed,
+                                    noiseSuppression: processed,
+                                    voiceIsolation: false
+                                )
+                            } : []
                     )
                 }
             }
@@ -70,6 +86,7 @@ struct MediaStreamTests {
         )] {
             selectedDeviceIDs = selections.mapValues(\.deviceID)
             source.videoSettings = selections[.video]?.video
+            source.audioSettings = selections[.audio]?.audio
             return kinds.map { ($0, selectedDeviceIDs[$0] ?? "first", "Test input", source) }
         }
     }
@@ -188,6 +205,8 @@ struct MediaStreamTests {
                       video: {deviceId: {exact: "first"}, width: {min: 800}}
                     });
                   } catch (error) { missing = error.constraint; }
+                  const preferred = await navigator.mediaDevices.getUserMedia({video: {facingMode: "environment"}});
+                  if (preferred.getVideoTracks()[0].getSettings().deviceId !== "second") throw new Error("facing preference");
                   document.title = [track.getSettings().deviceId, rejected, missing, grouped].join("|");
                   track.stop();
                 })();
@@ -230,6 +249,62 @@ struct MediaStreamTests {
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test func audioSettingsRespectRequiredFormatsAndSharedSourceProcessing() async throws {
+        let page = Page(
+            html: """
+                <script>
+                (async () => {
+                  const request = {
+                    sampleRate: {min: 48000}, sampleSize: 16, channelCount: {exact: 1},
+                    latency: {max: 0.02}, echoCancellation: {exact: true}, voiceIsolation: false
+                  };
+                  const stream = await navigator.mediaDevices.getUserMedia({audio: request});
+                  const track = stream.getAudioTracks()[0];
+                  const clone = track.clone();
+                  const caps = track.getCapabilities();
+                  function check(ok, name) { if (!ok) throw new Error(name); }
+                  check(track.getSettings().deviceId === "second" && track.getSettings().sampleRate === 48000 &&
+                    track.getSettings().autoGainControl && track.getSettings().latency === 0.01, "audio mode");
+                  check(caps.channelCount.max === 1 && caps.voiceIsolation.join() === "false" &&
+                    caps.echoCancellation.length === 2, "audio capabilities");
+                  request.sampleRate.min = 1;
+                  check(track.getConstraints().sampleRate.min === 48000, "snapshot");
+                  async function reject(constraints, name) {
+                    try { await track.applyConstraints(constraints); }
+                    catch (e) {
+                      check(e.name === "OverconstrainedError" && e.constraint === name, name);
+                      return;
+                    }
+                    throw new Error("accepted " + name);
+                  }
+                  await reject({echoCancellation: {exact: false}}, "echoCancellation");
+                  await reject({latency: {max: 0.001}}, "latency");
+                  check(track.getSettings().echoCancellation, "rejection changed shared source");
+                  clone.stop();
+                  check(!("sampleRate" in clone.getSettings()), "ended settings");
+                  await reject({echoCancellation: {exact: "remote-only"}}, "echoCancellation");
+                  await track.applyConstraints({
+                    echoCancellation: {ideal: "remote-only"},
+                    advanced: [{sampleSize: 24, autoGainControl: true}, {noiseSuppression: false}]
+                  });
+                  check(track.getConstraints().echoCancellation.ideal === "remote-only" &&
+                    !track.getSettings().noiseSuppression && !track.getSettings().echoCancellation, "advanced");
+                  track.stop();
+                  document.title = "complete";
+                })().catch(e => document.title = String(e));
+                </script>
+                """,
+            url: URL(string: "https://media.example.test/")!
+        )
+        page.mediaCapture = TestCaptureProvider()
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        while page.nextTaskDeadline != nil { _ = try await page.runDueTask(session: session) }
+        #expect(page.title == "complete")
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func videoConstraintsSelectACompatibleModeAndApplyAtomically() async throws {
         let provider = TestCaptureProvider()
         let page = Page(
@@ -265,7 +340,9 @@ struct MediaStreamTests {
                   const clone = track.clone();
                   await reject({height: {min: 2000}}, "height");
                   await reject({width: {exact: 1280}}, "width");
-                  await reject({groupId: {exact: "unknown"}}, "groupId");
+                  const otherGroup = "different".repeat(100);
+                  await reject({groupId: {exact: otherGroup}}, "groupId");
+                  await reject({facingMode: {exact: "user"}}, "facingMode");
                   await reject({resizeMode: {exact: "unknown"}}, "resizeMode");
                   check(track.getSettings().width === 640 && track.getSettings().frameRate === 28, "atomic rejection");
                   check(clone.getConstraints().width.exact === 640 &&
@@ -273,6 +350,8 @@ struct MediaStreamTests {
                   clone.stop();
                   await track.applyConstraints({
                     deviceId: {exact: ["second"]},
+                    groupId: {ideal: otherGroup},
+                    facingMode: {exact: ["environment", "left"]},
                     advanced: [{width: 640, height: 720}, {aspectRatio: 16 / 9, frameRate: 55}]
                   });
                   check(Array.isArray(track.getConstraints().deviceId.exact), "singleton list");
@@ -280,7 +359,8 @@ struct MediaStreamTests {
                   await track.applyConstraints({frameRate: {exact: 30}});
                   check(track.getSettings().width === 1280, "preserve size when changing rate");
                   const ended = clone.getSettings();
-                  check(ended.deviceId === "second" && !("width" in ended) &&
+                  check(ended.deviceId === "second" && ended.facingMode === "environment" &&
+                        capabilities.facingMode.join() === "environment" && !("width" in ended) &&
                         clone.clone().readyState === "ended", "ended track");
                   track.stop();
                   document.title = "complete";

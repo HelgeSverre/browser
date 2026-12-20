@@ -75,7 +75,9 @@ final class BrowserMediaCapture: @unchecked Sendable, ScriptMediaCaptureProvider
                     deviceID: inputID(for: device, origin: origin),
                     groupID: group,
                     label: device.localizedName,
-                    videoModes: kind == .video ? videoModes(for: device) : []
+                    videoModes: kind == .video ? videoModes(for: device) : [],
+                    facingMode: kind == .video ? facingMode(for: device) : nil,
+                    audioModes: kind == .audio ? BrowserAudioInput(uid: device.uniqueID).modes : []
                 )
             }
         }
@@ -150,7 +152,8 @@ final class BrowserMediaCapture: @unchecked Sendable, ScriptMediaCaptureProvider
                 let source = try NativeCaptureSource(
                     device: device,
                     kind: kind,
-                    videoSettings: selection.video
+                    videoSettings: selection.video,
+                    audioSettings: selection.audio
                 ) { [weak self] in
                     self?.sourceStopped(identifier, kind: kind, origin: origin)
                 }
@@ -256,6 +259,14 @@ final class BrowserMediaCapture: @unchecked Sendable, ScriptMediaCaptureProvider
         }
     }
 
+    private func facingMode(for device: AVCaptureDevice) -> ScriptFacingMode? {
+        switch device.position {
+        case .front: .user
+        case .back: .environment
+        default: nil
+        }
+    }
+
     private func videoModes(for device: AVCaptureDevice) -> [ScriptVideoMode] {
         var modes: [ScriptVideoMode] = []
         var seen = Set<ScriptVideoMode>()
@@ -324,15 +335,21 @@ private final class NativeCaptureSource: NSObject, ScriptMediaRawFrameSource,
     private var hasStopped = false
     private var frameHandlers: [UUID: (RTCTrackRawFrame) -> Void] = [:]
     private var currentVideoSettings: ScriptVideoSettings?
+    private let microphone: BrowserAudioInput?
+    private var currentAudioSettings: ScriptAudioSettings?
+    private var voiceInput: BrowserVoiceInput?
 
     init(
         device: AVCaptureDevice,
         kind: ScriptMediaCaptureKind,
         videoSettings requestedVideoSettings: ScriptVideoSettings?,
+        audioSettings requestedAudioSettings: ScriptAudioSettings?,
         stopped: @escaping @Sendable () -> Void
     ) throws {
         self.stopped = stopped
         videoDevice = kind == .video ? device : nil
+        microphone = kind == .audio ? BrowserAudioInput(uid: device.uniqueID) : nil
+        currentAudioSettings = requestedAudioSettings
         super.init()
         do {
             session.beginConfiguration()
@@ -344,12 +361,13 @@ private final class NativeCaptureSource: NSObject, ScriptMediaRawFrameSource,
             session.addInput(input)
             switch kind {
             case .audio:
+                guard let format = requestedAudioSettings else { throw ScriptMediaCaptureError.notReadable }
                 let output = AVCaptureAudioDataOutput()
                 output.audioSettings = [
                     AVFormatIDKey: kAudioFormatLinearPCM,
-                    AVSampleRateKey: 48_000,
-                    AVNumberOfChannelsKey: 1,
-                    AVLinearPCMBitDepthKey: 16,
+                    AVSampleRateKey: format.sampleRate,
+                    AVNumberOfChannelsKey: format.channelCount,
+                    AVLinearPCMBitDepthKey: format.sampleSize,
                     AVLinearPCMIsFloatKey: false,
                     AVLinearPCMIsBigEndianKey: false,
                     AVLinearPCMIsNonInterleaved: false,
@@ -375,7 +393,59 @@ private final class NativeCaptureSource: NSObject, ScriptMediaRawFrameSource,
             }
         }
         if let videoDevice { currentVideoSettings = activeVideoSettings(for: videoDevice) }
-        queue.async { [weak self] in self?.startRunning() }
+        if let settings = requestedAudioSettings, settings.echoCancellation == true {
+            try startVoiceInput(settings)
+        } else {
+            queue.async { [weak self] in self?.session.startRunning() }
+        }
+    }
+
+    var audioSettings: ScriptAudioSettings? {
+        lock.withLock { currentAudioSettings }
+    }
+
+    // Switch on the capture queue. If the requested path cannot start, leave
+    // the previous settings and source intact for this track and its clones.
+    func configureAudio(_ settings: ScriptAudioSettings) throws {
+        guard microphone != nil else { throw ScriptMediaCaptureError.notReadable }
+        try queue.sync {
+            guard !lock.withLock({ hasStopped }) else { throw ScriptMediaCaptureError.notReadable }
+            if settings.echoCancellation == true {
+                if let voiceInput {
+                    do { try voiceInput.configure(settings) } catch {
+                        throw ScriptMediaCaptureError.notReadable
+                    }
+                } else {
+                    session.stopRunning()
+                    do { try startVoiceInput(settings) } catch {
+                        session.startRunning()
+                        throw error
+                    }
+                }
+            } else if let previous = voiceInput {
+                previous.stop()
+                session.startRunning()
+                guard session.isRunning else {
+                    try? previous.start()
+                    throw ScriptMediaCaptureError.notReadable
+                }
+                voiceInput = nil
+            }
+            lock.withLock { currentAudioSettings = settings }
+        }
+    }
+
+    private func startVoiceInput(_ settings: ScriptAudioSettings) throws {
+        guard let id = microphone?.deviceID else { throw ScriptMediaCaptureError.notReadable }
+        do {
+            let input = try BrowserVoiceInput(deviceID: id, settings: settings) { [weak self] frame in
+                self?.deliver(frame)
+            }
+            try input.start()
+            voiceInput = input
+        } catch {
+            throw ScriptMediaCaptureError.notReadable
+        }
     }
 
     var videoSettings: ScriptVideoSettings? {
@@ -402,7 +472,7 @@ private final class NativeCaptureSource: NSObject, ScriptMediaRawFrameSource,
         frameHandlers.removeAll()
         lock.unlock()
         guard shouldStop else { return }
-        queue.async { [weak self] in self?.stopRunning() }
+        queue.async { self.stopRunning() }
     }
 
     func addRawFrameHandler(_ handler: @escaping (RTCTrackRawFrame) -> Void) -> UUID {
@@ -415,9 +485,9 @@ private final class NativeCaptureSource: NSObject, ScriptMediaRawFrameSource,
         _ = lock.withLock { frameHandlers.removeValue(forKey: identifier) }
     }
 
-    private func startRunning() { session.startRunning() }
-
     private func stopRunning() {
+        voiceInput?.stop()
+        voiceInput = nil
         if session.isRunning { session.stopRunning() }
         stopped()
     }
@@ -491,7 +561,7 @@ private final class NativeCaptureSource: NSObject, ScriptMediaRawFrameSource,
         from connection: AVCaptureConnection
     ) {
         if output is AVCaptureAudioDataOutput {
-            deliverAudio(sampleBuffer)
+            if voiceInput == nil { deliverAudio(sampleBuffer) }
         } else if output is AVCaptureVideoDataOutput {
             deliverVideo(sampleBuffer)
         }

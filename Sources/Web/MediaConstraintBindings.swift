@@ -67,22 +67,47 @@ extension MediaConstraintSet {
         // Dictionary members are read in Web IDL's lexicographic order. Apart
         // from matching conversion semantics, this matters for accessors.
         aspectRatio = try NumericConstraint("aspectRatio", kind: .double, from: value, in: context)
+        audio.autoGainControl = try BoolConstraint("autoGainControl", from: value, in: context)
+        audio.channelCount = try NumericConstraint(
+            "channelCount",
+            kind: .unsignedLong,
+            from: value,
+            in: context
+        )
         deviceID = try StringConstraint("deviceId", from: value, in: context)
+        audio.echoCancellation = try BooleanOrStringConstraint("echoCancellation", from: value, in: context)
+        facingMode = try StringConstraint("facingMode", from: value, in: context)
         frameRate = try NumericConstraint("frameRate", kind: .double, from: value, in: context)
         groupID = try StringConstraint("groupId", from: value, in: context)
         height = try NumericConstraint("height", kind: .unsignedLong, from: value, in: context)
+        audio.latency = try NumericConstraint("latency", kind: .double, from: value, in: context)
+        audio.noiseSuppression = try BoolConstraint("noiseSuppression", from: value, in: context)
         resizeMode = try StringConstraint("resizeMode", from: value, in: context)
+        audio.sampleRate = try NumericConstraint("sampleRate", kind: .unsignedLong, from: value, in: context)
+        audio.sampleSize = try NumericConstraint("sampleSize", kind: .unsignedLong, from: value, in: context)
+        audio.voiceIsolation = try BoolConstraint("voiceIsolation", from: value, in: context)
         width = try NumericConstraint("width", kind: .unsignedLong, from: value, in: context)
     }
 
     fileprivate func snapshot(in context: JSContext) throws -> JSObject {
         let object = try context.makeObject()
         if let aspectRatio { object["aspectRatio"] = try aspectRatio.snapshot(in: context) }
+        if let autoGain = audio.autoGainControl {
+            object["autoGainControl"] = try autoGain.snapshot(in: context)
+        }
+        if let channels = audio.channelCount { object["channelCount"] = try channels.snapshot(in: context) }
         if let deviceID { object["deviceId"] = try deviceID.snapshot(in: context) }
+        if let echo = audio.echoCancellation { object["echoCancellation"] = try echo.snapshot(in: context) }
+        if let facingMode { object["facingMode"] = try facingMode.snapshot(in: context) }
         if let frameRate { object["frameRate"] = try frameRate.snapshot(in: context) }
         if let groupID { object["groupId"] = try groupID.snapshot(in: context) }
         if let height { object["height"] = try height.snapshot(in: context) }
+        if let latency = audio.latency { object["latency"] = try latency.snapshot(in: context) }
+        if let noise = audio.noiseSuppression { object["noiseSuppression"] = try noise.snapshot(in: context) }
         if let resizeMode { object["resizeMode"] = try resizeMode.snapshot(in: context) }
+        if let rate = audio.sampleRate { object["sampleRate"] = try rate.snapshot(in: context) }
+        if let size = audio.sampleSize { object["sampleSize"] = try size.snapshot(in: context) }
+        if let voice = audio.voiceIsolation { object["voiceIsolation"] = try voice.snapshot(in: context) }
         if let width { object["width"] = try width.snapshot(in: context) }
         return object
     }
@@ -137,6 +162,56 @@ extension StringConstraint {
         let object = try context.makeObject()
         if let exact { object["exact"] = try exact.snapshot(in: context) }
         if let ideal { object["ideal"] = try ideal.snapshot(in: context) }
+        return .object(object)
+    }
+}
+
+private protocol MediaConstraintValue {
+    static func convert(_ value: JSValue, in context: JSContext) throws -> Self
+    var snapshotValue: JSValue { get }
+}
+
+extension Bool: MediaConstraintValue {
+    fileprivate static func convert(_ value: JSValue, in context: JSContext) -> Bool { value.isTruthy }
+    fileprivate var snapshotValue: JSValue { .boolean(self) }
+}
+
+extension BooleanOrStringConstraintValue: MediaConstraintValue {
+    fileprivate static func convert(_ value: JSValue, in context: JSContext) throws -> Self {
+        if case .boolean(let flag) = value { return .boolean(flag) }
+        return .string(try context.string(value))
+    }
+
+    fileprivate var snapshotValue: JSValue {
+        switch self {
+        case .boolean(let flag): .boolean(flag)
+        case .string(let mode): .string(mode)
+        }
+    }
+}
+
+extension DiscreteConstraint where Value: MediaConstraintValue {
+    fileprivate init?(_ key: String, from dictionary: JSValue, in context: JSContext) throws {
+        let value = try context.property(key, of: dictionary)
+        switch value {
+        case .undefined: return nil
+        case .object:
+            func member(_ name: String) throws -> Value? {
+                let item = try context.property(name, of: value)
+                if case .undefined = item { return nil }
+                return try Value.convert(item, in: context)
+            }
+            self.init(exact: try member("exact"), ideal: try member("ideal"))
+        default:
+            self.init(ideal: try Value.convert(value, in: context), bare: true)
+        }
+    }
+
+    fileprivate func snapshot(in context: JSContext) throws -> JSValue {
+        if bare, let ideal { return ideal.snapshotValue }
+        let object = try context.makeObject()
+        if let exact { object["exact"] = exact.snapshotValue }
+        if let ideal { object["ideal"] = ideal.snapshotValue }
         return .object(object)
     }
 }

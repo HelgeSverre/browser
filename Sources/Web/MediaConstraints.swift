@@ -1,5 +1,9 @@
 import JavaScript
 
+public enum ScriptFacingMode: String, Sendable {
+    case user, environment, left, right
+}
+
 public struct ScriptVideoMode: Sendable, Hashable {
     public let width: Int
     public let height: Int
@@ -28,16 +32,17 @@ public struct ScriptVideoSettings: Sendable, Equatable {
 public struct ScriptCaptureSelection: Sendable {
     public let deviceID: String
     public let video: ScriptVideoSettings?
+    public let audio: ScriptAudioSettings?
 }
 
 enum ConstraintStrings {
     case single(String)
     case sequence([String])
 
-    func excludes(_ id: String) -> Bool {
+    func excludes(_ id: String?) -> Bool {
         switch self {
         case .single(let value): return value != id
-        case .sequence(let values): return !values.isEmpty && !values.contains(id)
+        case .sequence(let values): return !values.isEmpty && !values.contains(where: { $0 == id })
         }
     }
 }
@@ -75,7 +80,9 @@ struct NumericConstraint {
 struct MediaConstraintSet {
     var deviceID: StringConstraint?
     var groupID: StringConstraint?
+    var facingMode: StringConstraint?
     var resizeMode: StringConstraint?
+    var audio = AudioMediaConstraintSet()
     var aspectRatio: NumericConstraint?
     var width: NumericConstraint?
     var height: NumericConstraint?
@@ -98,10 +105,14 @@ struct MediaConstraints {
     private struct Candidate {
         let id: String
         let groupID: String
+        let facingMode: ScriptFacingMode?
+        let audio: ScriptAudioSettings?
         let mode: ScriptVideoMode?
         var rates: ClosedRange<Double>?
 
-        init(device: ScriptMediaDevice, mode: ScriptVideoMode? = nil) {
+        init(device: ScriptMediaDevice, mode: ScriptVideoMode? = nil, audio: ScriptAudioSettings? = nil) {
+            self.audio = audio
+            facingMode = device.facingMode
             id = device.deviceID
             groupID = device.groupID
             self.mode = mode
@@ -112,12 +123,16 @@ struct MediaConstraints {
     func select(
         from devices: [ScriptMediaDevice],
         current: ScriptVideoSettings? = nil,
+        currentAudio: ScriptAudioSettings? = nil,
         sharing: [MediaConstraints] = []
     ) throws -> ScriptCaptureSelection {
         guard let first = devices.first else { throw ScriptMediaCaptureError.notFound }
         let video = first.kind == .video
         var candidates = devices.flatMap { device in
-            device.videoModes.isEmpty
+            if !video, !device.audioModes.isEmpty {
+                return device.audioModes.map { Candidate(device: device, audio: $0) }
+            }
+            return device.videoModes.isEmpty
                 ? [Candidate(device: device)]
                 : device.videoModes.map { Candidate(device: device, mode: $0) }
         }
@@ -136,6 +151,12 @@ struct MediaConstraints {
                 guard !matches.isEmpty else { throw UnsatisfiedConstraint("groupId") }
             }
             if video {
+                if let facing = set.facingMode,
+                    let required = advanced && facing.bare ? facing.ideal : facing.exact
+                {
+                    matches.removeAll { required.excludes($0.facingMode?.rawValue) }
+                    guard !matches.isEmpty else { throw UnsatisfiedConstraint("facingMode") }
+                }
                 if let resize = set.resizeMode,
                     let required = advanced && resize.bare ? resize.ideal : resize.exact,
                     required.excludes("none")
@@ -167,6 +188,8 @@ struct MediaConstraints {
                     matches.removeAll { $0.rates == nil }
                     guard !matches.isEmpty else { throw UnsatisfiedConstraint("frameRate") }
                 }
+            } else {
+                try set.audio.filter(&matches, advanced: advanced, settings: \.audio)
             }
             candidates = matches
             needsMode = needsMode || set.hasVideo
@@ -187,6 +210,11 @@ struct MediaConstraints {
                 distance += 1
             }
             if basic.groupID?.ideal?.excludes(candidate.groupID) == true { distance += 1 }
+            if video {
+                if basic.facingMode?.ideal?.excludes(candidate.facingMode?.rawValue) == true { distance += 1 }
+            } else {
+                distance += basic.audio.distance(to: candidate.audio)
+            }
             var settings: ScriptVideoSettings?
             if needsMode, let mode = candidate.mode, let rates = candidate.rates {
                 distance += basic.aspectRatio?.distance(to: mode.aspectRatio) ?? 0
@@ -199,10 +227,13 @@ struct MediaConstraints {
             }
             let retainsSize =
                 current != nil && settings?.width == current?.width && settings?.height == current?.height
-            if distance < bestDistance || (distance == bestDistance && retainsSize && best?.video != current)
+            let retainsAudio =
+                currentAudio != nil && candidate.audio == currentAudio && best?.audio != currentAudio
+            if distance < bestDistance
+                || (distance == bestDistance && ((retainsSize && best?.video != current) || retainsAudio))
             {
                 bestDistance = distance
-                best = ScriptCaptureSelection(deviceID: candidate.id, video: settings)
+                best = ScriptCaptureSelection(deviceID: candidate.id, video: settings, audio: candidate.audio)
             }
         }
         guard let best else { throw ScriptMediaCaptureError.notFound }
@@ -215,7 +246,11 @@ extension ScriptMediaDevice {
         let result = try context.makeObject()
         result["deviceId"] = .string(deviceID)
         result["groupId"] = .string(groupID)
-        guard kind == .video else { return .object(result) }
+        if kind == .audio {
+            try audioModes.writeCapabilities(to: result, in: context)
+            return .object(result)
+        }
+        if let facingMode { result["facingMode"] = try context.makeArray([.string(facingMode.rawValue)]) }
         result["resizeMode"] = try context.makeArray([.string("none")])
         func range(_ key: String, _ lower: Double?, _ upper: Double?) throws {
             guard let lower, let upper else { return }

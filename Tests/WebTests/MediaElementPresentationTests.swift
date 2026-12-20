@@ -41,7 +41,7 @@ struct MediaElementPresentationTests {
 
         let bridge = try #require(page.scripts)
         let trackObject = try ScriptMedia.makeRemoteTrack(kind: .video, in: bridge)
-        let streamObject = try ScriptMedia.makeRemoteStream(
+        let streamObject = try ScriptMedia.makeStream(
             tracks: [trackObject],
             in: bridge.context,
             events: bridge.events
