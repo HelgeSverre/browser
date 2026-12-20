@@ -1661,6 +1661,9 @@ final class Engine {
     private func hasViewportTypography(_ cascaded: [String: String]) -> Bool {
         ["font-size", "line-height", "letter-spacing", "word-spacing"].contains { key in
             guard let value = cascaded[key]?.lowercased() else { return false }
+            // Skip substring searches for absolute and font-relative lengths.
+            guard value.utf8.contains(where: { $0 == UInt8(ascii: "v") || $0 == UInt8(ascii: "q") })
+            else { return false }
             return ["vw", "vh", "vi", "vb", "vmin", "vmax", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax"]
                 .contains { value.contains($0) }
         }
