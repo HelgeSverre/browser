@@ -90,6 +90,21 @@ struct RTCSDPTests {
         #expect(document.media[0].sctpPort == 5000)
     }
 
+    @Test func offerWithoutMediaDoesNotCreateAnEmptyBundleGroup() throws {
+        let fingerprint = try RTCDTLSFingerprint(value: Self.sha256Fingerprint)
+        let offer = try RTCJSEPNegotiator.makeOffer(
+            configuration: .init(
+                origin: .init(sessionID: 1, sessionVersion: 1),
+                iceCredentials: .init(usernameFragment: "local", password: "localpassword0123456789AB"),
+                fingerprint: fingerprint,
+                media: []
+            )
+        )
+
+        #expect(offer.groups.isEmpty)
+        #expect(try RTCSDP.parse(RTCSDP.serialize(offer)) == offer)
+    }
+
     @Test func signalsStableLocalSSRCInOffersAndAnswers() throws {
         let fingerprint = try RTCDTLSFingerprint(value: Self.sha256Fingerprint)
         let tlsID = try RTCDTLSTLSID(value: "local_transport_id_0001")

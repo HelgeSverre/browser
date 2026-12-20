@@ -7,6 +7,11 @@
       "kind": "testharness"
     },
     {
+      "path": "/webrtc/RTCPeerConnection-createAnswer.html",
+      "hash": "7e31dda62906c93fc2bd4907d09bc56e5c6c465f",
+      "kind": "testharness"
+    },
+    {
       "path": "/webrtc/RTCDataChannelEvent-constructor.html",
       "hash": "a4029ce734905e40b51f9208dcaced3613f90f45",
       "kind": "testharness"
