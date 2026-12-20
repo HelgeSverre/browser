@@ -28,6 +28,21 @@ import Testing
         )
     }
 
+    private func requestNativeVideoFullscreen(
+        _ video: Node,
+        in document: Node,
+        page: Page,
+        session: BrowserSession
+    ) async throws {
+        _ = try await page.runDueTask(
+            session: session,
+            input: DocumentInput(
+                documentID: ObjectIdentifier(document),
+                action: .fullscreenVideo(ObjectIdentifier(video))
+            )
+        )
+    }
+
     @Test func requestAndEscapeExitFollowATrustedPointer() async throws {
         let page = Page(
             html: """
@@ -320,5 +335,52 @@ import Testing
 
         try await requestFullscreen(using: button, in: page.document, page: page, session: session)
         #expect(page.title == "true")
+    }
+
+    @Test func nativeVideoFullscreenUsesTheFullscreenAPIWithoutControls() async throws {
+        let page = Page(
+            html: """
+                <video id=target></video>
+                <script>
+                const target = document.getElementById('target');
+                document.addEventListener('fullscreenchange', () =>
+                    document.title = String(document.fullscreenElement === target));
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let video = try #require(page.document.descendants.first { $0["id"] == "target" })
+
+        try await requestNativeVideoFullscreen(video, in: page.document, page: page, session: session)
+
+        #expect(page.document.fullscreenElement === video)
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(page.title == "true")
+    }
+
+    @Test func staleOrDisallowedNativeVideoCommandDoesNotEnterFullscreen() async throws {
+        let page = Page(
+            html: """
+                <video id=stale></video>
+                <iframe allow="fullscreen 'none'" srcdoc="<video id=denied></video>"></iframe>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let stale = try #require(page.document.descendants.first { $0["id"] == "stale" })
+        let child = try #require(page.inlineFrames.values.first?.page)
+        let denied = try #require(child.document.descendants.first { $0["id"] == "denied" })
+        #expect(stale.parent?.remove(stale) == true)
+
+        try await requestNativeVideoFullscreen(stale, in: page.document, page: page, session: session)
+        try await requestNativeVideoFullscreen(denied, in: child.document, page: page, session: session)
+
+        #expect(page.document.fullscreenElement == nil)
+        #expect(child.document.fullscreenElement == nil)
     }
 }

@@ -35,6 +35,23 @@ extension DocumentVideo {
         return state.action(forKey: translated)
     }
 
+    /// Browser-owned media affordances use the same Fullscreen API path as
+    /// script and native controls, but do not require the `controls` attribute.
+    @discardableResult
+    func toggleFullscreen(for node: Node, in bridge: ScriptBridge) throws -> Bool {
+        guard node.namespace == .html, node.tag == "video",
+            node.root(composed: true) === bridge.document,
+            bridge.fullscreen.isAvailable(in: bridge)
+        else { return false }
+        if bridge.document.fullscreenElement === node {
+            _ = try bridge.fullscreen.exit(in: bridge)
+            return true
+        }
+        guard bridge.document.fullscreenElement == nil else { return false }
+        _ = try bridge.fullscreen.request(node, in: bridge)
+        return true
+    }
+
     /// Native media controls invoke the same HTML media operations as the
     /// script-visible methods. The document input path has already dispatched
     /// the associated pointer or keyboard event and supplied user activation.
@@ -56,15 +73,7 @@ extension DocumentVideo {
             element.muted.toggle()
             try applyVolume(element, in: bridge)
         case .enterFullscreen:
-            guard node.root(composed: true) === bridge.document,
-                bridge.fullscreen.isAvailable(in: bridge)
-            else { return false }
-            if bridge.document.fullscreenElement === node {
-                _ = try bridge.fullscreen.exit(in: bridge)
-            } else {
-                guard bridge.document.fullscreenElement == nil else { return false }
-                _ = try bridge.fullscreen.request(node, in: bridge)
-            }
+            guard try toggleFullscreen(for: node, in: bridge) else { return false }
         }
         return true
     }
@@ -88,6 +97,10 @@ extension Page {
                 let bridge, let action = bridge.video.controlAction(for: node, key: details.code, in: bridge)
             else { return false }
             return try bridge.video.performControl(action, for: node, in: bridge)
+        }
+        interaction.videoFullscreenAction = { [weak bridge] node in
+            guard let bridge else { return false }
+            return try bridge.video.toggleFullscreen(for: node, in: bridge)
         }
     }
 }

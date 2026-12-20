@@ -43,6 +43,9 @@ package struct DocumentInput: Sendable {
         case edit(EditingCommand, target: ObjectIdentifier)
         case copySelection(fallbackText: String)
         case pasteClipboard([DataTransfer.Entry])
+        /// A browser-owned menu command for the exact video it identified.
+        /// The document revalidates this identity before performing it.
+        case fullscreenVideo(ObjectIdentifier)
         case key(KeyboardEventDetails, down: Bool)
     }
 
@@ -84,6 +87,9 @@ package struct DocumentHitRegion: Sendable {
 
     package var cursor: String { boundary?.region.cursor ?? "auto" }
     package var hasWheelTarget: Bool { boundary?.region.hasWheelTarget == true }
+    /// Whether this painted region belongs directly to an HTML video. A later
+    /// author overlay can cover it without changing that identity.
+    package var isVideo: Bool { boundary?.region.isVideo == true }
 
     /// Root scrolling translates the boundary of the element, including its
     /// curved clips. The event's client coordinates stay relative to the window.
@@ -142,6 +148,9 @@ final class DocumentInteraction {
     /// still sends the normal composed pointer and click events first.
     var videoControlAction: ((Node, CGPoint) throws -> Bool)?
     var videoControlKey: ((Node, KeyboardEventDetails) throws -> Bool)?
+    /// Browser chrome can offer fullscreen for a directly identified video
+    /// without requiring the page to opt into the native `controls` surface.
+    var videoFullscreenAction: ((Node) throws -> Bool)?
     let rangeInteraction = RangeInteraction()
     private var elements: [ObjectIdentifier: Node]?
     private var hovered: [Node] = []
@@ -214,6 +223,15 @@ final class DocumentInteraction {
     ) throws -> Result {
         var result = Result()
         switch action {
+        case .fullscreenVideo(let id):
+            guard let target = element(id), target.namespace == .html, target.tag == "video",
+                target.root(composed: true) === document
+            else { break }
+            // Selecting a browser menu item is trusted user input. The action
+            // below still consumes this transient activation through the
+            // standard fullscreen request algorithm.
+            notifyActivation?(action)
+            _ = try videoFullscreenAction?(target)
         case .edit(let command, let id):
             guard let field = focus.focused, ObjectIdentifier(field) == id else { break }
             if case .selectAll = command, field.isListBox {
@@ -757,6 +775,7 @@ extension DocumentInput.Action {
         case .key(let key, down: true): key.key != "Escape"
         // DocumentInput currently delivers mouse pointers only.
         case .pointer(.down, _, _, _): true
+        case .fullscreenVideo: true
         default: false
         }
     }
