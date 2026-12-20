@@ -638,7 +638,9 @@ extension ViewportTests {
 
     @Test func windowCommandsUseActionsThatOnlyTheShellAnswers() {
         _ = NSApplication.shared
-        for command in BrowserWindow.commands + BrowserWindow.tabGroupCommands + BrowserWindow.zoomCommands {
+        for command in BrowserWindow.commands + BrowserWindow.videoCommands + BrowserWindow.tabGroupCommands
+            + BrowserWindow.zoomCommands
+        {
             guard let action = command.action else { continue }
             #expect(BrowserWindow.instancesRespond(to: action), "\(action)")
             #expect(!NSWindow.instancesRespond(to: action), "\(action)")

@@ -325,6 +325,27 @@ final class Viewport: NSView, NSMenuItemValidation {
         enqueue(ViewportInput(action: .visibility(hidden: hidden)))
     }
 
+    /// The eligible painted video with the most visible area. Input regions are already clipped to
+    /// the viewport, and preserve the video's own region below author controls painted over it.
+    var fullscreenVideoRegion: DocumentHitRegion? {
+        guard hasPage, !inputPaused, let frame = frameData, !frame.isFullscreen else { return nil }
+        return frame.inputRegions.lazy
+            .filter { $0.isVideo && $0.nodeID != nil && !$0.rect.isEmpty }
+            .max { lhs, rhs in lhs.rect.width * lhs.rect.height < rhs.rect.width * rhs.rect.height }
+    }
+
+    var canEnterFullscreenVideo: Bool { fullscreenVideoRegion != nil }
+
+    /// Enqueue the exact document and node from the last visible frame. The document validates both
+    /// opaque identities when it handles the action, so a navigation or layout replacement cannot
+    /// make a stale native menu request affect another element.
+    @discardableResult
+    func enterFullscreenVideo() -> Bool {
+        guard let region = fullscreenVideoRegion, let nodeID = region.nodeID else { return false }
+        enqueue(.fullscreenVideo(nodeID), documentID: region.documentID)
+        return true
+    }
+
     /// Leave document fullscreen after the system exits native fullscreen or
     /// the shell's visible exit control is pressed. The synthetic Escape is
     /// consumed before page key listeners run.
