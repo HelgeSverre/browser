@@ -519,8 +519,16 @@ import Web
                   proto.setAttribute = function (name, value) { set.call(this, name, this.describe() + value); };
                   window.Element = null;
                   const other = document.createElement("aside");
+                  const item = document.createElement("b");
+                  other.appendChild(item);
+                  const matches = first.getElementsByTagName.call(other, "b");
+                  const tokens = item.classList;
+                  item.className = "tagged";
                   if (other.setAttribute === proto.setAttribute && !first.hasOwnProperty("getAttribute") &&
                       proto.propertyIsEnumerable("getAttribute") && first.getAttribute === other.getAttribute &&
+                      first.getElementsByTagName === proto.getElementsByTagName && matches[0] === item &&
+                      first.removeChild === Node.prototype.removeChild && first.removeChild.call(other, item) === item &&
+                      !matches.length && item.classList === tokens && tokens.contains("tagged") &&
                       set.length === 2) {
                     first.setAttribute.call(other, "title", "!");
                     set.call(first, "TITLE", { toString() { return "body" } });
