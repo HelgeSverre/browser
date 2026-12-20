@@ -77,7 +77,16 @@ public final class Page {
         let referrerPolicy: ReferrerPolicy?
     }
 
-    private var parsedAuthorSheets: [ObjectIdentifier: (css: String, sheet: ParsedAuthorStyleSheet)] = [:]
+    private struct ParsedAuthorSheetVariants {
+        let css: String
+        var sheets: [MediaPreferences: ParsedAuthorStyleSheet]
+
+        func sheet(for preferences: MediaPreferences) -> ParsedAuthorStyleSheet? {
+            sheets[preferences] ?? sheets.values.first { !$0.usesDisplayMode }
+        }
+    }
+
+    private var parsedAuthorSheets: [ObjectIdentifier: ParsedAuthorSheetVariants] = [:]
     private var linkedSheetPreparation: LinkedSheetPreparation?
     /// A scriptless document may get its first realm from a parent frame or the console.
     private var pendingSheetTimings: [PerformanceTimeline.ResourceTiming] = []
@@ -179,10 +188,13 @@ public final class Page {
             )
         }
         var active = Set<ObjectIdentifier>()
+        let preferences = mediaPreferences
         let parsed = snapshot.inputs.map { input -> ParsedAuthorStyleSheet in
             active.insert(input.identifier)
-            if let cached = parsedAuthorSheets[input.identifier], cached.css == input.css {
-                return cached.sheet
+            if let cached = parsedAuthorSheets[input.identifier], cached.css == input.css,
+                let sheet = cached.sheet(for: preferences)
+            {
+                return sheet
             }
             let source = input.source
             let report: (String, Int, Int) -> Void = { [console, url] name, line, column in
@@ -212,10 +224,13 @@ public final class Page {
                 ?? StyleSheet.parseAuthorSheet(
                     input.css,
                     viewportWidth: viewportWidth,
-                    preferences: mediaPreferences,
+                    preferences: preferences,
                     unsupported: report
                 )
-            parsedAuthorSheets[input.identifier] = (input.css, sheet)
+            var sheets =
+                parsedAuthorSheets[input.identifier].flatMap { $0.css == input.css ? $0.sheets : nil } ?? [:]
+            sheets[preferences] = sheet
+            parsedAuthorSheets[input.identifier] = .init(css: input.css, sheets: sheets)
             authorSheetParseCount += 1
             return sheet
         }
@@ -1765,7 +1780,7 @@ public final class Page {
     package func updateFullscreenDisplayMode(_ fullscreen: Bool) {
         guard fullscreenDisplayMode != fullscreen else { return }
         fullscreenDisplayMode = fullscreen
-        invalidateMediaPreferences()
+        invalidateMediaPreferences(retainingParsedAuthorSheets: true)
         for child in inlineFrames.values { child.page.updateFullscreenDisplayMode(fullscreen) }
     }
 
@@ -1776,9 +1791,12 @@ public final class Page {
         root.updateFullscreenDisplayMode(root.isFullscreen)
     }
 
-    private func invalidateMediaPreferences(resizedFrom previous: CGSize? = nil) {
+    private func invalidateMediaPreferences(
+        resizedFrom previous: CGSize? = nil,
+        retainingParsedAuthorSheets: Bool = false
+    ) {
         linkedSheetPreparation = nil
-        parsedAuthorSheets.removeAll()
+        if !retainingParsedAuthorSheets { parsedAuthorSheets.removeAll() }
         shadowSheets.removeAll()
         composedSheet = nil
         computedStyles.removeAll()

@@ -43,17 +43,23 @@ package struct MediaPreferences: Sendable, Hashable {
 /// branch irrelevant, such as `unknown or true`.
 public struct MediaQuery: Sendable {
     private let expression: MediaQueryExpression
+    package let usesDisplayMode: Bool
 
     public init(_ source: String) {
         self.init(source, preferences: .init())
     }
 
     package init(_ source: String, preferences: MediaPreferences) {
+        var usesDisplayMode = false
         expression = .alternatives(
-            splitTopLevel(source, separator: ",").map {
-                MediaQueryParser($0, preferences: preferences).parse() ?? .constant(.false)
+            splitTopLevel(source, separator: ",").map { source in
+                let parser = MediaQueryParser(source, preferences: preferences)
+                guard let expression = parser.parse() else { return .constant(.false) }
+                usesDisplayMode = usesDisplayMode || parser.usesDisplayMode
+                return expression
             }
         )
+        self.usesDisplayMode = usesDisplayMode
     }
 
     static func isValid(_ raw: String) -> Bool {
@@ -79,13 +85,20 @@ public struct MediaQuery: Sendable {
     func combined(with other: MediaQuery) -> MediaQuery {
         if case .conjunction(var list) = expression {
             list.append(other.expression)
-            return MediaQuery(expression: .conjunction(list))
+            return MediaQuery(
+                expression: .conjunction(list),
+                usesDisplayMode: usesDisplayMode || other.usesDisplayMode
+            )
         }
-        return MediaQuery(expression: .conjunction([expression, other.expression]))
+        return MediaQuery(
+            expression: .conjunction([expression, other.expression]),
+            usesDisplayMode: usesDisplayMode || other.usesDisplayMode
+        )
     }
 
-    private init(expression: MediaQueryExpression) {
+    private init(expression: MediaQueryExpression, usesDisplayMode: Bool = false) {
         self.expression = expression
+        self.usesDisplayMode = usesDisplayMode
     }
 }
 
@@ -204,10 +217,11 @@ func evaluateAspectRatio(
     return (reversed ? comparison.matches(rhs, lhs) : comparison.matches(lhs, rhs)) ? .true : .false
 }
 
-private struct MediaQueryParser {
+private final class MediaQueryParser {
     private let stack = NativeStackLimit()
     private let source: String
     private let preferences: MediaPreferences
+    private(set) var usesDisplayMode = false
 
     init(_ source: String, preferences: MediaPreferences) {
         self.source = source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -418,6 +432,7 @@ private struct MediaQueryParser {
                 ["application", "fullscreen", "standalone", "minimal-ui", "browser", "picture-in-picture"]
                     .contains(value)
             else { return .constant(.unknown) }
+            usesDisplayMode = true
             let matches =
                 value == "fullscreen" ? preferences.fullscreen : value == "browser" && !preferences.fullscreen
             return .constant(matches ? .true : .false)
