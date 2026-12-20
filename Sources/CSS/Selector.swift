@@ -623,6 +623,12 @@ private struct Compound: Sendable {
         if let id { return .id(id) }
         if let name = classes.first { return .class(name) }
         if let type { return .tag(type) }
+        // A positive :is(), :where() or nesting selector requires its subject
+        // to match one branch. Only a key shared by every branch is necessary.
+        for case .alternatives(let selectors, negated: false) in conditions {
+            guard let key = selectors.first?.bucketKey, key != .universal else { continue }
+            if selectors.allSatisfy({ !$0.isSlotted && $0.bucketKey == key }) { return key }
+        }
         return .universal
     }
 

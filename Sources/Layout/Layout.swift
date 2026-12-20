@@ -763,6 +763,7 @@ final class Box {
     private var specifiedLineHeight: Double?
     var lineHeight: Double { specifiedLineHeight ?? fontMetrics.normalHeight }
     private(set) var spacing: TextSpacing
+    var inlineTextCache: InlineTextCache?
     var color: Color
     private(set) var visitedInk: Color?
     var image: DecodedImage?
@@ -1515,7 +1516,11 @@ final class Engine {
         return box
     }
 
-    func build(_ node: Node, parent: Box? = nil) -> Box {
+    final class SiblingStyles {
+        var previous: (rules: StyleSheet.MatchedRules, values: [String: String])?
+    }
+
+    func build(_ node: Node, parent: Box? = nil, siblings: SiblingStyles? = nil) -> Box {
         if parent == nil {
             inlineOutlines.removeAll(keepingCapacity: true)
             generatedAttributes.removeAll(keepingCapacity: true)
@@ -1525,7 +1530,7 @@ final class Engine {
             hasAbsoluteBoxes = false
             hasPositionedBoxes = false
         }
-        let cascaded = cascadedStyle(for: node, parent: parent)
+        let cascaded = cascadedStyle(for: node, parent: parent, siblings: siblings)
         let responsiveFont = hasViewportTypography(cascaded)
         let style = resolvedFontSize(in: cascaded, parent: parent)
         let box = Box(node: node, style: style, parent: parent, engine: self)
@@ -1582,11 +1587,14 @@ final class Engine {
             } else {
                 contentChildren = node.flatTreeChildren
             }
+            // Siblings share the same inherited values, containers and root font.
+            // Keep reuse local to this parent and this pass through its children.
+            let siblings = contentChildren.count > 1 ? SiblingStyles() : nil
             for child in contentChildren
             where !["#comment", "head", "meta", "link", "style", "script", "template", "title", "base"]
                 .contains(child.tag) && child["hidden"] == nil
             {
-                let item = build(child, parent: box)
+                let item = build(child, parent: box, siblings: siblings)
                 if item.display == "none" {
                     box.hiddenChildren.append(child)
                 } else {
@@ -1661,6 +1669,9 @@ final class Engine {
     private func hasViewportTypography(_ cascaded: [String: String]) -> Bool {
         ["font-size", "line-height", "letter-spacing", "word-spacing"].contains { key in
             guard let value = cascaded[key]?.lowercased() else { return false }
+            // Skip substring searches for absolute and font-relative lengths.
+            guard value.utf8.contains(where: { $0 == UInt8(ascii: "v") || $0 == UInt8(ascii: "q") })
+            else { return false }
             return ["vw", "vh", "vi", "vb", "vmin", "vmax", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax"]
                 .contains { value.contains($0) }
         }
@@ -1692,9 +1703,8 @@ final class Engine {
     }
 
     private func buildGenerated(_ pseudoElement: String, for node: Node, parent: Box) -> Box? {
-        let rules = sheet.match(node, pseudoElement: pseudoElement)
-        guard !rules.isEmpty else { return nil }
-        let style = cascadedStyle(for: node, parent: parent, pseudoElement: pseudoElement)
+        guard let rules = sheet.matchGeneratedContent(node, pseudoElement: pseudoElement) else { return nil }
+        let style = cascadedStyle(for: node, parent: parent, rules: rules)
         guard let content = generatedText(style["content"], on: node) else {
             return nil
         }
@@ -1723,10 +1733,11 @@ final class Engine {
     func cascadedStyle(
         for node: Node,
         parent: Box?,
-        pseudoElement: String? = nil
+        pseudoElement: String? = nil,
+        siblings: SiblingStyles? = nil
     ) -> [String: String] {
-        let inherited = parent?.unanimatedStyle ?? [:]
         if node.tag == "#text" {
+            let inherited = parent?.unanimatedStyle ?? [:]
             var style: [String: String] = [:]
             for property in Self.textInheritedProperties {
                 style[property] = inherited[property]
@@ -1743,12 +1754,28 @@ final class Engine {
             rules = matched[id] ?? sheet.match(source)
             matched[id] = rules
         }
-        var style = sheet.style(
-            for: rules,
-            inheriting: inherited,
-            containers: parent?.childContainers ?? [],
-            rootFontSize: parent?.rootFontSize ?? 16
-        )
+        return cascadedStyle(for: source, parent: parent, rules: rules, siblings: siblings)
+    }
+
+    private func cascadedStyle(
+        for source: Node,
+        parent: Box?,
+        rules: StyleSheet.MatchedRules,
+        siblings: SiblingStyles? = nil
+    ) -> [String: String] {
+        var style: [String: String]
+        if let previous = siblings?.previous, rules.matchesSameRules(as: previous.rules) {
+            style = previous.values
+        } else {
+            style = sheet.style(
+                for: rules,
+                inheriting: parent?.unanimatedStyle ?? [:],
+                containers: parent?.childContainers ?? [],
+                rootFontSize: parent?.rootFontSize ?? 16
+            )
+            siblings?.previous = (rules, style)
+        }
+        // HTML presentational hints still depend on the individual element.
         if source.isListBox {
             style["overflow-x"] = "hidden"
             style["overflow-y"] = "auto"
@@ -1987,8 +2014,7 @@ final class Engine {
             let existing = child.flatMap {
                 $0.pseudoElement == pseudo ? $0.children.first?.node.data ?? "" : nil
             }
-            let rules = sheet.match(box.node, pseudoElement: pseudo)
-            if rules.isEmpty {
+            guard let rules = sheet.matchGeneratedContent(box.node, pseudoElement: pseudo) else {
                 if existing != nil { return false }
                 continue
             }
@@ -2101,15 +2127,17 @@ final class Engine {
         maxContent: Bool = false
     ) -> Double {
         box.measuredIntrinsicWidth = true
+        // The unwrapped advance of a text node has no containing-block dependencies.
+        let isText = box.node.tag == "#text"
         let key = IntrinsicWidthKey(
             box: ObjectIdentifier(box),
-            width: width,
-            percentagesAreAuto: percentagesAreAuto,
-            maxContent: maxContent
+            width: isText ? 0 : width,
+            percentagesAreAuto: isText || percentagesAreAuto,
+            maxContent: !isText && maxContent
         )
         if let cached = intrinsicWidths[key] { return cached }
         let result: Double
-        if box.node.tag == "#text" {
+        if isText {
             result = preferredInlineWidth(of: box, width: width, percentagesAreAuto: percentagesAreAuto)
             intrinsicWidths[key] = result
             return result
@@ -2196,10 +2224,11 @@ final class Engine {
     /// Measure a prepared box's content before any specified width caps its automatic minimum.
     func minimumContentWidth(of box: Box, width: Double) -> Double {
         box.measuredIntrinsicWidth = true
-        let key = MinimumWidthKey(box: ObjectIdentifier(box), width: width)
+        let isText = box.node.tag == "#text"
+        let key = MinimumWidthKey(box: ObjectIdentifier(box), width: isText ? 0 : width)
         if let cached = minimumWidths[key] { return cached }
         let result: Double
-        if box.node.tag == "#text" {
+        if isText {
             result = minimumTextWidth(box)
             minimumWidths[key] = result
             return result

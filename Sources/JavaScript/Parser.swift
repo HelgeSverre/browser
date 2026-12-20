@@ -336,8 +336,13 @@ final class JSParser {
 
     /// Read on demand so an error after an advance cannot mask an earlier syntax error.
     /// Rescanning a slash or template brace only discards lookahead beyond this token.
+    @inline(__always)
     var current: JSToken {
         if let cachedCurrent { return cachedCurrent }
+        return loadCurrent()
+    }
+
+    private func loadCurrent() -> JSToken {
         let token = tokens[index]
         cachedCurrent = token
         return token
@@ -347,10 +352,20 @@ final class JSParser {
         tokens[index + offset].kind
     }
 
-    func advance() { if current.kind != .eof { index += 1 } }
+    func advance() {
+        if case .eof = current.kind { return }
+        index += 1
+    }
 
-    func isPunctuator(_ value: String) -> Bool { current.kind == .punctuator(value) }
-    func isKeyword(_ value: String) -> Bool { current.kind == .keyword(value) }
+    func isPunctuator(_ value: String) -> Bool {
+        guard case .punctuator(let text) = current.kind else { return false }
+        return text == value
+    }
+
+    func isKeyword(_ value: String) -> Bool {
+        guard case .keyword(let text) = current.kind else { return false }
+        return text == value
+    }
 
     func consume(_ value: String) -> Bool {
         guard isPunctuator(value) else { return false }
