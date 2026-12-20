@@ -1307,6 +1307,8 @@ struct JavaScriptTests {
             "const key = {}; key.cache = new WeakMap([[key, key]]); return key",
             "const target = {}; target.proxy = new Proxy(target, {}); return target",
             "const owner = {}; owner.values = [owner].values(); return owner",
+            "const bytes = new Uint8Array(4); bytes.buffer.view = bytes; return bytes",
+            "const buffer = new ArrayBuffer(8); buffer.reader = new DataView(buffer); return buffer",
             "function* read(item) { yield item } const item = {}; item.it = read(item); return item",
             "function* read(item) { yield 1; return item } const item = {}; item.it = read(item); item.it.next(); return item",
             "function* read(item) { return item + (yield) } const item = {}; item.it = read(item); item.it.next(); return item",
@@ -1588,6 +1590,15 @@ struct JavaScriptTests {
         let context = JSContext()
         try context.evaluate("var kept = { name: 'global' }; kept.self = kept; var log = []")
 
+        // Only one view is rooted. Its buffer keeps the other view and the shared bytes alive.
+        try context.evaluate(
+            """
+            const bytes = new Uint8Array(4);
+            bytes.buffer.reader = new DataView(bytes.buffer);
+            bytes[2] = 17;
+            """
+        )
+
         // The host holds only the function. Its scope and the cycle through it must stay intact.
         let callback = try context.callback(
             from: context.evaluate(
@@ -1645,6 +1656,7 @@ struct JavaScriptTests {
         #expect(context.collectCycles().reclaimed > 0)
 
         #expect(try context.evaluate("kept.self.name").description == "global")
+        #expect(try context.evaluate("bytes.buffer.reader.getUint8(2)").description == "17")
         #expect(try context.invoke(callback).description == "1")
         #expect(try context.invoke(callback).description == "2")
         let ring = try context.property("self", of: returned)

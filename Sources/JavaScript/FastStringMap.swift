@@ -252,13 +252,10 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
             shortCount = 1
             return
         } else if (shortCount + tombstoneCount + 1) * 10 >= slots.count * 7 {
-            if (shortCount + 1) * 2 > slots.count {
-                var capacity = slots.count << 1
-                while capacity * 7 < (shortCount + 1) * 20 { capacity <<= 1 }
-                rehash(to: capacity)
-            } else {
-                rehash(to: slots.count)
-            }
+            // Grow once, or just clear tombstones if the live entries still fit.
+            // Doubling the current power of two restores the target load on its own.
+            let grow = (shortCount + 1) * 2 > slots.count
+            rehash(to: grow ? slots.count << 1 : slots.count)
         }
         insertShort(packed, value)
     }
@@ -366,7 +363,7 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
 
     mutating func reserveCapacity(_ minimum: Int) {
         guard minimum > 1 else { return }
-        var capacity = max(slots.count, 8)
+        var capacity = max(slots.count, 4)
         while capacity * 7 < minimum * 10 { capacity <<= 1 }
         if slots.isEmpty || capacity > slots.count {
             rehash(to: capacity)
