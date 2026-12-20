@@ -390,6 +390,10 @@ actor PeerSession {
             output.yield(.connectionState(.connecting))
         case .stateChanged(.connected):
             dtlsIsConnected = true
+            // The peer connection's aggregate transport state is driven by
+            // ICE and DTLS. SCTP is optional and a media-only description has
+            // no SCTP association to establish.
+            output.yield(.connectionState(.connected))
             await activateMedia()
             await startSCTP()
         case .stateChanged(.failed), .failed:
@@ -405,13 +409,20 @@ actor PeerSession {
     }
 
     private func startSCTP() async {
-        guard sctp == nil else { return }
+        guard sctp == nil, negotiatesDataChannels else { return }
         let association = SCTPAssociation()
         sctp = association
         let remoteSetup = (try? primaryTransport(in: remoteDescription ?? emptyDescription()))?.setupRole
         dcep = DCEPChannelManager(role: dtlsRole(for: remoteSetup) == .client ? .client : .server)
         await process(await association.start(at: now()))
         scheduleSCTPTimer(generation: transportGeneration)
+    }
+
+    private var negotiatesDataChannels: Bool {
+        guard let localDescription, let remoteDescription else { return false }
+        return [localDescription, remoteDescription].allSatisfy { document in
+            document.media.contains { $0.kind == .application && !$0.isRejected }
+        }
     }
 
     private func configureMedia(_ media: [PeerTransport.Media]) async {
@@ -654,10 +665,6 @@ actor PeerSession {
                 let actions = try dcep.associationEstablished()
                 self.dcep = dcep
                 await processDCEP(actions, opening: nil)
-                // An ICE pair and authenticated DTLS alone do not make a data
-                // connection usable. Report success only once SCTP's cookie
-                // handshake has completed and DCEP can open channels.
-                output.yield(.connectionState(.connected))
                 for identifier in pendingChannels.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
                     await openChannel(identifier)
                 }
