@@ -252,7 +252,6 @@ extension JSObject: JSReferenceHolder {
         graph.visit(lazyPrototypeBase)
         graph.visit(parameterScope)
         graph.visit(primitive)
-        graph.visit(numberFormat?.boundFormat)
         if !elements.isEmpty {
             elements.claimStorage()
             for element in elements { graph.visit(element) }
@@ -283,16 +282,30 @@ extension JSObject: JSReferenceHolder {
         }
         if let hostState, let record = hostState as? any JSReferenceHolder { graph.visit(record: record) }
         if let captures { graph.visit(record: captures) }
-        graph.visit(record: classElements)
-        graph.visit(record: iteration)
-        graph.visit(record: generator)
-        graph.visit(record: regExpIteration)
-        graph.visit(record: collection)
-        graph.visit(record: weakCollection)
-        graph.visit(record: finalizationRegistry)
-        graph.visit(record: promise)
+        switch builtinSlots {
+        case .numberFormat(let state): graph.visit(state.boundFormat)
+        case .classElements(let state): graph.visit(record: state)
+        case .iteration(let state): graph.visit(record: state)
+        case .generator(let state): graph.visit(record: state)
+        case .regExpIteration(let state): graph.visit(record: state)
+        case .collection(let state): graph.visit(record: state)
+        case .weakCollection(let state): graph.visit(record: state)
+        case .finalizationRegistry(let state): graph.visit(record: state)
+        case .promise(let state): graph.visit(record: state)
+        case .dataView(let state): graph.visit(record: state)
+        case .arrayBuffer, .dateTimeFormat, .weakRef, nil: break
+        }
+        graph.visit(record: typedArray)
         graph.visit(record: proxy)
     }
+}
+
+extension JSTypedArray: JSReferenceHolder {
+    func visitReferences(_ graph: inout JSReferenceGraph) { graph.visit(bufferObject) }
+}
+
+extension JSDataView: JSReferenceHolder {
+    func visitReferences(_ graph: inout JSReferenceGraph) { graph.visit(bufferObject) }
 }
 
 extension JSScope: JSReferenceHolder {
