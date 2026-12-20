@@ -1,5 +1,10 @@
 import Foundation
 
+extension RTCSDPDirection {
+    public var canSend: Bool { self == .sendRecv || self == .sendOnly }
+    public var canReceive: Bool { self == .sendRecv || self == .recvOnly }
+}
+
 /// Transport and media facts owned by the peer connection, ready to be encoded
 /// into a JSEP offer or answer. Certificate generation and ICE gathering are
 /// deliberately outside this value type.
@@ -42,6 +47,14 @@ public struct RTCJSEPMedia: Sendable, Hashable {
     public var mid: String
     public var direction: RTCSDPDirection
     public var codecs: [RTCSDPCodec]
+    /// Codecs this endpoint can encode. If omitted, `codecs` applies in both
+    /// directions for compatibility with callers that have symmetric codec
+    /// support.
+    public var sendCodecs: [RTCSDPCodec]?
+    /// Codecs this endpoint can decode. If omitted, `codecs` applies in both
+    /// directions for compatibility with callers that have symmetric codec
+    /// support.
+    public var receiveCodecs: [RTCSDPCodec]?
     public var streamIDs: [RTCSDPStreamID]
     public var sctpPort: UInt16?
     public var maxMessageSize: UInt64?
@@ -58,6 +71,8 @@ public struct RTCJSEPMedia: Sendable, Hashable {
         mid: String,
         direction: RTCSDPDirection = .sendRecv,
         codecs: [RTCSDPCodec] = [],
+        sendCodecs: [RTCSDPCodec]? = nil,
+        receiveCodecs: [RTCSDPCodec]? = nil,
         streamIDs: [RTCSDPStreamID] = [],
         sctpPort: UInt16? = nil,
         maxMessageSize: UInt64? = nil,
@@ -71,6 +86,8 @@ public struct RTCJSEPMedia: Sendable, Hashable {
         self.mid = mid
         self.direction = direction
         self.codecs = codecs
+        self.sendCodecs = sendCodecs
+        self.receiveCodecs = receiveCodecs
         self.streamIDs = streamIDs
         self.sctpPort = sctpPort
         self.maxMessageSize = maxMessageSize
@@ -83,6 +100,23 @@ public struct RTCJSEPMedia: Sendable, Hashable {
 
     public static func dataChannel(mid: String = "0", sctpPort: UInt16 = 5000) -> Self {
         .init(kind: .application, mid: mid, sctpPort: sctpPort, maxMessageSize: 0)
+    }
+
+    fileprivate var supportedSendCodecs: [RTCSDPCodec] { sendCodecs ?? codecs }
+    fileprivate var supportedReceiveCodecs: [RTCSDPCodec] { receiveCodecs ?? codecs }
+
+    fileprivate func codecs(for direction: RTCSDPDirection) -> [RTCSDPCodec] {
+        switch direction {
+        case .sendOnly: return supportedSendCodecs
+        case .recvOnly: return supportedReceiveCodecs
+        case .sendRecv, .inactive:
+            // Even an inactive RTP m-line needs a format list. Keep receive
+            // preferences first, with a single entry per payload type.
+            var seen = Set<UInt8>()
+            return (supportedReceiveCodecs + supportedSendCodecs).filter {
+                seen.insert($0.payloadType).inserted
+            }
+        }
     }
 }
 
@@ -157,7 +191,16 @@ public enum RTCJSEPNegotiator {
         setupRole: RTCDTLSSetupRole
     ) -> RTCSDPMediaSection {
         let isDataChannel = media.kind == .application
-        let formats = isDataChannel ? ["webrtc-datachannel"] : media.codecs.map { String($0.payloadType) }
+        let direction =
+            isDataChannel
+            ? media.direction
+            : constrainedDirection(
+                media.direction,
+                canSend: !media.supportedSendCodecs.isEmpty,
+                canReceive: !media.supportedReceiveCodecs.isEmpty
+            )
+        let codecs = isDataChannel ? [] : media.codecs(for: direction)
+        let formats = isDataChannel ? ["webrtc-datachannel"] : codecs.map { String($0.payloadType) }
         return RTCSDPMediaSection(
             kind: media.kind,
             port: 9,
@@ -165,14 +208,14 @@ public enum RTCJSEPNegotiator {
             formats: formats,
             connection: .init(networkType: "IN", addressType: "IP4", address: "0.0.0.0"),
             mid: media.mid,
-            direction: media.direction,
+            direction: direction,
             transport: transport(configuration, setupRole: setupRole),
             rtcpMux: !isDataChannel && media.rtcpMux,
             rtcpReducedSize: !isDataChannel && media.rtcpReducedSize,
-            codecs: media.codecs,
+            codecs: codecs,
             extmaps: media.extmaps,
-            streamIDs: media.streamIDs,
-            ssrcAttributes: ssrcAttributes(for: media),
+            streamIDs: direction.canSend ? media.streamIDs : [],
+            ssrcAttributes: direction.canSend ? ssrcAttributes(for: media) : [],
             sctpPort: media.sctpPort,
             maxMessageSize: media.maxMessageSize
         )
@@ -192,11 +235,37 @@ public enum RTCJSEPNegotiator {
         if isDataChannel, offered.sctpPort == nil || local.sctpPort == nil {
             throw RTCJSEPError.missingDataChannelPort
         }
-        let codecs = isDataChannel ? [] : negotiatedCodecs(offered: offered.codecs, local: local.codecs)
-        if !isDataChannel, codecs.isEmpty {
+        let direction: RTCSDPDirection
+        let codecs: [RTCSDPCodec]
+        if isDataChannel {
+            direction = local.direction
+            codecs = []
+        } else {
+            let receive = negotiatedCodecs(offered: offered.codecs, local: local.supportedReceiveCodecs)
+            let send = negotiatedCodecs(offered: offered.codecs, local: local.supportedSendCodecs)
+            direction = constrainedDirection(
+                local.direction,
+                canSend: offered.direction.canReceive && !send.isEmpty,
+                canReceive: offered.direction.canSend && !receive.isEmpty
+            )
+            switch direction {
+            case .sendOnly: codecs = send
+            case .recvOnly: codecs = receive
+            case .sendRecv, .inactive:
+                codecs = negotiatedCodecs(offered: offered.codecs, local: local.codecs(for: direction))
+            }
+        }
+        if !isDataChannel, codecs.isEmpty, offered.direction != .inactive {
             return rejectedAnswer(to: offered, mid: mid, configuration: configuration)
         }
-        let formats = isDataChannel ? ["webrtc-datachannel"] : codecs.map { String($0.payloadType) }
+        let formats: [String]
+        if isDataChannel {
+            formats = ["webrtc-datachannel"]
+        } else if codecs.isEmpty, offered.direction == .inactive {
+            formats = offered.formats
+        } else {
+            formats = codecs.map { String($0.payloadType) }
+        }
         return RTCSDPMediaSection(
             kind: offered.kind,
             port: 9,
@@ -204,7 +273,7 @@ public enum RTCJSEPNegotiator {
             formats: formats,
             connection: .init(networkType: "IN", addressType: "IP4", address: "0.0.0.0"),
             mid: mid,
-            direction: answerDirection(for: offered.direction, local: local.direction),
+            direction: direction,
             transport: transport(
                 configuration,
                 setupRole: answerSetup,
@@ -214,8 +283,8 @@ public enum RTCJSEPNegotiator {
             rtcpReducedSize: !isDataChannel && offered.rtcpReducedSize && local.rtcpReducedSize,
             codecs: codecs,
             extmaps: negotiatedExtMaps(offered: offered.extmaps, local: local.extmaps),
-            streamIDs: local.streamIDs,
-            ssrcAttributes: ssrcAttributes(for: local),
+            streamIDs: direction.canSend ? local.streamIDs : [],
+            ssrcAttributes: direction.canSend ? ssrcAttributes(for: local) : [],
             sctpPort: isDataChannel ? local.sctpPort : nil,
             maxMessageSize: isDataChannel ? local.maxMessageSize : nil
         )
@@ -325,24 +394,19 @@ public enum RTCJSEPNegotiator {
         }
     }
 
-    private static func answerDirection(for offered: RTCSDPDirection, local: RTCSDPDirection)
-        -> RTCSDPDirection
-    {
-        let canSend = local == .sendRecv || local == .sendOnly
-        let canReceive = local == .sendRecv || local == .recvOnly
-        switch offered {
-        case .sendRecv:
-            if canSend && canReceive { return .sendRecv }
-            if canSend { return .sendOnly }
-            if canReceive { return .recvOnly }
-        case .sendOnly:
-            if canReceive { return .recvOnly }
-        case .recvOnly:
-            if canSend { return .sendOnly }
-        case .inactive:
-            break
+    private static func constrainedDirection(
+        _ direction: RTCSDPDirection,
+        canSend: Bool,
+        canReceive: Bool
+    ) -> RTCSDPDirection {
+        let sends = direction.canSend && canSend
+        let receives = direction.canReceive && canReceive
+        return switch (sends, receives) {
+        case (true, true): .sendRecv
+        case (true, false): .sendOnly
+        case (false, true): .recvOnly
+        case (false, false): .inactive
         }
-        return .inactive
     }
 
     private static func ensureUniqueMIDs(_ mids: [String]) throws {

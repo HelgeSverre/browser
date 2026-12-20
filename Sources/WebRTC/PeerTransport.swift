@@ -97,7 +97,10 @@ public final class PeerTransport: Sendable {
         case localDescription(sdp: String, isOffer: Bool, servers: [Server], relayOnly: Bool)
         case remoteDescription(sdp: String, isOffer: Bool)
         case rollback(local: Bool)
-        case addCandidate(String?)
+        /// A candidate's username fragment associates it with a particular
+        /// ICE generation. Legacy signaling messages omit it, which selects
+        /// the most recent remote generation.
+        case addCandidate(String?, usernameFragment: String? = nil)
         case createChannel(UUID, Channel)
         case send(UUID, Data, binary: Bool)
         case closeChannel(UUID)

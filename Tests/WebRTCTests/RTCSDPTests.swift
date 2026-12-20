@@ -191,6 +191,92 @@ struct RTCSDPTests {
         #expect(answer.media[1].sctpPort == 5000)
     }
 
+    @Test func negotiatesVideoCodecsIndependentlyForSendingAndReceiving() throws {
+        let fingerprint = try RTCDTLSFingerprint(value: Self.sha256Fingerprint)
+        let h264 = RTCSDPCodec(
+            payloadType: 96,
+            name: "H264",
+            clockRate: 90_000,
+            formatParameters: "packetization-mode=1;profile-level-id=42e01f",
+            feedback: [.init(type: "nack"), .init(type: "nack", parameter: "pli")]
+        )
+        let vp8 = RTCSDPCodec(
+            payloadType: 97,
+            name: "VP8",
+            clockRate: 90_000,
+            feedback: [.init(type: "nack"), .init(type: "nack", parameter: "pli")]
+        )
+        let local = RTCJSEPConfiguration(
+            origin: .init(sessionID: 1, sessionVersion: 1),
+            iceCredentials: .init(usernameFragment: "local", password: "localpassword0123456789AB"),
+            fingerprint: fingerprint,
+            media: [
+                .init(
+                    kind: .video,
+                    mid: "video",
+                    codecs: [h264, vp8],
+                    sendCodecs: [h264],
+                    receiveCodecs: [h264, vp8]
+                )
+            ]
+        )
+        let offered = try RTCJSEPNegotiator.makeOffer(
+            configuration: .init(
+                origin: .init(sessionID: 2, sessionVersion: 1),
+                iceCredentials: .init(usernameFragment: "remote", password: "remotepassword0123456789A"),
+                fingerprint: fingerprint,
+                media: [.init(kind: .video, mid: "video", codecs: [h264, vp8])]
+            )
+        )
+
+        let answer = try RTCJSEPNegotiator.makeAnswer(to: offered, configuration: local)
+        #expect(answer.media[0].direction == .sendRecv)
+        #expect(answer.media[0].codecs.map(\.name) == ["H264", "VP8"])
+        #expect(
+            answer.media[0].codecs.allSatisfy {
+                $0.feedback == [.init(type: "nack"), .init(type: "nack", parameter: "pli")]
+            }
+        )
+
+        let receiveOnlyOffer = try RTCJSEPNegotiator.makeOffer(
+            configuration: .init(
+                origin: .init(sessionID: 3, sessionVersion: 1),
+                iceCredentials: .init(usernameFragment: "remote", password: "remotepassword0123456789A"),
+                fingerprint: fingerprint,
+                media: [.init(kind: .video, mid: "video", codecs: [vp8])]
+            )
+        )
+        let receiveOnlyAnswer = try RTCJSEPNegotiator.makeAnswer(to: receiveOnlyOffer, configuration: local)
+        #expect(receiveOnlyAnswer.media[0].direction == .recvOnly)
+        #expect(receiveOnlyAnswer.media[0].codecs.map(\.name) == ["VP8"])
+
+        let inactiveOffer = try RTCJSEPNegotiator.makeOffer(
+            configuration: .init(
+                origin: .init(sessionID: 4, sessionVersion: 1),
+                iceCredentials: .init(usernameFragment: "remote", password: "remotepassword0123456789A"),
+                fingerprint: fingerprint,
+                media: [.init(kind: .video, mid: "video", direction: .inactive, codecs: [h264])]
+            )
+        )
+        #expect(inactiveOffer.media[0].direction == .inactive)
+        #expect(inactiveOffer.media[0].formats == ["96"])
+        let inactiveAnswer = try RTCJSEPNegotiator.makeAnswer(to: inactiveOffer, configuration: local)
+        #expect(inactiveAnswer.media[0].direction == .inactive)
+        #expect(inactiveAnswer.media[0].formats == ["96"])
+
+        let inactiveWithoutCodecs = try RTCJSEPNegotiator.makeAnswer(
+            to: inactiveOffer,
+            configuration: .init(
+                origin: .init(sessionID: 5, sessionVersion: 1),
+                iceCredentials: .init(usernameFragment: "local", password: "localpassword0123456789AB"),
+                fingerprint: fingerprint,
+                media: [.init(kind: .video, mid: "video", direction: .inactive)]
+            )
+        )
+        #expect(!inactiveWithoutCodecs.media[0].isRejected)
+        #expect(inactiveWithoutCodecs.media[0].formats == ["96"])
+    }
+
     @Test func retainsH264ParametersForTheDecoder() {
         let codec = RTCSDPCodec(
             payloadType: 102,

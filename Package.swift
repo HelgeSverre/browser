@@ -49,8 +49,13 @@ let package = Package(
             ]
         ),
         .target(
+            // Software VP8 decoding needs to meet the frame deadline even in a debug browser.
+            name: "VP8",
+            swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))]
+        ),
+        .target(
             name: "WebRTC",
-            dependencies: ["CWebRTCDTLS"],
+            dependencies: ["CWebRTCDTLS", "VP8"],
             linkerSettings: [
                 .linkedFramework("AudioToolbox"),
                 .linkedFramework("CoreMedia"),
@@ -136,7 +141,7 @@ let package = Package(
             dependencies: ["WebAssemblyBindings", "WebAssembly", "JavaScript"]
         ),
         .testTarget(name: "NetworkingTests", dependencies: ["Networking", "ConformanceSupport"]),
-        .testTarget(name: "WebRTCTests", dependencies: ["WebRTC"]),
+        .testTarget(name: "WebRTCTests", dependencies: ["WebRTC", "VP8"]),
         .testTarget(name: "RenderingTests", dependencies: ["Rendering", "Graphics", "Layout", "HTML"]),
         .testTarget(name: "LayoutTests", dependencies: ["Layout", "Graphics", "CSS", "HTML", "DOM"]),
         .testTarget(

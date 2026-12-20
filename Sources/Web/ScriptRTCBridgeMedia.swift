@@ -13,31 +13,36 @@ final class ScriptRTCMediaBridge {
         private let lock = NSLock()
         private var encoder: RTCTrackEncoder?
         private var needsKeyFrame = true
+        let localSSRC: UInt32
+        let remoteSSRC: UInt32?
+        let receiverID: ObjectIdentifier?
+
+        // Each stream has its own serial decoder. Video reconstruction must
+        // never block the document thread, the encoder, or audio playback.
+        private let decodeQueue = DispatchQueue(label: "WebRTC.receive", qos: .userInitiated)
+        private var receivedCodec: RTPCodec?
         private var audioDecoder: RTCTrackDecoder?
+        private var vp8Decoder: RTCVP8Decoder?
+        private var waitingForKeyFrame = false
         private var h264Decoder: RTCTrackDecoder?
         private var h264Assembler: RTCH264AccessUnitAssembler?
 
         init(
             mid: String,
             codec: RTPCodec,
+            localSSRC: UInt32,
             remoteSSRC: UInt32?,
             transport: PeerTransport,
             inboundSink: ScriptMediaIncomingFrameSink?,
-            receives: Bool
+            receiverID: ObjectIdentifier?
         ) {
             self.mid = mid
             self.codec = codec
             self.transport = transport
             self.inboundSink = inboundSink
-            guard receives else { return }
-            if codec.isH264, let remoteSSRC {
-                h264Assembler = try? RTCH264AccessUnitAssembler(mid: mid, ssrc: remoteSSRC)
-            } else if codec.isAudio, let kind = Self.codecKind(for: codec) {
-                audioDecoder = try? RTCTrackDecoder(
-                    audio: kind,
-                    channelCount: Int(codec.channels ?? 1)
-                )
-            }
+            self.receiverID = receiverID
+            self.localSSRC = localSSRC
+            self.remoteSSRC = remoteSSRC
         }
 
         func requestKeyFrame() {
@@ -62,21 +67,49 @@ final class ScriptRTCMediaBridge {
 
         func receive(_ frame: RTPFrame) {
             guard inboundSink != nil else { return }
-            lock.lock()
-            defer { lock.unlock() }
+            decodeQueue.async { [weak self] in self?.decode(frame) }
+        }
+
+        private func decode(_ frame: RTPFrame) {
+            let format = frame.receivedCodec ?? codec
+            if receivedCodec != format {
+                receivedCodec = format
+                audioDecoder = nil
+                h264Decoder = nil
+                h264Assembler = nil
+                vp8Decoder = nil
+                waitingForKeyFrame = false
+            }
             do {
-                if codec.isAudio, let audioDecoder {
-                    guard let kind = Self.codecKind(for: codec) else { return }
+                if format.isVP8 {
+                    if waitingForKeyFrame, frame.payload.first.map({ $0 & 1 == 0 }) != true { return }
+                    if vp8Decoder == nil { vp8Decoder = RTCVP8Decoder() }
+                    if let decoded = try vp8Decoder?.decode(frame) {
+                        inboundSink?.deliver(.video(decoded))
+                    }
+                    waitingForKeyFrame = false
+                    return
+                }
+                if format.isAudio, let kind = Self.codecKind(for: format) {
+                    if audioDecoder == nil {
+                        audioDecoder = try RTCTrackDecoder(
+                            audio: kind,
+                            channelCount: Int(format.channels ?? 1)
+                        )
+                    }
                     let encoded = RTCEncodedAudioFrame(
                         codec: kind,
                         timestamp: frame.timestamp,
-                        sampleCount: audioSampleCount(for: frame),
+                        sampleCount: audioSampleCount(for: frame, codec: format),
                         data: frame.payload
                     )
-                    try audioDecoder.decode(.audio(encoded)) { [weak sink = inboundSink] result in
+                    try audioDecoder?.decode(.audio(encoded)) { [weak sink = inboundSink] result in
                         if case .success(let raw) = result { sink?.deliver(raw) }
                     }
                     return
+                }
+                if h264Assembler == nil, format.isH264, let remoteSSRC {
+                    h264Assembler = try RTCH264AccessUnitAssembler(mid: mid, ssrc: remoteSSRC)
                 }
                 guard var assembler = h264Assembler else { return }
                 let events = try assembler.append(frame)
@@ -91,8 +124,21 @@ final class ScriptRTCMediaBridge {
                     }
                 }
             } catch {
-                // A corrupt frame is discarded by the codec boundary; it must
-                // never enter the document realm as a JavaScript exception.
+                guard format.isVP8 else { return }
+                vp8Decoder = nil
+                guard !waitingForKeyFrame, format.supportsPictureLossIndication, let remoteSSRC else {
+                    return
+                }
+                waitingForKeyFrame = true
+                transport.submit(
+                    .sendRTCP(
+                        mid: mid,
+                        packet: .pictureLossIndication(
+                            senderSSRC: localSSRC,
+                            mediaSSRC: remoteSSRC
+                        )
+                    )
+                )
             }
         }
 
@@ -131,7 +177,7 @@ final class ScriptRTCMediaBridge {
             }
         }
 
-        private func audioSampleCount(for frame: RTPFrame) -> Int {
+        private func audioSampleCount(for frame: RTPFrame, codec: RTPCodec) -> Int {
             switch codec.mimeType.lowercased() {
             case "audio/pcmu", "audio/pcma": return frame.payload.count / Int(codec.channels ?? 1)
             case "audio/opus": return Self.opusSampleCount(frame.payload)
@@ -165,6 +211,7 @@ final class ScriptRTCMediaBridge {
                 guard let kind = codecKind(for: codec) else { throw WebRTCCodecError.unavailable(.opus) }
                 return try RTCTrackEncoder(audio: kind, channelCount: Int(codec.channels ?? 1))
             case .video:
+                guard codec.isH264 else { throw RTPError.unsupportedCodec }
                 return try RTCTrackEncoder(h264: .init())
             }
         }
@@ -197,17 +244,25 @@ final class ScriptRTCMediaBridge {
     func configure(
         mid: String,
         codec: RTPCodec,
+        localSSRC: UInt32 = 0,
         remoteSSRC: UInt32?,
         sender: ScriptRTCRtpSender,
         receiver: ScriptRTCRtpReceiver,
         sends: Bool,
         receives: Bool
     ) {
-        guard ["audio/opus", "audio/pcmu", "audio/pcma", "video/h264"].contains(codec.mimeType.lowercased())
-        else {
+        let receiverTrack = receiver.trackObject?.hostState as? ScriptMediaTrack
+        let receiverID = receives ? receiverTrack.map(ObjectIdentifier.init) : nil
+        let sendingTrack = sends && codec.canEncode ? sender.trackObject?.hostState as? ScriptMediaTrack : nil
+        // Adding another MID should not discard an existing stream's reference
+        // pictures or interrupt capture on an unchanged transceiver.
+        if let current = endpoints[mid], current.codec == codec, current.localSSRC == localSSRC,
+            current.remoteSSRC == remoteSSRC, current.receiverID == receiverID,
+            outgoingTracks[mid]?.track === sendingTrack,
+            sendingTrack == nil || outgoingTracks[mid]?.owner === sender.wrapperObject
+        {
             return
         }
-        let receiverTrack = receiver.trackObject?.hostState as? ScriptMediaTrack
         receiver.setAudioSource(receives ? remoteSSRC : nil)
         let sink =
             receives
@@ -216,19 +271,18 @@ final class ScriptRTCMediaBridge {
         let endpoint = Endpoint(
             mid: mid,
             codec: codec,
+            localSSRC: localSSRC,
             remoteSSRC: remoteSSRC,
             transport: transport,
             inboundSink: sink,
-            receives: receives
+            receiverID: receiverID
         )
         endpoints[mid] = endpoint
         if let previous = outgoingTracks.removeValue(forKey: mid) {
             previous.track.removeOutgoingFrameHandler(for: previous.owner)
         }
-        if sends, let senderObject = sender.wrapperObject,
-            let senderTrack = sender.trackObject?.hostState as? ScriptMediaTrack
-        {
-            outgoingTracks[mid] = (senderTrack, senderObject)
+        if let senderObject = sender.wrapperObject, let sendingTrack {
+            outgoingTracks[mid] = (sendingTrack, senderObject)
             if activeMids.contains(mid) { startSending(mid: mid) }
         }
     }

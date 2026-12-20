@@ -25,6 +25,9 @@ public struct RTPPacketizer: Sendable {
 
     /// Packetizes an audio payload or a complete single-NAL video frame.
     public mutating func packetize(_ frame: RTPFrame) throws -> [RTPPacket] {
+        // VP8 forwarding is receive-only. It must not silently emit malformed
+        // raw VP8 RTP packets without an RFC 7741 payload descriptor.
+        guard !codec.isVP8 else { throw RTPError.unsupportedCodec }
         if codec.isH264 {
             return try packetizeH264(
                 nalUnits: [frame.payload],
@@ -132,12 +135,29 @@ public struct RTPPacketizer: Sendable {
 public struct RTPDepacketizer: Sendable {
     public let codec: RTPCodec
     private var h264Assembly: H264Assembly?
+    private var vp8Depacketizer: VP8Depacketizer?
 
-    public init(codec: RTPCodec) { self.codec = codec }
+    /// Whether an interrupted VP8 stream needs a partition-zero keyframe
+    /// before the decoder can safely resume. The media layer turns this into
+    /// feedback for the sender instead of presenting a corrupt delta frame.
+    public var needsKeyFrame: Bool { vp8Depacketizer?.needsKeyFrame ?? false }
+
+    public init(codec: RTPCodec) {
+        self.codec = codec
+        vp8Depacketizer = codec.isVP8 ? VP8Depacketizer() : nil
+    }
 
     public mutating func receive(_ packet: RTPPacket) throws -> [RTPFrame] {
         guard packet.payloadType == codec.payloadType else { return [] }
         if codec.isH264 { return try receiveH264(packet) }
+        if codec.isVP8 {
+            guard var vp8Depacketizer else { return [] }
+            // Preserve recovery state even when descriptor parsing fails.
+            // A malformed packet must request a fresh keyframe rather than
+            // leaving the media stream with stale state.
+            defer { self.vp8Depacketizer = vp8Depacketizer }
+            return try vp8Depacketizer.receive(packet)
+        }
         return [RTPFrame(timestamp: packet.timestamp, payload: packet.payload, marker: packet.marker)]
     }
 
