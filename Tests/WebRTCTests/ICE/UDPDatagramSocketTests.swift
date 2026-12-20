@@ -4,25 +4,39 @@ import Testing
 @testable import WebRTC
 
 @Suite struct UDPDatagramSocketTests {
+    @Test @MainActor func idleSocketsLeaveWorkersAvailableForUnrelatedTasks() throws {
+        let loopback = ICEEndpoint(host: .ipv4(0x7F00_0001), port: 0)
+        let sockets = try (0..<(ProcessInfo.processInfo.activeProcessorCount * 2)).map { _ in
+            try UDPDatagramSocket(bind: loopback)
+        }
+        // A timeout on the cooperative pool cannot fire if all its workers are blocked.
+        let completed = DispatchSemaphore(value: 0)
+        Task.detached(priority: .userInitiated) { completed.signal() }
+        withExtendedLifetime(sockets) {
+            #expect(completed.wait(timeout: .now() + 3) == .success)
+        }
+    }
+
     @Test func boundSocketsDeliverDatagramsOverTheirRealLoopbackTuple() async throws {
         let loopback = ICEEndpoint(host: .ipv4(0x7F00_0001), port: 0)
         let sender = try UDPDatagramSocket(bind: loopback)
         let receiver = try UDPDatagramSocket(bind: loopback)
-        defer {
-            Task {
-                await sender.close()
-                await receiver.close()
-            }
-        }
-
-        let expected = Data([0x49, 0x43, 0x45])
         let senderEndpoint = try await sender.localEndpoint
         let receiverEndpoint = try await receiver.localEndpoint
-        try await sender.send(expected, to: receiverEndpoint)
-        let datagram = try await receiver.receive()
+        for expected in [Data([0x49, 0x43, 0x45]), Data()] {
+            try await sender.send(expected, to: receiverEndpoint)
+            let datagram = try await receiver.receive()
+            #expect(datagram.payload == expected)
+            #expect(datagram.source == senderEndpoint)
+        }
 
-        #expect(datagram.payload == expected)
-        #expect(datagram.source == senderEndpoint)
+        let pending = Task { try await receiver.receive() }
+        await receiver.close()
+        await #expect(throws: ICETransportError.closed) { try await pending.value }
+        await #expect(throws: ICETransportError.closed) {
+            try await receiver.send(Data(), to: senderEndpoint)
+        }
+        await sender.close()
     }
 
     @Test func hostCandidateGatheringCanIncludeLoopbackOnlyWhenRequested() async throws {
