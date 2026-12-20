@@ -216,8 +216,15 @@ struct ScriptPolicy: Sendable {
         )
     }
 
-    func connectionPolicy(sameOriginOnly: Bool, webSocket: Bool = false) -> ResourceRequestPolicy {
-        ResourceRequestPolicy { url in
+    func connectionPolicy(
+        sameOriginOnly: Bool,
+        webSocket: Bool = false,
+        noCORS: Bool = false
+    ) -> ResourceRequestPolicy {
+        if noCORS && !opaqueOrigin {
+            return resourcePolicy(connectionLists, cors: false)
+        }
+        return ResourceRequestPolicy { url in
             // Fetch derives the CORS client from a URL. Only the WebSocket
             // transport can supply a separate opaque Origin at present.
             (!opaqueOrigin || webSocket) && (!sameOriginOnly || matchesCSPOrigin(url, documentURL))
