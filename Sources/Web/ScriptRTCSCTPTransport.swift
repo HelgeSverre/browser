@@ -28,11 +28,14 @@ final class ScriptRTCSCTPTransport: ScriptEventTarget {
         maxMessageSize = Self.messageSize(remoteMaxMessageSize)
     }
 
-    func connected(on object: JSObject, events: EventInterfaces) throws {
+    func connected(
+        maxChannels: UInt16,
+        on object: JSObject,
+        events: EventInterfaces
+    ) throws {
         guard state == .connecting else { return }
+        self.maxChannels = maxChannels
         state = .connected
-        // The native SCTP association exposes no negotiated stream count yet.
-        // Keep the WebIDL value nullable rather than fabricating a limit.
         try events.dispatch(DOMEvent(type: "statechange"), on: object)
     }
 
