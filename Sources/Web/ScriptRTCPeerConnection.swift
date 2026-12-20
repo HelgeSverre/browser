@@ -28,6 +28,33 @@ struct ScriptRTCTrackEventArtifacts {
     let transceiverSlot: JSHostSlot
 }
 
+/// Stable media flow is the intersection of the local m-line and the remote
+/// m-line viewed from this peer. SDP direction names are relative to their
+/// author, so a remote m-line must be reversed before it is applied locally.
+private struct ScriptRTCNegotiatedMediaDirection {
+    let sends: Bool
+    let receives: Bool
+
+    init(local: RTCSDPDirection, remote: RTCSDPDirection) {
+        sends = local.allowsSending && remote.allowsReceiving
+        receives = local.allowsReceiving && remote.allowsSending
+    }
+
+    var currentDirection: String {
+        switch (sends, receives) {
+        case (true, true): "sendrecv"
+        case (true, false): "sendonly"
+        case (false, true): "recvonly"
+        case (false, false): "inactive"
+        }
+    }
+}
+
+extension RTCSDPDirection {
+    fileprivate var allowsSending: Bool { self == .sendRecv || self == .sendOnly }
+    fileprivate var allowsReceiving: Bool { self == .sendRecv || self == .recvOnly }
+}
+
 /// WebRTC 1.0 `RTCCertificate` host state.
 final class ScriptRTCCertificate {
     let identity: RTCDTLSIdentity
@@ -1210,16 +1237,39 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         else { return }
 
         var media: [PeerTransport.Media] = []
-        for transceiver in rtpState.transceivers where !transceiver.stopped {
-            guard let mid = transceiver.mid,
-                let localSection = local.media.first(where: { $0.mid == mid }),
-                let remoteSection = remote.media.first(where: { $0.mid == mid }),
-                localSection.port != 0,
-                remoteSection.port != 0,
+        for transceiver in rtpState.transceivers {
+            guard !transceiver.stopped else {
+                if let mid = transceiver.mid {
+                    mediaBridge.remove(mid: mid, sender: transceiver.sender, receiver: transceiver.receiver)
+                }
+                continue
+            }
+            guard let mid = transceiver.mid else { continue }
+            guard let localSection = local.media.first(where: { $0.mid == mid }),
+                let remoteSection = remote.media.first(where: { $0.mid == mid })
+            else {
+                mediaBridge.remove(mid: mid, sender: transceiver.sender, receiver: transceiver.receiver)
+                continue
+            }
+            guard localSection.port != 0, remoteSection.port != 0 else {
+                transceiver.updateNegotiated(mid: mid, currentDirection: "inactive")
+                mediaBridge.remove(mid: mid, sender: transceiver.sender, receiver: transceiver.receiver)
+                continue
+            }
+            let direction = ScriptRTCNegotiatedMediaDirection(
+                local: localSection.direction,
+                remote: remoteSection.direction
+            )
+            transceiver.updateNegotiated(mid: mid, currentDirection: direction.currentDirection)
+            guard
+                direction.sends || direction.receives,
                 let codec = negotiatedRTPCodec(local: localSection, remote: remoteSection),
                 let mediaType: NegotiatedMediaSection.MediaType =
                     transceiver.kind == "audio" ? .audio : .video
-            else { continue }
+            else {
+                mediaBridge.remove(mid: mid, sender: transceiver.sender, receiver: transceiver.receiver)
+                continue
+            }
             let sequence = mediaSequenceNumbers[mid] ?? UInt16.random(in: .min ... .max)
             mediaSequenceNumbers[mid] = sequence
             media.append(
@@ -1242,7 +1292,8 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
                 remoteSSRC: remoteSection.ssrcAttributes.first?.ssrc,
                 sender: transceiver.sender,
                 receiver: transceiver.receiver,
-                sends: transceiver.direction == "sendrecv" || transceiver.direction == "sendonly"
+                sends: direction.sends,
+                receives: direction.receives
             )
         }
         transport.submit(.configureMedia(media))

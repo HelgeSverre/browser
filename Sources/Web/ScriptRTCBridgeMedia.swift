@@ -22,12 +22,14 @@ final class ScriptRTCMediaBridge {
             codec: RTPCodec,
             remoteSSRC: UInt32?,
             transport: PeerTransport,
-            inboundSink: ScriptMediaIncomingFrameSink?
+            inboundSink: ScriptMediaIncomingFrameSink?,
+            receives: Bool
         ) {
             self.mid = mid
             self.codec = codec
             self.transport = transport
             self.inboundSink = inboundSink
+            guard receives else { return }
             if codec.isH264, let remoteSSRC {
                 h264Assembler = try? RTCH264AccessUnitAssembler(mid: mid, ssrc: remoteSSRC)
             } else if codec.isAudio, let kind = Self.codecKind(for: codec) {
@@ -54,6 +56,7 @@ final class ScriptRTCMediaBridge {
         }
 
         func receive(_ frame: RTPFrame) {
+            guard inboundSink != nil else { return }
             lock.lock()
             defer { lock.unlock() }
             do {
@@ -191,20 +194,23 @@ final class ScriptRTCMediaBridge {
         remoteSSRC: UInt32?,
         sender: ScriptRTCRtpSender,
         receiver: ScriptRTCRtpReceiver,
-        sends: Bool
+        sends: Bool,
+        receives: Bool
     ) {
         guard ["audio/opus", "audio/pcmu", "audio/pcma", "video/h264"].contains(codec.mimeType.lowercased())
         else {
             return
         }
         let receiverTrack = receiver.trackObject?.hostState as? ScriptMediaTrack
-        let sink = receiverTrack.map { $0.makeIncomingFrameSink() }
+        let sink = receives ? receiverTrack.map { $0.makeIncomingFrameSink() } : nil
+        if !receives { receiverTrack?.removeIncomingFrameSink() }
         let endpoint = Endpoint(
             mid: mid,
             codec: codec,
             remoteSSRC: remoteSSRC,
             transport: transport,
-            inboundSink: sink
+            inboundSink: sink,
+            receives: receives
         )
         endpoints[mid] = endpoint
         if let previous = outgoingTracks.removeValue(forKey: mid) {
