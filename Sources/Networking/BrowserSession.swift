@@ -269,16 +269,24 @@ public actor BrowserSession {
     /// Each loader paces its queue using the session's connection setting.
     /// URLSession still manages connections and multiplexing for each host.
     package nonisolated let requestConcurrency: Int
-    package nonisolated let localStorage = LocalStorage()
+    package nonisolated let localStorage: LocalStorage
     package nonisolated let blobURLs = BlobURLStore()
     package nonisolated let downloadTransfers = DownloadTransfers()
 
-    public init() {
-        self.init(configuration: .ephemeral)
+    public init(storageDirectory: URL? = nil, isReadOnly: Bool = false) {
+        self.init(
+            configuration: .ephemeral,
+            storageDirectory: storageDirectory,
+            isReadOnly: isReadOnly
+        )
     }
 
     /// Allows an isolated `URLProtocol` in tests and host applications.
-    public init(configuration: URLSessionConfiguration) {
+    public init(
+        configuration: URLSessionConfiguration,
+        storageDirectory: URL? = nil,
+        isReadOnly: Bool = false
+    ) {
         let copied = configuration.copy() as! URLSessionConfiguration
         copied.httpShouldSetCookies = false
         copied.httpCookieStorage = nil
@@ -286,6 +294,7 @@ public actor BrowserSession {
         if let cache = copied.urlCache { copied.urlCache = SessionCache(cache) }
         // A nonpositive value must not leave queued work unable to start.
         requestConcurrency = max(1, copied.httpMaximumConnectionsPerHost)
+        localStorage = LocalStorage(storageDirectory: storageDirectory, isReadOnly: isReadOnly)
         session = URLSession(configuration: copied)
     }
 

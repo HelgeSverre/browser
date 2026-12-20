@@ -68,6 +68,9 @@ public enum ProfileLocation: Sendable, Equatable {
         return store
     }
 
+    /// Whether the profile could not acquire its exclusive lock and must not modify files on disk.
+    public var isReadOnly: Bool { files?.isReadOnly ?? false }
+
     /// Called on the main actor when a store's write fails and remains unsaved.
     public var onWriteFailure: (@MainActor () -> Void)? {
         get { files?.onWriteFailure }

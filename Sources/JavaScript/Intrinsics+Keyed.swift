@@ -36,6 +36,10 @@ final class JSCollection {
 
     var count: Int { positions.count }
 
+    var liveEntries: [(key: JSValue, value: JSValue)] {
+        entries.compactMap { $0 }
+    }
+
     func value(for key: JSValue) -> JSValue? {
         positions[JSCollectionKey(key)].flatMap { entries[$0]?.value }
     }
@@ -207,6 +211,7 @@ extension JSInterpreter {
         func install(isSet: Bool) {
             let name = isSet ? "Set" : "Map"
             let prototype = makeObject()
+            if isSet { setPrototype = prototype } else { mapPrototype = prototype }
             let constructor = constructor(name, 0, prototype: prototype) {
                 interpreter,
                 _,
