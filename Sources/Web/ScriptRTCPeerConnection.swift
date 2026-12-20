@@ -350,6 +350,9 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
     private var iceUfrag: String
     private var icePwd: String
     private let fingerprint: String
+    /// RFC 8842 identifier for this connection's current DTLS association.
+    /// ICE restarts retain it because they do not, on their own, replace DTLS.
+    private var tlsID: RTCDTLSTLSID
 
     var isClosed: Bool { signalingState == .closed }
 
@@ -383,6 +386,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         self.sessionID = ScriptRTCSDP.randomSessionID()
         self.iceUfrag = ScriptRTCSDP.randomICEUfrag()
         self.icePwd = ScriptRTCSDP.randomICEPwd()
+        self.tlsID = try RTCDTLSTLSID(value: ScriptRTCSDP.randomTLSID())
         let identity: RTCDTLSIdentity
         if let certificate = certificates.first?.hostState as? ScriptRTCCertificate {
             identity = certificate.identity
@@ -559,6 +563,9 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             throw JSHostException("InvalidStateError", "Remote description is not set")
         }
         let remote = try RTCSDP.parse(remoteSDP)
+        if try remoteDTLSAssociationChanged(to: remote) {
+            tlsID = try RTCDTLSTLSID(value: ScriptRTCSDP.randomTLSID())
+        }
         let answer = try RTCJSEPNegotiator.makeAnswer(to: remote, configuration: jsepConfiguration())
         let sdp = try RTCSDP.serialize(answer)
         updateNegotiatedTransceivers(from: answer, setsCurrentDirection: false)
@@ -1173,9 +1180,29 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             origin: RTCSDPOrigin(sessionID: numericSessionID, sessionVersion: sessionVersion),
             iceCredentials: ICECredentials(usernameFragment: iceUfrag, password: icePwd),
             fingerprint: fingerprint,
+            tlsID: tlsID,
             media: media,
             bundle: configuration.bundlePolicy != "max-compat"
         )
+    }
+
+    /// A new remote certificate or tls-id cannot describe the association
+    /// authenticated by the stable remote description. Rotate before creating
+    /// the answer so its SDP accurately commits to a new local association.
+    private func remoteDTLSAssociationChanged(to next: RTCSDPDocument) throws -> Bool {
+        guard let previousSDP = currentRemoteDescription?.data.sdp else { return false }
+        let previous = try RTCSDP.parse(previousSDP)
+        let previousTransport = try primaryTransport(in: previous)
+        let nextTransport = try primaryTransport(in: next)
+        return previousTransport.tlsID != nextTransport.tlsID
+            || previousTransport.fingerprints != nextTransport.fingerprints
+    }
+
+    private func primaryTransport(in document: RTCSDPDocument) throws -> RTCSDPTransportDescription {
+        if let section = document.media.first(where: { !$0.isRejected }) {
+            return try RTCSDP.effectiveTransport(for: section, in: document)
+        }
+        return document.transport
     }
 
     private func rtpCodecs(
@@ -1759,6 +1786,10 @@ enum ScriptRTCSDP {
     static func randomICEUfrag() -> String { randomICEChars(count: 8) }
 
     static func randomICEPwd() -> String { randomICEChars(count: 24) }
+
+    /// RFC 8842 requires at least 120 bits of randomness. Each character is
+    /// selected from a 64-character alphabet, yielding 192 random bits.
+    static func randomTLSID() -> String { randomICEChars(count: 32) }
 
     private static func randomICEChars(count: Int) -> String {
         let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".utf8)

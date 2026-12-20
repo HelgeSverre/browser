@@ -92,6 +92,7 @@ struct RTCSDPTests {
 
     @Test func signalsStableLocalSSRCInOffersAndAnswers() throws {
         let fingerprint = try RTCDTLSFingerprint(value: Self.sha256Fingerprint)
+        let tlsID = try RTCDTLSTLSID(value: "local_transport_id_0001")
         let media = RTCJSEPMedia(
             kind: .audio,
             mid: "audio",
@@ -104,6 +105,7 @@ struct RTCSDPTests {
             origin: .init(sessionID: 1, sessionVersion: 1),
             iceCredentials: .init(usernameFragment: "local", password: "localpassword0123456789AB"),
             fingerprint: fingerprint,
+            tlsID: tlsID,
             media: [media]
         )
 
@@ -118,9 +120,11 @@ struct RTCSDPTests {
                 .init(ssrc: 4_294, attribute: .init(name: "msid", value: "stream track"))
             )
         )
+        #expect(offer.media[0].transport.tlsID == tlsID)
 
         let answer = try RTCJSEPNegotiator.makeAnswer(to: offer, configuration: configuration)
         #expect(answer.media[0].ssrcAttributes == offer.media[0].ssrcAttributes)
+        #expect(answer.media[0].transport.tlsID == tlsID)
     }
 
     @Test func negotiatesAnswerWithOfferedPayloadTypesAndDirections() throws {
@@ -183,6 +187,129 @@ struct RTCSDPTests {
         #expect(codec.h264ParameterSets?.count == 2)
         #expect(codec.h264ParameterSets?[0].first == 0x67)
         #expect(codec.h264ParameterSets?[1].first == 0x68)
+    }
+
+    @Test func retainsTLSIDsAcrossTransportInheritanceAndSerialization() throws {
+        let fingerprint = Self.sha256Fingerprint
+        let sessionTLSID = "session_transport_id_01"
+        let mediaTLSID = "media_transport_id_0001"
+        let source = """
+            v=0\r
+            o=- 1 1 IN IP4 127.0.0.1\r
+            s=-\r
+            t=0 0\r
+            a=ice-ufrag:local\r
+            a=ice-pwd:localpassword0123456789AB\r
+            a=fingerprint:sha-256 \(fingerprint)\r
+            a=setup:actpass\r
+            a=tls-id:\(sessionTLSID)\r
+            m=audio 9 UDP/TLS/RTP/SAVPF 111\r
+            a=mid:audio\r
+            a=rtpmap:111 opus/48000/2\r
+            m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r
+            a=mid:data\r
+            a=tls-id:\(mediaTLSID)\r
+            a=sctp-port:5000\r
+            """
+
+        let document = try RTCSDP.parse(source)
+        #expect(document.transport.tlsID?.value == sessionTLSID)
+        #expect(
+            try RTCSDP.effectiveTransport(for: document.media[0], in: document).tlsID?.value == sessionTLSID
+        )
+        #expect(
+            try RTCSDP.effectiveTransport(for: document.media[1], in: document).tlsID?.value == mediaTLSID
+        )
+        #expect(try RTCSDP.parse(RTCSDP.serialize(document)) == document)
+    }
+
+    @Test func rejectsTLSIDsOutsideTheRFC8842Grammar() {
+        #expect(throws: RTCSDPError.invalidTLSID("short")) {
+            _ = try RTCDTLSTLSID(value: "short")
+        }
+        #expect(throws: RTCSDPError.invalidTLSID("valid-length-but.invalid")) {
+            _ = try RTCDTLSTLSID(value: "valid-length-but.invalid")
+        }
+    }
+
+    @Test func usesTLSIDsWhenBothPeersProvideThem() throws {
+        let localTLSID = try RTCDTLSTLSID(value: "local_transport_id_0001")
+        let remoteTLSID = try RTCDTLSTLSID(value: "remote_transport_id_001")
+        let local = RTCSDPTransportDescription(tlsID: localTLSID)
+        let remote = RTCSDPTransportDescription(tlsID: remoteTLSID)
+
+        #expect(
+            RTCSDP.retainsDTLSAssociation(
+                activeLocalTLSID: localTLSID,
+                activeRemoteTLSID: remoteTLSID,
+                localTransport: local,
+                remoteTransport: remote
+            )
+        )
+        #expect(
+            RTCSDP.retainsDTLSAssociation(
+                activeLocalTLSID: nil,
+                activeRemoteTLSID: nil,
+                localTransport: .init(),
+                remoteTransport: .init()
+            )
+        )
+        #expect(
+            RTCSDP.retainsDTLSAssociation(
+                activeLocalTLSID: localTLSID,
+                activeRemoteTLSID: remoteTLSID,
+                localTransport: .init(),
+                remoteTransport: remote
+            )
+        )
+        #expect(
+            RTCSDP.retainsDTLSAssociation(
+                activeLocalTLSID: localTLSID,
+                activeRemoteTLSID: nil,
+                localTransport: local,
+                remoteTransport: .init()
+            )
+        )
+        #expect(
+            !RTCSDP.retainsDTLSAssociation(
+                activeLocalTLSID: localTLSID,
+                activeRemoteTLSID: remoteTLSID,
+                localTransport: .init(tlsID: try RTCDTLSTLSID(value: "changed_local_tls_id_01")),
+                remoteTransport: remote
+            )
+        )
+        #expect(
+            !RTCSDP.retainsDTLSAssociation(
+                activeLocalTLSID: localTLSID,
+                activeRemoteTLSID: remoteTLSID,
+                localTransport: local,
+                remoteTransport: .init(tlsID: try RTCDTLSTLSID(value: "changed_remote_tls_id1"))
+            )
+        )
+    }
+
+    @Test func answerDoesNotInsertTLSIDWhenOfferOmitsIt() throws {
+        let fingerprint = try RTCDTLSFingerprint(value: Self.sha256Fingerprint)
+        let media: [RTCJSEPMedia] = [.dataChannel(mid: "data")]
+        let offer = try RTCJSEPNegotiator.makeOffer(
+            configuration: .init(
+                origin: .init(sessionID: 1, sessionVersion: 1),
+                iceCredentials: .init(usernameFragment: "offer", password: "offerpassword0123456789AB"),
+                fingerprint: fingerprint,
+                media: media
+            )
+        )
+        let answer = try RTCJSEPNegotiator.makeAnswer(
+            to: offer,
+            configuration: .init(
+                origin: .init(sessionID: 2, sessionVersion: 1),
+                iceCredentials: .init(usernameFragment: "answer", password: "answerpassword0123456789"),
+                fingerprint: fingerprint,
+                tlsID: try RTCDTLSTLSID(value: "answer_transport_id_001"),
+                media: media
+            )
+        )
+        #expect(answer.media[0].transport.tlsID == nil)
     }
 
     @Test func rejectsMalformedSessionDescription() {

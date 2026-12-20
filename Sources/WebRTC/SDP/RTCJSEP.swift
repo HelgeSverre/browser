@@ -7,6 +7,7 @@ public struct RTCJSEPConfiguration: Sendable, Hashable {
     public var origin: RTCSDPOrigin
     public var iceCredentials: ICECredentials
     public var fingerprint: RTCDTLSFingerprint
+    public var tlsID: RTCDTLSTLSID?
     public var candidates: [RTCSDPCandidate]
     public var endOfCandidates: Bool
     public var media: [RTCJSEPMedia]
@@ -17,6 +18,7 @@ public struct RTCJSEPConfiguration: Sendable, Hashable {
         origin: RTCSDPOrigin,
         iceCredentials: ICECredentials,
         fingerprint: RTCDTLSFingerprint,
+        tlsID: RTCDTLSTLSID? = nil,
         candidates: [RTCSDPCandidate] = [],
         endOfCandidates: Bool = false,
         media: [RTCJSEPMedia],
@@ -26,6 +28,7 @@ public struct RTCJSEPConfiguration: Sendable, Hashable {
         self.origin = origin
         self.iceCredentials = iceCredentials
         self.fingerprint = fingerprint
+        self.tlsID = tlsID
         self.candidates = candidates
         self.endOfCandidates = endOfCandidates
         self.media = media
@@ -202,7 +205,11 @@ public enum RTCJSEPNegotiator {
             connection: .init(networkType: "IN", addressType: "IP4", address: "0.0.0.0"),
             mid: mid,
             direction: answerDirection(for: offered.direction, local: local.direction),
-            transport: transport(configuration, setupRole: answerSetup),
+            transport: transport(
+                configuration,
+                setupRole: answerSetup,
+                includeTLSID: offeredTransport.tlsID != nil
+            ),
             rtcpMux: !isDataChannel && offered.rtcpMux && local.rtcpMux,
             rtcpReducedSize: !isDataChannel && offered.rtcpReducedSize && local.rtcpReducedSize,
             codecs: codecs,
@@ -246,13 +253,15 @@ public enum RTCJSEPNegotiator {
 
     private static func transport(
         _ configuration: RTCJSEPConfiguration,
-        setupRole: RTCDTLSSetupRole
+        setupRole: RTCDTLSSetupRole,
+        includeTLSID: Bool = true
     ) -> RTCSDPTransportDescription {
         .init(
             iceCredentials: configuration.iceCredentials,
             iceOptions: configuration.trickleICE ? ["trickle"] : [],
             fingerprints: [configuration.fingerprint],
             setupRole: setupRole,
+            tlsID: includeTLSID ? configuration.tlsID : nil,
             candidates: configuration.candidates,
             endOfCandidates: configuration.endOfCandidates
         )
