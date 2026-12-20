@@ -783,7 +783,13 @@ public actor ICEAgent {
     }
 
     private func select(_ pair: ICECandidatePair) {
-        guard selectedPair == nil else { return }
+        if let selectedPair {
+            // RFC 8445 requires a regular controlling agent to nominate only
+            // one pair. Legacy peers can still nominate more than one; a
+            // controlled agent that accepts those requests uses the
+            // highest-priority nominated pair at both endpoints.
+            guard pairPriority(pair) > pairPriority(selectedPair) else { return }
+        }
         selectedPair = pair
         cancelChecks()
         transitionConnection(to: .connected)
