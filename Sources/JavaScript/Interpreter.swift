@@ -99,6 +99,13 @@ final class JSInterpreter {
     let initialRegExpProperties: FastStringMap<JSString, JSProperty> = [
         "lastIndex": JSProperty(slot: .data(.number(0)), enumerable: false, configurable: false)
     ]
+    // Exec results have the same named own properties in creation order.
+    // Leave all data slots independent when replacing the template values.
+    let initialMatchProperties: FastStringMap<JSString, JSProperty> = [
+        "index": JSProperty(slot: .data(.undefined), sequence: 0),
+        "input": JSProperty(slot: .data(.undefined), sequence: 1),
+        "groups": JSProperty(slot: .data(.undefined), sequence: 2),
+    ]
     let arrayBufferPrototype: JSObject
     let typedArrayPrototype: JSObject
     var typedArrayIntrinsics: [JSTypedElementKind: (prototype: JSObject, constructor: JSObject)] = [:]

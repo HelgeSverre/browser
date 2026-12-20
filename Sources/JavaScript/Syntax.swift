@@ -117,7 +117,11 @@ final class JSFunctionNode {
     var isReceiverIndependent = false
 
     var returnsObjectWithoutReceiver: Bool {
-        guard isReceiverIndependent, case .return(let expression?) = body.first else { return false }
+        // Location metadata is transparent to the constructor analysis.
+        // Execution still goes through the original statement and source frame.
+        guard isReceiverIndependent, var first = body.first else { return false }
+        if case .located(_, let statement) = first { first = statement }
+        guard case .return(let expression?) = first else { return false }
         switch expression {
         case .object, .array, .function, .class, .regExp, .new: return true
         default: return false
@@ -481,6 +485,31 @@ enum JSAssignmentOperator: String, Sendable {
     }
 }
 
+/// Call sites can share an immutable argument array across executions when
+/// every operand is a primitive literal. Object, function and RegExp literals
+/// still create fresh values. Keep the syntax for async and nested list frames.
+struct JSCallArguments {
+    let expressions: [JSExpression]
+    let literals: [JSValue]?
+    let needsListFrame: Bool
+    let canPassDirectly: Bool
+
+    init(_ expressions: [JSExpression]) {
+        self.expressions = expressions
+        needsListFrame = !expressions.allSatisfy(\.isLeafArgument)
+        canPassDirectly = expressions.count <= 2 && !expressions.contains(where: \.isSpread)
+        var values: [JSValue] = []
+        for expression in expressions {
+            guard case .literal(let value) = expression else {
+                literals = nil
+                return
+            }
+            values.append(value)
+        }
+        literals = values
+    }
+}
+
 indirect enum JSExpression {
     case literal(JSValue)
     case identifier(JSIdentifier)
@@ -503,7 +532,7 @@ indirect enum JSExpression {
     case sequence([JSExpression])
     case assignment(JSExpression, JSAssignmentOperator, JSExpression)
     case member(JSExpression, JSExpression)
-    case call(JSExpression, [JSExpression], JSSourcePosition?)
+    case call(JSExpression, JSCallArguments, JSSourcePosition?)
     case new(JSExpression, [JSExpression])
     case optionalMember(JSExpression, JSExpression)
     case optionalCall(JSExpression, [JSExpression], JSSourcePosition?)
@@ -700,7 +729,9 @@ extension JSExpression {
             return target.createsClosure || value.createsClosure
         case .member(let object, let key), .optionalMember(let object, let key):
             return object.createsClosure || key.createsClosure
-        case .call(let callee, let arguments, _), .optionalCall(let callee, let arguments, _):
+        case .call(let callee, let arguments, _):
+            return callee.createsClosure || arguments.expressions.contains(where: \.createsClosure)
+        case .optionalCall(let callee, let arguments, _):
             return callee.createsClosure || arguments.contains(where: \.createsClosure)
         case .new(let callee, let arguments):
             return callee.createsClosure || arguments.contains(where: \.createsClosure)

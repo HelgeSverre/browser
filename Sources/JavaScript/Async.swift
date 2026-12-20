@@ -1436,7 +1436,7 @@ final class JSAsyncExecution: JSReferenceHolder {
                 }
             }
         case .call(let callee, let arguments, let position):
-            evaluateInvocation(callee, arguments, completion: completion) {
+            evaluateInvocation(callee, arguments.expressions, completion: completion) {
                 [unowned self] function, receiver, values in
                 try self.interpreter.at(position) {
                     try self.interpreter.invoke(
@@ -2045,7 +2045,9 @@ final class JSAsyncExecution: JSReferenceHolder {
         case .destructure(let pattern, let value): return containsAwait(value) || containsAwait(pattern)
         case .dynamicImport(let specifier, let options):
             return containsAwait(specifier) || options.map(containsAwait) == true
-        case .call(let callee, let values, _), .new(let callee, let values),
+        case .call(let callee, let values, _):
+            return containsAwait(callee) || values.expressions.contains(where: containsAwait)
+        case .new(let callee, let values),
             .optionalCall(let callee, let values, _):
             return containsAwait(callee) || values.contains(where: containsAwait)
         case .superMember(let value): return containsAwait(value)
