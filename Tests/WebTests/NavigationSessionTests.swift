@@ -598,6 +598,18 @@ struct NavigationSessionTests {
         #expect(page.diagnostics == [.resourceLoadFailure])
     }
 
+    @Test func classicScriptsResolveParentSegmentsAtTheOriginRoot() async throws {
+        let page = Page(
+            html: "<title>initial</title><script src='../allowed.js'></script>",
+            url: URL(string: "https://origin.example.test/")!
+        )
+
+        try await page.prepare(session: BrowserSession(configuration: configuration()))
+
+        #expect(page.title == "external")
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func moduleEntriesAreDeferredAndUseTheirOwnSourceURL() async throws {
         let origin = URL(string: "https://origin.example.test/path/document")!
         let page = Page(
