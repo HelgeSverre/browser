@@ -37,6 +37,20 @@ actor PeerSession {
     private var hasReportedMissingDTLS = false
     private var localDescription: RTCSDPDocument?
     private var remoteDescription: RTCSDPDocument?
+    /// Credentials that have actually been installed in the current ICE
+    /// agent. A newly received remote description can describe a subsequent
+    /// ICE generation before its matching local answer exists.
+    private var appliedRemoteCredentials: ICECredentials?
+    /// Remote descriptions are installed only after their matching ICE
+    /// generation exists. This prevents a restart offer from mutating the
+    /// old agent while the local answer is still being created.
+    private var remoteDescriptionNeedsApplication = false
+    private var authenticatedRemoteFingerprint: RTCDTLSFingerprint?
+    /// The ICE agent owns gathering configuration. A configuration change
+    /// therefore requires a new agent rather than silently retaining stale
+    /// STUN/TURN policy during a restart.
+    private var gatheringServers: [PeerTransport.Server] = []
+    private var gatheringRelayOnly = false
     /// The Web API accepts trickle candidates after a remote description is
     /// installed, even if this peer has not yet created its local ICE agent.
     /// Keep their signaling order until the local description creates that
@@ -85,8 +99,8 @@ actor PeerSession {
         switch command {
         case .localDescription(let sdp, let isOffer, let servers, let relayOnly):
             await installLocalDescription(sdp, isOffer: isOffer, servers: servers, relayOnly: relayOnly)
-        case .remoteDescription(let sdp, _):
-            await installRemoteDescription(sdp)
+        case .remoteDescription(let sdp, let isOffer):
+            await installRemoteDescription(sdp, isOffer: isOffer)
         case .rollback(let local):
             await rollback(local: local)
         case .addCandidate(let candidate):
@@ -131,6 +145,45 @@ actor PeerSession {
                 return
             }
 
+            let localCredentialsChanged: Bool
+            if let ice {
+                localCredentialsChanged = await ice.localCredentials != credentials
+            } else {
+                localCredentialsChanged = false
+            }
+            let canReuseDTLS = canReuseDTLS(
+                with: remoteDescription,
+                localDescription: document,
+                localWasOffer: isOffer
+            )
+            let gatheringConfigurationChanged = servers != gatheringServers || relayOnly != gatheringRelayOnly
+
+            if let ice, canReuseDTLS, !gatheringConfigurationChanged,
+                localCredentialsChanged || remoteDescriptionNeedsApplication
+            {
+                installLocalDescription(document, isOffer: isOffer, credentials: credentials)
+                try await ice.restart(
+                    localCredentials: credentials,
+                    role: isOffer ? .controlling : .controlled
+                )
+                appliedRemoteCredentials = nil
+                if remoteDescriptionNeedsApplication, let remoteDescription {
+                    try await applyRemoteDescription(remoteDescription, to: ice)
+                    remoteDescriptionNeedsApplication = false
+                }
+                let pendingCandidates = pendingRemoteCandidates
+                pendingRemoteCandidates.removeAll()
+                for candidate in pendingCandidates {
+                    await addRemoteCandidate(candidate)
+                }
+                return
+            }
+
+            if ice != nil, canReuseDTLS, !gatheringConfigurationChanged {
+                installLocalDescription(document, isOffer: isOffer, credentials: credentials)
+                return
+            }
+
             // DNS resolution suspends this actor. Retire first and retain a
             // generation token so a later rollback or a newer description
             // cannot be resurrected when resolution completes.
@@ -148,11 +201,7 @@ actor PeerSession {
                 )
             }
 
-            localDescription = document
-            localWasOffer = isOffer
-            candidateMID = document.media.first?.mid ?? "0"
-            candidateIndex = 0
-            localUsernameFragment = credentials.usernameFragment
+            installLocalDescription(document, isOffer: isOffer, credentials: credentials)
             let agent = ICEAgent(
                 localCredentials: credentials,
                 role: isOffer ? .controlling : .controlled
@@ -161,6 +210,7 @@ actor PeerSession {
             listen(to: agent)
             if let remoteDescription {
                 try await applyRemoteDescription(remoteDescription, to: agent)
+                remoteDescriptionNeedsApplication = false
             }
             let pendingCandidates = pendingRemoteCandidates
             pendingRemoteCandidates.removeAll()
@@ -176,16 +226,21 @@ actor PeerSession {
                 stunServers: resolvedServers.stun,
                 turnServers: resolvedServers.turn
             )
+            gatheringServers = servers
+            gatheringRelayOnly = relayOnly
         } catch {
             output.yield(.error("Invalid local WebRTC description: \(error)"))
             output.yield(.connectionState(.failed))
         }
     }
 
-    private func installRemoteDescription(_ source: String) async {
+    private func installRemoteDescription(_ source: String, isOffer: Bool) async {
         do {
             let document = try RTCSDP.parse(source)
             let transport = try primaryTransport(in: document)
+            guard let credentials = transport.iceCredentials else {
+                throw RTCSDPError.conflictingTransportCredentials
+            }
             guard !transport.fingerprints.isEmpty else {
                 output.yield(.error("Remote SDP has no DTLS certificate fingerprint"))
                 output.yield(.connectionState(.failed))
@@ -195,8 +250,15 @@ actor PeerSession {
             // remote generation and must not survive its replacement.
             pendingRemoteCandidates.removeAll()
             remoteDescription = document
-            if let ice {
+            remoteDescriptionNeedsApplication = true
+            // A remote offer starts a new generation only once its matching
+            // local answer restarts the ICE agent. Conversely, a remote
+            // answer belongs to an already-installed local offer and can be
+            // applied to that agent immediately. `localWasOffer` describes a
+            // prior negotiation, so it cannot distinguish these messages.
+            if let ice, appliedRemoteCredentials == credentials || !isOffer {
                 try await applyRemoteDescription(document, to: ice)
+                remoteDescriptionNeedsApplication = false
             }
         } catch {
             output.yield(.error("Invalid remote WebRTC description: \(error)"))
@@ -215,10 +277,23 @@ actor PeerSession {
             try await addRemoteCandidate(candidate, to: agent)
         }
         if transport.endOfCandidates { try await agent.endOfRemoteCandidates() }
+        appliedRemoteCredentials = credentials
+    }
+
+    private func installLocalDescription(
+        _ document: RTCSDPDocument,
+        isOffer: Bool,
+        credentials: ICECredentials
+    ) {
+        localDescription = document
+        localWasOffer = isOffer
+        candidateMID = document.media.first?.mid ?? "0"
+        candidateIndex = 0
+        localUsernameFragment = credentials.usernameFragment
     }
 
     private func addRemoteCandidate(_ source: String?) async {
-        guard let ice else {
+        guard let ice, !remoteDescriptionNeedsApplication else {
             if remoteDescription != nil {
                 pendingRemoteCandidates.append(source)
                 return
@@ -284,8 +359,15 @@ actor PeerSession {
             }
         case .selectedPair(let pair):
             output.yield(.selectedPair(pair))
-            output.yield(.connectionState(.connecting))
-            await startDTLS(afterSelecting: pair)
+            if dtlsIsConnected {
+                // ICE restarts can nominate a new route without changing the
+                // DTLS association. There is no second DTLS handshake event
+                // in that case, so report the restored aggregate state here.
+                output.yield(.connectionState(.connected))
+            } else {
+                output.yield(.connectionState(.connecting))
+                await startDTLS(afterSelecting: pair)
+            }
         case .datagram(let datagram, _):
             await receiveSelectedDatagram(datagram)
         case .error(let error):
@@ -358,6 +440,7 @@ actor PeerSession {
             )
             dtls = association
             dtlsRole = role
+            authenticatedRemoteFingerprint = fingerprint
             listen(to: association)
             try await association.start()
             let pendingDatagrams = pendingDTLSDatagrams
@@ -865,6 +948,18 @@ actor PeerSession {
     }
 
     private func dtlsRole(for remoteSetup: RTCDTLSSetupRole?) -> RTCDTLSRole {
+        dtlsRole(
+            for: remoteSetup,
+            localDescription: localDescription,
+            localWasOffer: localWasOffer
+        )
+    }
+
+    private func dtlsRole(
+        for remoteSetup: RTCDTLSSetupRole?,
+        localDescription: RTCSDPDocument?,
+        localWasOffer: Bool
+    ) -> RTCDTLSRole {
         switch remoteSetup {
         case .active: return .server
         case .passive: return .client
@@ -880,6 +975,34 @@ actor PeerSession {
             }
         case .holdconn, nil: return localWasOffer ? .client : .server
         }
+    }
+
+    /// RFC 8842 permits an ICE restart to retain DTLS when the authenticated
+    /// remote certificate and the selected DTLS role have not changed. SCTP
+    /// and DCEP are carried by that association, so replacing it would also
+    /// discard established data-channel state.
+    private func canReuseDTLS(
+        with document: RTCSDPDocument?,
+        localDescription: RTCSDPDocument,
+        localWasOffer: Bool
+    ) -> Bool {
+        guard
+            dtls != nil,
+            dtlsIsConnected,
+            let authenticatedRemoteFingerprint,
+            let document,
+            let transport = try? primaryTransport(in: document),
+            let fingerprint = transport.fingerprints.first(where: { $0.algorithm == "sha-256" })
+        else {
+            return false
+        }
+        return fingerprint == authenticatedRemoteFingerprint
+            && dtlsRole
+                == dtlsRole(
+                    for: transport.setupRole,
+                    localDescription: localDescription,
+                    localWasOffer: localWasOffer
+                )
     }
 
     /// `RTPMediaStream` packetizes plaintext RTP, while the selected ICE
@@ -1022,6 +1145,10 @@ actor PeerSession {
         dtls = nil
         dtlsRole = nil
         dtlsIsConnected = false
+        authenticatedRemoteFingerprint = nil
+        appliedRemoteCredentials = nil
+        gatheringServers = []
+        gatheringRelayOnly = false
         sctp = nil
         dcep = nil
         mediaBindings.removeAll()
