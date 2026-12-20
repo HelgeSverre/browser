@@ -20,18 +20,20 @@ extension JSInterpreter {
         values.reserveCapacity(expressions.count)
         for expression in expressions {
             let (operand, spread) = expression.listOperand
-            let value: JSValue
-            // Nested calls with leaf arguments do not need a list frame.
-            // Deeper calls still use the explicit stack.
-            if case .call(_, let arguments, _) = operand, arguments.needsListFrame {
-                try step()
-                value = try evaluateListExpression(operand, in: scope)
-            } else {
-                value = try evaluate(operand, in: scope)
-            }
+            let value = try evaluateArgument(operand, in: scope)
             if spread { values.append(contentsOf: try iterate(value)) } else { values.append(value) }
         }
         return values
+    }
+
+    /// Nested calls with leaf arguments do not need a list frame.
+    /// Deeper calls still use the explicit stack.
+    func evaluateArgument(_ operand: JSExpression, in scope: JSScope) throws -> JSValue {
+        if case .call(_, let arguments, _) = operand, arguments.needsListFrame {
+            try step()
+            return try evaluateListExpression(operand, in: scope)
+        }
+        return try evaluate(operand, in: scope)
     }
 
     /// Pending initializers and arguments form a path through the syntax tree.

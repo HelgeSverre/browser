@@ -1085,6 +1085,12 @@ extension JSInterpreter {
     ) throws -> JSValue {
         let (function, receiver) = try resolveDirectCallee(callee, in: scope)
         let arguments = operands.expressions
+        if arguments.count == 1, case .regExp(let pattern) = arguments[0],
+            case .string(let text) = receiver, case .object(let method) = function,
+            method === regExpIntrinsics.stringMatch, let match = try matchLiteral(pattern, in: text)
+        {
+            return match
+        }
         if operands.canPassDirectly,
             case .object(let object) = function,
             let nodeRaw = object.userNodeRaw, let closureRaw = object.userClosureRaw
@@ -1109,6 +1115,10 @@ extension JSInterpreter {
         if let literals = operands.literals {
             for _ in literals.indices { try step() }
             values = literals
+        } else if operands.canPassDirectly {
+            // The empty list was handled with the other constant arguments.
+            let first = try evaluateArgument(arguments[0], in: scope)
+            values = arguments.count == 1 ? [first] : [first, try evaluateArgument(arguments[1], in: scope)]
         } else {
             values = try evaluateList(arguments, in: scope)
         }

@@ -32,6 +32,37 @@ struct LanguageSemanticsTests {
         )
     }
 
+    @Test func literalMatchObservesPrototypeChanges() throws {
+        let source = """
+            function find() { return "tall".match(/(a)l/d); }
+            const first = find();
+            first[0] = "changed";
+            const second = find();
+            const result = [second[0], second.indices[1].join("-")];
+            let receiver;
+            const original = RegExp.prototype.exec;
+            RegExp.prototype.exec = function(text) {
+                result.push(this === receiver, text);
+                receiver = this;
+                return null;
+            };
+            find();
+            find();
+            RegExp.prototype.exec = original;
+            Object.defineProperty(RegExp.prototype, "global", { get() { result.push("flag"); return false; } });
+            result.push(find().length);
+            RegExp.prototype[Symbol.match] = function(text) { return text + this.source; };
+            result.push(find());
+            String.prototype.match = function() { return "replaced"; };
+            result.push(find());
+            result.join();
+            """
+        #expect(
+            try JSContext().evaluate(source).description
+                == "al,1-2,false,tall,false,tall,flag,2,tall(a)l,replaced"
+        )
+    }
+
     @Test(
         "constructors returning objects still observe this, new.target and prototype access",
         arguments: [false, true]
