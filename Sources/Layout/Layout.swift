@@ -760,6 +760,7 @@ final class Box {
     private var specifiedLineHeight: Double?
     var lineHeight: Double { specifiedLineHeight ?? fontMetrics.normalHeight }
     private(set) var spacing: TextSpacing
+    var inlineTextCache: InlineTextCache?
     var color: Color
     private(set) var visitedInk: Color?
     var image: DecodedImage?
@@ -2115,15 +2116,17 @@ final class Engine {
         maxContent: Bool = false
     ) -> Double {
         box.measuredIntrinsicWidth = true
+        // The unwrapped advance of a text node has no containing-block dependencies.
+        let isText = box.node.tag == "#text"
         let key = IntrinsicWidthKey(
             box: ObjectIdentifier(box),
-            width: width,
-            percentagesAreAuto: percentagesAreAuto,
-            maxContent: maxContent
+            width: isText ? 0 : width,
+            percentagesAreAuto: isText || percentagesAreAuto,
+            maxContent: !isText && maxContent
         )
         if let cached = intrinsicWidths[key] { return cached }
         let result: Double
-        if box.node.tag == "#text" {
+        if isText {
             result = preferredInlineWidth(of: box, width: width, percentagesAreAuto: percentagesAreAuto)
             intrinsicWidths[key] = result
             return result
@@ -2210,10 +2213,11 @@ final class Engine {
     /// Measure a prepared box's content before any specified width caps its automatic minimum.
     func minimumContentWidth(of box: Box, width: Double) -> Double {
         box.measuredIntrinsicWidth = true
-        let key = MinimumWidthKey(box: ObjectIdentifier(box), width: width)
+        let isText = box.node.tag == "#text"
+        let key = MinimumWidthKey(box: ObjectIdentifier(box), width: isText ? 0 : width)
         if let cached = minimumWidths[key] { return cached }
         let result: Double
-        if box.node.tag == "#text" {
+        if isText {
             result = minimumTextWidth(box)
             minimumWidths[key] = result
             return result
