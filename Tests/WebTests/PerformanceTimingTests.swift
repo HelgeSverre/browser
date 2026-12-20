@@ -88,7 +88,6 @@ import Testing
         try await drainImports(on: page, session: session)
         _ = try await page.evaluateConsole(
             """
-            const nav = performance.getEntriesByType("navigation")[0];
             const timing = performance.timing;
             const snapshot = timing.toJSON();
             let timingBrand = false;
@@ -107,7 +106,7 @@ import Testing
                 timing === performance.timing && timing.navigationStart === performance.timeOrigin &&
                 timing.domLoading === 0 && timing.fetchStart >= performance.timeOrigin &&
                 fields.every(name => Number.isInteger(timing[name]) &&
-                  (timing[name] === 0 || timing[name] === epoch(nav[name]))) &&
+                  ((nav[name] === 0 && timing[name] === 0) || timing[name] === epoch(nav[name]))) &&
                 fields.every(name => snapshot[name] === timing[name]) &&
                 snapshot.navigationStart === timing.navigationStart && timingBrand)
               document.title = "legacy-timing";
