@@ -17,32 +17,44 @@ final class JSRegExpState {
 /// A call can omit a temporary literal only while the entire lookup
 /// path is intrinsic. Weak identities must not keep replaced methods alive.
 final class JSRegExpIntrinsics {
-    struct Flag {
-        let key: PackedASCII?
-        weak var getter: JSObject?
+    /// The flags accessor owns this table. Share it while the accessor
+    /// is live instead of loading a separate weak reference for each flag.
+    final class FlagGetters {
+        struct Entry {
+            let name: String
+            let key: PackedASCII?
+            let letter: Character
+            let function: JSObject
+        }
+
+        let entries: [Entry]
+
+        init(_ entries: [Entry]) {
+            self.entries = entries
+        }
+
+        func unchanged(on prototype: JSObject) -> Bool {
+            entries.allSatisfy { entry in
+                guard let key = entry.key,
+                    case .accessor(let getter, _) = prototype.storage.lookupPacked(key)?.slot
+                else { return false }
+                return getter === entry.function
+            }
+        }
     }
 
     weak var stringMatch: JSObject?
     weak var match: JSObject?
     weak var exec: JSObject?
     weak var flags: JSObject?
-    var flagGetters: [Flag] = []
-
-    func hasOriginalFlags(_ prototype: JSObject) -> Bool {
-        flagGetters.allSatisfy { entry in
-            guard let key = entry.key,
-                case .accessor(let getter?, _) = prototype.storage.lookupPacked(key)?.slot
-            else { return false }
-            return getter === entry.getter
-        }
-    }
+    weak var flagGetters: FlagGetters?
 
     func canMatch(_ prototype: JSObject, symbol: JSSymbol) -> Bool {
         guard case .data(.object(let method)) = prototype.symbolStorage[symbol]?.slot, method === match,
             case .data(.object(let function)) = prototype.storage["exec"]?.slot, function === exec,
             case .accessor(let getter?, _) = prototype.storage["flags"]?.slot, getter === flags
         else { return false }
-        return hasOriginalFlags(prototype)
+        return flagGetters?.unchanged(on: prototype) == true
     }
 }
 
@@ -462,35 +474,36 @@ extension JSInterpreter {
         let flagNames = [
             "hasIndices", "global", "ignoreCase", "multiline", "dotAll", "unicode", "unicodeSets", "sticky",
         ]
-        let getters = zip(flagNames, JSRegExpFlags.letters).map { name, entry in
-            let (letter, flag) = entry
-            let function = getter(prototype, name) { _, this, _, _ in
-                let object = try regExp(this, name)
-                if let state = object.regExp { return .boolean(state.program.flags.contains(flag)) }
-                if object === prototype { return .undefined }
-                throw JSError.type("RegExp.prototype.\(name) requires a regular expression")
+        let getters = JSRegExpIntrinsics.FlagGetters(
+            zip(flagNames, JSRegExpFlags.letters).map { name, entry in
+                let (letter, flag) = entry
+                let function = getter(prototype, name) { _, this, _, _ in
+                    let object = try regExp(this, name)
+                    if let state = object.regExp { return .boolean(state.program.flags.contains(flag)) }
+                    if object === prototype { return .undefined }
+                    throw JSError.type("RegExp.prototype.\(name) requires a regular expression")
+                }
+                return .init(name: name, key: name.packedASCII, letter: letter, function: function)
             }
-            return (name: name, letter: letter, function: function)
-        }
-        regExpIntrinsics.flagGetters = getters.map {
-            .init(key: $0.name.packedASCII, getter: $0.function)
-        }
+        )
+        regExpIntrinsics.flagGetters = getters
         regExpIntrinsics.flags = accessor("flags") { interpreter, this, _, _ in
             let object = try regExp(this, "flags")
             // RegExpAlloc installs a non-configurable lastIndex. With no other
             // own names, unchanged intrinsic getters can read the flags together.
             if let state = object.regExp, object.prototype === prototype, object.storage.count == 1,
-                interpreter.regExpIntrinsics.hasOriginalFlags(prototype)
+                getters.unchanged(on: prototype)
             {
                 return .string(state.flagText)
             }
             var text = ""
-            for entry in getters where JSInterpreter.toBoolean(try interpreter.get(object, entry.name)) {
+            for entry in getters.entries
+            where JSInterpreter.toBoolean(try interpreter.get(object, entry.name)) {
                 text.append(entry.letter)
             }
             return .string(text)
         }
-        for entry in getters {
+        for entry in getters.entries {
             prototype.defineOwn(
                 entry.name,
                 JSProperty(
