@@ -560,8 +560,15 @@ private struct OffscreenKey: Equatable {
     let shaderRead: Bool
 }
 
+private struct ShadowKey: Hashable {
+    let shadow: BoxShadow
+    let scale: Double
+    let clip: CGRect
+}
+
 final class GPUCompositor {
     private let images = ImageResourceCache<any MTLTexture>()
+    private let shadows = ResourceCache<ShadowKey, (bounds: CGRect, texture: any MTLTexture)>()
     private let shapedRuns = ResourceCache<ShapedRunKey, ShapedLine>(
         totalCostLimit: 8 * 1024 * 1024,
         countLimit: 4096
@@ -1010,14 +1017,22 @@ final class GPUCompositor {
                     context: pass
                 )
             case .shadow(let value):
-                guard let shadow = try ShadowRaster(value, scale: scale, clip: clips.currentBounds) else {
-                    continue
+                // ShadowRaster crops the bitmap to the clip. Reuse only that exact
+                // region when a new frame changes other parts of the display list.
+                let key = ShadowKey(shadow: value, scale: scale, clip: clips.currentBounds)
+                let shadow: (bounds: CGRect, texture: any MTLTexture)
+                if let cached = shadows.existingValue(for: key) {
+                    shadow = cached
+                } else {
+                    guard let tile = try ShadowRaster(value, scale: scale, clip: key.clip) else { continue }
+                    shadow = (tile.bounds, try makeTexture(from: tile.raster))
+                    shadows.setValue(shadow, cost: shadow.texture.allocatedSize, for: key)
                 }
                 try encodeItem(
                     shadow.bounds,
                     color: SIMD4(1, 1, 1, 1),
                     kind: .maskTexture,
-                    texture: try makeTexture(from: shadow.raster),
+                    texture: shadow.texture,
                     clips: clips,
                     context: pass
                 )

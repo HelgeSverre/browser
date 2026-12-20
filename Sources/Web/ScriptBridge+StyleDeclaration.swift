@@ -20,7 +20,15 @@ struct StyleDeclarationBinding {
         guard priority.isEmpty || (kind != .fontFace && kind != .keyframe && important),
             let value = StyleSheet.propertyValue(value, for: property, in: kind)
         else { return }
-        write(read().setting(property: property, value: value, important: important))
+        // CSSOM setProperty updates the style attribute only if a declaration
+        // changed. Replacing cssText has its own unconditional update step.
+        let current = read()
+        if !value.isEmpty, current.value(for: property).utf8.elementsEqual(value.utf8),
+            (current.priority(for: property) == "important") == important
+        {
+            return
+        }
+        write(current.setting(property: property, value: value, important: important))
     }
 
     func remove(property: String) -> String {

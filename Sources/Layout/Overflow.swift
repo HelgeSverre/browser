@@ -77,7 +77,23 @@ struct Overflow {
 extension Box {
     var clipsContents: Bool { overflow.clipsX || overflow.clipsY }
     var isScrollContainer: Bool {
-        overflow.scrollable && !isReplaced && !isGenerated && !isInlineContainer
+        overflow.scrollable && !propagatesOverflowToViewport && !isReplaced && !isGenerated
+            && !isInlineContainer
+    }
+
+    /// CSS Overflow §3.2 propagates overflow from the root, or from the body
+    /// if both root axes are visible. The viewport owns any resulting scroll.
+    func propagateOverflowToViewport(offsets: ElementScrollOffsets) {
+        guard let html = children.first(where: { $0.node.tag == "html" }) else { return }
+        let body = html.children.first { $0.node.tag == "body" }
+        html.propagatesOverflowToViewport = html.clipsContents
+        if let body {
+            body.propagatesOverflowToViewport = !html.clipsContents && body.clipsContents
+        }
+        guard let source = html.clipsContents ? html : body, source.clipsContents else { return }
+        source.scrollOffset = .zero
+        source.wheelOffset = .zero
+        if offsets[source.node] != .zero { offsets[source.node] = .zero }
     }
 
     func resolveOverflow(offsets: ElementScrollOffsets) {
@@ -88,10 +104,12 @@ extension Box {
             child.resolveOverflow(offsets: offsets)
             if child.positioning == .fixed { continue }
             let right =
-                child.overflow.clipsX
+                child.overflow.clipsX && !(child.propagatesOverflowToViewport && child.overflow.allowsWheelX)
                 ? 0 : max(0, child.overflowExtent.width - child.padding.right - child.border.right)
             let below =
-                !child.overflow.clipsY || (node.tag == "#document" && child.overflow.allowsWheelY)
+                !child.overflow.clipsY
+                    || ((node.tag == "#document" || child.propagatesOverflowToViewport)
+                        && child.overflow.allowsWheelY)
                 ? child.overflowExtent.height : 0
             overflowExtent.width = max(overflowExtent.width, child.frame.maxX + right - used.width)
             overflowExtent.height = max(overflowExtent.height, child.frame.maxY + below - used.height)

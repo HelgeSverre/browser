@@ -514,6 +514,7 @@ public actor BrowserSession {
             url,
             from: documentURL,
             credentials: credentials,
+            fetchMode: .cors,
             referrer: nil,
             requestPolicy: requestPolicy,
             inspector: inspector,
@@ -527,6 +528,7 @@ public actor BrowserSession {
         _ url: URL,
         from owner: URL,
         credentials: ScriptCredentials,
+        fetchMode: ScriptFetchMode? = nil,
         referrer: RequestReferrer?,
         requestPolicy: ResourceRequestPolicy?,
         opaqueImport: Bool = false,
@@ -538,6 +540,7 @@ public actor BrowserSession {
             url,
             from: owner,
             credentials: credentials,
+            fetchMode: fetchMode,
             referrer: referrer,
             requestPolicy: requestPolicy,
             opaqueImport: opaqueImport,
@@ -560,7 +563,7 @@ public actor BrowserSession {
         method: FetchMethod = .get,
         headers: AuthorRequestHeaders = .init(),
         cacheMode: FetchCacheMode = .default,
-        noCORS: Bool = false,
+        fetchMode: ScriptFetchMode? = .cors,
         inspector: NetworkLog.Source? = nil,
         maxBytes: Int = .max,
         clientHints: ClientHintContext? = nil
@@ -570,13 +573,13 @@ public actor BrowserSession {
             from: owner,
             topLevel: topLevel,
             credentials: credentials,
+            fetchMode: fetchMode,
             referrer: referrer,
             requestPolicy: requestPolicy,
             opaqueImport: false,
             method: method,
             headers: headers,
             cacheMode: cacheMode,
-            noCORS: noCORS,
             inspector: inspector,
             streaming: true,
             maxBytes: maxBytes,
@@ -638,13 +641,13 @@ public actor BrowserSession {
         from owner: URL,
         topLevel: URL? = nil,
         credentials: ScriptCredentials,
+        fetchMode: ScriptFetchMode? = nil,
         referrer: RequestReferrer?,
         requestPolicy: ResourceRequestPolicy?,
         opaqueImport: Bool,
         method: FetchMethod,
         headers: AuthorRequestHeaders = .init(),
         cacheMode: FetchCacheMode = .default,
-        noCORS: Bool = false,
         inspector: NetworkLog.Source?,
         streaming: Bool = false,
         maxBytes: Int = .max,
@@ -657,7 +660,7 @@ public actor BrowserSession {
                 topLevel: topLevel,
                 credentials: opaqueImport ? .sameOrigin : credentials,
                 cacheMode: cacheMode,
-                noCORS: noCORS,
+                fetchMode: fetchMode,
                 method: opaqueImport ? .get : method,
                 headers: opaqueImport ? .init() : headers
             )
@@ -737,6 +740,7 @@ public actor BrowserSession {
                 // Once a hop crosses sites, returning to the original site cannot
                 // restore stricter cookies for the remainder of this chain.
                 crossedSite = crossedSite || schemefulSite(current) != cookieSite
+                let metadata = script?.metadata(for: current, crossedSite: crossedSite)
                 let cookieContext: CookieContext =
                     crossedSite ? kind.crossSiteContext(for: method) : .sameSite
                 guard requestPolicy?.allows(current) ?? true else { throw BrowserSessionError.policyRejected }
@@ -757,6 +761,7 @@ public actor BrowserSession {
                         to: &request,
                         referrerPolicy: currentReferrer?.policy ?? .strictOriginWhenCrossOrigin
                     )
+                    metadata?.apply(to: &request)
                     // Foundation can uppercase additional methods. Never send a different
                     // method from the one the caller requested and the server authorized.
                     guard request.httpMethod == method else { throw BrowserSessionError.policyRejected }
@@ -767,7 +772,12 @@ public actor BrowserSession {
                     preflight = check
                     if !preflights.allows(check) {
                         hop = inspector?.begin(current, method: "OPTIONS")
-                        let response = try await loadPreflight(check, referrer: referer, hop: hop)
+                        let response = try await loadPreflight(
+                            check,
+                            referrer: referer,
+                            metadata: metadata,
+                            hop: hop
+                        )
                         received = response
                         guard requestPolicy?.allows(response) ?? true else {
                             throw BrowserSessionError.policyRejected
@@ -959,9 +969,11 @@ public actor BrowserSession {
     private func loadPreflight(
         _ preflight: CORSPreflight,
         referrer: String?,
+        metadata: FetchMetadata?,
         hop: NetworkLog.Hop?
     ) async throws -> Response {
         var request = preflight.request(referrer: referrer)
+        metadata?.apply(to: &request)
         if let userAgent = automation.userAgentOverride {
             request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         }

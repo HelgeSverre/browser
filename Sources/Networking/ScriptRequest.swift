@@ -62,6 +62,23 @@ package enum FetchCacheMode: String, Sendable {
     case noStore = "no-store"
 }
 
+package enum ScriptFetchMode: String, Sendable {
+    case cors
+    case noCORS = "no-cors"
+    case sameOrigin = "same-origin"
+}
+
+struct FetchMetadata {
+    let mode: ScriptFetchMode
+    let site: String
+
+    func apply(to request: inout URLRequest) {
+        request.setValue("empty", forHTTPHeaderField: "Sec-Fetch-Dest")
+        request.setValue(mode.rawValue, forHTTPHeaderField: "Sec-Fetch-Mode")
+        request.setValue(site, forHTTPHeaderField: "Sec-Fetch-Site")
+    }
+}
+
 /// Tracks the Fetch redirect chain separately from the site used for cookies.
 struct ScriptRequest {
     private(set) var method: FetchMethod
@@ -69,7 +86,8 @@ struct ScriptRequest {
     let origin: HTTPOrigin
     let credentials: ScriptCredentials
     let cacheMode: FetchCacheMode
-    private let noCORS: Bool
+    private let fetchMode: ScriptFetchMode?
+    private var noCORS: Bool { fetchMode == .noCORS }
     var isOpaque: Bool { noCORS && originHeader != nil }
     private let topLevel: URL
     private var previous: HTTPOrigin?
@@ -80,14 +98,14 @@ struct ScriptRequest {
         topLevel: URL? = nil,
         credentials: ScriptCredentials,
         cacheMode: FetchCacheMode = .default,
-        noCORS: Bool = false,
+        fetchMode: ScriptFetchMode? = nil,
         method: FetchMethod = .get,
         headers: AuthorRequestHeaders = .init()
     ) throws {
-        guard !noCORS || (Self.isSafelisted(method.name) && headers.isCORSSafelisted) else {
+        guard fetchMode != .noCORS || (Self.isSafelisted(method.name) && headers.isCORSSafelisted) else {
             throw BrowserSessionError.policyRejected
         }
-        self.noCORS = noCORS
+        self.fetchMode = fetchMode
         self.topLevel = topLevel ?? documentURL
         self.method = method
         self.headers = headers
@@ -128,6 +146,16 @@ struct ScriptRequest {
         )
     }
 
+    /// Fetch Metadata uses the least trusted relationship in the entire URL list.
+    /// Both redirect flags include the current hop once prepare(for:) has run.
+    func metadata(for url: URL, crossedSite: Bool) -> FetchMetadata? {
+        guard let fetchMode, url.scheme?.lowercased() == "https" || url.isLoopbackAddress else {
+            return nil
+        }
+        let site = crossedSite ? "cross-site" : (originHeader == nil ? "same-origin" : "same-site")
+        return FetchMetadata(mode: fetchMode, site: site)
+    }
+
     static func isSafelisted(_ method: String) -> Bool {
         method == "GET" || method == "HEAD" || method == "POST"
     }
@@ -135,6 +163,9 @@ struct ScriptRequest {
     func apply(to request: inout URLRequest, referrerPolicy: ReferrerPolicy) {
         request.httpMethod = method.name
         headers.apply(to: &request)
+        if fetchMode != nil, request.value(forHTTPHeaderField: "Accept") == nil {
+            request.setValue("*/*", forHTTPHeaderField: "Accept")
+        }
         if cacheMode == .noStore {
             request.cachePolicy = .reloadIgnoringLocalCacheData
             // Fetch §4.6 adds these after CORS checks, only where the author

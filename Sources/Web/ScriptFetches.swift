@@ -16,7 +16,7 @@ final class ScriptFetches {
         let method: FetchMethod
         let headers: AuthorRequestHeaders
         let cacheMode: FetchCacheMode
-        let noCORS: Bool
+        let fetchMode: ScriptFetchMode?
         let credentials: ScriptCredentials
         let policy: ResourceRequestPolicy
         let clientHints: ClientHintContext?
@@ -372,8 +372,7 @@ final class ScriptFetches {
         cacheMode: FetchCacheMode = .default,
         credentials: ScriptCredentials,
         policy: ScriptPolicy,
-        sameOriginOnly: Bool = false,
-        noCORS: Bool = false,
+        fetchMode: ScriptFetchMode = .cors,
         initiatorType: String? = nil,
         context: JSContext
     ) -> Int {
@@ -382,7 +381,7 @@ final class ScriptFetches {
             .fetch,
             from: client,
             position: position,
-            policy: sameOriginOnly && !matchesCSPOrigin(url, client)
+            policy: fetchMode == .sameOrigin && !matchesCSPOrigin(url, client)
                 ? "Same-origin policy" : "Content Security Policy"
         )
         if let violation = policy.violatedConnectionPolicy(for: url) {
@@ -421,9 +420,12 @@ final class ScriptFetches {
                 method: method,
                 headers: headers,
                 cacheMode: cacheMode,
-                noCORS: noCORS,
+                fetchMode: fetchMode,
                 credentials: credentials,
-                policy: policy.connectionPolicy(sameOriginOnly: sameOriginOnly, noCORS: noCORS),
+                policy: policy.connectionPolicy(
+                    sameOriginOnly: fetchMode == .sameOrigin,
+                    noCORS: fetchMode == .noCORS
+                ),
                 clientHints: policy.network?.clientHints,
                 inspector: inspector,
                 notifyChunks: notifyChunks,
@@ -462,7 +464,7 @@ final class ScriptFetches {
                 method: .post(body),
                 headers: headers,
                 cacheMode: .default,
-                noCORS: false,
+                fetchMode: nil,
                 credentials: .include,
                 policy: policy.connectionPolicy(sameOriginOnly: false),
                 clientHints: policy.network?.clientHints,
@@ -540,6 +542,7 @@ final class ScriptFetches {
                             method: request.method,
                             headers: request.headers,
                             cacheMode: request.cacheMode,
+                            fetchMode: request.fetchMode,
                             inspector: request.inspector,
                             clientHints: request.clientHints
                         )
@@ -570,7 +573,7 @@ final class ScriptFetches {
                         method: request.method,
                         headers: request.headers,
                         cacheMode: request.cacheMode,
-                        noCORS: request.noCORS,
+                        fetchMode: request.fetchMode,
                         inspector: request.inspector,
                         clientHints: request.clientHints
                     )
