@@ -9,7 +9,7 @@ final class PerformanceTimeline {
     private enum Kind: String, CaseIterable { case mark, measure, navigation, resource }
     private typealias Record = (value: Entry, object: JSObject)
 
-    /// Timing snapshot for a completed script-initiated resource fetch.
+    /// Timing snapshot for a completed resource fetch.
     final class ResourceTiming: Sendable {
         let name: String
         let initiatorType: String
@@ -35,6 +35,31 @@ final class PerformanceTimeline {
         private let contentType: String
         private let contentEncoding: String
 
+        /// Keep network completion time even when the document consumes a
+        /// deferred script or commits a prepared frame much later.
+        convenience init?(
+            element: String,
+            response: Response,
+            client: URL,
+            clock: PerformanceClock,
+            opaqueClient: Bool = false
+        ) {
+            guard let request = response.timingRequestURL, request.isWebAddress,
+                let fetch = response.navigationTiming
+            else { return nil }
+            self.init(
+                requestURL: request,
+                client: client,
+                response: response,
+                initiatorType: element,
+                clock: clock,
+                fallbackStart: fetch.fetchStart,
+                fallbackEnd: fetch.responseEnd,
+                decodedSize: response.data.count,
+                opaqueClient: opaqueClient
+            )
+        }
+
         init(
             requestURL: URL,
             client: URL,
@@ -43,7 +68,8 @@ final class PerformanceTimeline {
             clock: PerformanceClock,
             fallbackStart: ContinuousClock.Instant,
             fallbackEnd: ContinuousClock.Instant,
-            decodedSize: Int
+            decodedSize: Int,
+            opaqueClient: Bool = false
         ) {
             name = String(requestURL.absoluteString.prefix { $0 != "#" })
             self.initiatorType = initiatorType
@@ -65,7 +91,9 @@ final class PerformanceTimeline {
                 || (!response.crossedOrigin && matchesCSPOrigin(response.url, client)
                     && matchesCSPOrigin(requestURL, client))
             let timingAllowPassed: Bool
-            if sameOrigin {
+            if opaqueClient {
+                timingAllowPassed = false
+            } else if sameOrigin {
                 timingAllowPassed = true
             } else if let passed = response.timingAllowPassed {
                 timingAllowPassed = passed
@@ -115,13 +143,16 @@ final class PerformanceTimeline {
                 responseStart = min(resStart, responseEndTime)
                 nextHopProtocol = fetch?.nextHopProtocol ?? ""
                 deliveryType = fetch?.cached == true ? "cache" : ""
-                responseStatus = response.status
-                contentType = response.mimeType ?? ""
+                // Timing-Allow-Origin permits measuring a transfer. It cannot
+                // expose the status or MIME type of an opaque response.
+                let exposeResponse = sameOrigin || response.isCORS
+                responseStatus = exposeResponse ? response.status : 0
+                contentType = exposeResponse ? (response.mimeType ?? "") : ""
                 let encoding =
                     !response.contentEncoding.isEmpty
                     ? response.contentEncoding
                     : (response.headerValues(for: "Content-Encoding").first?.lowercased() ?? "")
-                contentEncoding = encoding
+                contentEncoding = exposeResponse ? encoding : ""
                 let safeDecoded = max(0, decodedSize)
                 decodedBodySize = Double(safeDecoded)
                 let encoded: Int64
@@ -277,7 +308,7 @@ final class PerformanceTimeline {
     private let events: EventInterfaces
     private let timers: ScriptTimers
     private let supportedTypes: [Kind]
-    private let clock: PerformanceClock
+    let clock: PerformanceClock
     private let isWindow: Bool
     private let detail = JSHostSlot("detail")
     private var entries: [Record] = []

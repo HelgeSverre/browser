@@ -401,6 +401,14 @@ final class ScriptBridge {
     }
 
     func scriptStart(_ response: Response) -> JSSourcePosition {
+        if let timing = PerformanceTimeline.ResourceTiming(
+            element: "script",
+            response: response,
+            client: location.url,
+            clock: performance.clock
+        ) {
+            performance.recordResource(timing)
+        }
         // Attach the fetch decision to the parsed code. Two callbacks with
         // identical source URLs can have different disclosure requirements.
         let muted =

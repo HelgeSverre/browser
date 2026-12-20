@@ -102,6 +102,42 @@ import Testing
         #expect(workerResult == .value("true"))
     }
 
+    @Test func elementRequestsBelongToTheInitiatingTimeline() async throws {
+        let session = makeSession()
+        let page = Page(
+            html: """
+                <body>
+                <script src="/first.js"></script>
+                <iframe src="/child.html"></iframe><iframe srcdoc="local"></iframe>
+                <script>
+                  const other = document.createElement("script");
+                  other.src = "https://other.example/second.js";
+                  document.body.appendChild(other);
+                  window.onload = () => {
+                    const frame = document.querySelector("iframe").contentWindow;
+                    function entries(w) {
+                      return w.performance.getEntriesByType("resource").map(e =>
+                        [e.initiatorType, new URL(e.name).pathname, e.responseStatus].join(":")
+                      ).sort().join(",");
+                    }
+                    const remote = performance.getEntriesByName(other.src, "resource")[0];
+                    document.title = [window.runs, frame.runs, entries(window), entries(frame),
+                      remote?.decodedBodySize > 0 && remote.contentType === ""].join("|");
+                  };
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "2|1|iframe:/child.html:200,script:/first.js:200,script:/second.js:0|script:/inside.js:200|true"
+        )
+    }
+
     @Test func recordsFetchAndXHRResourceTimings() async throws {
         let session = makeSession()
         let page = Page(
@@ -391,7 +427,7 @@ private final class ResourceAndReportingProtocol: URLProtocol, @unchecked Sendab
         if url.host == "other.example" {
             headers["Access-Control-Allow-Origin"] = "*"
             switch url.path {
-            case "/tao-star":
+            case "/tao-star", "/second.js":
                 headers["Timing-Allow-Origin"] = "*"
             case "/tao-match":
                 headers["Timing-Allow-Origin"] = "https://example.org"
@@ -401,7 +437,17 @@ private final class ResourceAndReportingProtocol: URLProtocol, @unchecked Sendab
                 break
             }
         }
-        let body = Data("hello".utf8)
+        let body: Data
+        switch url.pathExtension {
+        case "js":
+            headers["Content-Type"] = "text/javascript"
+            body = Data("window.runs = (window.runs || 0) + 1".utf8)
+        case "html":
+            headers["Content-Type"] = "text/html"
+            body = Data("<script src='/inside.js'></script>".utf8)
+        default:
+            body = Data("hello".utf8)
+        }
         let response = HTTPURLResponse(
             url: url,
             statusCode: 200,
