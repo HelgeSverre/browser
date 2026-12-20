@@ -76,6 +76,8 @@ public final class Page {
 
     private var parsedAuthorSheets: [ObjectIdentifier: (css: String, sheet: ParsedAuthorStyleSheet)] = [:]
     private var linkedSheetPreparation: LinkedSheetPreparation?
+    /// A scriptless document may get its first realm from a parent frame or the console.
+    private var pendingSheetTimings: [PerformanceTimeline.ResourceTiming] = []
     private(set) var displayPreferences: ClientHintPreferences?
     private var mediaPreferences: MediaPreferences { displayPreferences?.mediaPreferences ?? .init() }
     private var composedSheet: (inputs: [SheetCacheKey], sheet: StyleSheet)?
@@ -549,6 +551,7 @@ public final class Page {
         windowDocument.window.detach(windowDocument)
         scripts?.close()
         scripts = nil
+        pendingSheetTimings.removeAll()
         timeline.close()
         clientGeometry = nil
         closeInlineFrames()
@@ -1213,6 +1216,8 @@ public final class Page {
                 }
             }
         }
+        // Publish in parser order. Links sharing one request also share one timing entry.
+        var reportedSheets: Set<Resources.SheetRequest> = []
         var pendingFrameScripts: [Node] = []
         var deferred: [(Node, DocumentScript, ScriptPolicy)] = []
         var original = elements.makeIterator()
@@ -1228,6 +1233,15 @@ public final class Page {
                 if let path = sheets[ObjectIdentifier(node)],
                     let response = fetched[path]
                 {
+                    if reportedSheets.insert(path).inserted {
+                        let media = node["media"] ?? ""
+                        let blocking =
+                            node.parent?.tag == "head"
+                            && (media.isEmpty
+                                || MediaQuery(media, preferences: mediaPreferences)
+                                    .matches(viewportWidth: viewportWidth, viewportHeight: viewportHeight))
+                        recordStyleSheetTiming(response, renderBlocking: blocking)
+                    }
                     externalSheet = styleSheet(for: node, response: response)
                 }
                 activateStyleSheet(node, externalSheet: externalSheet)
@@ -1439,6 +1453,24 @@ public final class Page {
         prepared = true
     }
 
+    private func recordStyleSheetTiming(_ response: Response, renderBlocking: Bool) {
+        guard permitsScripting,
+            let timing = PerformanceTimeline.ResourceTiming(
+                element: "link",
+                response: response,
+                client: url,
+                clock: scripts?.performance.clock ?? PerformanceClock(now: frameClock, origin: timeOrigin),
+                renderBlocking: renderBlocking,
+                opaqueClient: sandboxedOrigin
+            )
+        else { return }
+        if let scripts {
+            scripts.performance.recordResource(timing)
+        } else {
+            pendingSheetTimings.append(timing)
+        }
+    }
+
     private func styleSheet(for node: Node, response: Response) -> DocumentStyleSheets.Sheet {
         let original = String(decoding: response.data, as: UTF8.self)
         let source = Self.rebaseStyleSheet(original, at: response.url)
@@ -1524,6 +1556,8 @@ public final class Page {
         bridge.reportHandlerDiagnostic = { [weak self] in self?.record($0) }
         bridge.reportFailure = { [weak self] in self?.recordRuntimeFailure($0, details: $1, origin: $2) }
         scripts = bridge
+        for timing in pendingSheetTimings { bridge.performance.recordResource(timing) }
+        pendingSheetTimings.removeAll()
         return bridge
     }
 
@@ -2569,6 +2603,7 @@ public final class Page {
     ) throws {
         guard scripts === bridge, authorSheets.hasCurrentRequest(for: node) else { return }
         if case .success(let response) = result, Self.supportsStyleSheet(response) {
+            recordStyleSheetTiming(response, renderBlocking: false)
             activateStyleSheet(node, externalSheet: styleSheet(for: node, response: response))
             bridge.needsLayout = true
             try node.dispatchEvent(DOMEvent(type: "load"))

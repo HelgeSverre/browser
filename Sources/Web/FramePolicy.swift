@@ -31,6 +31,7 @@ struct FrameSandbox: Equatable, Sendable {
 /// Frame lifecycle owns creating a child document only after `load` succeeds.
 struct FramePolicy: Sendable {
     let embedderURL: URL
+    let opaqueEmbedder: Bool
     let ancestorURLs: [URL]
     let topLevelURL: URL
     let sandbox: FrameSandbox
@@ -54,6 +55,7 @@ struct FramePolicy: Sendable {
         initiator: Page? = nil
     ) {
         self.embedderURL = embedderURL
+        opaqueEmbedder = policy?.opaqueOrigin ?? false
         self.ancestorURLs = ancestorURLs
         self.topLevelURL = topLevelURL ?? ancestorURLs.last ?? embedderURL
         self.sandbox = FrameSandbox.parse(sandbox)

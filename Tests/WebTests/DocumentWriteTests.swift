@@ -181,13 +181,14 @@ import Web
         )
     }
 
-    @Test func framesDocumentRestylesAfterWritesAndStyleTextChanges() async throws {
+    @Test(arguments: [false, true])
+    func framesDocumentRestylesAfterWritesAndStyleTextChanges(dynamic: Bool) async throws {
         let session = BrowserSession()
         let page = Page(
             html: #"""
-                <title>pending</title><iframe srcdoc="<script></script>"></iframe><script>
-                  const frame = document.querySelector("iframe");
-                  frame.onload = () => {
+                <title>pending</title><body>\#(dynamic ? "" : "<iframe srcdoc='<script></script>'></iframe>")<script>
+                  const frame = document.querySelector("iframe") || document.createElement("iframe");
+                  frame.onload = () => setTimeout(() => {
                     const doc = frame.contentDocument;
                     doc.open();
                     doc.write("<style>img { height: 10px; }</style><img alt='' src='data:image/gif;base64,"
@@ -197,7 +198,7 @@ import Web
                     let tries = 0;
                     const measure = () => {
                       if (!image.complete && ++tries < 50) { setTimeout(measure, 10); return; }
-                      const heights = [image.height];
+                      const heights = [image.height, image.naturalHeight, image.offsetHeight, image.getBoundingClientRect().height];
                       doc.styleSheets[0].ownerNode.firstChild.data = "img { height: 20px; }";
                       heights.push(image.height);
                       doc.styleSheets[0].ownerNode.firstChild.appendData(" img { height: 30px; }");
@@ -216,16 +217,28 @@ import Web
                       document.title = heights.join();
                     };
                     setTimeout(measure, 10);
-                  };
+                  }, 0);
+                  if (!frame.parentNode) {
+                    frame.srcdoc = "";
+                    document.body.appendChild(frame);
+                  }
                 </script>
                 """#,
             url: url
         )
         defer { page.close() }
-        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 800, height: 600)))
-        while page.nextTaskDeadline != nil { _ = try await page.runDueTask(session: session) }
+        let size = CGSize(width: 800, height: 600)
+        try await page.prepare(session: session, viewport: .init(size: size))
+        var layout: LayoutEngine? = page.makeLayout(viewport: size)
+        _ = layout?.paint(scroll: 0)
+        while page.nextTaskDeadline != nil {
+            if let update = try await page.runDueTask(session: session), update.applyLayout(to: &layout) {
+                if layout == nil { layout = page.makeLayout(viewport: size) }
+                _ = layout?.paint(scroll: 0)
+            }
+        }
         #expect(page.diagnostics.isEmpty)
-        #expect(page.title == "10,20,30,40,50,4,true,40,3")
+        #expect(page.title == "10,1,10,10,20,30,40,50,4,true,40,3")
     }
 
     @Test func documentStreamSharesBufferAcrossRealmsAndFollowsScriptingFlag() async throws {

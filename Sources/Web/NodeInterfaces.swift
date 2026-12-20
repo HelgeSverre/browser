@@ -157,10 +157,12 @@ struct NodeInterfaces {
                 bridge.installOffsets(on: $0)
                 bridge.installClick(on: $0)
                 bridge.installHTMLElementReflection(on: $0)
+                bridge.installElementPresentation(on: $0, namespace: .html)
             }
         )
         svg = SVGInterfaces(bridge, inheriting: element)
         mathML = context.installHostInterface("MathMLElement", inheriting: element) {
+            bridge.installElementPresentation(on: $0, namespace: .mathML)
             bridge.installDataset(on: $0, namespace: .mathML)
             bridge.installNonce(on: $0, namespace: .mathML)
         }

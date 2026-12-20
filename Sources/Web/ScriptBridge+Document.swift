@@ -82,7 +82,6 @@ extension ScriptBridge {
         // A retained implementation can expose the same wrapper via a new doctype's ownerDocument.
         JSHostSlot("associated document")[instance] = .object(object)
         object.defineAccessor("domain") { .string(origin?.hostname ?? "") }
-        installElementCollections(on: object, scope: node)
         object.defineAccessor("compatMode") { .string(node.quirksMode ? "BackCompat" : "CSS1Compat") }
         guard node !== document else { return }
         let view: () throws -> JSValue = { [weak self, weak framePage] in

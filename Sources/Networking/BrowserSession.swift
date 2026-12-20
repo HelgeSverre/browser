@@ -39,6 +39,8 @@ public struct Response: Sendable {
     package let referrerPolicy: ReferrerPolicy?
     public let navigationContext: NavigationContext
     package fileprivate(set) var navigationTiming: NavigationFetchTiming?
+    /// Resource Timing names the initial request even after a redirect.
+    package fileprivate(set) var timingRequestURL: URL?
     package fileprivate(set) var timingAllowOrigin: [String] = []
     package fileprivate(set) var timingAllowPassed: Bool?
     package fileprivate(set) var contentEncoding: String = ""
@@ -47,6 +49,7 @@ public struct Response: Sendable {
     package fileprivate(set) var redirected = false
     package fileprivate(set) var crossedOrigin = false
     package fileprivate(set) var isCORS = false
+    package fileprivate(set) var isOpaque = false
     package fileprivate(set) var referrer: String?
     package fileprivate(set) var headers: [String: [String]]
 
@@ -538,7 +541,8 @@ public actor BrowserSession {
         ).response
     }
 
-    /// A final, CORS-filtered head followed by one cancellable body.
+    /// A final response head followed by one cancellable body. An opaque
+    /// transfer must be drained without exposing the head or bytes to script.
     /// Response policies on this path inspect metadata before bytes arrive.
     package func fetchScriptStream(
         _ url: URL,
@@ -550,6 +554,7 @@ public actor BrowserSession {
         method: FetchMethod = .get,
         headers: AuthorRequestHeaders = .init(),
         cacheMode: FetchCacheMode = .default,
+        noCORS: Bool = false,
         inspector: NetworkLog.Source? = nil,
         maxBytes: Int = .max,
         clientHints: ClientHintContext? = nil
@@ -565,6 +570,7 @@ public actor BrowserSession {
             method: method,
             headers: headers,
             cacheMode: cacheMode,
+            noCORS: noCORS,
             inspector: inspector,
             streaming: true,
             maxBytes: maxBytes,
@@ -595,6 +601,7 @@ public actor BrowserSession {
         method: FetchMethod,
         headers: AuthorRequestHeaders = .init(),
         cacheMode: FetchCacheMode = .default,
+        noCORS: Bool = false,
         inspector: NetworkLog.Source?,
         streaming: Bool = false,
         maxBytes: Int = .max,
@@ -607,6 +614,7 @@ public actor BrowserSession {
                 topLevel: topLevel,
                 credentials: opaqueImport ? .sameOrigin : credentials,
                 cacheMode: cacheMode,
+                noCORS: noCORS,
                 method: opaqueImport ? .get : method,
                 headers: opaqueImport ? .init() : headers
             )
@@ -654,7 +662,7 @@ public actor BrowserSession {
         let requiresHTTPS = kind == .subresource && secureContext?.scheme?.lowercased() == "https"
         var hints = context ?? (kind == .navigation ? .navigation : nil)
         hints?.network = networkHints
-        let document = kind == .navigation || timingForDocument
+        let collectTiming = kind == .navigation || timingForDocument
         var restartTime: ContinuousClock.Instant?
         var redirectStart: ContinuousClock.Instant?
         var redirectEnd: ContinuousClock.Instant?
@@ -663,7 +671,8 @@ public actor BrowserSession {
         var redirects = 0
         var crossedOrigin = false
         var timingAllowPassed = true
-        let clientOrigin = site.flatMap(HTTPOrigin.init)
+        let clientOrigin = (script == nil ? secureContext : site).flatMap(HTTPOrigin.init)
+        let checkTimingAccess = (script != nil && !opaqueImport) || timingForDocument
         var script = script
         var form = form
         var currentReferrer = referrer
@@ -700,7 +709,10 @@ public actor BrowserSession {
                 )
                 request.httpShouldHandleCookies = false
                 if !opaqueImport, let script {
-                    script.apply(to: &request)
+                    script.apply(
+                        to: &request,
+                        referrerPolicy: currentReferrer?.policy ?? .strictOriginWhenCrossOrigin
+                    )
                     // Foundation can uppercase additional methods. Never send a different
                     // method from the one the caller requested and the server authorized.
                     guard request.httpMethod == method else { throw BrowserSessionError.policyRejected }
@@ -754,7 +766,7 @@ public actor BrowserSession {
                     streaming: streaming,
                     allowCaching: !automation.cacheDisabled && script?.cacheMode != .noStore,
                     networkHints: hints?.network,
-                    timingForDocument: document
+                    timingForDocument: collectTiming
                 )
                 let task = session.dataTask(with: request)
                 let fetchStart = ContinuousClock.now
@@ -825,7 +837,7 @@ public actor BrowserSession {
                 response.timingAllowOrigin = taoHeaders
                 response.contentEncoding = fields["content-encoding"]?.first?.lowercased() ?? ""
                 response.contentLength = fields["content-length"]?.first.flatMap(Int64.init)
-                if let script, !opaqueImport {
+                if checkTimingAccess {
                     let sameOriginHop =
                         !crossedOrigin && clientOrigin != nil && HTTPOrigin(current) == clientOrigin
                     let hopAllowed =
@@ -838,17 +850,21 @@ public actor BrowserSession {
                             }
                         }
                     timingAllowPassed = timingAllowPassed && hopAllowed
+                }
+                if let script, !opaqueImport {
                     response.headers = try script.exposedHeaders(fields)
-                    response.isCORS = script.originHeader != nil
+                    response.isOpaque = script.isOpaque
+                    response.isCORS = !script.isOpaque && script.originHeader != nil
                 }
                 guard let redirected = redirectURL(from: http, relativeTo: current) else {
                     response.redirected = redirects > 0
                     response.crossedOrigin = crossedOrigin
                     response.referrer = referer
-                    if script != nil, !opaqueImport {
+                    if checkTimingAccess {
+                        response.timingRequestURL = url
                         response.timingAllowPassed = timingAllowPassed
                     }
-                    if (document && !awaitingDecision) || (script != nil && !opaqueImport) {
+                    if (collectTiming && !awaitingDecision) || (script != nil && !opaqueImport) {
                         response.navigationTiming = NavigationFetchTiming(
                             restart: restartTime,
                             redirectStart: crossedOrigin ? nil : redirectStart,

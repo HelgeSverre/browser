@@ -13,17 +13,6 @@ extension Node.InsertionError {
 }
 
 extension ScriptBridge {
-    func installNodeOperations(on object: JSObject, node: Node) {
-        object.defineHostFunction("removeChild") { [weak self, weak node] arguments in
-            guard let self, let node else { return .undefined }
-            let child = try wrappedNode(from: arguments.first)
-            try remove(child, from: node)
-            return wrap(child)
-        }
-        guard node.isElement else { return }
-        installClassList(on: object, node: node)
-    }
-
     func removeNode(_ node: Node) throws {
         if let parent = node.parent { try remove(node, from: parent) }
     }
@@ -32,7 +21,7 @@ extension ScriptBridge {
         let reactions = customElements.removalReactions(child)
         guard parent.remove(child) else { throw JSHostException("NotFoundError", "Node is not a child") }
         mediaPresentation.detach(in: child)
-        needsLayout = true
+        invalidateLayout(rendering: parent)
         reactions?()
     }
 
@@ -51,6 +40,13 @@ extension ScriptBridge {
     func installNodePrototype(on prototype: JSHostInterface) {
         installNodeTraversal(on: prototype)
         installNodeValues(on: prototype)
+        prototype.method("removeChild", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let parent = try wrappedNode(from: receiver)
+            let child = try wrappedNode(from: arguments.first)
+            try remove(child, from: parent)
+            return wrap(child)
+        }
         prototype.method("normalize", length: 0) { [weak self] receiver, _ in
             guard let self else { return .undefined }
             if let node = try treeNode(from: receiver), try node.normalize(step: context.hostIterationStep) {
@@ -349,12 +345,13 @@ extension ScriptBridge {
         if parent.nodeDocument !== document, let frames, let page = frames.owner(of: parent),
             let owner = try page.scriptRealm(using: frames.session)
         {
+            let removesLocalContent = children.contains { $0.root(composed: true) === document }
             try owner.insertChildren(children, into: parent, at: position)
             if frames.owner(of: parent) === page {
                 page.startFrameNavigations(using: frames.session)
                 page.updatePendingResources(using: frames.session)
             }
-            invalidateLayout()
+            if removesLocalContent { invalidateLayout() } else { frameContentChanged(page) }
             return
         }
         let removed = position.removedChildren(of: parent)
@@ -379,6 +376,23 @@ extension ScriptBridge {
     }
 
     func installElementPrototype(on prototype: JSHostInterface) {
+        for (key, attribute) in [("id", "id"), ("className", "class")] {
+            let name = QualifiedName(attribute)
+            prototype.accessor(
+                key,
+                get: { [weak self] receiver in
+                    guard let self else { return .undefined }
+                    return .domString(try wrappedElement(from: receiver).attributeList[dom: name] ?? "")
+                },
+                set: { [weak self] receiver, value in
+                    guard let self else { return }
+                    let node = try wrappedElement(from: receiver)
+                    node.updateAttribute(name, value: try context.domString(value))
+                    invalidateLayout(rendering: node)
+                }
+            )
+        }
+        installClassList(on: prototype)
         installChildNodeMethods(on: prototype, accepting: \.isElement)
         installParentNodeMethods(on: prototype, for: .element)
         installElementSiblings(on: prototype, accepting: \.isElement)

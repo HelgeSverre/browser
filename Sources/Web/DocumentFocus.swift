@@ -261,23 +261,32 @@ extension ScriptBridge {
         )
     }
 
-    func installElementFocus(on object: JSObject, node: Node) {
-        object.defineAccessor(
+    func installElementFocus(on prototype: JSHostInterface, namespace: NodeNamespace) {
+        func element(_ bridge: ScriptBridge, _ receiver: JSValue) throws -> Node {
+            let node = try bridge.wrappedElement(from: receiver)
+            guard node.namespace == namespace else { throw JSError.type("Invalid focus receiver") }
+            return node
+        }
+        prototype.accessor(
             "tabIndex",
-            getter: {
-                .number(Double(node.parsedTabIndex ?? (node.naturallyFocusable ? 0 : -1)))
+            get: { [weak self] receiver in
+                guard let self else { return .undefined }
+                let node = try element(self, receiver)
+                return .number(Double(node.parsedTabIndex ?? (node.naturallyFocusable ? 0 : -1)))
             },
-            setter: { [weak self, weak node] value in
-                guard let self, let node else { return }
+            set: { [weak self] receiver, value in
+                guard let self else { return }
+                let node = try element(self, receiver)
                 let text = value.description
                 guard node["tabindex"] != text else { return }
                 guard node.setAttribute("tabindex", value: text) else { return }
                 focus.reconcile()
-                needsLayout = true
+                invalidateLayout(rendering: node)
             }
         )
-        object.defineHostFunction("focus") { [weak self, weak node] arguments in
-            guard let self, let node else { return .undefined }
+        prototype.method("focus", length: 0) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let node = try element(self, receiver)
             let options = arguments.first.flatMap(FocusOptions.init)
             focus.focusFromScript(
                 node,
@@ -286,8 +295,8 @@ extension ScriptBridge {
             )
             return .undefined
         }
-        object.defineHostFunction("blur") { [weak self, weak node] _ in
-            guard let self, let node, focus.focused === node else { return .undefined }
+        prototype.method("blur", length: 0) { [weak self] receiver, _ in
+            guard let self, focus.focused === (try element(self, receiver)) else { return .undefined }
             focus.focus(nil, visible: false)
             return .undefined
         }
