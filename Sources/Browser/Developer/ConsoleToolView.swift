@@ -83,15 +83,18 @@ final class ConsoleToolView: NSView {
     /// The elements in reading order, for the panel that holds the tool.
     var parts: [NSView] { [filter, levels, sources, log, prompt] }
 
+    /// Drafts, row IDs and disclosure state are document-local even when the tool is hidden.
+    func resetIfDocumentChanged() {
+        guard generation != model.generation else { return }
+        generation = model.generation
+        prompt.discardDraft()
+        shownRows = []
+        log.entries = []
+        log.scrollToTail()
+    }
+
     /// Show the model's rows through the filters, with the counts beside each level.
     func reload() {
-        if generation != model.generation {
-            generation = model.generation
-            prompt.discardDraft()
-            // Row ids and their disclosure state are local to a document.
-            log.entries = []
-            log.scrollToTail()
-        }
         let source = ConsoleModel.SourceFilter.options[sources.selectedIndex]
         let matching = ConsoleModel.matching(model.rows.filter(source.includes), text: filter.text)
         let counts = ConsoleModel.counts(of: matching)
