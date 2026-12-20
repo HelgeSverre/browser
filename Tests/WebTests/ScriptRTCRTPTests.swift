@@ -2,11 +2,25 @@ import Foundation
 import JavaScript
 import Networking
 import Testing
+import WebRTC
 
 @testable import Web
 
 @Suite("WebRTC RTP binding state")
 struct ScriptRTCRTPTests {
+    private final class FrameSource: ScriptMediaRawFrameSource {
+        private(set) var handlers: [UUID: (RTCTrackRawFrame) -> Void] = [:]
+
+        func addRawFrameHandler(_ handler: @escaping (RTCTrackRawFrame) -> Void) -> UUID {
+            let identifier = UUID()
+            handlers[identifier] = handler
+            return identifier
+        }
+
+        func removeRawFrameHandler(_ identifier: UUID) { handlers.removeValue(forKey: identifier) }
+        func stop() {}
+    }
+
     @Test func transceiverBindingsExposeStableSenderReceiverAndLifecycle() async throws {
         let page = Page(
             html: """
@@ -77,6 +91,41 @@ struct ScriptRTCRTPTests {
         defer { page.close() }
         try await page.prepare(session: BrowserSession())
         #expect(page.title == "true,true,true")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func negotiatedDirectionReversesTheRemoteMediaDirection() async throws {
+        let page = Page(
+            html: """
+                <script>
+                (async () => {
+                  const offerer = new RTCPeerConnection();
+                  const answerer = new RTCPeerConnection();
+                  const transceiver = offerer.addTransceiver("audio");
+                  const offer = await offerer.createOffer();
+                  await offerer.setLocalDescription(offer);
+                  await answerer.setRemoteDescription(offer);
+                  const generated = await answerer.createAnswer();
+                  const answer = {
+                    type: "answer",
+                    sdp: generated.sdp.replace("a=recvonly", "a=sendonly")
+                  };
+                  await answerer.setLocalDescription(answer);
+                  await offerer.setRemoteDescription(answer);
+                  document.title = [
+                    transceiver.currentDirection === "recvonly",
+                    answerer.getTransceivers()[0].currentDirection === "sendonly"
+                  ].join(",");
+                  offerer.close();
+                  answerer.close();
+                })();
+                </script>
+                """,
+            url: URL(string: "https://rtp.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "true,true")
         #expect(page.diagnostics.isEmpty)
     }
 
@@ -215,7 +264,7 @@ struct ScriptRTCRTPTests {
         #expect(transceiver.preferredCodecs == [codec])
     }
 
-    @Test func replacingASenderTrackImmediatelyNotifiesTheOwningPeer() throws {
+    @Test func replacingACompatibleSenderTrackRefreshesMediaWithoutNegotiation() throws {
         let context = JSContext()
         guard case .object(let first) = try context.evaluate("({})"),
             case .object(let second) = try context.evaluate("({})")
@@ -228,7 +277,9 @@ struct ScriptRTCRTPTests {
         let transceiver = ScriptRTCRtpTransceiver(kind: "audio", sender: sender, receiver: receiver)
         let peer = ScriptRTCRtpPeerState()
         var changes = 0
+        var mutations = 0
         peer.onTrackChanged = { changes += 1 }
+        peer.onMutation = { mutations += 1 }
         peer.addTransceiver(transceiver)
 
         try sender.replaceTrack(first, kind: "audio")
@@ -236,6 +287,65 @@ struct ScriptRTCRTPTests {
         try sender.replaceTrack(nil, kind: nil)
 
         #expect(changes == 3)
+        #expect(mutations == 0)
+    }
+
+    @Test func mediaBridgeBindsOnlyNegotiatedSendAndReceiveDirections() throws {
+        let context = JSContext()
+        let events = EventInterfaces(context: context)
+        let source = FrameSource()
+        let localTrack = ScriptMediaTrack(kind: .audio, source: source, events: events)
+        let remoteTrack = ScriptMediaTrack(kind: .audio, events: events)
+        guard case .object(let localTrackObject) = try context.evaluate("({})"),
+            case .object(let remoteTrackObject) = try context.evaluate("({})"),
+            case .object(let senderObject) = try context.evaluate("({})")
+        else {
+            Issue.record("Expected host objects")
+            return
+        }
+        localTrackObject.hostState = localTrack
+        remoteTrackObject.hostState = remoteTrack
+        senderObject.hostState = nil
+        let sender = ScriptRTCRtpSender(kind: "audio", trackObject: localTrackObject, streamObjects: [])
+        sender.wrapperObject = senderObject
+        let receiver = ScriptRTCRtpReceiver(kind: "audio", trackObject: remoteTrackObject)
+        receiver.setTrack(remoteTrackObject, streams: [])
+        var delivered = 0
+        let retiredSink = remoteTrack.makeIncomingFrameSink { _ in delivered += 1 }
+        let identity = try RTCDTLSIdentity.makeEphemeral(validFor: .seconds(60))
+        let transport = PeerTransport(identity: identity, interfacePolicy: .loopbackOnly)
+        let bridge = ScriptRTCMediaBridge(transport: transport)
+        defer {
+            bridge.remove(mid: "0", sender: sender, receiver: receiver)
+            transport.close()
+            context.invalidate()
+        }
+
+        bridge.configure(
+            mid: "0",
+            codec: .opus,
+            remoteSSRC: nil,
+            sender: sender,
+            receiver: receiver,
+            sends: false,
+            receives: false
+        )
+        #expect(source.handlers.isEmpty)
+        retiredSink.deliver(
+            .audio(try RTCPCMFrame(samples: [1], sampleRate: 8_000, channelCount: 1), timestamp: 0)
+        )
+        #expect(delivered == 0)
+
+        bridge.configure(
+            mid: "0",
+            codec: .opus,
+            remoteSSRC: nil,
+            sender: sender,
+            receiver: receiver,
+            sends: true,
+            receives: false
+        )
+        #expect(source.handlers.count == 1)
     }
 
     @Test func senderRejectsAStaleParametersTransaction() throws {

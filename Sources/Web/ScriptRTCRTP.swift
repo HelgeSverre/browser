@@ -120,7 +120,6 @@ final class ScriptRTCRtpSender: JSReferenceHolder {
             next.attach(to: wrapperObject)
         }
         onTrackChanged?()
-        peerState?.didMutate()
     }
 
     func setEncodings(_ encodings: [Encoding], transactionID: String) throws {
