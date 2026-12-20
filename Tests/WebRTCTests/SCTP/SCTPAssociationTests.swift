@@ -39,6 +39,45 @@ struct SCTPAssociationTests {
         #expect(try SCTPCodec.decode(encoded) == packet)
     }
 
+    @Test("uses SCTP CRC-32C byte order in the common header")
+    func codecAcceptsLittleEndianChecksumField() throws {
+        // RFC 9260 places the reflected CRC-32C remainder least-significant
+        // byte first, even though the other common-header fields use network
+        // byte order. This is a minimal INIT packet with no parameters.
+        let wire = Data([
+            0x13, 0x88, 0x13, 0x88, 0x00, 0x00, 0x00, 0x00,
+            0xF9, 0x9A, 0x7B, 0x0D,
+            0x01, 0x00, 0x00, 0x14,
+            0x01, 0x02, 0x03, 0x04,
+            0x00, 0x01, 0x00, 0x00,
+            0xFF, 0xFF, 0xFF, 0xFF,
+            0x05, 0x06, 0x07, 0x08,
+        ])
+        let packet = SCTPPacket(
+            sourcePort: 5_000,
+            destinationPort: 5_000,
+            verificationTag: 0,
+            chunks: [
+                .initChunk(
+                    SCTPInit(
+                        initiateTag: 0x0102_0304,
+                        advertisedReceiverWindow: 0x0001_0000,
+                        initialTSN: 0x0506_0708
+                    )
+                )
+            ]
+        )
+
+        #expect(try SCTPCodec.decode(wire) == packet)
+        #expect(try SCTPCodec.encode(packet) == wire)
+
+        var networkOrderChecksum = wire
+        networkOrderChecksum.replaceSubrange(8..<12, with: [0x0D, 0x7B, 0x9A, 0xF9])
+        #expect(throws: SCTPFailure.malformedPacket) {
+            _ = try SCTPCodec.decode(networkOrderChecksum)
+        }
+    }
+
     @Test("performs a cookie handshake and transfers a reliable message")
     func handshakeAndReliableTransfer() async throws {
         let (initiator, responder) = makePeers()
