@@ -167,8 +167,10 @@ extension JSInterpreter {
 
     /// The receiver is already a primitive and the literal cannot escape
     /// through any user code. Its initial lastIndex is zero.
-    func matchLiteral(_ pattern: JSRegExpState, in text: JSString) throws -> JSValue? {
-        guard !pattern.program.flags.contains(.global),
+    func matchLiteral(_ function: JSValue, _ receiver: JSValue, _ argument: JSExpression) throws -> JSValue? {
+        guard case .regExp(let pattern) = argument, case .string(let text) = receiver,
+            case .object(let method) = function, method === regExpIntrinsics.stringMatch,
+            !pattern.program.flags.contains(.global),
             regExpIntrinsics.canMatch(regExpPrototype, symbol: symbols.match)
         else { return nil }
         try step()  // evaluation of the literal
