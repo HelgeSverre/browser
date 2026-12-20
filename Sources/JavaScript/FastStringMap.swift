@@ -138,6 +138,12 @@ extension String: FastStringKey {
     }
 }
 
+extension FastStringMap: Sendable where Key: Sendable, Value: Sendable {}
+
+extension Int: FastMapStoredValue {
+    static var fastMapEmpty: Int { 0 }
+}
+
 /// A copy-on-write string map with inline storage for short ASCII keys and a
 /// dictionary fallback for longer or non-ASCII keys.
 struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: ExpressibleByDictionaryLiteral {

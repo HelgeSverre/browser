@@ -156,7 +156,17 @@ final class ScriptBridge {
     lazy var intersectionObservers = IntersectionObservers(bridge: self)
     lazy var resizeObservers = ResizeObservers(bridge: self)
     private var objects: [ObjectIdentifier: JSObject] = [:]
-    private(set) var nodes: [ObjectIdentifier: Node] = [:]
+
+    // Wrappers already retain their native node. Only the forward map is
+    // needed for identity, including when another realm wraps the same node.
+    var wrappedNodes: some Sequence<Node> {
+        objects.values.lazy.compactMap { $0.hostState as? Node }
+    }
+
+    func nodeWrapperTarget(_ object: JSObject) -> Node? {
+        context.hostState(of: object) as? Node
+    }
+
     let datasetPrototype: JSObject
     lazy var collectionInterfaces = CollectionInterfaces(self)
     var attributeInterfaces: AttributeInterfaces { nodeInterfaces.attributes }
@@ -780,7 +790,6 @@ final class ScriptBridge {
         cachedFileSnapshots.removeAll()
         context.invalidate()
         objects.removeAll()
-        nodes.removeAll()
         styleSheetObjects.removeAll()
     }
 
@@ -959,7 +968,6 @@ final class ScriptBridge {
                 prototype: nodeInterfaces.prototype(for: node, htmlInterface: htmlInterface)
             )
         objects[ObjectIdentifier(node)] = object
-        nodes[ObjectIdentifier(object)] = node
         object.hostState = node
         if let htmlInterface { installElementCollections(on: object, scope: node, for: htmlInterface) }
         if node.tag == "#document" {
@@ -1078,9 +1086,10 @@ extension ScriptBridge: JSHostObjectCache {
             for id in path { roots[id] = root }
             return root
         }
-        for node in nodes.values {
+        for object in objects.values {
+            guard let node = object.hostState as? Node else { continue }
             let root = treeRoot(of: node)
-            guard root !== document, let object = cachedWrapper(for: node) else { continue }
+            guard root !== document else { continue }
             let id = ObjectIdentifier(root)
             if let representative = representatives[id] {
                 graph.visitCached(object, alongside: representative)
@@ -1120,8 +1129,9 @@ extension ScriptBridge: JSHostObjectCache {
     }
 
     func removeCachedObject(_ object: JSObject) {
-        guard let node = nodes.removeValue(forKey: ObjectIdentifier(object)) else { return }
+        guard let node = object.hostState as? Node else { return }
         let id = ObjectIdentifier(node)
+        guard objects[id] === object else { return }
         objects[id] = nil
         attributeInterfaces.forget(node)
         canvases.forget(node)
