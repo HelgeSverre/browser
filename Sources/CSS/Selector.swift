@@ -230,6 +230,7 @@ private func addingSpecificity(_ lhs: Int, _ rhs: Int) -> Int {
 private struct MatchContext {
     let scope: Node?
     var shadowHost: Node?
+    var visitedLink: Node?
     let stack = NativeStackLimit()
 
     // The host replaces the shadow root for child and descendant selectors,
@@ -354,9 +355,11 @@ struct Selector: Sendable {
         return matchesOriginating(node, scope: scope)
     }
 
-    func matchesOriginating(_ node: Node, scope: Node? = nil, shadowHost: Node? = nil) -> Bool {
+    func matchesOriginating(_ node: Node, scope: Node? = nil, shadowHost: Node? = nil, visited: Bool = false)
+        -> Bool
+    {
         guard !components.isEmpty else { return false }
-        var context = MatchContext(scope: scope, shadowHost: shadowHost)
+        var context = MatchContext(scope: scope, shadowHost: shadowHost, visitedLink: visited ? node : nil)
         return matches(node, context: &context)
     }
 
@@ -721,8 +724,11 @@ private enum Condition: Sendable {
                 if let scope = context.scope, scope.tag != "#document" { return node === scope }
                 return node.parent?.tag == "#document"
             case "root": return node.parent?.tag == "#document"
-            case "link", "any-link":
-                return (node.tag == "a" || node.tag == "area") && node.attributeList["href"] != nil
+            case "link", "any-link", "visited":
+                guard node.tag == "a" || node.tag == "area", node.attributeList["href"] != nil else {
+                    return false
+                }
+                return name == "any-link" || (name == "visited") == (node === context.visitedLink)
             case "empty":
                 // Selectors §3.6.5.1: only elements and non-zero-length text affect emptiness.
                 return !node.children.contains { !$0.isCharacterData || ($0.isText && !$0.data.isEmpty) }

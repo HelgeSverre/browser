@@ -185,6 +185,20 @@ struct InlineTests {
     }
 
     @Test func shapedTextAdvancesByItsMeasuredWidth() throws {
+        // An unstyled boundary inside a word must preserve the same glyph
+        // positions as a single shaped run, even after many short fragments.
+        for word in ["millimeter", "subdivision"] {
+            let fragments = word.map { "<span>\($0)</span>" }.joined()
+            let runs = render(fragments, style: "font:19px Menlo").runs
+            let font = try #require(runs.first?.font)
+            let full = CTLineCreateWithAttributedString(
+                attributedText(word, font: font, spacing: TextSpacing())
+            )
+            let last = try #require(runs.last)
+            #expect(
+                abs(last.origin.x - CTLineGetOffsetForStringIndex(full, word.utf16.count - 1, nil)) < 0.000001
+            )
+        }
         let line = render("<span>Wide</span><span>next</span>")
         let first = try #require(line.runs.first)
         let next = try #require(line.runs.last)

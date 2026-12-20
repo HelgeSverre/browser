@@ -14,7 +14,13 @@ enum NavigatedDocument {
         guard let type = response.mimeType?.trimmingCharacters(in: .whitespaces).lowercased()
         else { return nil }
         if let xml = xmlContentType(type) {
-            return xmlDocument(response.data, contentType: xml)
+            let document = xmlDocument(response.data, contentType: xml)
+            // Only a successfully parsed tree can contain XHTML script elements.
+            // Parsing for DOMParser and other inert consumers stays unchanged.
+            for node in document.descendants where node.htmlInterface == .webHTMLScriptElement {
+                node.scriptState = .parserInserted
+            }
+            return document
         }
         if isPlainText(type) {
             return textDocument(ScriptBodyInit.decodeText(response.data))

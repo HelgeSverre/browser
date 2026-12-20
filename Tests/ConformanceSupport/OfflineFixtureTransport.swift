@@ -3,7 +3,8 @@ import Networking
 
 /// Intercept every request so an unavailable or cross-origin fixture can never reach the network.
 open class OfflineFixtureTransport: URLProtocol, @unchecked Sendable {
-    package static let origin = URL(string: "https://web-platform.test")!
+    open class var origin: URL { URL(string: "https://web-platform.test")! }
+    open class func statusCode(for request: URLRequest) -> Int { 200 }
 
     package static func session() -> BrowserSession {
         let configuration = URLSessionConfiguration.ephemeral
@@ -54,7 +55,12 @@ open class OfflineFixtureTransport: URLProtocol, @unchecked Sendable {
                 headers[name] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
             }
         }
-        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!
+        let response = HTTPURLResponse(
+            url: url,
+            statusCode: Self.statusCode(for: request),
+            httpVersion: nil,
+            headerFields: headers
+        )!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: resolved.body)
         client?.urlProtocolDidFinishLoading(self)

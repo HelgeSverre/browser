@@ -22,6 +22,7 @@ struct ScriptPolicy: Sendable {
     private var fontLists: [CSPSourceList] = []
     private var imageLists: [CSPSourceList] = []
     private var workerLists: [CSPSourceList] = []
+    private(set) var objectSources: [CSPSourceList] = []
     private(set) var frameSources: [CSPSourceList] = []
     private(set) var formActions: [CSPSourceList] = []
     private var trustedTypesDirectives: [TrustedTypesDirective] = []
@@ -67,6 +68,9 @@ struct ScriptPolicy: Sendable {
         // form-action is a navigation directive and has no default-src fallback.
         if let actions = directives["form-action"] {
             formActions.append(CSPSourceList(tokens: actions))
+        }
+        if let objects = directives["object-src"] ?? directives["default-src"] {
+            objectSources.append(CSPSourceList(tokens: objects))
         }
         if let frames = directives["frame-src"] ?? directives["child-src"] ?? directives["default-src"] {
             frameSources.append(CSPSourceList(tokens: frames))

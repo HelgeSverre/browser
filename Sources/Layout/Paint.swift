@@ -122,6 +122,7 @@ extension Engine {
         embeddedContentProvider: LayoutEngine.EmbeddedContentProvider?,
         selection: SelectionPaint? = nil,
         controlSelectionPalette: SelectionPalette = .fallback,
+        transparent: Bool = false,
         observesGeometry: Bool = false,
         recording: ScrollSnapshot.Recording? = nil
     ) -> LayoutResult {
@@ -138,7 +139,7 @@ extension Engine {
             observesGeometry: observesGeometry,
             recording: recording
         )
-        return pass.run()
+        return pass.run(transparent: transparent)
     }
 }
 
@@ -257,8 +258,8 @@ private final class PaintPass {
         }
     }
 
-    func run() -> LayoutResult {
-        result.displayList.commands.append(.fill(canvas, Color(repeating: 1), radius: 0))
+    func run(transparent: Bool) -> LayoutResult {
+        if !transparent { result.displayList.commands.append(.fill(canvas, Color(repeating: 1), radius: 0)) }
         if let source = canvasSource, let html {
             // The propagated body background uses the root's positioning box.
             let rootRect = html.frame.offsetBy(dx: 0, dy: -scroll)
@@ -550,7 +551,7 @@ private final class PaintPass {
             )
         }
         let content = box.contentBox(in: local)
-        if box.node.tag == "iframe", !box.isGenerated {
+        if box.embedsDocument, !box.isGenerated {
             let id = ObjectIdentifier(box.node)
             result.embeddedViewports[id] = space.map(content)
             result.embeddedViewportOrder.append(id)
@@ -926,7 +927,7 @@ private final class PaintPass {
         {
             result.displayList.commands.append(indicator)
         }
-        if box.node.tag == "iframe", !box.isGenerated,
+        if box.embedsDocument, !box.isGenerated,
             space.map(content).intersects(contentClip.bounds),
             let child = embeddedContentProvider?(
                 ObjectIdentifier(box.node),

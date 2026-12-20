@@ -171,7 +171,7 @@ struct ScrollGeometry {
         init?(box: Box, rect: CGRect, origin: CGPoint) {
             // These boxes publish additional per-frame state, have ink outside
             // their ordinary bounds, or can defer work to a later paint phase.
-            guard box.node.tag != "iframe", box.select == nil, box.textGeometry == nil,
+            guard !box.embedsDocument, box.select == nil, box.textGeometry == nil,
                 box.ellipsized == nil, box.style["outline-style"]?.lowercased() != "solid",
                 box.style["box-shadow"] == nil || box.style["box-shadow"] == "none"
             else { return nil }

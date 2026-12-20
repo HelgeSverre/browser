@@ -361,7 +361,7 @@ package struct ScrollSnapshot: Sendable {
         /// and expansion of patterned borders must stay viewport-limited.
         func accepts(_ box: Box, rect: CGRect) -> Bool {
             if box.style["background-attachment"]?.lowercased().contains("fixed") == true
-                || (box.node.tag == "iframe" && !rect.isEmpty)
+                || (box.embedsDocument && !rect.isEmpty)
             {
                 supported = false
             }

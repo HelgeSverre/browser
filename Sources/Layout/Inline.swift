@@ -6,6 +6,18 @@ import Graphics
 
 private typealias InlineText = (text: String, box: Box, baselineRoot: Box?)
 
+/// A boundary inside a word with unchanged shaping and ink must not
+/// accumulate a layout unit of rounding per DOM text node.
+private func startsTextFragment(_ left: InlineText?, _ right: InlineText?) -> Bool {
+    guard left?.box !== right?.box else { return false }
+    guard let left, let right, left.text != " ", right.text != " ",
+        left.baselineRoot === right.baselineRoot, left.box.spacing == right.box.spacing,
+        left.box.fontCascade.spaceKerning === right.box.fontCascade.spaceKerning,
+        left.box.color == right.box.color
+    else { return true }
+    return false
+}
+
 extension Engine {
     /// Measure lines without soft breaks, as for max-content or nowrap. Defer a collapsed
     /// space until the next run, including across inline element boundaries.
@@ -53,7 +65,7 @@ extension Engine {
         func append(_ advance: Double, text: InlineText? = nil) {
             if let pendingSpace { line += pendingSpace }
             pendingSpace = nil
-            if previous?.box !== text?.box { startRun() }
+            if startsTextFragment(previous, text) { startRun() }
             line += advance + kerning(from: previous, to: text)
             previous = text
         }
@@ -1199,7 +1211,13 @@ private struct InlineLineAccumulator {
                     offset,
                     width in
                     let origin = CGPoint(x: paintX + offset, y: baseline)
-                    let command = DrawCommand.text(run, font, box.color, origin: origin, spacing: spacing)
+                    let command = DrawCommand.text(
+                        run,
+                        font,
+                        box.visitedInk ?? box.color,
+                        origin: origin,
+                        spacing: spacing
+                    )
                     let ascent = CTFontGetAscent(font)
                     // Selection backgrounds meet at the logical edge even
                     // when the glyphs overlap it. Only adjust the outer runs.
@@ -1251,7 +1269,8 @@ private struct InlineLineAccumulator {
                     )
                 }
                 x += itemWidth
-                if next?.box !== box {
+                // A separating edge already advances x and starts a new fragment.
+                if let next, startsTextFragment(item.text, next) {
                     let fragmentWidth = x - fragmentStart
                     paintShift += fragmentWidth.layoutUnit(.up) - fragmentWidth
                     fragmentStart = x

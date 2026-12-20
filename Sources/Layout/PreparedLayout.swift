@@ -18,6 +18,7 @@ package final class PreparedLayout {
         scale: Double,
         scrollbarStyle: ScrollbarStyle,
         scrollOffsets: ElementScrollOffsets,
+        visitedLink: ((String) -> Bool)? = nil,
         imageProvider: LayoutEngine.ImageProvider? = nil,
         canvasProvider: LayoutEngine.CanvasProvider? = nil
     ) {
@@ -30,6 +31,7 @@ package final class PreparedLayout {
             scrollOffsets: scrollOffsets
         )
         engine.scrollbarStyle = scrollbarStyle
+        engine.visitedLink = visitedLink
         engine.imageProvider = imageProvider
         engine.canvasProvider = canvasProvider
         root = engine.build(document)

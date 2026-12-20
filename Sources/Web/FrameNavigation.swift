@@ -53,10 +53,17 @@ final class FrameNavigation {
     }
 
     final class Prepared: Sendable {
+        let image: Response?
         private let page: Mutex<Page?>
 
         fileprivate init(_ child: sending Page) {
+            image = nil
             page = Mutex(child)
+        }
+
+        fileprivate init(image: Response) {
+            self.image = image
+            page = Mutex(nil)
         }
 
         func takePage() -> sending Page? {
@@ -74,6 +81,7 @@ final class FrameNavigation {
     init(
         source: Source,
         declaredSource: URL,
+        isObject: Bool = false,
         allow: String? = nil,
         policy: FramePolicy,
         context: InlineFrameContext,
@@ -87,7 +95,7 @@ final class FrameNavigation {
         let timeOrigin = now()
         task = Task { [delivery] in
             let prepared: Prepared?
-            do {
+            func load() async throws -> Prepared {
                 let response: Response
                 let inheritedPolicy: ScriptPolicy?
                 let baseURL: URL?
@@ -114,10 +122,23 @@ final class FrameNavigation {
                     baseURL = base
                 }
                 try Task.checkCancellation()
+                if isObject {
+                    guard (200..<300).contains(response.status), ![204, 205].contains(response.status)
+                    else { throw URLError(.badServerResponse) }
+                    if let type = response.mimeType?.lowercased(), type.hasPrefix("image/"),
+                        type != "image/svg+xml"
+                    {
+                        return Prepared(image: response)
+                    }
+                }
                 let allowScripts = scripting && policy.sandbox.allowsScripts
 
                 // A text, image or XML response never reaches the HTML parser.
                 let committed = NavigatedDocument.nonHTML(for: response)
+                if isObject, committed == nil, let type = response.mimeType, type.lowercased() != "text/html"
+                {
+                    throw URLError(.cannotDecodeContentData)
+                }
                 let child = Page(
                     html: committed == nil ? String(decoding: response.data, as: UTF8.self) : "",
                     url: response.url,
@@ -145,7 +166,10 @@ final class FrameNavigation {
                     timeOrigin: timeOrigin,
                     now: now
                 )
-                prepared = Prepared(child)
+                return Prepared(child)
+            }
+            do {
+                prepared = try await load()
             } catch {
                 prepared = nil
             }

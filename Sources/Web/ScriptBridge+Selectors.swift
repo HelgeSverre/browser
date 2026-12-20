@@ -287,7 +287,9 @@ extension ScriptBridge {
     }
 
     private var frameElements: [Node] {
-        document.descendants.filter { $0.namespace == .html && $0.tag == "iframe" }
+        document.descendants.filter {
+            $0.namespace == .html && ($0.tag == "iframe" || $0.objectRepresentation == .document)
+        }
     }
 
     private var documentNames: [String: [Node]] {
