@@ -480,8 +480,10 @@ actor PeerSession {
             await activateMedia()
             await startSCTP()
         case .stateChanged(.failed), .failed:
+            await closeDataChannelsAfterTerminalTransport()
             output.yield(.connectionState(.failed))
         case .stateChanged(.closed), .closed:
+            await closeDataChannelsAfterTerminalTransport()
             output.yield(.connectionState(.closed))
         case .stateChanged(.new):
             break
@@ -774,21 +776,21 @@ actor PeerSession {
             }
             self.dcep = dcep
         case .closed:
-            await closeDataChannelsAfterTerminalSCTP()
+            await closeDataChannelsAfterTerminalTransport()
             output.yield(.connectionState(.closed))
         case .failed(let failure):
-            await closeDataChannelsAfterTerminalSCTP()
+            await closeDataChannelsAfterTerminalTransport()
             output.yield(.error("SCTP failed: \(failure)"))
             output.yield(.connectionState(.failed))
         }
     }
 
-    /// A terminal SCTP event has no per-stream reset exchange. Release every
-    /// DCEP channel explicitly so the browser can deliver its `close` event
-    /// before the terminal transport state. The DCEP manager handles streams
-    /// with an assigned SCTP identifier; pending handles without one are also
-    /// observable to callers and must close exactly once.
-    private func closeDataChannelsAfterTerminalSCTP() async {
+    /// A terminal DTLS or SCTP event has no per-stream reset exchange. Release
+    /// every DCEP channel explicitly so the browser can deliver its `close`
+    /// event before the terminal transport state. The DCEP manager handles
+    /// streams with an assigned SCTP identifier; pending handles without one
+    /// are also observable to callers and must close exactly once.
+    private func closeDataChannelsAfterTerminalTransport() async {
         let unassigned = pendingChannels.keys.filter { streamByChannel[$0] == nil }
         if var dcep {
             let actions = dcep.associationDidClose()

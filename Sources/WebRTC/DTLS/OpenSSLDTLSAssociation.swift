@@ -152,7 +152,7 @@ public actor OpenSSLDTLSAssociation {
         }
         try await processHandshakeResult(result)
         if state == .connected {
-            try drainApplicationData()
+            try await drainApplicationData()
         }
     }
 
@@ -212,7 +212,20 @@ public actor OpenSSLDTLSAssociation {
         )
     }
 
-    public func close() {
+    public func close() async {
+        guard state != .closed else { return }
+        await sendCloseNotify()
+        finishClosing()
+    }
+
+    private func sendCloseNotify() async {
+        guard let native else { return }
+        let result = rtc_dtls_shutdown(native.pointer)
+        guard result.rawValue >= 0 else { return }
+        try? await drainOutboundDatagrams()
+    }
+
+    private func finishClosing() {
         guard state != .closed else { return }
         retransmissionTask?.cancel()
         retransmissionTask = nil
@@ -286,7 +299,7 @@ public actor OpenSSLDTLSAssociation {
         }
     }
 
-    private func drainApplicationData() throws {
+    private func drainApplicationData() async throws {
         var buffer = Data(repeating: 0, count: 65_535)
         while true {
             let count = try buffer.withUnsafeMutableBytes { bytes in
@@ -296,7 +309,12 @@ public actor OpenSSLDTLSAssociation {
                     bytes.count
                 )
             }
-            if count == 0 { return }
+            if count == 0 {
+                if rtc_dtls_received_close_notify(try nativeSession()) {
+                    finishClosing()
+                }
+                return
+            }
             if count < 0 { throw fail(.applicationDataFailed(nativeError())) }
             continuation.yield(.applicationData(Data(buffer.prefix(Int(count)))))
         }

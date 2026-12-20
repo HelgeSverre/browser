@@ -308,6 +308,18 @@ rtc_dtls_result_t rtc_dtls_write_application_data(rtc_dtls_session_t *session,
   *written = count;
   return result_for(session, result, "Could not encrypt DTLS application data");
 }
+rtc_dtls_result_t rtc_dtls_shutdown(rtc_dtls_session_t *session) {
+  if (session == NULL || session->ssl == NULL)
+    return RTC_DTLS_ERROR;
+  ERR_clear_error();
+  int result = SSL_shutdown(session->ssl);
+  // The first shutdown call sends close_notify then reports zero while it
+  // waits for the peer's acknowledgement. This is a successful partial
+  // shutdown, not a transport error, and its datagram must be drained.
+  if (result == 0)
+    return RTC_DTLS_WANT_READ;
+  return result_for(session, result, "Could not shut down DTLS");
+}
 int64_t rtc_dtls_read_application_data(rtc_dtls_session_t *session,
                                        uint8_t *destination, size_t capacity) {
   if (session == NULL || session->ssl == NULL || destination == NULL ||
@@ -325,6 +337,10 @@ int64_t rtc_dtls_read_application_data(rtc_dtls_session_t *session,
     return 0;
   set_error(session, "Could not decrypt DTLS application data");
   return -1;
+}
+bool rtc_dtls_received_close_notify(const rtc_dtls_session_t *session) {
+  return session != NULL && session->ssl != NULL &&
+         (SSL_get_shutdown(session->ssl) & SSL_RECEIVED_SHUTDOWN) != 0;
 }
 rtc_dtls_result_t
 rtc_dtls_export_srtp_keying_material(rtc_dtls_session_t *session,

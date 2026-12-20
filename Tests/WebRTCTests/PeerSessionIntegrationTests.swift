@@ -141,14 +141,15 @@ struct PeerSessionIntegrationTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
-    func closingATransportClosesItsOpenDataChannelBeforeItsTerminalState() async throws {
+    func remoteTransportClosureClosesAnOpenDataChannelBeforeItsTerminalState() async throws {
         let media: [RTCJSEPMedia] = [.dataChannel(mid: "data")]
         let peers = try await startLoopbackPeers(offerMedia: media, answerMedia: media)
         defer { peers.close() }
 
-        try await waitForLocalChannelClose(
+        try await waitForRemoteChannelClose(
             events: peers.events,
             offerer: peers.offerer,
+            answerer: peers.answerer,
             channel: UUID()
         )
     }
@@ -460,9 +461,10 @@ struct PeerSessionIntegrationTests {
         }
     }
 
-    private func waitForLocalChannelClose(
+    private func waitForRemoteChannelClose(
         events: AsyncStream<ObservedEvent>,
         offerer: PeerTransport,
+        answerer: PeerTransport,
         channel: UUID
     ) async throws {
         try await withThrowingTaskGroup(of: Void.self) { group in
@@ -483,7 +485,7 @@ struct PeerSessionIntegrationTests {
                     where observed.side == .offerer && identifier == channel:
                         guard !opened else { continue }
                         opened = true
-                        offerer.close()
+                        answerer.close()
 
                     case .channelClosed(let identifier)
                     where observed.side == .offerer && identifier == channel:
