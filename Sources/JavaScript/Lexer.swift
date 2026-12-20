@@ -68,16 +68,20 @@ final class JSLexer {
     ]
 
     /// Each group keeps longest matches first and shares token spellings across scans.
-    private static let punctuators = Dictionary(
-        grouping: [
+    private static let punctuators: [[(text: String, scalars: [Unicode.Scalar])]] = {
+        var groups = Array(repeating: [(String, [Unicode.Scalar])](), count: 128)
+        for text in [
             ">>>=", "...", "===", "!==", "**=", "<<=", ">>=", ">>>", "&&=", "||=", "??=",
             "=>", "==", "!=", "<=", ">=", "&&", "||", "??", "?.", "++", "--",
             "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<", ">>", "**",
             "{", "}", "(", ")", "[", "]", ";", ",", ".", ":", "?", "+", "-",
             "*", "/", "%", "!", "=", "<", ">", "&", "|", "^", "~",
-        ].map { (text: $0, scalars: Array($0.unicodeScalars)) },
-        by: { $0.scalars[0] }
-    )
+        ] {
+            let scalars = Array(text.unicodeScalars)
+            groups[Int(scalars[0].value)].append((text, scalars))
+        }
+        return groups
+    }()
 
     let scalars: [Unicode.Scalar]
     let maximumTokens: Int
@@ -237,10 +241,13 @@ final class JSLexer {
             default: throw JSSyntaxFailure("invalid private name")
             }
         }
-        for candidate in JSLexer.punctuators[scalar] ?? [] where matches(candidate.scalars) {
-            if candidate.text == "?.", peek(2).map(JSLexer.isDecimalDigit) == true { continue }
-            index += candidate.scalars.count
-            return JSToken(kind: .punctuator(candidate.text))
+        if scalar.isASCII {
+            for candidate in JSLexer.punctuators[Int(scalar.value)] {
+                guard candidate.scalars.count == 1 || matches(candidate.scalars) else { continue }
+                if candidate.text == "?.", peek(2).map(JSLexer.isDecimalDigit) == true { continue }
+                index += candidate.scalars.count
+                return JSToken(kind: .punctuator(candidate.text))
+            }
         }
         throw JSSyntaxFailure("unexpected character '\(scalar)'", at: index)
     }

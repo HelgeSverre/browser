@@ -142,11 +142,14 @@ final class FontCascade {
         }
     }
 
+    func singleFont(for text: String) -> CTFont? {
+        if faces.isEmpty { return fallback }
+        guard let ascii, text.utf8.allSatisfy({ (32...126).contains($0) }) else { return nil }
+        return ascii
+    }
+
     func forEachRun(in text: String, _ body: (String, CTFont) -> Void) {
-        guard !faces.isEmpty else { return body(text, fallback) }
-        if let ascii, text.utf8.allSatisfy({ (32...126).contains($0) }) {
-            return body(text, ascii)
-        }
+        if let font = singleFont(for: text) { return body(text, font) }
         var start = text.startIndex
         var current: CTFont?
         for index in text.indices {

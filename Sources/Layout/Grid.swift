@@ -1066,7 +1066,7 @@ extension Engine {
         let name = axis == .column ? "column" : "row"
         let auto = container["grid-auto-\(name)s"]
         let lengths = container.lengths
-        let implicit = gridTrack(auto.isEmpty ? "auto" : auto, basis: basis, lengths: lengths)
+        let implicit: GridTrack = auto.isEmpty ? .auto : gridTrack(auto, basis: basis, lengths: lengths)
         let template = gridTracks(
             container["grid-template-\(name)s"],
             basis: basis,
@@ -1080,7 +1080,9 @@ extension Engine {
         // Resolve all lines against the explicit grid before growing it in either direction.
         // The cascade expands the placement shorthands; styles assigned
         // directly may still carry them, so they serve as fallbacks.
-        let property = "grid-\(name)"
+        let property = axis == .column ? "grid-column" : "grid-row"
+        let startProperty = axis == .column ? "grid-column-start" : "grid-row-start"
+        let endProperty = axis == .column ? "grid-column-end" : "grid-row-end"
         let areaLines = axis == .column ? [1, 3] : [0, 2]
         func line(_ value: String, end: Bool) -> Int? {
             if let line = gridLinePosition(value, explicitTrackCount: tracks.count) { return line }
@@ -1097,16 +1099,19 @@ extension Engine {
             return edge ? range.upperBound : range.lowerBound
         }
         let placements = items.map { item in
-            let shorthand = gridPlacementLines(property, item[property]) ?? []
-            let area = gridPlacementLines("grid-area", item["grid-area"]) ?? []
+            let shorthandValue = item[property]
+            let areaValue = item["grid-area"]
+            let shorthand = shorthandValue.isEmpty ? [] : gridPlacementLines(property, shorthandValue) ?? []
+            let area = areaValue.isEmpty ? [] : gridPlacementLines("grid-area", areaValue) ?? []
             func value(_ side: Int) -> String {
-                let longhand = item["\(property)-\(side == 0 ? "start" : "end")"]
+                let longhand = item[side == 0 ? startProperty : endProperty]
                 if !longhand.isEmpty { return longhand }
                 return shorthand.indices.contains(side)
                     ? shorthand[side] : area.isEmpty ? "" : area[areaLines[side]]
             }
             let start = value(0)
             let end = value(1)
+            if start.isEmpty && end.isEmpty { return GridAxisPlacement(start: nil, end: nil, span: 1) }
             return GridAxisPlacement(
                 start: line(start, end: false),
                 end: line(end, end: true),
@@ -1146,6 +1151,18 @@ extension Engine {
         rows: inout GridTrackList,
         dense: Bool
     ) -> [GridPlacement] {
+        // Single-cell auto placements leave no holes. Dense and sparse flow
+        // therefore have the same cursor, even when adding implicit rows.
+        if columns.placements.allSatisfy({ $0.range == nil && $0.span == 1 }),
+            rows.placements.allSatisfy({ $0.range == nil && $0.span == 1 })
+        {
+            let count = columns.tracks.count
+            if let last = items.indices.last { rows.extend(to: last / count + 1) }
+            return items.indices.map { index in
+                let (row, column) = index.quotientAndRemainder(dividingBy: count)
+                return GridPlacement(columns: column..<(column + 1), rows: row..<(row + 1))
+            }
+        }
         var used: GridOccupancy = [:]
         let candidates = items.indices.map { index in
             let column = columns.placements[index]
