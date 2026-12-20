@@ -128,6 +128,7 @@ final class ScriptBridge {
     let windowTarget: DOMEventTarget
     var window: JSObject { context.globalObject }
     var readyState: ReadyState = .loading
+    var documentStreamGeneration = UUID()
     var pendingLoad: (framesReady: () -> Bool, dispatch: () throws -> Void)?
     private var readyLoad: (() throws -> Void)? {
         guard let pendingLoad, !loader.delaysLoad, !imageRequests.hasEvents, pendingLoad.framesReady()

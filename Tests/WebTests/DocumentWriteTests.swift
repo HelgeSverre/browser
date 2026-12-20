@@ -276,4 +276,37 @@ import Web
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "open|shared|true|shown")
     }
+
+    @Test func completedFrameDocumentStreamDispatchesReadinessAndLoadOnce() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: #"""
+                <iframe srcdoc="<p>initial</p>"></iframe>
+                <script>
+                  window.onload = () => setTimeout(() => {
+                    const frame = document.querySelector("iframe");
+                    const doc = frame.contentDocument;
+                    const events = [];
+                    doc.addEventListener("readystatechange", () => events.push(doc.readyState));
+                    doc.addEventListener("DOMContentLoaded", () => events.push("DCL"));
+                    frame.contentWindow.addEventListener("load", () => events.push("load"));
+                    doc.open();
+                    events.push(doc.readyState);
+                    doc.write("<body><p>replacement</p></body>");
+                    doc.close();
+                    doc.close();
+                    setTimeout(() => {
+                      document.title = [doc.body.textContent, ...events, doc.readyState].join("|");
+                    }, 0);
+                  }, 0);
+                </script>
+                """#,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        while page.nextTaskDeadline != nil { _ = try await page.runDueTask(session: session) }
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "replacement|loading|loading|interactive|DCL|complete|load|complete")
+    }
 }

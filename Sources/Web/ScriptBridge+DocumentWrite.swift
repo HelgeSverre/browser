@@ -117,6 +117,11 @@ extension ScriptBridge {
         if owner === document, parserInsertion != nil { return }
         try insertChildren([], into: owner, at: .replaceAll)
         Self.openedBuffers.open(owner)
+        if let bridge = streamBridge(for: owner) {
+            bridge.documentStreamGeneration = UUID()
+            bridge.readyState = .loading
+            try owner.dispatchEvent(DOMEvent(type: "readystatechange"))
+        }
     }
 
     private func closeDocument(_ receiver: JSValue) throws {
@@ -132,6 +137,24 @@ extension ScriptBridge {
         for child in parsed.children {
             try insertChildren([child], into: owner, at: .before(nil))
         }
+        guard let bridge = streamBridge(for: owner) else { return }
+        let generation = bridge.documentStreamGeneration
+        bridge.timers.queueTask(for: owner) { [weak owner, weak bridge] _ in
+            guard let owner, let bridge, !bridge.isClosed, bridge.document === owner,
+                bridge.documentStreamGeneration == generation
+            else { return }
+            bridge.readyState = .interactive
+            try owner.dispatchEvent(DOMEvent(type: "readystatechange"))
+            try owner.dispatchEvent(DOMEvent(type: "DOMContentLoaded", bubbles: true))
+            bridge.readyState = .complete
+            try owner.dispatchEvent(DOMEvent(type: "readystatechange"))
+            try bridge.windowTarget.dispatchEvent(DOMEvent(type: "load"), targetOverride: owner)
+        }
+    }
+
+    private func streamBridge(for owner: Node) -> ScriptBridge? {
+        if owner === document { return self }
+        return frames?.owner(of: owner)?.scripts
     }
 
     private func write(_ values: [JSValue], lineFeed: Bool, to receiver: JSValue) throws {
