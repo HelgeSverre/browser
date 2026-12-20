@@ -42,6 +42,7 @@ let package = Package(
             name: "Web",
             dependencies: [
                 "DOM", "HTML", "CSS", "JavaScript", "WebAssemblyBindings", "Networking", "Layout", "Graphics",
+                "Platform",
             ]
         ),
         .target(
@@ -51,10 +52,10 @@ let package = Package(
                 "PixelTest", "Web", "Platform",
             ]
         ),
-        // The shell libraries depend on nothing in this package, and no engine target imports them.
+        // Engine targets do not import shell libraries.
         .target(name: "Interface"),
         .target(name: "Workspace"),
-        .target(name: "Profile"),
+        .target(name: "Profile", dependencies: ["Platform"]),
         .executableTarget(
             name: "Browser",
             dependencies: [

@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Platform
 import Synchronization
 
 /// The stored form of every profile file: `{"value": …, "version": N}`.
@@ -78,7 +79,7 @@ final class ProfileFiles: Sendable {
         let file = url(name)
         let primary: Data?
         do {
-            primary = try Self.readFile(file)
+            primary = try PrivateFile.read(at: file)
         } catch {
             // An inaccessible file may still be valid. Never quarantine or overwrite it.
             return Loaded(value: nil, failure: .locked)
@@ -96,7 +97,7 @@ final class ProfileFiles: Sendable {
 
         // A previous launch may have stopped after quarantine. The backup must survive a quit
         // without edits and remain available even if repairing the primary fails.
-        guard !unarchived.contains(name), let backup = try? Self.readFile(backupURL(name)) else {
+        guard !unarchived.contains(name), let backup = try? PrivateFile.read(at: backupURL(name)) else {
             return Loaded(value: nil, failure: primary == nil ? nil : .corrupt)
         }
         switch Self.decode(type, from: backup, migrations: migrations) {
@@ -105,7 +106,7 @@ final class ProfileFiles: Sendable {
                 guard !FileManager.default.fileExists(atPath: file.path(percentEncoded: false)) else {
                     return Loaded(value: value, failure: .locked)
                 }
-                try? writeDurably(backup, to: file)
+                try? PrivateFile.write(backup, to: file)
             }
             return Loaded(value: value, failure: .corrupt)
         case .newer(let value):
@@ -113,22 +114,6 @@ final class ProfileFiles: Sendable {
         case .unreadable:
             return Loaded(value: nil, failure: .corrupt)
         }
-    }
-
-    /// Only a missing file counts as an empty store. Directories and links belong to someone else.
-    private static func regularFileExists(at file: URL) throws -> Bool {
-        var info = stat()
-        guard lstat(file.path(percentEncoded: false), &info) == 0 else {
-            if errno == ENOENT { return false }
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-        }
-        guard info.st_mode & S_IFMT == S_IFREG else { throw CocoaError(.fileReadUnknown) }
-        return true
-    }
-
-    private static func readFile(_ file: URL) throws -> Data? {
-        guard try regularFileExists(at: file) else { return nil }
-        return try Data(contentsOf: file)
     }
 
     enum Decoded<Value> {
@@ -216,45 +201,23 @@ final class ProfileFiles: Sendable {
 
     /// Keep the previous contents available until the new file is ready to install.
     private func replace(_ name: String, with data: Data) throws {
-        try writeDurably(data, to: url(name), backup: unarchived.contains(name) ? nil : backupURL(name))
+        let file = url(name)
+        try PrivateFile.write(data, to: file) {
+            if !unarchived.contains(name), try PrivateFile.exists(at: file) {
+                try saveBackup(of: file, to: backupURL(name))
+            }
+        }
     }
 
     /// Keep the old backup until its replacement is ready. Filesystems without hard links
     /// take the same staged write path as the primary.
     private func saveBackup(of file: URL, to backup: URL) throws {
-        let staged = stagingPath()
+        let staged = PrivateFile.stagingPath(in: directory)
         if link(file.path(percentEncoded: false), staged) == 0 {
             defer { unlink(staged) }
-            try Self.install(staged, at: backup)
-        } else if let bytes = try Self.readFile(file) {
-            try writeDurably(bytes, to: backup)
-        }
-    }
-
-    private func stagingPath() -> String {
-        directory.appending(path: ".\(UUID().uuidString).tmp").path(percentEncoded: false)
-    }
-
-    /// Cleanup owns only the file created here. Neither unlink nor a file rename can remove a directory.
-    private func writeDurably(_ data: Data, to file: URL, backup: URL? = nil) throws {
-        let staged = stagingPath()
-        let descriptor = open(staged, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
-        guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-        defer { unlink(staged) }
-        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-        try handle.write(contentsOf: data)
-        try handle.synchronize()
-        try handle.close()
-        if let backup, try Self.regularFileExists(at: file) {
-            try saveBackup(of: file, to: backup)
-        }
-        try Self.install(staged, at: file)
-    }
-
-    private static func install(_ staged: String, at file: URL) throws {
-        _ = try regularFileExists(at: file)
-        guard rename(staged, file.path(percentEncoded: false)) == 0 else {
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            try PrivateFile.install(staged, at: backup)
+        } else if let bytes = try PrivateFile.read(at: file) {
+            try PrivateFile.write(bytes, to: backup)
         }
     }
 
