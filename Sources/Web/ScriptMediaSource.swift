@@ -37,6 +37,7 @@ final class ScriptMediaSource {
                 buffer.reader.reset()
             }
             objects.remove(at: index)
+            playback?.setActiveStreams(Set(buffers.map(\.stream)))
             if let listObject {
                 for i in index..<objects.count { listObject[String(i)] = .object(objects[i]) }
                 listObject[String(objects.count)] = .undefined
@@ -269,6 +270,7 @@ final class ScriptMediaSource {
                 buffer.listeners.installHandler(event, on: object, target: buffer.target)
             }
             source.objects.append(object)
+            source.playback?.setActiveStreams(Set(source.buffers.map(\.stream)))
             source.listObject?[String(source.objects.count - 1)] = .object(object)
             return .object(object)
         }

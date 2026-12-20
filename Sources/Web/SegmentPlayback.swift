@@ -11,7 +11,7 @@ import VideoToolbox
 /// from a sync sample. The serial feed queue owns both read cursors and the
 /// native clock. Decoder callbacks share only the pictures awaiting display.
 final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
-    enum Stream: Sendable { case audio, video }
+    enum Stream: Sendable, Hashable { case audio, video }
     enum Failure: Error { case ended, unsupportedFormat }
 
     private struct Track {
@@ -24,8 +24,34 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
         }
 
         mutating func append(_ sample: CMSampleBuffer) {
-            samples.append(sample)
+            let stamp = decodeTime(of: sample)
+            let insertion: Int
+            if let last = samples.last, decodeTime(of: last) <= stamp {
+                insertion = samples.endIndex
+                samples.append(sample)
+            } else {
+                var lower = samples.startIndex
+                var upper = samples.endIndex
+                while lower < upper {
+                    let middle = lower + (upper - lower) / 2
+                    if decodeTime(of: samples[middle]) <= stamp {
+                        lower = middle + 1
+                    } else {
+                        upper = middle
+                    }
+                }
+                insertion = lower
+                samples.insert(sample, at: insertion)
+            }
+            // A late historical append must remain available for a future
+            // seek, but must not be fed into a renderer past that point.
+            if insertion < next { next += 1 }
             insertRange(for: sample)
+        }
+
+        private func decodeTime(of sample: CMSampleBuffer) -> Double {
+            let time = sample.decodeTimeStamp
+            return (time.isNumeric ? time : sample.presentationTimeStamp).seconds
         }
 
         /// Insert in presentation order. B-frames can arrive out of order,
@@ -48,12 +74,11 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
         }
 
         mutating func seek(to time: Double, video: Bool) {
-            if video,
-                let key = samples.lastIndex(where: {
-                    $0.presentationTimeStamp.seconds <= time && SegmentPlayback.isSync($0)
-                })
-            {
-                next = key
+            if video {
+                next =
+                    samples.lastIndex {
+                        $0.presentationTimeStamp.seconds <= time && SegmentPlayback.isSync($0)
+                    } ?? 0
             } else {
                 next =
                     samples.firstIndex {
@@ -95,6 +120,7 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
     private var decoder: VTDecompressionSession?
     private var audio = Track()
     private var video = Track()
+    private var activeStreams = Set<Stream>()
     private var metadata: Metadata?
     private var end: Double?
     private var size = CGSize.zero
@@ -162,9 +188,26 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
         serialized { stream == .audio ? audio.ranges : video.ranges }
     }
 
+    func setActiveStreams(_ streams: Set<Stream>) {
+        serialized {
+            activeStreams = streams
+            announceMetadata()
+            service()
+        }
+    }
+
+    // An empty SourceBuffer contributes an empty range to the intersection.
+    // Otherwise the faster track can run seconds ahead of the first picture
+    // or sound while its counterpart is still in flight.
+    private var missingTrack: Bool {
+        (activeStreams.contains(.audio) && audio.ranges.isEmpty)
+            || (activeStreams.contains(.video) && video.ranges.isEmpty)
+    }
+
     /// Audio and video can have different leading offsets and their final
     /// samples can end a fraction of a frame apart.
     private func playableRanges() -> [ClosedRange<Double>] {
+        guard !missingTrack else { return [] }
         guard !video.ranges.isEmpty else { return audio.ranges }
         guard !audio.ranges.isEmpty else { return video.ranges }
         var result: [ClosedRange<Double>] = []
@@ -211,7 +254,7 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
     }
 
     private func announceMetadata() {
-        guard !audio.samples.isEmpty || !video.samples.isEmpty else { return }
+        guard !missingTrack, !audio.samples.isEmpty || !video.samples.isEmpty else { return }
         let current = Metadata(duration: end, size: size, hasAudio: !audio.samples.isEmpty)
         guard current != metadata else { return }
         metadata = current
@@ -331,7 +374,7 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
             time = start
         }
 
-        while let sample = audio.firstPending, audioRenderer.isReadyForMoreMediaData {
+        while wantsPlay, let sample = audio.firstPending, audioRenderer.isReadyForMoreMediaData {
             audioRenderer.enqueue(sample)
             audio.next += 1
         }
