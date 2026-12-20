@@ -40,6 +40,61 @@ struct PeerSessionIntegrationTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
+    func independentPeersReconnectAfterAnICESDPRestart() async throws {
+        let media: [RTCJSEPMedia] = [.dataChannel(mid: "data")]
+        let peers = try await startLoopbackPeers(offerMedia: media, answerMedia: media)
+        defer { peers.close() }
+
+        let restartedOfferCredentials = uniqueCredentials(prefix: "restartoffer")
+        let restartedAnswerCredentials = uniqueCredentials(prefix: "restartanswer")
+        let restartedOffer = try RTCJSEPNegotiator.makeOffer(
+            configuration: configuration(
+                identity: peers.offererIdentity,
+                sessionID: 1,
+                sessionVersion: 2,
+                usernameFragment: restartedOfferCredentials.usernameFragment,
+                password: restartedOfferCredentials.password,
+                media: media
+            )
+        )
+        let restartedAnswer = try RTCJSEPNegotiator.makeAnswer(
+            to: restartedOffer,
+            configuration: configuration(
+                identity: peers.answererIdentity,
+                sessionID: 2,
+                sessionVersion: 2,
+                usernameFragment: restartedAnswerCredentials.usernameFragment,
+                password: restartedAnswerCredentials.password,
+                media: media
+            )
+        )
+
+        try await waitForRestartedLoopbackConnection(
+            events: peers.events,
+            offerer: peers.offerer,
+            answerer: peers.answerer,
+            offer: try RTCSDP.serialize(restartedOffer),
+            answer: try RTCSDP.serialize(restartedAnswer)
+        )
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func closingATransportEmitsOneClosedStateThenFinishesItsEventStream() async throws {
+        let identity = try RTCDTLSIdentity.makeEphemeral(validFor: .seconds(60))
+        let transport = PeerTransport(identity: identity, interfacePolicy: .loopbackOnly)
+
+        transport.close()
+        transport.close()
+
+        let events = try await collectEventsUntilTransportFinishes(transport.events)
+        let closedStates = events.filter {
+            if case .connectionState(.closed) = $0 { return true }
+            return false
+        }
+        #expect(closedStates.count == 1)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
     func independentPeersDeliverAuthenticatedRTPAndRTCPOverLoopback() async throws {
         let offererSSRC: UInt32 = 0x1000_0001
         let answererSSRC: UInt32 = 0x2000_0001
@@ -165,6 +220,8 @@ struct PeerSessionIntegrationTests {
         return .init(
             offerer: offerer,
             answerer: answerer,
+            offererIdentity: offererIdentity,
+            answererIdentity: answererIdentity,
             events: events,
             output: eventOutput,
             observers: [offererObserver, answererObserver]
@@ -182,12 +239,13 @@ struct PeerSessionIntegrationTests {
     private func configuration(
         identity: RTCDTLSIdentity,
         sessionID: UInt64,
+        sessionVersion: UInt64 = 1,
         usernameFragment: String,
         password: String,
         media: [RTCJSEPMedia]
     ) throws -> RTCJSEPConfiguration {
         RTCJSEPConfiguration(
-            origin: .init(sessionID: sessionID, sessionVersion: 1),
+            origin: .init(sessionID: sessionID, sessionVersion: sessionVersion),
             iceCredentials: .init(usernameFragment: usernameFragment, password: password),
             fingerprint: try .init(value: identity.sha256Fingerprint),
             media: media
@@ -241,6 +299,25 @@ struct PeerSessionIntegrationTests {
             }
             _ = try await group.next()
             group.cancelAll()
+        }
+    }
+
+    private func collectEventsUntilTransportFinishes(
+        _ events: AsyncStream<PeerTransport.Event>
+    ) async throws -> [PeerTransport.Event] {
+        try await withThrowingTaskGroup(of: [PeerTransport.Event].self) { group in
+            group.addTask {
+                var received: [PeerTransport.Event] = []
+                for await event in events { received.append(event) }
+                return received
+            }
+            group.addTask {
+                try await Task.sleep(for: .seconds(12))
+                throw LoopbackFailure.timedOut
+            }
+            guard let result = try await group.next() else { throw LoopbackFailure.eventStreamEnded }
+            group.cancelAll()
+            return result
         }
     }
 
@@ -305,6 +382,68 @@ struct PeerSessionIntegrationTests {
                             answererClosed = true
                         }
                         if textDelivered && binaryDelivered && offererClosed && answererClosed { return }
+
+                    case .connectionState(.failed), .error, .channelError:
+                        throw LoopbackFailure.transportFailure
+
+                    default:
+                        break
+                    }
+                }
+                throw LoopbackFailure.eventStreamEnded
+            }
+            group.addTask {
+                try await Task.sleep(for: .seconds(12))
+                throw LoopbackFailure.timedOut
+            }
+            _ = try await group.next()
+            group.cancelAll()
+        }
+    }
+
+    private func waitForRestartedLoopbackConnection(
+        events: AsyncStream<ObservedEvent>,
+        offerer: PeerTransport,
+        answerer: PeerTransport,
+        offer: String,
+        answer: String
+    ) async throws {
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                var initialConnections = Set<PeerSide>()
+                var restartedConnections = Set<PeerSide>()
+                var restartStarted = false
+
+                for await observed in events {
+                    switch observed.event {
+                    case .connectionState(.connected):
+                        if restartStarted {
+                            restartedConnections.insert(observed.side)
+                            if restartedConnections == Set([.offerer, .answerer]) { return }
+                        } else {
+                            initialConnections.insert(observed.side)
+                            if initialConnections == Set([.offerer, .answerer]) {
+                                restartStarted = true
+                                offerer.submit(
+                                    .localDescription(
+                                        sdp: offer,
+                                        isOffer: true,
+                                        servers: [],
+                                        relayOnly: false
+                                    )
+                                )
+                                answerer.submit(.remoteDescription(sdp: offer, isOffer: true))
+                                answerer.submit(
+                                    .localDescription(
+                                        sdp: answer,
+                                        isOffer: false,
+                                        servers: [],
+                                        relayOnly: false
+                                    )
+                                )
+                                offerer.submit(.remoteDescription(sdp: answer, isOffer: false))
+                            }
+                        }
 
                     case .connectionState(.failed), .error, .channelError:
                         throw LoopbackFailure.transportFailure
@@ -431,6 +570,8 @@ struct PeerSessionIntegrationTests {
 private struct LoopbackPeers {
     let offerer: PeerTransport
     let answerer: PeerTransport
+    let offererIdentity: RTCDTLSIdentity
+    let answererIdentity: RTCDTLSIdentity
     let events: AsyncStream<ObservedEvent>
     let output: AsyncStream<ObservedEvent>.Continuation
     let observers: [Task<Void, Never>]
