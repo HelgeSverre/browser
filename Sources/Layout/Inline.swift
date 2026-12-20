@@ -86,8 +86,8 @@ extension Engine {
                                 + kerning(from: previous, to: space)
                             previous = space
                         }
-                    case .word(let word, let run):
-                        append(run?.width ?? textWidth(word, box: item), text: (word, item, baselineRoot))
+                    case .word(let word, let advanceWidth):
+                        append(advanceWidth ?? textWidth(word, box: item), text: (word, item, baselineRoot))
                     }
                 }
             } else if item.node.tag == "br" {
@@ -154,9 +154,9 @@ extension Engine {
 
         // A break opportunity is a position within a run. Round both endpoints
         // to layout units, keeping fractional advances for the next segment.
-        func measure(_ segment: String, run: MeasuredRun? = nil) {
+        func measure(_ segment: String, advanceWidth: Double? = nil) {
             let start = advance
-            advance += run?.width ?? textWidth(segment, box: box)
+            advance += advanceWidth ?? textWidth(segment, box: box)
             width = max(width, advance.layoutUnit(.up, scale: scale, from: start))
         }
 
@@ -174,10 +174,10 @@ extension Engine {
                 }
             case .word(let word, _) where breakWithinWords:
                 for cluster in word { measure(String(cluster)) }
-            case .word(let word, let run):
+            case .word(let word, let advanceWidth):
                 let breaks = hyphenBreaks(in: word)
                 if breaks.isEmpty {
-                    measure(word, run: run)
+                    measure(word, advanceWidth: advanceWidth)
                     continue
                 }
                 var start = word.startIndex
@@ -197,16 +197,12 @@ extension Engine {
         _ text: String,
         box: Box,
         spacing: TextSpacing? = nil,
-        measured: MeasuredRun? = nil,
+        measured: Double? = nil,
         onRun: (String, CTFont, Double, Double) -> Void = { _, _, _, _ in }
     ) -> Double {
-        if let measured {
-            onRun(text, measured.font, 0, measured.width)
-            return measured.width
-        }
         var advance = 0.0
         box.fontCascade.forEachRun(in: text) { run, font in
-            let width = runWidth(run, font: font, spacing: spacing ?? box.spacing)
+            let width = measured ?? runWidth(run, font: font, spacing: spacing ?? box.spacing)
             onRun(run, font, advance, width)
             advance += width
         }
@@ -318,12 +314,20 @@ extension Engine {
                 case .space(let left, let right):
                     if mode.collapses && collapsingSpace { continue }
                     let spacing = spaceSpacing(in: box, left: left, right: right)
-                    let run = measuredRun(" ", box: box, spacing: spacing)
+                    let advanceWidth = singleRunWidth(" ", box: box, spacing: spacing)
                     output.add(
-                        .text(" ", box: box, breakBefore: true, context: context, spacing: spacing, run: run)
+                        .text(
+                            " ",
+                            box: box,
+                            breakBefore: true,
+                            context: context,
+                            spacing: spacing,
+                            advanceWidth: advanceWidth
+                        ),
+                        wraps: mode.wraps
                     )
                     collapsingSpace = mode.collapses
-                case .word(let value, let run):
+                case .word(let value, let advanceWidth):
                     output.add(
                         .text(
                             value,
@@ -331,8 +335,9 @@ extension Engine {
                             breakBefore: output.items.last { !$0.isClosingEdge }?.isAtomic == true,
                             context: context,
                             spacing: box.spacing,
-                            run: run
-                        )
+                            advanceWidth: advanceWidth
+                        ),
+                        wraps: mode.wraps
                     )
                     collapsingSpace = false
                 }
@@ -383,9 +388,9 @@ extension Engine {
         }
     }
 
-    private func measuredRun(_ text: String, box: Box, spacing: TextSpacing) -> MeasuredRun? {
+    private func singleRunWidth(_ text: String, box: Box, spacing: TextSpacing) -> Double? {
         guard let font = box.fontCascade.singleFont(for: text) else { return nil }
-        return MeasuredRun(font: font, width: runWidth(text, font: font, spacing: spacing))
+        return runWidth(text, font: font, spacing: spacing)
     }
 
     private func inlinePieces(_ box: Box, mode: InlineWhitespace) -> [InlinePiece] {
@@ -404,7 +409,7 @@ extension Engine {
 
         func finishWord() {
             if !word.isEmpty {
-                result.append(.word(word, measuredRun(word, box: box, spacing: box.spacing)))
+                result.append(.word(word, singleRunWidth(word, box: box, spacing: box.spacing)))
                 word = ""
             }
         }
@@ -419,7 +424,7 @@ extension Engine {
                     }
                     result.append(.space(previous, next))
                 } else {
-                    result.append(.word(space, measuredRun(space, box: box, spacing: box.spacing)))
+                    result.append(.word(space, singleRunWidth(space, box: box, spacing: box.spacing)))
                 }
                 space = ""
             }
@@ -567,13 +572,8 @@ final class InlineTextCache {
     }
 }
 
-struct MeasuredRun {
-    let font: CTFont
-    let width: Double
-}
-
 private enum InlinePiece {
-    case word(String, MeasuredRun?)
+    case word(String, Double?)
     case space(Character?, Character?)
     case `break`
 }
@@ -670,7 +670,7 @@ private enum InlineItem {
         breakBefore: Bool,
         context: InlineContext?,
         spacing: TextSpacing,
-        run: MeasuredRun? = nil
+        advanceWidth: Double? = nil
     )
     case atomic(Box, context: InlineContext?)
     case edge(InlineEdge, context: InlineContext)
@@ -812,14 +812,14 @@ private struct InlineLineAccumulator {
         }
     }
 
-    mutating func add(_ item: InlineItem) {
+    mutating func add(_ item: InlineItem, wraps: Bool? = nil) {
         if case .atomic(let box, _) = item, box.frame.size == .zero {
             // Atomic inline boxes establish their own formatting context. Text
             // nodes never reach this path, which prevents recursive text layout.
             engine.layout(box, width: width)
         }
         let itemWidth = measure(item)
-        let doesWrap = engine.whitespaceMode(of: item.box).wraps
+        let doesWrap = wraps ?? engine.whitespaceMode(of: item.box).wraps
         let kern = item.text == nil ? 0 : engine.kerning(from: precedingText, to: item.text)
         if doesWrap, used + kern + itemWidth > width, let text = item.text?.text {
             let breaks = hyphenBreaks(in: text)
@@ -1254,7 +1254,7 @@ private struct InlineLineAccumulator {
                 }
                 x += edge.advance(in: box)
                 fragmentStart = x
-            case .text(let string, _, _, let context, let spacing, let run):
+            case .text(let string, _, _, let context, let spacing, let advanceWidth):
                 if !openGroups.isEmpty || context?.groups.isEmpty == false {
                     transition(to: context?.groups ?? [])
                 }
@@ -1272,7 +1272,7 @@ private struct InlineLineAccumulator {
                 let generated = box.node.parent?.tag == "#generated"
                 var remaining = string.utf8.count
                 let shadowStart = container.lines.count
-                let advance = engine.textWidth(string, box: box, spacing: spacing, measured: run) {
+                let advance = engine.textWidth(string, box: box, spacing: spacing, measured: advanceWidth) {
                     run,
                     font,
                     offset,
@@ -1556,8 +1556,8 @@ private struct InlineLineAccumulator {
 
     private func measure(_ item: InlineItem) -> Double {
         switch item {
-        case .text(let string, let box, _, _, let spacing, let run):
-            return run?.width ?? engine.textWidth(string, box: box, spacing: spacing)
+        case .text(let string, let box, _, _, let spacing, let advanceWidth):
+            return advanceWidth ?? engine.textWidth(string, box: box, spacing: spacing)
         case .edge(let edge, let context): return edge.advance(in: context.box)
         case .atomic(let box, _):
             // Atomic layout ran before measuring. A zero size, including an
