@@ -13,6 +13,12 @@ struct JavaScriptTests {
         #expect(try context.evaluate("let total = 4").description == "undefined")
         #expect(try context.evaluate("total += 6").description == "10")
         #expect(try context.evaluate("total").description == "10")
+        #expect(
+            try context.evaluate("globalThis.rate = 3; function read() { return rate; } read()").description
+                == "3"
+        )
+        #expect(try context.evaluate("globalThis.rate = 4; read()").description == "4")
+        #expect(try context.evaluate("let rate = 8; read()").description == "8")
     }
 
     @Test("host functions provide explicit synchronous browser bridges")

@@ -605,16 +605,6 @@ public final class JSObject: CustomStringConvertible {
         storage.containsPacked(packed)
     }
 
-    @inline(__always) func fastOwnDataValue(_ key: JSPropertyKey) -> JSValue? {
-        guard kind == .ordinary, proxy == nil, typedArray == nil, hostOperations == nil,
-            case .string(let name) = key
-        else { return nil }
-        return storage.withValueRead(name) { property -> JSValue? in
-            if case .data(let value) = property.pointee.slot { return value }
-            return nil
-        } ?? nil
-    }
-
     /// Definitive own-property existence for an ordinary object with no
     /// exotic storage. Nil when the ordinary property machinery must decide.
     @inline(__always) func fastContainsOwn(_ key: JSPropertyKey) -> Bool? {

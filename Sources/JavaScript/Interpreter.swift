@@ -2184,6 +2184,8 @@ final class JSInterpreter {
         for name in program.varNames where globalObject.ownProperty(name) == nil && !globalObject.extensible {
             throw JSError.type("cannot declare global variable '\(name)'")
         }
+        // A later script may shadow a previously resolved global property.
+        if !program.declarations.lexicals.isEmpty { bindingEpoch &+= 1 }
         for lexical in program.declarations.lexicals {
             globalScope.bindings[lexical.name] = JSScope.Binding(
                 value: .undefined,
@@ -2259,12 +2261,16 @@ final class JSInterpreter {
         return (raw, slot)
     }
 
-    /// Fast path for reading a declarative binding through the static layout cache.
-    func fastStaticBindingValue(_ identifier: JSIdentifier, in scope: JSScope) -> JSValue? {
-        guard let resolved = fastCachedStaticResolution(identifier, in: scope), resolved.slot >= 0 else {
-            return nil
-        }
+    /// The cache remembers a binding's location, never the property's value.
+    /// Recheck global data properties on each read. Getters, deletions and
+    /// inherited names continue through the full environment lookup.
+    private func fastStaticBindingValue(_ identifier: JSIdentifier, in scope: JSScope) -> JSValue? {
+        guard let resolved = fastCachedStaticResolution(identifier, in: scope) else { return nil }
         let target = Unmanaged<JSScope>.fromOpaque(resolved.raw).takeUnretainedValue()
+        if resolved.slot < 0 {
+            guard let raw = target.objectRaw else { return nil }
+            return Unmanaged<JSObject>.fromOpaque(raw).takeUnretainedValue().fastOwnDataValue(identifier)
+        }
         return target.cachedBindingValue(slot: resolved.slot, identifier: identifier)
     }
 

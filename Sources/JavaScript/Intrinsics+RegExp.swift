@@ -381,31 +381,48 @@ extension JSInterpreter {
             return this
         }
 
-        accessor("flags") { interpreter, this, _, _ in
-            let object = try regExp(this, "flags")
-            var text = ""
-            let names: [(String, Character)] = [
-                ("hasIndices", "d"), ("global", "g"), ("ignoreCase", "i"), ("multiline", "m"),
-                ("dotAll", "s"),
-                ("unicode", "u"), ("unicodeSets", "v"), ("sticky", "y"),
-            ]
-            for (name, letter) in names where JSInterpreter.toBoolean(try interpreter.get(object, name)) {
-                text.append(letter)
-            }
-            return .string(text)
-        }
-        let flagNames: [(String, JSRegExpFlags)] = [
-            ("hasIndices", .hasIndices), ("global", .global), ("ignoreCase", .ignoreCase),
-            ("multiline", .multiline), ("dotAll", .dotAll), ("unicode", .unicode),
-            ("unicodeSets", .unicodeSets), ("sticky", .sticky),
+        let flagNames = [
+            "hasIndices", "global", "ignoreCase", "multiline", "dotAll", "unicode", "unicodeSets", "sticky",
         ]
-        for (name, flag) in flagNames {
-            accessor(name) { _, this, _, _ in
+        let getters = zip(flagNames, JSRegExpFlags.letters).map { name, entry in
+            let (letter, flag) = entry
+            let function = getter(prototype, name) { _, this, _, _ in
                 let object = try regExp(this, name)
                 if let state = object.regExp { return .boolean(state.program.flags.contains(flag)) }
                 if object === prototype { return .undefined }
                 throw JSError.type("RegExp.prototype.\(name) requires a regular expression")
             }
+            return (name: name, letter: letter, function: function, key: name.packedASCII)
+        }
+        accessor("flags") { interpreter, this, _, _ in
+            let object = try regExp(this, "flags")
+            // RegExpAlloc installs a non-configurable lastIndex. With no other
+            // own names, unchanged intrinsic getters can read the flags together.
+            if let state = object.regExp, object.prototype === prototype, object.storage.count == 1,
+                getters.allSatisfy({ entry in
+                    guard let key = entry.key,
+                        case .accessor(let getter, _) = prototype.storage.lookupPacked(key)?.slot
+                    else { return false }
+                    return getter === entry.function
+                })
+            {
+                return .string(state.program.flags.text)
+            }
+            var text = ""
+            for entry in getters where JSInterpreter.toBoolean(try interpreter.get(object, entry.name)) {
+                text.append(entry.letter)
+            }
+            return .string(text)
+        }
+        for entry in getters {
+            prototype.defineOwn(
+                entry.name,
+                JSProperty(
+                    slot: .accessor(getter: entry.function, setter: nil),
+                    writable: false,
+                    enumerable: false
+                )
+            )
         }
         accessor("source") { _, this, _, _ in
             let object = try regExp(this, "source")

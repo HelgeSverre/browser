@@ -4,6 +4,23 @@ import Testing
 
 @Suite("ECMAScript source validation and embedding semantics")
 struct LanguageSemanticsTests {
+    @Test("regular expression search preserves sticky positions, Unicode and overridden flags")
+    func searchAndFlagOverrides() throws {
+        let source = """
+            const re = /k./iu, sticky = /b/y;
+            const match = re.exec("😀K!");
+            const first = sticky.exec("ab");
+            sticky.lastIndex = 1;
+            const second = sticky.exec("ab");
+            const before = re.flags;
+            Object.defineProperty(RegExp.prototype, "global", { get() { return this === re; } });
+            const after = re.flags;
+            Object.defineProperty(re, "unicode", { value: false });
+            [match.index, match[0], first === null, second.index, before, after, re.flags].join();
+            """
+        #expect(try JSContext().evaluate(source).description == "2,K!,true,1,iu,giu,gi")
+    }
+
     @Test("constructors returning objects still observe this, new.target and prototype access")
     func constructorReplacementObjects() throws {
         let source = """
