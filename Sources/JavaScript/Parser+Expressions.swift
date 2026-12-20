@@ -15,24 +15,41 @@ extension JSParser {
                 advance()
                 if current.newlineBefore { return .yield(nil) }
                 if consume("*") { return .yieldStar(try assignment(allowIn: allowIn)) }
-                if isExpressionDelimiter { return .yield(nil) }
+                if Self.isExpressionDelimiter(current.kind) { return .yield(nil) }
                 return .yield(try assignment(allowIn: allowIn))
             }
-            if let arrow = try arrowFunction(allowIn: allowIn) { return arrow }
+            // A lone value in a list needs the usual strict-mode and binding
+            // checks, but cannot start a call, member chain or operator.
+            switch current.kind {
+            case .identifier(let name):
+                let next = peek()
+                if name != "await", Self.isExpressionDelimiter(next) { return try primaryValue() }
+                if name == "async" || next == .punctuator("=>"),
+                    let arrow = try arrowFunction(allowIn: allowIn)
+                {
+                    return arrow
+                }
+            case .punctuator("("):
+                if let arrow = try arrowFunction(allowIn: allowIn) { return arrow }
+            case .number, .string, .bigInt, .keyword("true"), .keyword("false"), .keyword("null"),
+                .keyword("this"):
+                if Self.isExpressionDelimiter(peek()) { return try primaryValue() }
+            default: break
+            }
             let start = index
             // Parse the first operand before entering any operator tails. Nested literals
             // and call arguments need no suspended binary or conditional parser frames.
             let first = try binaryOperand(minimumPrecedence: 1, allowIn: allowIn)
             // A delimiter after a single operand closes all three operator tails.
-            if isExpressionDelimiter { return first }
+            if Self.isExpressionDelimiter(current.kind) { return first }
             let condition = try binaryTail(first, from: start, minimumPrecedence: 1, allowIn: allowIn)
             let left = try conditionalTail(condition, allowIn: allowIn)
             return try assignmentTail(left, from: start, allowIn: allowIn)
         }
     }
 
-    private var isExpressionDelimiter: Bool {
-        switch current.kind {
+    private static func isExpressionDelimiter(_ kind: JSToken.Kind) -> Bool {
+        switch kind {
         case .punctuator(","), .punctuator(")"), .punctuator("]"), .punctuator("}"),
             .punctuator(";"), .punctuator(":"):
             return true
@@ -46,12 +63,12 @@ extension JSParser {
         allowIn: Bool
     ) throws -> JSExpression {
         if isPunctuator("=>") { throw JSSyntaxFailure("invalid arrow function parameter list") }
-        guard case .punctuator(let operation) = current.kind,
-            JSParser.assignmentOperators.contains(operation)
+        guard case .punctuator(let text) = current.kind,
+            text.utf8.last == UInt8(ascii: "="), let operation = JSAssignmentOperator(text)
         else { return left }
         // Parenthesized targets give no name to an anonymous function assigned to them.
         let namesFunction = tokens[start].kind != .punctuator("(")
-        if operation == "=" {
+        if operation == .assign {
             switch left {
             case .array, .object:
                 let pattern = try assignmentPattern(left, from: start)
@@ -60,8 +77,7 @@ extension JSParser {
             default: break
             }
         }
-        try checkTarget(left, operation: operation)
-        guard let operation = JSAssignmentOperator(operation) else { return left }
+        try checkTarget(left, operation: text)
         advance()
         let right = try assignment(allowIn: allowIn)
         if namesFunction, case .identifier(let identifier) = left,
@@ -200,21 +216,18 @@ extension JSParser {
             default: break
             }
         }
-        while let operation = binaryOperator(allowIn: allowIn),
-            let precedence = JSParser.binaryPrecedence[operation], precedence >= minimumPrecedence
+        while let text = binaryOperator(allowIn: allowIn),
+            let (operation, precedence) = JSParser.binaryOperators[text], precedence >= minimumPrecedence
         {
-            guard let binaryOperation = JSBinaryOperator(operation) else {
-                throw JSSyntaxFailure("unsupported binary operator '\(operation)'")
-            }
             advance()
             let rightStart = index
             let right = try recursing {
                 try binary(
-                    minimumPrecedence: operation == "**" ? precedence : precedence + 1,
+                    minimumPrecedence: operation == .power ? precedence : precedence + 1,
                     allowIn: allowIn
                 )
             }
-            if operation == "??" {
+            if operation == .nullishCoalescing {
                 let rightParenthesized = isParenthesized(from: rightStart)
                 if (JSParser.isLogical(left) && !leftParenthesized)
                     || (JSParser.isLogical(right) && !rightParenthesized)
@@ -222,7 +235,7 @@ extension JSParser {
                     throw JSSyntaxFailure("'??' cannot be mixed with '||' or '&&' without parentheses")
                 }
             }
-            left = JSParser.foldBinary(left, binaryOperation, right)
+            left = JSParser.foldBinary(left, operation, right)
             leftParenthesized = false
         }
         return left
@@ -397,9 +410,12 @@ extension JSParser {
         var value = base
         var isOptionalChain = false
         while true {
-            if consume(".") {
+            switch current.kind {
+            case .punctuator("."):
+                advance()
                 value = try member(of: value)
-            } else if consume("?.") {
+            case .punctuator("?."):
+                advance()
                 isOptionalChain = true
                 if consume("(") {
                     value = .optionalCall(value, try arguments(), sourcePositions?[start])
@@ -412,13 +428,15 @@ extension JSParser {
                 } else {
                     value = try member(of: value, optional: true)
                 }
-            } else if consume("[") {
+            case .punctuator("["):
+                advance()
                 let key = try expression()
                 try expect("]")
                 value = .member(value, key)
-            } else if consume("(") {
+            case .punctuator("("):
+                advance()
                 value = .call(value, JSCallArguments(try arguments()), sourcePositions?[start])
-            } else if case .template(let head) = current.kind {
+            case .template(let head):
                 guard !isOptionalChain else {
                     throw JSSyntaxFailure("a template cannot follow an optional chain")
                 }
@@ -428,11 +446,10 @@ extension JSParser {
                     JSTemplateSite(cooked: parts.strings, raw: parts.raw),
                     expressions
                 )
-            } else {
-                break
+            default:
+                return isOptionalChain ? .optionalChain(value) : value
             }
         }
-        return isOptionalChain ? .optionalChain(value) : value
     }
 
     private func primary() throws -> JSExpression {

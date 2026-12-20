@@ -130,15 +130,20 @@ final class JSParser {
         "implements", "interface", "let", "package", "private", "protected", "public", "static", "yield",
     ]
 
-    static let binaryPrecedence: [String: Int] = [
-        "??": 1, "||": 2, "&&": 3, "|": 4, "^": 5, "&": 6, "==": 7, "!=": 7, "===": 7, "!==": 7, "<": 8,
-        "<=": 8, ">": 8, ">=": 8, "instanceof": 8, "in": 8, "<<": 9, ">>": 9, ">>>": 9, "+": 10, "-": 10,
-        "*": 11, "/": 11, "%": 11, "**": 12,
-    ]
-
-    static let assignmentOperators: Set<String> = [
-        "=", "+=", "-=", "*=", "/=", "%=", "**=", "<<=", ">>=", ">>>=", "&=", "|=", "^=", "&&=", "||=", "??=",
-    ]
+    static let binaryOperators: [String: (operation: JSBinaryOperator, precedence: Int)] = {
+        let levels: [[JSBinaryOperator]] = [
+            [.nullishCoalescing], [.logicalOr], [.logicalAnd], [.bitwiseOr], [.bitwiseXor], [.bitwiseAnd],
+            [.looselyEqual, .looselyNotEqual, .strictlyEqual, .strictlyNotEqual],
+            [.lessThan, .lessThanOrEqual, .greaterThan, .greaterThanOrEqual, .instanceOf, .inOperator],
+            [.leftShift, .rightShift, .unsignedRightShift], [.add, .subtract],
+            [.multiply, .divide, .remainder], [.power],
+        ]
+        var result: [String: (JSBinaryOperator, Int)] = [:]
+        for (level, operators) in levels.enumerated() {
+            for op in operators { result[op.rawValue] = (op, level + 1) }
+        }
+        return result
+    }()
 
     var tokens: JSLexer {
         didSet { cachedCurrent = nil }
