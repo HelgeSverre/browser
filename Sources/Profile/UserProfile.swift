@@ -30,8 +30,8 @@ public enum ProfileLocation: Sendable, Equatable {
         let files: ProfileFiles? =
             switch location {
             case .memory: nil
-            // Retention and clearing apply to every copy of the browsing history.
-            case .directory(let url): ProfileFiles(directory: url, unarchived: ["history"])
+            // Retention and clearing apply to every copy of history and cookies.
+            case .directory(let url): ProfileFiles(directory: url, unarchived: ["history", "cookies"])
             }
         let bookmarks = Self.open("bookmarks", default: BookmarkTree(), migrations: [], files, scheduler)
         let favorites = Self.open("favorites", default: Favorites(), migrations: [], files, scheduler)
@@ -58,18 +58,40 @@ public enum ProfileLocation: Sendable, Equatable {
             }
             return store
         }
-        precondition(
-            !name.isEmpty
-                && name.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") },
-            "A store name must be a plain file name."
-        )
+        Self.validateStoreName(name)
         let store = Self.open(name, default: value, migrations: migrations, files, scheduler)
         stores[name] = store
         return store
     }
 
+    package var storageDirectory: URL? { files?.directory }
+
     /// Whether the profile could not acquire its exclusive lock and must not modify files on disk.
     public var isReadOnly: Bool { files?.isReadOnly ?? false }
+
+    /// Opens a profile file for a store that owns its value on another actor. The writer saves
+    /// a complete snapshot synchronously through the same lock and atomic replacement as other stores.
+    package func openSnapshot<Value: Codable & Sendable>(
+        _ name: String,
+        default value: Value
+    ) -> (value: Value, write: (@Sendable (Value) -> Bool)?) {
+        Self.validateStoreName(name)
+        guard let files else { return (value, nil) }
+        let loaded = files.load(Value.self, from: name, migrations: [])
+        let initial = loaded.value ?? value
+        guard !files.isReadOnly, loaded.failure != .locked, loaded.failure != .newerVersion else {
+            return (initial, nil)
+        }
+        return (
+            initial,
+            { snapshot in
+                guard let data = try? ProfileFiles.encode(snapshot, version: 1) else { return false }
+                let generation = files.nextGeneration(for: name)
+                files.write(data, to: name, generation: generation)
+                return files.hasWritten(name, through: generation)
+            }
+        )
+    }
 
     /// Called on the main actor when a store's write fails and remains unsaved.
     public var onWriteFailure: (@MainActor () -> Void)? {
@@ -82,6 +104,14 @@ public enum ProfileLocation: Sendable, Equatable {
         for store in stores.values {
             store.flush()
         }
+    }
+
+    private static func validateStoreName(_ name: String) {
+        precondition(
+            !name.isEmpty
+                && name.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") },
+            "A store name must be a plain file name."
+        )
     }
 
     private static func open<Value: Codable & Sendable & Equatable>(

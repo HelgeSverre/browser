@@ -261,7 +261,9 @@ public actor BrowserSession {
     // Fetch's HTTP-redirect fetch algorithm rejects the next hop after twenty redirects.
     private static let maximumRedirects = 20
     private let session: URLSession
-    var cookieStore = CookieStore()
+    var cookieStore: CookieStore
+    private let writeCookies: (@Sendable ([Cookie]) -> Bool)?
+    private var savedCookies: [Cookie]
     var automation = SessionAutomationControls()
     private var clientHints = ClientHintStore()
     private let networkHints = NetworkHints()
@@ -287,6 +289,22 @@ public actor BrowserSession {
         storageDirectory: URL? = nil,
         isReadOnly: Bool = false
     ) {
+        self.init(
+            configuration: configuration,
+            storageDirectory: storageDirectory,
+            isReadOnly: isReadOnly,
+            savedCookies: [],
+            writeCookies: nil
+        )
+    }
+
+    package init(
+        configuration: URLSessionConfiguration = .ephemeral,
+        storageDirectory: URL? = nil,
+        isReadOnly: Bool = false,
+        savedCookies: [Cookie],
+        writeCookies: (@Sendable ([Cookie]) -> Bool)?
+    ) {
         let copied = configuration.copy() as! URLSessionConfiguration
         copied.httpShouldSetCookies = false
         copied.httpCookieStorage = nil
@@ -296,6 +314,15 @@ public actor BrowserSession {
         requestConcurrency = max(1, copied.httpMaximumConnectionsPerHost)
         localStorage = LocalStorage(storageDirectory: storageDirectory, isReadOnly: isReadOnly)
         session = URLSession(configuration: copied)
+        let restored = CookieStore(restoring: savedCookies)
+        cookieStore = restored
+        self.writeCookies = writeCookies
+        // Remove cookies that expired between launches, even if this session makes no writes.
+        if savedCookies != restored.entries, writeCookies?(restored.entries) == true {
+            self.savedCookies = restored.entries
+        } else {
+            self.savedCookies = savedCookies
+        }
     }
 
     deinit { session.invalidateAndCancel() }
@@ -357,7 +384,7 @@ public actor BrowserSession {
                 navigationContext: context.navigationContext
             )
             guard requestPolicy?.allows(response) ?? true else { throw BrowserSessionError.policyRejected }
-            cookieStore.receive(cookies, for: destination, context: context)
+            receiveCookies(cookies, for: destination, context: context)
             return WebSocketConnection(session: self, task: task, response: http)
         } catch {
             task.cancel()
@@ -747,7 +774,7 @@ public actor BrowserSession {
                 guard requestPolicy?.allows(response) ?? true else {
                     throw BrowserSessionError.policyRejected
                 }
-                if sendsCredentials { cookieStore.receive(cookies, for: current, context: cookieContext) }
+                if sendsCredentials { receiveCookies(cookies, for: current, context: cookieContext) }
                 let hintNavigation =
                     kind == .navigation && hints?.isSecureContext == true
                     && hints?.isWorkerRequest == false
@@ -907,7 +934,7 @@ public actor BrowserSession {
 
     /// Applies a `document.cookie` assignment. `HttpOnly` assignments are ignored.
     public func setDocumentCookie(_ value: String, for url: URL) {
-        cookieStore.set(value, for: url, from: .script)
+        updateCookies { $0.set(value, for: url, from: .script) }
     }
 
     /// Returns all non-expired, non-`HttpOnly` cookies matching `url`.
@@ -927,16 +954,18 @@ public actor BrowserSession {
         partitioned: Bool = false,
         for url: URL
     ) throws -> ScriptCookieMutation {
-        try cookieStore.setScriptCookie(
-            name: name,
-            value: value,
-            domain: domain,
-            path: path,
-            expires: expires,
-            sameSite: sameSite,
-            partitioned: partitioned,
-            for: url
-        )
+        try updateCookies {
+            try $0.setScriptCookie(
+                name: name,
+                value: value,
+                domain: domain,
+                path: path,
+                expires: expires,
+                sameSite: sameSite,
+                partitioned: partitioned,
+                for: url
+            )
+        }
     }
 
     /// Deletes a matching non-`HttpOnly` cookie and returns its info if one was removed.
@@ -947,29 +976,58 @@ public actor BrowserSession {
         path: String = "/",
         for url: URL
     ) throws -> StoredCookieInfo? {
-        try cookieStore.deleteScriptCookie(name: name, domain: domain, path: path, for: url)
+        try updateCookies { try $0.deleteScriptCookie(name: name, domain: domain, path: path, for: url) }
     }
 
     /// Replays ordered script cookie writes against this session.
     public func applyScriptCookieWrites(_ writes: [ScriptCookieWrite], for url: URL) {
-        for write in writes {
-            switch write {
-            case .documentCookie(let raw):
-                cookieStore.set(raw, for: url, from: .script)
-            case .set(let name, let value, let domain, let path, let expires, let sameSite, let partitioned):
-                _ = try? cookieStore.setScriptCookie(
-                    name: name,
-                    value: value,
-                    domain: domain,
-                    path: path,
-                    expires: expires,
-                    sameSite: sameSite,
-                    partitioned: partitioned,
-                    for: url
-                )
-            case .delete(let name, let domain, let path):
-                _ = try? cookieStore.deleteScriptCookie(name: name, domain: domain, path: path, for: url)
+        guard !writes.isEmpty else { return }
+        updateCookies { store in
+            for write in writes {
+                switch write {
+                case .documentCookie(let raw):
+                    store.set(raw, for: url, from: .script)
+                case .set(
+                    let name,
+                    let value,
+                    let domain,
+                    let path,
+                    let expires,
+                    let sameSite,
+                    let partitioned
+                ):
+                    _ = try? store.setScriptCookie(
+                        name: name,
+                        value: value,
+                        domain: domain,
+                        path: path,
+                        expires: expires,
+                        sameSite: sameSite,
+                        partitioned: partitioned,
+                        for: url
+                    )
+                case .delete(let name, let domain, let path):
+                    _ = try? store.deleteScriptCookie(name: name, domain: domain, path: path, for: url)
+                }
             }
+        }
+    }
+
+    private func receiveCookies(_ fields: [String], for url: URL, context: CookieContext) {
+        guard !fields.isEmpty else { return }
+        updateCookies { $0.receive(fields, for: url, context: context) }
+    }
+
+    func updateCookies<Result>(_ change: (inout CookieStore) throws -> Result) rethrows -> Result {
+        defer { persistCookies() }
+        return try change(&cookieStore)
+    }
+
+    private func persistCookies() {
+        guard let writeCookies else { return }
+        let snapshot = cookieStore.persistentCookies()
+        if snapshot != savedCookies, writeCookies(snapshot) {
+            savedCookies = snapshot
         }
     }
 
@@ -1005,25 +1063,8 @@ enum CookieSource: Hashable {
     case network(CookieContext)
     case script
 }
-enum SameSite: Sendable, Equatable {
+enum SameSite: String, Codable, Sendable {
     case strict, lax, none
-
-    var cookieStoreValue: String {
-        switch self {
-        case .strict: "strict"
-        case .lax: "lax"
-        case .none: "none"
-        }
-    }
-
-    init?(cookieStoreValue: String) {
-        switch cookieStoreValue {
-        case "strict": self = .strict
-        case "lax": self = .lax
-        case "none": self = .none
-        default: return nil
-        }
-    }
 }
 
 enum CookieContext: Hashable {
@@ -1044,18 +1085,21 @@ enum CookieContext: Hashable {
     }
 }
 
-struct Cookie: Sendable {
+package struct Cookie: Codable, Equatable, Sendable {
     let name: String
     let value: String
     let domain: String
     let hostOnly: Bool
     let path: String
-    let expires: Date?
+    /// Seconds since the Unix epoch, preserving the Cookie Store API's subsecond expiry.
+    let expiryTime: TimeInterval?
     let secure: Bool
     let httpOnly: Bool
     let sameSite: SameSite
     let partitioned: Bool
     let creationOrder: UInt64
+
+    var expires: Date? { expiryTime.map(Date.init(timeIntervalSince1970:)) }
 
     func expired(now: Date = .now) -> Bool { expires.map { $0 <= now } ?? false }
 
@@ -1077,7 +1121,7 @@ struct Cookie: Sendable {
             path: path,
             expires: expires,
             secure: secure,
-            sameSite: sameSite.cookieStoreValue,
+            sameSite: sameSite.rawValue,
             partitioned: partitioned
         )
     }
@@ -1088,6 +1132,19 @@ struct CookieStore: Sendable {
     var nextCreationOrder: UInt64 = 0
     // Reuse repeated document reads without retaining the path of every visited resource.
     var lastLookup: CachedCookieValue?
+
+    init(restoring cookies: [Cookie]) {
+        entries = cookies
+        entries = persistentCookies()
+        if let newest = entries.map(\.creationOrder).max() {
+            nextCreationOrder = newest &+ 1
+        }
+    }
+
+    func persistentCookies() -> [Cookie] {
+        let now = Date.now
+        return entries.filter { $0.expiryTime != nil && !$0.expired(now: now) }
+    }
 
     mutating func receive(_ fields: [String], for url: URL, context: CookieContext) {
         for field in fields {
@@ -1169,7 +1226,7 @@ struct CookieStore: Sendable {
                 domain: domain,
                 hostOnly: hostOnly,
                 path: path,
-                expires: expiry,
+                expiryTime: expiry?.timeIntervalSince1970,
                 secure: parsed.secure,
                 httpOnly: parsed.httpOnly,
                 sameSite: parsed.sameSite,
@@ -1212,7 +1269,7 @@ struct CookieStore: Sendable {
             throw ScriptCookieError.validation("CookieStore requires a secure HTTPS URL")
         }
         try Self.validateScriptNameAndValue(name: name, value: value)
-        guard let parsedSameSite = SameSite(cookieStoreValue: sameSite) else {
+        guard let parsedSameSite = SameSite(rawValue: sameSite) else {
             throw ScriptCookieError.validation("Invalid sameSite value '\(sameSite)'")
         }
         let resolvedPath = try Self.validateScriptPath(path)
@@ -1248,7 +1305,7 @@ struct CookieStore: Sendable {
             domain: resolvedDomain,
             hostOnly: hostOnly,
             path: resolvedPath,
-            expires: expires,
+            expiryTime: expires?.timeIntervalSince1970,
             secure: true,
             httpOnly: false,
             sameSite: parsedSameSite,

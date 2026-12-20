@@ -77,14 +77,15 @@ struct SourceIndependenceTests {
         ("Sources/Gallery", ["Interface", "Workspace"], ["Workspace"]),
         ("Sources/Interface", ["AppKit", "QuartzCore", "Graphics"], ["Graphics"]),
         ("Sources/Workspace", ["Foundation", "AppKit"], ["AppKit"]),
-        ("Sources/Profile", ["Foundation", "Workspace"], ["Workspace"]),
+        ("Sources/Profile", ["Foundation", "Platform", "Workspace", "Web"], ["Workspace", "Web"]),
         ("Tests/ProfileTests", ["Testing", "Profile"], []),
         ("Tests/WebTests", ["Testing", "Web", "Workspace"], ["Workspace"]),
         ("Tests/BrowserTests", ["Browser", "Interface", "Profile"], []),
     ])
     func importRulesKeepEachLayerInItsPlace(owner: String, imports: [String], rejected: [String]) {
         let targets = [
-            "Browser", "Gallery", "Graphics", "Interface", "Layout", "Profile", "Web", "Workspace",
+            "Browser", "Gallery", "Graphics", "Interface", "Layout", "Platform", "Profile", "Web",
+            "Workspace",
         ]
         #expect(ImportRules.violations(in: owner, imports: imports, targets: targets) == rejected)
     }
@@ -137,7 +138,8 @@ enum ImportRules {
             case "Sources/Browser", "Tests/BrowserTests": false
             case "Sources/Gallery": package.contains(module) && module != "Interface"
             case "Sources/Interface": package.contains(module)
-            case "Sources/Workspace", "Sources/Profile": package.contains(module) || module == "AppKit"
+            case "Sources/Workspace": package.contains(module) || module == "AppKit"
+            case "Sources/Profile": (package.contains(module) && module != "Platform") || module == "AppKit"
             case "Tests/InterfaceTests": shell.contains(module) && module != "Interface"
             case "Tests/WorkspaceTests": shell.contains(module) && module != "Workspace"
             case "Tests/ProfileTests": shell.contains(module) && module != "Profile"

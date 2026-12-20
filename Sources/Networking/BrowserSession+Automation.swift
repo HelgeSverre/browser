@@ -204,7 +204,7 @@ extension CookieStore {
                 domain: domain,
                 hostOnly: hostOnly,
                 path: path,
-                expires: cookie.expires,
+                expiryTime: cookie.expires?.timeIntervalSince1970,
                 secure: secure,
                 httpOnly: cookie.httpOnly,
                 sameSite: SameSite(automationName: cookie.sameSite),
@@ -251,7 +251,7 @@ extension BrowserSession {
 
     /// Sets or replaces a cookie directly (supporting `HttpOnly`, `Secure`, `SameSite`, and expiry).
     package func setCookie(_ cookie: SessionCookie, url: URL? = nil) {
-        cookieStore.setAutomationCookie(cookie, url: url)
+        updateCookies { $0.setAutomationCookie(cookie, url: url) }
     }
 
     /// Deletes cookies matching `name` and optional `domain`, `path`, and `url` filters.
@@ -261,12 +261,12 @@ extension BrowserSession {
         path: String? = nil,
         url: URL? = nil
     ) {
-        cookieStore.deleteAutomationCookies(name: name, domain: domain, path: path, url: url)
+        updateCookies { $0.deleteAutomationCookies(name: name, domain: domain, path: path, url: url) }
     }
 
     /// Removes all cookies stored in this browsing session.
     package func clearCookies() {
-        cookieStore.clearAllCookies()
+        updateCookies { $0.clearAllCookies() }
     }
 
     /// Sets additional HTTP headers merged onto every outgoing request in this session.

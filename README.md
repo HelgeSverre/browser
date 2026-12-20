@@ -35,7 +35,8 @@ just screenshot https://example.com/  # Save and open a full-page PNG
 
 ## Profiles
 
-A profile stores windows, tabs, bookmarks, history and settings. Tabs share cookies in memory until you quit.
+A profile stores windows, tabs, bookmarks, history and settings. Tabs share cookies.
+With a profile directory, unexpired persistent cookies survive relaunch. Session cookies expire when you quit.
 
 | Launch | Default profile |
 | --- | --- |
@@ -43,7 +44,7 @@ A profile stores windows, tabs, bookmarks, history and settings. Tabs share cook
 | `just dev` | `~/Library/Application Support/no.helgesverre.browser-dev` |
 | `swift run Browser` | In memory |
 
-Pass `--profile=<directory>` to either launch command to keep a separate profile.
+Pass `--profile=<directory>` to keep a separate profile.
 
 ```sh
 just dev --profile="$HOME/Browser Profiles/Testing"

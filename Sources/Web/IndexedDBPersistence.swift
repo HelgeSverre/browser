@@ -2,6 +2,7 @@ import CryptoKit
 import Darwin
 import Foundation
 import JavaScript
+import Platform
 
 /// Lossless UTF-16 string container used in persisted IndexedDB JSON files.
 /// Well-formed strings serialize as plain UTF-8; strings with lone surrogates
@@ -288,8 +289,7 @@ enum IndexedDBPersistence {
         let decoder = makeDecoder()
         var databases: [IDBExactName: IDBDatabaseSnapshot] = [:]
         for file in entries where file.pathExtension == "json" {
-            guard (try? regularFileExists(at: file)) == true,
-                let data = try? Data(contentsOf: file),
+            guard let data = try? PrivateFile.read(at: file),
                 let header = try? decoder.decode(IDBDatabaseEnvelopeHeader.self, from: data),
                 header.formatVersion == IDBDatabaseEnvelope.currentFormatVersion,
                 let envelope = try? decoder.decode(IDBDatabaseEnvelope.self, from: data),
@@ -323,7 +323,7 @@ enum IndexedDBPersistence {
         data.append(0x0A)
 
         let target = databaseFileURL(in: storageDirectory, origin: origin, databaseName: snapshot.name)
-        try writeDurably(data, to: target, in: dir)
+        try PrivateFile.write(data, to: target)
     }
 
     /// Removes the persisted database file if present, ignoring `ENOENT`.
@@ -397,35 +397,6 @@ enum IndexedDBPersistence {
         var info = stat()
         guard lstat(posixPath(url), &info) == 0 else { return false }
         return info.st_mode & S_IFMT == S_IFDIR
-    }
-
-    private static func regularFileExists(at url: URL) throws -> Bool {
-        var info = stat()
-        guard lstat(posixPath(url), &info) == 0 else {
-            if errno == ENOENT { return false }
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-        }
-        guard info.st_mode & S_IFMT == S_IFREG else {
-            throw CocoaError(.fileReadUnknown)
-        }
-        return true
-    }
-
-    private static func writeDurably(_ data: Data, to file: URL, in directory: URL) throws {
-        let staged = posixPath(directory.appending(path: ".\(UUID().uuidString).tmp"))
-        let descriptor = open(staged, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
-        guard descriptor >= 0 else {
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-        }
-        defer { unlink(staged) }
-        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-        try handle.write(contentsOf: data)
-        try handle.synchronize()
-        try handle.close()
-        _ = try regularFileExists(at: file)
-        guard rename(staged, posixPath(file)) == 0 else {
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-        }
     }
 
     private struct PersistedBlobPayload: Codable {

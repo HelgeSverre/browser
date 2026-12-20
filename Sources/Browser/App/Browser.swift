@@ -40,12 +40,12 @@ final class Browser: NSObject, NSApplicationDelegate {
 
     /// - Parameter appearance: A colour mode that replaces the profile's setting, for debugging.
     init(
-        session: BrowserSession = BrowserSession(),
+        session: BrowserSession? = nil,
         profile: UserProfile = UserProfile(),
         appearance: Settings.ColorMode? = nil,
         launchOptions: AutomationLaunchOptions = AutomationLaunchOptions()
     ) {
-        self.session = session
+        self.session = session ?? Self.makeSession(profile: profile)
         self.profile = profile
         self.launchOptions = launchOptions
         windowSession = WindowSession(profile: profile)
@@ -91,30 +91,19 @@ final class Browser: NSObject, NSApplicationDelegate {
         let launchOptions = AutomationLaunchOptions.parse(arguments)
         let location = profileLocation(
             arguments: arguments,
-            bundleIdentifier: Bundle.main.bundleIdentifier,
+            bundleIdentifier: launchOptions.headless ? nil : Bundle.main.bundleIdentifier,
             applicationSupport: FileManager.default.urls(
                 for: .applicationSupportDirectory,
                 in: .userDomainMask
             )
             .first
         )
+        let profile = UserProfile(location: location)
         if launchOptions.headless {
-            let prefix = "--profile="
-            let hasExplicitProfile = arguments.dropFirst().contains {
-                $0.hasPrefix(prefix) && $0.count > prefix.count
-            }
-            runHeadless(options: launchOptions, profileLocation: hasExplicitProfile ? location : .memory)
+            runHeadless(options: launchOptions, profile: profile)
         }
         let app = NSApplication.shared
-        let profile = UserProfile(location: location)
-        let session: BrowserSession
-        if case .directory(let url) = profile.location {
-            session = BrowserSession(storageDirectory: url, isReadOnly: profile.isReadOnly)
-        } else {
-            session = BrowserSession()
-        }
         let delegate = Browser(
-            session: session,
             profile: profile,
             appearance: ThemeBridge.colorMode(in: arguments),
             launchOptions: launchOptions
@@ -122,6 +111,16 @@ final class Browser: NSObject, NSApplicationDelegate {
         app.delegate = delegate
         app.setActivationPolicy(.regular)
         withExtendedLifetime(delegate) { app.run() }
+    }
+
+    private static func makeSession(profile: UserProfile) -> BrowserSession {
+        let snapshot = profile.openSnapshot("cookies", default: [Cookie]())
+        return BrowserSession(
+            storageDirectory: profile.storageDirectory,
+            isReadOnly: profile.isReadOnly,
+            savedCookies: snapshot.value,
+            writeCookies: snapshot.write
+        )
     }
 
     private nonisolated static func writeStderr(_ line: String) {
@@ -138,10 +137,9 @@ final class Browser: NSObject, NSApplicationDelegate {
         return "https://\(trimmed)"
     }
 
-    private nonisolated static func runHeadless(
-        options: AutomationLaunchOptions,
-        profileLocation: ProfileLocation = .memory
-    ) -> Never {
+    private nonisolated static func runHeadless(options: AutomationLaunchOptions, profile: UserProfile)
+        -> Never
+    {
         let (shutdownStream, shutdownContinuation) = AsyncStream<Bool>.makeStream()
         let signalQueue = DispatchQueue(label: "browser.headless.signals")
         signal(SIGTERM, SIG_IGN)
@@ -154,23 +152,13 @@ final class Browser: NSObject, NSApplicationDelegate {
         sigint.resume()
 
         Task.detached {
-            let profile: UserProfile?
-            let storageDirectory: URL?
-            let isReadOnly: Bool
-            if case .directory(let url) = profileLocation {
-                let opened = await MainActor.run { UserProfile(location: profileLocation) }
-                profile = opened
-                storageDirectory = url
-                isReadOnly = await MainActor.run { opened.isReadOnly }
-            } else {
-                profile = nil
-                storageDirectory = nil
-                isReadOnly = false
+            let (defaultSession, storageDirectory, isReadOnly) = await MainActor.run {
+                (makeSession(profile: profile), profile.storageDirectory, profile.isReadOnly)
             }
-
             let viewport = options.windowSize ?? CGSize(width: 1280, height: 800)
             let host = HeadlessBrowserHost(
                 defaultViewport: viewport,
+                defaultSession: defaultSession,
                 sessionFactory: {
                     BrowserSession(storageDirectory: storageDirectory, isReadOnly: isReadOnly)
                 }
@@ -236,9 +224,7 @@ final class Browser: NSObject, NSApplicationDelegate {
                 await server.stop()
             }
             await host.closeBrowser()
-            if let profile {
-                await MainActor.run { profile.flush() }
-            }
+            await profile.flush()
             sigterm.cancel()
             sigint.cancel()
             exit(0)

@@ -215,6 +215,7 @@ public actor HeadlessBrowserHost: AutomationBackend {
     public init(
         defaultViewport: CGSize = CGSize(width: 1280, height: 800),
         dialogTimeout: Duration = .seconds(5),
+        defaultSession: BrowserSession? = nil,
         sessionFactory: @escaping @Sendable () -> BrowserSession = { BrowserSession() },
         axTreeProvider: AXTreeProvider? = nil
     ) {
@@ -222,8 +223,7 @@ public actor HeadlessBrowserHost: AutomationBackend {
         self.sessionFactory = sessionFactory
         self.axTreeProvider = axTreeProvider
         self.dialogs = DialogCoordinator(timeout: dialogTimeout)
-        let defaultSession = sessionFactory()
-        userContexts["default"] = defaultSession
+        userContexts["default"] = defaultSession ?? sessionFactory()
         userContextOrder = ["default"]
     }
 
