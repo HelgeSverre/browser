@@ -14,7 +14,8 @@ final class ChromeView: NSView {
     private let panel: NSView?
     /// The developer panel. It is in the view only while `developerDock` gives it a place.
     private let developer: NSView?
-    private let fullscreenExit = NSButton(title: "Exit Full Screen", target: nil, action: nil)
+    private let fullscreenExit = NSButton()
+    private static let exitDiameter: CGFloat = 36
     var onExitFullscreen: () -> Void = {}
     var pageFullscreen = false {
         didSet {
@@ -80,7 +81,22 @@ final class ChromeView: NSView {
         wantsLayer = true
         // In reading order, which is also the order assistive technology meets them.
         for view in [strip, toolbar, separator, pages] { addSubview(view) }
-        fullscreenExit.bezelStyle = .rounded
+        let label = "Exit Full Screen"
+        fullscreenExit.isBordered = false
+        fullscreenExit.imagePosition = .imageOnly
+        fullscreenExit.image = NSImage(
+            systemSymbolName: "arrow.down.right.and.arrow.up.left",
+            accessibilityDescription: label
+        )
+        fullscreenExit.symbolConfiguration = .init(pointSize: 16, weight: .semibold)
+        fullscreenExit.contentTintColor = .white
+        fullscreenExit.wantsLayer = true
+        fullscreenExit.layer?.cornerRadius = Self.exitDiameter / 2
+        fullscreenExit.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.65).cgColor
+        fullscreenExit.layer?.borderColor = NSColor.white.withAlphaComponent(0.24).cgColor
+        fullscreenExit.layer?.borderWidth = 1
+        fullscreenExit.toolTip = "Exit Full Screen (Esc)"
+        fullscreenExit.setAccessibilityLabel(label)
         fullscreenExit.identifier = NSUserInterfaceItemIdentifier("fullscreen-exit")
         fullscreenExit.setAccessibilityIdentifier("fullscreen-exit")
         fullscreenExit.target = self
@@ -159,12 +175,12 @@ final class ChromeView: NSView {
             developer?.isHidden = true
             findBar?.isHidden = true
             pages.frame = bounds
-            let size = fullscreenExit.intrinsicContentSize
+            let diameter = Self.exitDiameter
             fullscreenExit.frame = CGRect(
-                x: max(12, bounds.maxX - size.width - 12),
+                x: max(12, bounds.maxX - diameter - 12),
                 y: 12,
-                width: size.width,
-                height: size.height
+                width: diameter,
+                height: diameter
             )
             return
         }

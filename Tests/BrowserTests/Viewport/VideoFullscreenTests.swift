@@ -4,6 +4,29 @@ import Testing
 @testable import Browser
 
 extension ViewportTests {
+    @Test func fullscreenExitControl() throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let tab = browser.openTab()
+        let window = try #require(tab.host as? BrowserWindow)
+        let chrome = try #require(window.chrome)
+        var exited = false
+        chrome.onExitFullscreen = { exited = true }
+        chrome.pageFullscreen = true
+        chrome.layoutSubtreeIfNeeded()
+        let button = try #require(
+            chrome.subviews.first { $0.identifier?.rawValue == "fullscreen-exit" } as? NSButton
+        )
+        #expect(button.image != nil)
+        #expect(button.accessibilityLabel() == "Exit Full Screen")
+        #expect(chrome.bounds.contains(button.frame))
+        #expect(button.frame.width == button.frame.height)
+        button.performClick(nil)
+        #expect(exited)
+        chrome.pageFullscreen = false
+        #expect(button.superview == nil)
+    }
+
     @Test func fullScreenVideoCommandUsesTheLargestVisibleVideoAndAppearsInBothViewMenus() async throws {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }
