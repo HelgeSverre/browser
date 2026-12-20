@@ -463,6 +463,46 @@ import Web
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test func unchangedStylePropertiesPreserveAttributeTextAndLayout() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <div style="width:17px;height:19px!important"></div>
+                <script>
+                  const box = document.querySelector('div');
+                  const changes = new MutationObserver(() => {});
+                  changes.observe(box, { attributes: true });
+                  setTimeout(() => {
+                    box.style.width = '17px';
+                    box.style.setProperty('height', '19px', 'important');
+                    document.title = changes.takeRecords().length + '/' + box.getAttribute('style');
+                    setTimeout(() => {
+                      box.style.height = '19px';
+                      box.style.width = '23px';
+                      box.style.cssText = box.style.cssText;
+                      document.title += '/' + changes.takeRecords().length;
+                    }, 0);
+                  }, 0);
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: session)
+        let viewport = CGSize(width: 100, height: 100)
+        let box = try #require(page.document.descendants.first { $0.tag == "div" })
+        #expect(page.layout(viewport: viewport).frames[ObjectIdentifier(box)]?.width == 17)
+
+        let unchanged = try #require(try await page.runDueTask(session: session))
+        #expect(!unchanged.needsLayout)
+        #expect(page.title == "0/width:17px;height:19px!important")
+
+        let changed = try #require(try await page.runDueTask(session: session))
+        #expect(changed.needsLayout)
+        #expect(page.title.hasSuffix("/3"))
+        #expect(page.layout(viewport: viewport).frames[ObjectIdentifier(box)]?.width == 23)
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func parentAppendAndLiveCollectionViewsFollowDocumentMutations() async throws {
         let page = Page(
             html: """

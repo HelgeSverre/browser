@@ -1778,6 +1778,9 @@ final class RendererTests: XCTestCase {
                 ),
             ]
         )
+        let renderer =
+            MTLCreateSystemDefaultDevice()?.supportsFamily(.apple2) == true
+            ? try MetalRenderer() : nil
         for scale in [1, 2] {
             let software = try SoftwareRenderer.render(list, scale: Double(scale))
             XCTAssertEqual(pixel(software, x: 14 * scale, y: 7 * scale), [0, 0, 0, 0])
@@ -1791,9 +1794,18 @@ final class RendererTests: XCTestCase {
                 pixel(software, x: 22 * scale, y: 14 * scale),
                 scale == 1 ? [13, 28, 56, 69] : [11, 24, 49, 60]
             )
-            if MTLCreateSystemDefaultDevice()?.supportsFamily(.apple2) == true {
-                let metal = try MetalRenderer().render(list, scale: Double(scale))
-                XCTAssertTrue(rgbaBytes(metal) == rgbaBytes(software))
+            if let renderer {
+                // Expand the clip after a partial paint, then change only the shadow color.
+                var clipped = list
+                clipped.commands.insert(.clip(rect, radius: 0), at: 0)
+                clipped.commands.append(.restore)
+                var changed = list
+                changed.commands[2] = .shadow(BoxShadow(rect, color: color(0, 0, 1), spread: 2))
+                for frame in [clipped, list, changed, list] {
+                    let metal = try renderer.render(frame, scale: Double(scale))
+                    let reference = try SoftwareRenderer.render(frame, scale: Double(scale))
+                    XCTAssertTrue(rgbaBytes(metal) == rgbaBytes(reference))
+                }
             }
         }
     }
