@@ -45,6 +45,49 @@ struct LinkedStyleSheetTests {
         )
     }
 
+    @Test func linkedStyleSheetTimingFollowsTheFetch() async throws {
+        let page = try await prepareLinks(
+            """
+            <style>p { color: red }</style>
+            <link rel=stylesheet href="/same-redirect.css">
+            <link rel=stylesheet href="/same-redirect.css">
+            <script>
+              const resources = () => performance.getEntriesByType("resource");
+              const early = resources();
+              window.onload = () => {
+                const loaded = resources();
+                const sheet = document.createElement("link");
+                sheet.rel = "stylesheet";
+                sheet.href = "https://other.example.test/opaque.css";
+                sheet.onload = () => {
+                  const entries = resources(), [first, last] = entries;
+                  document.title = [early.length, loaded.length, entries.length,
+                    first === early[0] && first === loaded[0], first?.initiatorType,
+                    first?.name === document.querySelector("link").href, first?.responseStatus,
+                    first?.decodedBodySize > 0, first?.startTime <= first?.responseEnd,
+                    first?.renderBlockingStatus, last?.initiatorType, last?.name === sheet.href,
+                    last?.responseStatus, last?.decodedBodySize, last?.renderBlockingStatus].join("|");
+                };
+                document.head.appendChild(sheet);
+              };
+            </script>
+            """
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "1|1|2|true|link|true|200|true|true|blocking|link|true|0|0|non-blocking")
+    }
+
+    @Test func lateRealmSeesNonMatchingStyleSheetTiming() async throws {
+        let page = try await prepareLinks(
+            "<link rel=stylesheet href='/direct.css' media=print>",
+            beforeDelivery: """
+                const entry = performance.getEntriesByType("resource")[0];
+                document.title = entry?.initiatorType + "/" + entry?.renderBlockingStatus;
+                """
+        )
+        #expect(page.title == "link/non-blocking")
+    }
+
     @Test func insertedStylesApplyBeforeLoadAndInDocumentOrder() async throws {
         let page = try await prepareLinks(
             """
