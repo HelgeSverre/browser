@@ -3,6 +3,15 @@ import Foundation
 import JavaScript
 import Networking
 
+extension Node {
+    /// The first declaration of a feature wins, so an explicit allow directive
+    /// takes precedence over the legacy iframe boolean.
+    var framePermissions: String? {
+        guard self["allowfullscreen"] != nil else { return self["allow"] }
+        return (self["allow"] ?? "") + ";fullscreen *"
+    }
+}
+
 /// Permissions Policy §7.2. The wrapper and its associated node keep each
 /// other alive, while queries read the current policy and frame attributes.
 struct PermissionsPolicyInterface {
@@ -97,6 +106,7 @@ extension ScriptBridge {
         } else {
             declared = location.documentURL
         }
-        return parent.container(allow: node["allow"], src: declared, sandboxed: sandboxed).declaredPolicy
+        return parent.container(allow: node.framePermissions, src: declared, sandboxed: sandboxed)
+            .declaredPolicy
     }
 }

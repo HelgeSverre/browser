@@ -10,8 +10,7 @@ extension DocumentVideo {
         let element = element(for: node)
         let fullscreenAvailable =
             bridge.map {
-                node.root(composed: true) === $0.document
-                    && $0.windowDocument.window.parent == nil
+                node.root(composed: true) === $0.document && $0.fullscreen.isAvailable(in: $0)
             } ?? true
         return VideoControlsViewState(
             paused: element.paused,
@@ -58,7 +57,7 @@ extension DocumentVideo {
             try applyVolume(element, in: bridge)
         case .enterFullscreen:
             guard node.root(composed: true) === bridge.document,
-                bridge.windowDocument.window.parent == nil
+                bridge.fullscreen.isAvailable(in: bridge)
             else { return false }
             if bridge.document.fullscreenElement === node {
                 _ = try bridge.fullscreen.exit(in: bridge)

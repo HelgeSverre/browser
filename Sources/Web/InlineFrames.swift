@@ -224,7 +224,7 @@ final class InlineFrameDocument {
             timingClock: element.tag == "iframe" && submission == nil && location == nil
                 ? parent.scripts?.performance.clock : nil,
             isObject: element.tag == "object",
-            allow: element["allow"],
+            allow: element.framePermissions,
             policy: policy,
             context: Self.context(for: element, parent: parent, window: page.windowDocument.window),
             session: session,
@@ -362,7 +362,7 @@ extension Page {
         policy.blobURLs = creator.blobURLs
         policy.network = creator.network?.snapshot()
         if let network = policy.network {
-            let container = network.clientHints.policy?.container(allow: element["allow"], src: url)
+            let container = network.clientHints.policy?.container(allow: element.framePermissions, src: url)
             network.clientHints.policy = ClientHintPolicy(origin: windowDocument.origin, container: container)
         }
         for node in elements where node.tag == "meta" { policy.applyParserPolicy(node) }

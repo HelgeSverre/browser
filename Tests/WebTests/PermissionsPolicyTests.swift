@@ -50,6 +50,11 @@ struct PermissionsPolicyTests {
                   URL.revokeObjectURL(frame.src);
                   frame.src = "https://cdn.test/content";
                   states.push(p.allowsFeature(hint));
+                  const restricted = !p.allowsFeature("fullscreen") && !p.allowsFeature("autoplay");
+                  frame.setAttribute("allowfullscreen", "");
+                  const legacy = p.allowsFeature("fullscreen");
+                  frame.allow = "fullscreen 'none'; autoplay";
+                  const delegated = !p.allowsFeature("fullscreen") && p.allowsFeature("autoplay");
                   frame.allow = hint;
                   states.push(p.getAllowlistForFeature(hint));
                   frame.src = "https://elsewhere.invalid/";
@@ -66,7 +71,7 @@ struct PermissionsPolicyTests {
                   states.push(p.allowsFeature(hint));
                   frame.sandbox = "allow-scripts";
                   const doc = document.permissionsPolicy;
-                  if (dataAllowed && opaquePolicy() &&
+                  if (restricted && legacy && delegated && dataAllowed && opaquePolicy() &&
                       p === frame.permissionsPolicy && p === frame.featurePolicy && p !== doc &&
                       doc.getAllowlistForFeature(hint).join() === "https://page.test,https://*.test" &&
                       doc.allowsFeature("ch-width", "https://cdn.test") &&

@@ -197,14 +197,10 @@ final class DocumentVideo {
         }
         // Activation belongs to the embedding document when the click itself
         // creates a player frame. Cross-origin delegation must be explicit.
-        guard let frame = bridge.frames?.page?.embeddingFrame, let parent = frame.parent,
+        guard let parent = bridge.frames?.page?.embeddingFrame?.parent,
             parent.windowDocument.activation.hasBeenActive
         else { return false }
-        if parent.windowDocument.origin == bridge.windowDocument.origin { return true }
-        return frame.element["allow"]?.split(separator: ";").contains {
-            let tokens = $0.split(whereSeparator: { $0.isWhitespace })
-            return tokens.first == "autoplay" && (tokens.count == 1 || tokens.contains("*"))
-        } == true
+        return bridge.policy.network?.clientHints.policy?.allowsFeature("autoplay") == true
     }
 
     func reconcile(in bridge: ScriptBridge) throws {

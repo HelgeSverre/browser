@@ -161,7 +161,7 @@ public final class Node: DOMEventTarget {
             if oldValue?.modalDialogs.isEmpty == false {
                 oldValue?.reconcileModalDialogs()
             }
-            if oldValue?.fullscreenElement != nil {
+            if oldValue?.storedFullscreenElement != nil {
                 oldValue?.reconcileFullscreenElement()
             }
             if isElement && !attributeList.names.isEmpty {
@@ -693,7 +693,9 @@ public final class Node: DOMEventTarget {
         markChanged(affectingIDs: child.mayContainID)
         child.parent = nil
         nodeDocument?.didRemoveSubtree?(child)
-        if let document = nodeDocument, !document.modalDialogs.isEmpty || document.fullscreenElement != nil {
+        if let document = nodeDocument,
+            !document.modalDialogs.isEmpty || document.storedFullscreenElement != nil
+        {
             document.reconcileModalDialogs()
         }
         // A replacement first removes its children. Clamp before the new text arrives.

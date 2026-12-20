@@ -161,10 +161,9 @@ extension Node {
     }
 
     func reconcileFullscreenElement() {
-        guard tag == "#document", storedFullscreenElement != nil else { return }
-        guard fullscreenElement != nil else {
-            let expired = storedFullscreenElement
-            expired?.isFullscreen = false
+        guard tag == "#document", let expired = storedFullscreenElement else { return }
+        guard expired.isFullscreen, expired.root(composed: true) === self else {
+            expired.isFullscreen = false
             storedFullscreenElement = nil
             topLayerNodes.removeAll { $0.node == nil || $0.node === expired }
             selectorRevision &+= 1

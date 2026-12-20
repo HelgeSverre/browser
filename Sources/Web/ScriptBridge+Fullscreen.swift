@@ -21,7 +21,7 @@ extension ScriptBridge {
         )
         object.defineAccessor("fullscreenEnabled") { [weak self] in
             guard let self, node === self.document else { return .boolean(false) }
-            return .boolean(self.windowDocument.window.parent == nil)
+            return .boolean(fullscreen.isAvailable(in: self))
         }
         object.defineHostFunction("exitFullscreen") { [weak self] _ in
             guard let self, node === self.document else { return .undefined }

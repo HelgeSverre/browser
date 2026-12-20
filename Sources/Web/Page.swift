@@ -2155,10 +2155,11 @@ public final class Page {
         var focus: FocusChange?
         var refreshedLayout: ObjectIdentifier?
         var imagesNeedLayout = false
+        let wasFullscreen = isFullscreen
         func runDirectTask() throws {
             if let input {
-                if case .key(let key, true) = input.action, key.key == "Escape", let scripts,
-                    try fullscreen.exitForUserInput(in: scripts)
+                if case .key(let key, true) = input.action, key.key == "Escape",
+                    try fullscreen.exitForUserInput(in: self)
                 {
                     outcome.canceled = true
                     outcome.handledKeyboardActivation = true
@@ -2243,7 +2244,8 @@ public final class Page {
             _ = timeline.pollLifecycleEvents()
         }
         return TaskUpdate(
-            needsLayout: arrival != nil || scripts?.needsLayout == true || formControlsChanged
+            needsLayout: wasFullscreen != isFullscreen || arrival != nil || scripts?.needsLayout == true
+                || formControlsChanged
                 || imagesNeedLayout
                 || measuredScroll,
             needsPaint: scrolled || scripts?.needsPaint == true || refreshedLayout != nil
@@ -2280,6 +2282,7 @@ public final class Page {
         input: DocumentInput?,
         isolation: isolated (any Actor)?
     ) async throws -> TaskUpdate? {
+        let wasFullscreen = isFullscreen
         guard
             let update = try await child.page.runDueTask(
                 session: session,
@@ -2292,7 +2295,7 @@ public final class Page {
             child.navigate(navigation, parent: self, session: session)
         }
         return TaskUpdate(
-            needsLayout: child.updateAfterTask(update),
+            needsLayout: child.updateAfterTask(update) || wasFullscreen != isFullscreen,
             styleAttributesChanged: false,
             userActions: [],
             focus: update.focus,
