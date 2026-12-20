@@ -41,6 +41,7 @@ final class BrowserMediaCapture: @unchecked Sendable, ScriptMediaCaptureProvider
     private var decisions: [String: [ScriptMediaCaptureKind: Decision]] = [:]
     private var activeCaptures: [String: [ScriptMediaCaptureKind: Int]] = [:]
     private var sources: [UUID: NativeCaptureSource] = [:]
+    private var inputIDs: [String: [String: String]] = [:]
 
     @MainActor init(tab: BrowserTab) { self.tab = tab }
 
@@ -53,14 +54,28 @@ final class BrowserMediaCapture: @unchecked Sendable, ScriptMediaCaptureProvider
         }
     }
 
-    func devices(for kinds: Set<ScriptMediaCaptureKind>) throws -> [ScriptMediaDevice] {
+    private func inputID(for device: AVCaptureDevice, origin: String) -> String {
+        let key = device.uniqueID
+        return lock.withLock {
+            if let id = inputIDs[origin]?[key] { return id }
+            let id = UUID().uuidString
+            inputIDs[origin, default: [:]][key] = id
+            return id
+        }
+    }
+
+    func devices(for kinds: Set<ScriptMediaCaptureKind>, origin: String) throws -> [ScriptMediaDevice] {
         kinds.flatMap { kind in
-            devices(for: kind).map {
-                ScriptMediaDevice(
+            devices(for: kind).map { device in
+                // Linked inputs share a physical device. Their group key stays
+                // internal and the document assigns its own opaque identifier.
+                let group = device.linkedDevices.reduce(device.uniqueID) { min($0, $1.uniqueID) }
+                return ScriptMediaDevice(
                     kind: kind,
-                    deviceID: $0.uniqueID,
-                    groupID: "",
-                    label: $0.localizedName
+                    deviceID: inputID(for: device, origin: origin),
+                    groupID: group,
+                    label: device.localizedName,
+                    videoModes: kind == .video ? videoModes(for: device) : []
                 )
             }
         }
@@ -110,30 +125,49 @@ final class BrowserMediaCapture: @unchecked Sendable, ScriptMediaCaptureProvider
     func startCapture(
         for kinds: Set<ScriptMediaCaptureKind>,
         origin: String,
-        deviceIDs: [ScriptMediaCaptureKind: String]
+        selections: [ScriptMediaCaptureKind: ScriptCaptureSelection]
     ) throws -> [(
         kind: ScriptMediaCaptureKind, deviceID: String, label: String, source: (any ScriptMediaCaptureSource)?
     )] {
         guard kinds.allSatisfy({ permissionState(for: $0, origin: origin) == "granted" }) else {
             throw ScriptMediaCaptureError.notAllowed
         }
-        return try kinds.map { kind in
-            guard
-                let device = devices(for: kind).first(where: {
-                    deviceIDs[kind] == nil || $0.uniqueID == deviceIDs[kind]
-                })
-            else {
-                throw ScriptMediaCaptureError.notFound
+        var created:
+            [(
+                identifier: UUID, kind: ScriptMediaCaptureKind, device: AVCaptureDevice,
+                source: NativeCaptureSource
+            )] = []
+        do {
+            for kind in kinds {
+                guard let selection = selections[kind],
+                    let device = devices(for: kind).first(where: {
+                        inputID(for: $0, origin: origin) == selection.deviceID
+                    })
+                else {
+                    throw ScriptMediaCaptureError.notFound
+                }
+                let identifier = UUID()
+                let source = try NativeCaptureSource(
+                    device: device,
+                    kind: kind,
+                    videoSettings: selection.video
+                ) { [weak self] in
+                    self?.sourceStopped(identifier, kind: kind, origin: origin)
+                }
+                created.append((identifier, kind, device, source))
             }
-            let identifier = UUID()
-            let source = try NativeCaptureSource(device: device, kind: kind) { [weak self] in
-                self?.sourceStopped(identifier, kind: kind, origin: origin)
+        } catch {
+            for entry in created { entry.source.stop() }
+            throw error
+        }
+        lock.withLock {
+            for entry in created {
+                sources[entry.identifier] = entry.source
+                activeCaptures[origin, default: [:]][entry.kind, default: 0] += 1
             }
-            lock.withLock {
-                sources[identifier] = source
-                activeCaptures[origin, default: [:]][kind, default: 0] += 1
-            }
-            return (kind, device.uniqueID, device.localizedName, source)
+        }
+        return created.map {
+            ($0.kind, inputID(for: $0.device, origin: origin), $0.device.localizedName, $0.source)
         }
     }
 
@@ -144,6 +178,7 @@ final class BrowserMediaCapture: @unchecked Sendable, ScriptMediaCaptureProvider
             let live = Array(sources.values)
             sources.removeAll()
             decisions.removeAll()
+            inputIDs.removeAll()
             activeCaptures.removeAll()
             return live
         }
@@ -221,6 +256,29 @@ final class BrowserMediaCapture: @unchecked Sendable, ScriptMediaCaptureProvider
         }
     }
 
+    private func videoModes(for device: AVCaptureDevice) -> [ScriptVideoMode] {
+        var modes: [ScriptVideoMode] = []
+        var seen = Set<ScriptVideoMode>()
+        for format in device.formats {
+            let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            guard dimensions.width > 0, dimensions.height > 0 else { continue }
+            for rate in format.videoSupportedFrameRateRanges {
+                let lower = rate.minFrameRate
+                let upper = rate.maxFrameRate
+                guard lower.isFinite, upper.isFinite, lower > 0, upper >= lower else { continue }
+                let mode = ScriptVideoMode(
+                    width: Int(dimensions.width),
+                    height: Int(dimensions.height),
+                    frameRates: lower...upper
+                )
+                if seen.insert(mode).inserted {
+                    modes.append(mode)
+                }
+            }
+        }
+        return modes
+    }
+
     private func systemAuthorization(for kind: ScriptMediaCaptureKind) -> AVAuthorizationStatus {
         AVCaptureDevice.authorizationStatus(for: mediaType(for: kind))
     }
@@ -239,6 +297,19 @@ final class BrowserMediaCapture: @unchecked Sendable, ScriptMediaCaptureProvider
     }
 }
 
+/// Keep the device's rational endpoints. For instance, a duration of 1/30 s
+/// rounded to nanoseconds can be shorter than the shortest supported duration.
+enum BrowserMediaCaptureTiming {
+    static func frameDuration(for frameRate: Double, minimum: CMTime, maximum: CMTime) -> CMTime? {
+        guard frameRate.isFinite, frameRate > 0, minimum.isNumeric, maximum.isNumeric,
+            minimum > .zero, maximum >= minimum
+        else { return nil }
+        let duration = CMTime(seconds: 1 / frameRate, preferredTimescale: 1_000_000_000)
+        guard duration.isNumeric else { return nil }
+        return min(max(duration, minimum), maximum)
+    }
+}
+
 /// Owns one live capture session. Raw samples are delivered only to the RTC
 /// media bridge; they are neither recorded nor exposed to JavaScript.
 private final class NativeCaptureSource: NSObject, ScriptMediaRawFrameSource,
@@ -249,50 +320,79 @@ private final class NativeCaptureSource: NSObject, ScriptMediaRawFrameSource,
     private let queue = DispatchQueue(label: "Browser.MediaCapture")
     private let stopped: @Sendable () -> Void
     private let lock = NSLock()
+    private let videoDevice: AVCaptureDevice?
     private var hasStopped = false
     private var frameHandlers: [UUID: (RTCTrackRawFrame) -> Void] = [:]
+    private var currentVideoSettings: ScriptVideoSettings?
 
-    init(device: AVCaptureDevice, kind: ScriptMediaCaptureKind, stopped: @escaping @Sendable () -> Void)
-        throws
-    {
+    init(
+        device: AVCaptureDevice,
+        kind: ScriptMediaCaptureKind,
+        videoSettings requestedVideoSettings: ScriptVideoSettings?,
+        stopped: @escaping @Sendable () -> Void
+    ) throws {
         self.stopped = stopped
+        videoDevice = kind == .video ? device : nil
         super.init()
-        session.beginConfiguration()
-        defer { session.commitConfiguration() }
-        let input = try AVCaptureDeviceInput(device: device)
-        guard session.canAddInput(input) else {
-            throw ScriptMediaCaptureError.notReadable
-        }
-        session.addInput(input)
-        switch kind {
-        case .audio:
-            let output = AVCaptureAudioDataOutput()
-            output.audioSettings = [
-                AVFormatIDKey: kAudioFormatLinearPCM,
-                AVSampleRateKey: 48_000,
-                AVNumberOfChannelsKey: 1,
-                AVLinearPCMBitDepthKey: 16,
-                AVLinearPCMIsFloatKey: false,
-                AVLinearPCMIsBigEndianKey: false,
-                AVLinearPCMIsNonInterleaved: false,
-            ]
-            guard session.canAddOutput(output) else {
+        do {
+            session.beginConfiguration()
+            defer { session.commitConfiguration() }
+            let input = try AVCaptureDeviceInput(device: device)
+            guard session.canAddInput(input) else {
                 throw ScriptMediaCaptureError.notReadable
             }
-            session.addOutput(output)
-            output.setSampleBufferDelegate(self, queue: queue)
-        case .video:
-            let output = AVCaptureVideoDataOutput()
-            // Backpressure belongs to the negotiated media pipeline. The
-            // capture source does not silently discard valid input frames.
-            output.alwaysDiscardsLateVideoFrames = false
-            guard session.canAddOutput(output) else {
-                throw ScriptMediaCaptureError.notReadable
+            session.addInput(input)
+            switch kind {
+            case .audio:
+                let output = AVCaptureAudioDataOutput()
+                output.audioSettings = [
+                    AVFormatIDKey: kAudioFormatLinearPCM,
+                    AVSampleRateKey: 48_000,
+                    AVNumberOfChannelsKey: 1,
+                    AVLinearPCMBitDepthKey: 16,
+                    AVLinearPCMIsFloatKey: false,
+                    AVLinearPCMIsBigEndianKey: false,
+                    AVLinearPCMIsNonInterleaved: false,
+                ]
+                guard session.canAddOutput(output) else {
+                    throw ScriptMediaCaptureError.notReadable
+                }
+                session.addOutput(output)
+                output.setSampleBufferDelegate(self, queue: queue)
+            case .video:
+                let output = AVCaptureVideoDataOutput()
+                // Backpressure belongs to the negotiated media pipeline. The
+                // capture source does not silently discard valid input frames.
+                output.alwaysDiscardsLateVideoFrames = false
+                guard session.canAddOutput(output) else {
+                    throw ScriptMediaCaptureError.notReadable
+                }
+                session.addOutput(output)
+                output.setSampleBufferDelegate(self, queue: queue)
+                if let requestedVideoSettings {
+                    try configureVideo(requestedVideoSettings, on: device)
+                }
             }
-            session.addOutput(output)
-            output.setSampleBufferDelegate(self, queue: queue)
         }
+        if let videoDevice { currentVideoSettings = activeVideoSettings(for: videoDevice) }
         queue.async { [weak self] in self?.startRunning() }
+    }
+
+    var videoSettings: ScriptVideoSettings? {
+        lock.withLock { currentVideoSettings }
+    }
+
+    func configureVideo(_ settings: ScriptVideoSettings) throws {
+        guard let videoDevice else { throw ScriptMediaCaptureError.notReadable }
+        try queue.sync {
+            do {
+                session.beginConfiguration()
+                defer { session.commitConfiguration() }
+                try configureVideo(settings, on: videoDevice)
+            }
+            let applied = activeVideoSettings(for: videoDevice)
+            lock.withLock { currentVideoSettings = applied }
+        }
     }
 
     func stop() {
@@ -320,6 +420,69 @@ private final class NativeCaptureSource: NSObject, ScriptMediaRawFrameSource,
     private func stopRunning() {
         if session.isRunning { session.stopRunning() }
         stopped()
+    }
+
+    private func configureVideo(_ requested: ScriptVideoSettings, on device: AVCaptureDevice) throws {
+        guard requested.width > 0, requested.height > 0,
+            requested.frameRate.isFinite, requested.frameRate > 0,
+            let format = device.formats.first(where: { format in
+                let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+                return Int(dimensions.width) == requested.width
+                    && Int(dimensions.height) == requested.height
+                    && format.videoSupportedFrameRateRanges.contains(where: {
+                        $0.minFrameRate <= requested.frameRate && requested.frameRate <= $0.maxFrameRate
+                    })
+            }),
+            let rateRange = format.videoSupportedFrameRateRanges.first(where: {
+                $0.minFrameRate <= requested.frameRate && requested.frameRate <= $0.maxFrameRate
+            }),
+            let duration = BrowserMediaCaptureTiming.frameDuration(
+                for: requested.frameRate,
+                minimum: rateRange.minFrameDuration,
+                maximum: rateRange.maxFrameDuration
+            )
+        else {
+            throw ScriptMediaCaptureError.notReadable
+        }
+        do {
+            try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
+            let previousFormat = device.activeFormat
+            let previousMinimumDuration = device.activeVideoMinFrameDuration
+            let previousMaximumDuration = device.activeVideoMaxFrameDuration
+
+            device.activeFormat = format
+            device.activeVideoMinFrameDuration = duration
+            device.activeVideoMaxFrameDuration = duration
+            guard device.activeFormat == format,
+                device.activeVideoMinFrameDuration == duration,
+                device.activeVideoMaxFrameDuration == duration
+            else {
+                device.activeFormat = previousFormat
+                device.activeVideoMinFrameDuration = previousMinimumDuration
+                device.activeVideoMaxFrameDuration = previousMaximumDuration
+                throw ScriptMediaCaptureError.notReadable
+            }
+        } catch let error as ScriptMediaCaptureError {
+            throw error
+        } catch {
+            throw ScriptMediaCaptureError.notReadable
+        }
+    }
+
+    private func activeVideoSettings(for device: AVCaptureDevice) -> ScriptVideoSettings? {
+        let dimensions = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
+        let duration = device.activeVideoMaxFrameDuration
+        guard dimensions.width > 0, dimensions.height > 0, duration.isValid, duration.value > 0 else {
+            return nil
+        }
+        let frameRate = CMTimeGetSeconds(duration)
+        guard frameRate.isFinite, frameRate > 0 else { return nil }
+        return ScriptVideoSettings(
+            width: Int(dimensions.width),
+            height: Int(dimensions.height),
+            frameRate: 1 / frameRate
+        )
     }
 
     func captureOutput(
