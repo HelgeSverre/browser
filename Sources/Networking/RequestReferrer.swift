@@ -10,6 +10,18 @@ public enum ReferrerPolicy: String, Sendable {
     case strictOriginWhenCrossOrigin = "strict-origin-when-cross-origin"
     case unsafeURL = "unsafe-url"
 
+    func originHeader(from origin: HTTPOrigin?, to target: HTTPOrigin) -> String {
+        guard let origin else { return "null" }
+        switch self {
+        case .noReferrer: return "null"
+        case .sameOrigin where origin != target: return "null"
+        case .noReferrerWhenDowngrade, .strictOrigin, .strictOriginWhenCrossOrigin:
+            if origin.scheme == "https", target.scheme != "https" { return "null" }
+        default: break
+        }
+        return origin.serialized
+    }
+
     package static func last(in fields: [String]) -> Self? {
         fields.flatMap { $0.split(separator: ",") }
             .compactMap { Self(rawValue: $0.trimmingCharacters(in: .whitespaces).lowercased()) }

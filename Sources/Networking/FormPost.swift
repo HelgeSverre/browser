@@ -37,19 +37,7 @@ struct FormRequest {
         request.httpMethod = "POST"
         request.httpBody = post.data
         request.setValue(post.contentType, forHTTPHeaderField: "Content-Type")
-        request.setValue(originHeader(for: destination, policy: policy), forHTTPHeaderField: "Origin")
-    }
-
-    private func originHeader(for target: HTTPOrigin, policy: ReferrerPolicy) -> String {
-        guard let origin else { return "null" }
-        switch policy {
-        case .noReferrer: return "null"
-        case .sameOrigin where origin != target: return "null"
-        case .noReferrerWhenDowngrade, .strictOrigin, .strictOriginWhenCrossOrigin:
-            if origin.scheme == "https", target.scheme != "https" { return "null" }
-        default: break
-        }
-        return origin.serialized
+        request.setValue(policy.originHeader(from: origin, to: destination), forHTTPHeaderField: "Origin")
     }
 
     mutating func redirect(from previous: URL, to target: URL) {

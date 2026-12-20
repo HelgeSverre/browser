@@ -282,6 +282,7 @@ final class JSInterpreter {
         let error = makeObject(prototype: nativeErrorPrototypes[type] ?? errorPrototype, kind: .error)
         error.nativeError = JSObject.NativeError(rawValue: type)
         error.defineOwn("message", .hidden(.string(message)))
+        captureStack(on: error, name: type, unwinding: true)
         return error
     }
 
