@@ -47,6 +47,11 @@ public actor SCTPAssociation {
         case abandoned(SentData)
     }
 
+    private struct PeerReconfigurationResponse: Sendable {
+        let requestSequenceNumber: UInt32
+        let datagram: Data
+    }
+
     private var state: State = .idle
     private let configuration: SCTPConfiguration
     private var peerVerificationTag: UInt32?
@@ -70,8 +75,9 @@ public actor SCTPAssociation {
     private var congestionWindow: UInt64
     private var slowStartThreshold: UInt64 = .max
     private var partialBytesAcknowledged: UInt64 = 0
-    private var nextReconfigurationSequence: UInt32 = 1
-    private var lastPeerReconfigurationSequence: UInt32 = 0
+    private var nextReconfigurationSequence: UInt32
+    private var lastPeerReconfigurationSequence: UInt32?
+    private var lastPeerReconfigurationResponse: PeerReconfigurationResponse?
     private var pendingResets: [UInt32: [UInt16]] = [:]
     private var handshakeDatagram: Data?
     private var handshakeSentAt: SCTPInstant?
@@ -81,6 +87,9 @@ public actor SCTPAssociation {
         self.configuration = configuration
         nextOutboundTSN = configuration.initialTSN
         forwardTSN = configuration.initialTSN &- 1
+        // RFC 6525 section 4.1 initializes the reconfiguration request
+        // sequence number from this association's Initial TSN.
+        nextReconfigurationSequence = configuration.initialTSN
         let pathMTU = UInt64(max(1, configuration.maximumDatagramPayload ?? Int(UInt16.max)))
         let doubled = pathMTU.multipliedReportingOverflow(by: 2).partialValue
         let quadrupled = pathMTU.multipliedReportingOverflow(by: 4).partialValue
@@ -227,6 +236,9 @@ public actor SCTPAssociation {
         guard state == .established else {
             throw state == .closed ? SCTPFailure.associationClosed : SCTPFailure.notEstablished
         }
+        guard let lastPeerReconfigurationSequence else {
+            throw SCTPFailure.protocolViolation("missing peer initial TSN")
+        }
         let uniqueStreams = Array(Set(streams)).sorted()
         guard !uniqueStreams.isEmpty else { return [] }
         // An outgoing SSN-reset parameter has 12 fixed bytes, a four-byte
@@ -329,6 +341,7 @@ public actor SCTPAssociation {
         }
         peerVerificationTag = initial.initiateTag
         peerInitialTSN = initial.initialTSN
+        lastPeerReconfigurationSequence = initial.initialTSN &- 1
         peerReceiverWindow = initial.advertisedReceiverWindow
         if cumulativeInboundTSN == nil { cumulativeInboundTSN = initial.initialTSN &- 1 }
         issuedCookie = makeCookie(for: initial)
@@ -347,6 +360,7 @@ public actor SCTPAssociation {
         }
         peerVerificationTag = initial.initiateTag
         peerInitialTSN = initial.initialTSN
+        lastPeerReconfigurationSequence = initial.initialTSN &- 1
         peerReceiverWindow = initial.advertisedReceiverWindow
         if cumulativeInboundTSN == nil { cumulativeInboundTSN = initial.initialTSN &- 1 }
         peerCookie = cookie
@@ -499,25 +513,30 @@ public actor SCTPAssociation {
     private func receiveReconfiguration(_ reconfiguration: SCTPReconfig) -> [SCTPOutput] {
         var output: [SCTPOutput] = []
         if let request = reconfiguration.requestSequenceNumber {
-            lastPeerReconfigurationSequence = request
-            for stream in reconfiguration.streams {
-                reassemblies.removeValue(forKey: stream)
-                completedOrderedMessages.removeValue(forKey: stream)
-                nextInboundSSN[stream] = 0
-            }
-            output.append(.event(.peerStreamReset(reconfiguration.streams)))
-            output.append(
-                packetOutput(
-                    chunks: [
-                        .reconfig(
-                            SCTPReconfig(
-                                responseSequenceNumber: request,
-                                result: 1  // Performed.
-                            )
-                        )
-                    ]
+            if let previous = lastPeerReconfigurationResponse,
+                previous.requestSequenceNumber == request
+            {
+                output.append(.datagram(previous.datagram))
+            } else if let lastPeerReconfigurationSequence,
+                request != lastPeerReconfigurationSequence &+ 1
+            {
+                output.append(reconfigurationResponse(for: request, result: 5))
+            } else {
+                let response = reconfigurationResponse(for: request, result: 1)
+                guard case .datagram(let responseDatagram) = response else { return [response] }
+                lastPeerReconfigurationSequence = request
+                lastPeerReconfigurationResponse = PeerReconfigurationResponse(
+                    requestSequenceNumber: request,
+                    datagram: responseDatagram
                 )
-            )
+                for stream in reconfiguration.streams {
+                    reassemblies.removeValue(forKey: stream)
+                    completedOrderedMessages.removeValue(forKey: stream)
+                    nextInboundSSN[stream] = 0
+                }
+                output.append(.event(.peerStreamReset(reconfiguration.streams)))
+                output.append(response)
+            }
         }
         if let response = reconfiguration.responseSequenceNumber,
             let streams = pendingResets.removeValue(forKey: response),
@@ -527,6 +546,19 @@ public actor SCTPAssociation {
             output.append(.event(.streamReset(streams)))
         }
         return output
+    }
+
+    private func reconfigurationResponse(for request: UInt32, result: UInt32) -> SCTPOutput {
+        packetOutput(
+            chunks: [
+                .reconfig(
+                    SCTPReconfig(
+                        responseSequenceNumber: request,
+                        result: result
+                    )
+                )
+            ]
+        )
     }
 
     private func makeSack() -> SCTPSack {
