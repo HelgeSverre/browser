@@ -69,12 +69,58 @@ struct PeerSessionIntegrationTests {
             )
         )
 
-        try await waitForRestartedLoopbackConnection(
+        try await waitForRestartedLoopbackChannelExchange(
             events: peers.events,
             offerer: peers.offerer,
             answerer: peers.answerer,
             offer: try RTCSDP.serialize(restartedOffer),
-            answer: try RTCSDP.serialize(restartedAnswer)
+            answer: try RTCSDP.serialize(restartedAnswer),
+            restartInitiator: .offerer
+        )
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func remoteRestartOfferWaitsForTheMatchingLocalAnswer() async throws {
+        let media: [RTCJSEPMedia] = [.dataChannel(mid: "data")]
+        let peers = try await startLoopbackPeers(offerMedia: media, answerMedia: media)
+        defer { peers.close() }
+
+        let offerCredentials = uniqueCredentials(prefix: "restartoffer")
+        let answerCredentials = uniqueCredentials(prefix: "restartanswer")
+        let restartOffer = try RTCJSEPNegotiator.makeOffer(
+            configuration: configuration(
+                identity: peers.answererIdentity,
+                sessionID: 2,
+                sessionVersion: 2,
+                usernameFragment: offerCredentials.usernameFragment,
+                password: offerCredentials.password,
+                media: media
+            )
+        )
+        var restartAnswer = try RTCJSEPNegotiator.makeAnswer(
+            to: restartOffer,
+            configuration: configuration(
+                identity: peers.offererIdentity,
+                sessionID: 1,
+                sessionVersion: 2,
+                usernameFragment: answerCredentials.usernameFragment,
+                password: answerCredentials.password,
+                media: media
+            )
+        )
+        // Retain the original offerer's DTLS server role. The test then
+        // isolates the remote-offer generation hand-off from a DTLS change.
+        for index in restartAnswer.media.indices {
+            restartAnswer.media[index].transport.setupRole = .passive
+        }
+
+        try await waitForRestartedLoopbackChannelExchange(
+            events: peers.events,
+            offerer: peers.offerer,
+            answerer: peers.answerer,
+            offer: try RTCSDP.serialize(restartOffer),
+            answer: try RTCSDP.serialize(restartAnswer),
+            restartInitiator: .answerer
         )
     }
 
@@ -401,49 +447,71 @@ struct PeerSessionIntegrationTests {
         }
     }
 
-    private func waitForRestartedLoopbackConnection(
+    private func waitForRestartedLoopbackChannelExchange(
         events: AsyncStream<ObservedEvent>,
         offerer: PeerTransport,
         answerer: PeerTransport,
         offer: String,
-        answer: String
+        answer: String,
+        restartInitiator: PeerSide
     ) async throws {
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask {
                 var initialConnections = Set<PeerSide>()
                 var restartedConnections = Set<PeerSide>()
+                let channel = UUID()
+                var channelCreated = false
                 var restartStarted = false
+                var sentAfterRestart = false
 
                 for await observed in events {
                     switch observed.event {
                     case .connectionState(.connected):
                         if restartStarted {
                             restartedConnections.insert(observed.side)
-                            if restartedConnections == Set([.offerer, .answerer]) { return }
+                            if restartedConnections == Set([.offerer, .answerer]), !sentAfterRestart {
+                                sentAfterRestart = true
+                                offerer.submit(
+                                    .send(channel, Data("after restart".utf8), binary: false)
+                                )
+                            }
                         } else {
                             initialConnections.insert(observed.side)
-                            if initialConnections == Set([.offerer, .answerer]) {
-                                restartStarted = true
-                                offerer.submit(
-                                    .localDescription(
-                                        sdp: offer,
-                                        isOffer: true,
-                                        servers: [],
-                                        relayOnly: false
-                                    )
-                                )
-                                answerer.submit(.remoteDescription(sdp: offer, isOffer: true))
-                                answerer.submit(
-                                    .localDescription(
-                                        sdp: answer,
-                                        isOffer: false,
-                                        servers: [],
-                                        relayOnly: false
-                                    )
-                                )
-                                offerer.submit(.remoteDescription(sdp: answer, isOffer: false))
+                            if initialConnections == Set([.offerer, .answerer]), !channelCreated {
+                                channelCreated = true
+                                offerer.submit(.createChannel(channel, .init(label: "restart")))
                             }
                         }
+
+                    case .channelOpen(let identifier, _)
+                    where observed.side == .offerer && identifier == channel && !restartStarted:
+                        restartStarted = true
+                        let restartingOfferer = restartInitiator == .offerer ? offerer : answerer
+                        let restartingAnswerer = restartInitiator == .offerer ? answerer : offerer
+                        restartingOfferer.submit(
+                            .localDescription(
+                                sdp: offer,
+                                isOffer: true,
+                                servers: [],
+                                relayOnly: false
+                            )
+                        )
+                        restartingAnswerer.submit(.remoteDescription(sdp: offer, isOffer: true))
+                        restartingAnswerer.submit(
+                            .localDescription(
+                                sdp: answer,
+                                isOffer: false,
+                                servers: [],
+                                relayOnly: false
+                            )
+                        )
+                        restartingOfferer.submit(.remoteDescription(sdp: answer, isOffer: false))
+
+                    case .message(_, let value, let binary) where observed.side == .answerer:
+                        guard sentAfterRestart, !binary, value == Data("after restart".utf8) else {
+                            throw LoopbackFailure.unexpectedMessage
+                        }
+                        return
 
                     case .connectionState(.failed), .error, .channelError:
                         throw LoopbackFailure.transportFailure

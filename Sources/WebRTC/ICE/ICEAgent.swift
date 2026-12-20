@@ -160,12 +160,24 @@ public actor ICEAgent {
         if let role { self.role = role }
         selectedPair = nil
         remoteCredentials = nil
+        remoteCandidates.removeAll()
         remoteGatheringComplete = false
         cancelChecks()
-        cancelServerGathering()
         consentTask?.cancel()
         consentTask = nil
+        for candidate in permittedRelayPeers.keys { permittedRelayPeers[candidate] = [] }
         transitionConnection(to: .new)
+
+        // Existing host bindings remain usable across an ICE restart. Re-emit
+        // them for the new generation so a peer that discarded its checklist
+        // can form fresh pairs without replacing the underlying sockets.
+        let gatheringWasComplete = gatheringState == .complete
+        if gatheringWasComplete {
+            gatheringState = .gathering
+            emit(.gatheringStateChanged(.gathering))
+        }
+        for candidate in localCandidates { emit(.localCandidate(candidate)) }
+        if gatheringWasComplete { finishGathering() }
     }
 
     /// Sends a post-ICE datagram only after a nominated tuple exists. This is
