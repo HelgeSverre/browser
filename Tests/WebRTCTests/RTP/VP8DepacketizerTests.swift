@@ -58,6 +58,19 @@ struct VP8DepacketizerTests {
         #expect(depacketizer.needsKeyFrame)
     }
 
+    @Test func lateDuplicateAndPaddingDoNotInterruptAnInFlightPictureAcrossSequenceWrap() throws {
+        var receiver = VP8Depacketizer()
+        let key = packet(marker: true, sequence: 65_534, timestamp: 1, payload: Data([0x10, 0]))
+        #expect(try receiver.receive(key).count == 1)
+        let start = packet(sequence: 65_535, timestamp: 2, payload: Data([0x10, 1, 2]))
+        #expect(try receiver.receive(start).isEmpty)
+        #expect(try receiver.receive(key).isEmpty)
+        #expect(try receiver.receive(packet(sequence: 0, timestamp: 2, payload: Data())).isEmpty)
+        let end = packet(marker: true, sequence: 1, timestamp: 2, payload: Data([0, 3]))
+        #expect(try receiver.receive(end).first?.payload == Data([1, 2, 3]))
+        #expect(!receiver.needsKeyFrame)
+    }
+
     @Test func sequenceGapAfterCompletedFrameRequiresAKeyFrame() throws {
         var depacketizer = VP8Depacketizer()
         let completedKeyFrame = packet(

@@ -71,11 +71,16 @@ struct VP8Depacketizer: Sendable {
     private(set) var needsKeyFrame = true
 
     mutating func receive(_ packet: RTPPacket) throws -> [RTPFrame] {
-        let hasSequenceGap = expectedSequence.map { $0 != packet.sequenceNumber } ?? false
-        expectedSequence = packet.sequenceNumber &+ 1
-        if hasSequenceGap {
+        if let expectedSequence, packet.sequenceNumber != expectedSequence {
+            // Compare in the 16-bit RTP sequence space. A late retransmission
+            // must not replay an old picture or discard a newer partial one.
+            let distance = Int16(bitPattern: packet.sequenceNumber &- expectedSequence)
+            if distance < 0 { return [] }
             discardPartialFrame()
         }
+        expectedSequence = packet.sequenceNumber &+ 1
+        // RTP padding consumes a sequence number but has no codec payload.
+        guard !packet.payload.isEmpty else { return [] }
 
         let descriptor: VP8PayloadDescriptor
         do {
