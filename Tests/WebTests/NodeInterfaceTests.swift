@@ -524,7 +524,11 @@ import Web
                   const matches = first.getElementsByTagName.call(other, "b");
                   const tokens = item.classList;
                   item.className = "tagged";
+                  const id = Object.getOwnPropertyDescriptor(proto, "id");
+                  if (id) id.set.call(item, "leaf");
                   if (other.setAttribute === proto.setAttribute && !first.hasOwnProperty("getAttribute") &&
+                      item.id === "leaf" && other.focus === HTMLElement.prototype.focus &&
+                      !other.hasOwnProperty("tabIndex") && other.blur === first.blur &&
                       proto.propertyIsEnumerable("getAttribute") && first.getAttribute === other.getAttribute &&
                       first.getElementsByTagName === proto.getElementsByTagName && matches[0] === item &&
                       first.removeChild === Node.prototype.removeChild && first.removeChild.call(other, item) === item &&

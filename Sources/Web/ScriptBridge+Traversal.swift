@@ -3,17 +3,17 @@ import JavaScript
 
 extension ScriptBridge {
     func installNodeTraversal(on prototype: JSHostInterface) {
-        let relations: [(String, KeyPath<Node, Node?>)] = [
-            ("parentNode", \Node.parent),
-            ("firstChild", \Node.children.first),
-            ("lastChild", \Node.children.last),
-            ("previousSibling", \Node.previousSibling),
-            ("nextSibling", \Node.nextSibling),
+        let relations: [(String, (Node) -> Node?)] = [
+            ("parentNode", { $0.parent }),
+            ("firstChild", { $0.children.first }),
+            ("lastChild", { $0.children.last }),
+            ("previousSibling", { $0.previousSibling }),
+            ("nextSibling", { $0.nextSibling }),
         ]
-        for (name, path) in relations {
+        for (name, related) in relations {
             prototype.getter(name) { [weak self] receiver in
                 guard let self else { return .undefined }
-                return try wrap(treeNode(from: receiver)?[keyPath: path])
+                return try wrap(treeNode(from: receiver).flatMap(related))
             }
         }
         prototype.getter("parentElement") { [weak self] receiver in

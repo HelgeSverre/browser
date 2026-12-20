@@ -361,6 +361,22 @@ extension ScriptBridge {
     }
 
     func installElementPrototype(on prototype: JSHostInterface) {
+        for (key, attribute) in [("id", "id"), ("className", "class")] {
+            let name = QualifiedName(attribute)
+            prototype.accessor(
+                key,
+                get: { [weak self] receiver in
+                    guard let self else { return .undefined }
+                    return .domString(try wrappedElement(from: receiver).attributeList[dom: name] ?? "")
+                },
+                set: { [weak self] receiver, value in
+                    guard let self else { return }
+                    let node = try wrappedElement(from: receiver)
+                    node.updateAttribute(name, value: try context.domString(value))
+                    invalidateLayout(rendering: node)
+                }
+            )
+        }
         installClassList(on: prototype)
         installChildNodeMethods(on: prototype, accepting: \.isElement)
         installParentNodeMethods(on: prototype, for: .element)

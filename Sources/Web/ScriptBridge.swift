@@ -967,24 +967,6 @@ final class ScriptBridge {
             installStyleSheet(on: object, node: node)
         }
         if node.namespace == .html, node.tag == "audio" { installAudio(on: object, node: node) }
-        switch node.namespace {
-        case .html, .svg, .mathML:
-            installElementStyle(on: object, node: node)
-            installElementFocus(on: object, node: node)
-        case .other: break
-        }
-        for (key, attribute) in [("id", "id"), ("className", "class")] {
-            if node.namespace == .svg && key == "className" { continue }
-            object.defineAccessor(
-                key,
-                getter: { .string(node[attribute] ?? "") },
-                setter: { [weak self] value in
-                    let text = value.description
-                    node.setAttribute(attribute, value: text)
-                    self?.invalidateLayout(rendering: node)
-                }
-            )
-        }
         if node.htmlInterface == .webHTMLIFrameElement {
             for attribute in ["src", "srcdoc", "sandbox", "name"] {
                 if attribute == "srcdoc" {

@@ -146,9 +146,38 @@ extension ScriptBridge {
         }
     }
 
-    func installElementStyle(on object: JSObject, node: Node) {
+    func installElementPresentation(on prototype: JSHostInterface, namespace: NodeNamespace) {
+        installElementFocus(on: prototype, namespace: namespace)
+        let cache = JSHostSlot("style")
+        func element(_ bridge: ScriptBridge, _ receiver: JSValue) throws -> Node {
+            let node = try bridge.wrappedElement(from: receiver)
+            guard node.namespace == namespace else { throw JSError.type("Invalid style receiver") }
+            return node
+        }
+        prototype.accessor(
+            "style",
+            get: { [weak self] receiver in
+                guard let self, case .object(let object) = receiver else {
+                    throw JSError.type("Invalid style receiver")
+                }
+                let node = try element(self, receiver)
+                if let value = cache[object] { return value }
+                let style = JSValue.object(makeStyleDeclaration(elementStyle(for: node)))
+                cache[object] = style
+                return style
+            },
+            set: { [weak self] receiver, value in
+                guard let self else { return }
+                let node = try element(self, receiver)
+                let text = if case .null = value { "" } else { try context.string(value) }
+                elementStyle(for: node).replace(with: text)
+            }
+        )
+    }
+
+    private func elementStyle(for node: Node) -> StyleDeclarationBinding {
         var cached: (text: String, value: CSSStyleDeclaration)?
-        let binding = StyleDeclarationBinding(
+        return StyleDeclarationBinding(
             read: { [weak node] in
                 let text = node?["style"] ?? ""
                 if let cached, cached.text == text { return cached.value }
@@ -161,11 +190,10 @@ extension ScriptBridge {
                 let text = value.cssText
                 cached = (text, value)
                 node.setAttribute("style", value: text)
-                styleAttributesChanged = true
-                needsLayout = true
+                if node.nodeDocument === document { styleAttributesChanged = true }
+                invalidateLayout(rendering: node)
             }
         )
-        installStyle(on: object, binding: binding)
     }
 
     func installStyle(on object: JSObject, binding: StyleDeclarationBinding) {

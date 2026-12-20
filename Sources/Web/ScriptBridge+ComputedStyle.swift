@@ -4,6 +4,13 @@ import JavaScript
 import Layout
 
 extension ScriptBridge {
+    private static let commonComputedNames = cssOMCommonProperties.union(["content", "margin"])
+        .union(cssOMInitialValues.keys)
+    private static let computedAccessors = commonComputedNames.sorted().flatMap { css in
+        cssOMPropertyNames(css).map { (idl: JSString($0), css: css) }
+    }
+    private static let computedSchema = JSLazyPropertySchema(computedAccessors.map(\.idl))
+
     func installComputedStyle() {
         window.defineHostFunction("getComputedStyle") { [weak self] arguments in
             guard let self else { return .undefined }
@@ -55,21 +62,26 @@ extension ScriptBridge {
             }
             return .string(cssOMValue(property, in: style))
         }
-        let common = cssOMCommonProperties.union(["content", "margin"]).union(cssOMInitialValues.keys)
+        let common = Self.commonComputedNames
         let names = { [weak self, weak node] () -> Set<String> in
             guard let self, let node else { return [] }
             return common.union(computedStyle(node, pseudo).keys)
         }
         declaration.defineAccessor("length") { .number(Double(names().count)) }
-        let properties = node == nil ? common : names()
-        for property in properties {
+        func rejectWrite(_ value: JSValue) throws {
+            throw JSHostException("NoModificationAllowedError", "Computed styles are read-only")
+        }
+        declaration.defineLazyThrowingAccessors(
+            schema: Self.computedSchema,
+            get: { read(Self.computedAccessors[$0].css) },
+            set: { _, value in try rejectWrite(value) }
+        )
+        for property in names() where !common.contains(property) {
             for name in cssOMPropertyNames(property) {
                 declaration.defineThrowingAccessor(
                     name,
                     getter: { read(property) },
-                    setter: { _ in
-                        throw JSHostException("NoModificationAllowedError", "Computed styles are read-only")
-                    }
+                    setter: rejectWrite
                 )
             }
         }

@@ -784,6 +784,25 @@ public final class JSObject: CustomStringConvertible {
         getter: @escaping () throws -> JSValue,
         setter: ((JSValue) throws -> Void)? = nil
     ) {
+        defineOwn(property, throwingAccessor(getter: getter, setter: setter))
+    }
+
+    /// Reserve the same own properties as individual accessor definitions,
+    /// creating the callable pair only when the descriptor is first needed.
+    package func defineLazyThrowingAccessors(
+        schema: JSLazyPropertySchema,
+        get: @escaping (Int) throws -> JSValue,
+        set: @escaping (Int, JSValue) throws -> Void
+    ) {
+        defineLazyProperties(schema: schema) { [weak self] index in
+            self?.throwingAccessor(getter: { try get(index) }, setter: { try set(index, $0) })
+        }
+    }
+
+    private func throwingAccessor(
+        getter: @escaping () throws -> JSValue,
+        setter: ((JSValue) throws -> Void)?
+    ) -> JSProperty {
         let get = JSObject(hostFunction: { _ in try getter() })
         realm?.register(get)
         let set = setter.map { setter in
@@ -794,7 +813,7 @@ public final class JSObject: CustomStringConvertible {
             realm?.register(function)
             return function
         }
-        defineOwn(property, JSProperty(slot: .accessor(getter: get, setter: set)))
+        return JSProperty(slot: .accessor(getter: get, setter: set))
     }
 
     /// Defines a callable host function on this object.
