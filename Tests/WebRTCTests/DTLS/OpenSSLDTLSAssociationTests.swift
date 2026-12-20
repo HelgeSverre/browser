@@ -91,6 +91,40 @@ struct OpenSSLDTLSAssociationTests {
         #expect(await client.state == .failed)
     }
 
+    @Test(.timeLimit(.minutes(1)))
+    func aPeerCloseNotifyClosesTheReceivingAssociation() async throws {
+        let clientIdentity = try RTCDTLSIdentity.makeEphemeral(validFor: .seconds(60))
+        let serverIdentity = try RTCDTLSIdentity.makeEphemeral(validFor: .seconds(60))
+        let relay = DTLSRelay()
+        let client = try OpenSSLDTLSAssociation(
+            identity: clientIdentity,
+            role: .client,
+            remoteFingerprint: fingerprintBytes(serverIdentity),
+            sendDatagram: { try await relay.sendToServer($0) }
+        )
+        let server = try OpenSSLDTLSAssociation(
+            identity: serverIdentity,
+            role: .server,
+            remoteFingerprint: fingerprintBytes(clientIdentity),
+            sendDatagram: { try await relay.sendToClient($0) }
+        )
+        await relay.install(client: client, server: server)
+        var serverEvents = server.events.makeAsyncIterator()
+
+        try await server.start()
+        try await client.start()
+        await relay.deliverSubsequentDatagramsAsynchronously()
+        await client.close()
+
+        while let event = await serverEvents.next() {
+            if case .closed = event {
+                #expect(await server.state == .closed)
+                return
+            }
+        }
+        Issue.record("DTLS event stream ended before a peer close notification")
+    }
+
     @Test func retransmitsAHandshakeFlightAfterDatagramLoss() async throws {
         let clientIdentity = try RTCDTLSIdentity.makeEphemeral(validFor: .seconds(60))
         let serverIdentity = try RTCDTLSIdentity.makeEphemeral(validFor: .seconds(60))
@@ -149,6 +183,7 @@ private actor DTLSRelay {
     private var client: OpenSSLDTLSAssociation?
     private var server: OpenSSLDTLSAssociation?
     private var dropsNextClientDatagram = false
+    private var deliversSubsequentDatagramsAsynchronously = false
 
     func install(client: OpenSSLDTLSAssociation, server: OpenSSLDTLSAssociation) {
         self.client = client
@@ -159,8 +194,16 @@ private actor DTLSRelay {
         dropsNextClientDatagram = true
     }
 
+    func deliverSubsequentDatagramsAsynchronously() {
+        deliversSubsequentDatagramsAsynchronously = true
+    }
+
     func sendToClient(_ datagram: Data) async throws {
         guard let client else { throw RTCDTLSError.closed }
+        if deliversSubsequentDatagramsAsynchronously {
+            Task { try? await client.receiveDatagram(datagram) }
+            return
+        }
         try await client.receiveDatagram(datagram)
     }
 
@@ -170,6 +213,10 @@ private actor DTLSRelay {
             return
         }
         guard let server else { throw RTCDTLSError.closed }
+        if deliversSubsequentDatagramsAsynchronously {
+            Task { try? await server.receiveDatagram(datagram) }
+            return
+        }
         try await server.receiveDatagram(datagram)
     }
 }

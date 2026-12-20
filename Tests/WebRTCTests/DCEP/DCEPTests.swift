@@ -174,4 +174,19 @@ struct DCEPTests {
         #expect(client.channel(streamID: 1)?.state == .closing)
         #expect(client.streamDidReset(1) == [.closed(streamID: 1)])
     }
+
+    @Test func closingTheAssociationClosesEveryOpenAndConnectingChannel() throws {
+        var client = DCEPChannelManager(role: .client)
+        let negotiated = RTCDataChannelConfiguration(label: "negotiated", negotiated: true)
+        let inBand = RTCDataChannelConfiguration(label: "in-band")
+
+        #expect(try client.createChannel(configuration: negotiated, streamID: 2).isEmpty)
+        #expect(try client.createChannel(configuration: inBand, streamID: 0).isEmpty)
+        _ = try client.associationEstablished()
+
+        #expect(client.associationDidClose() == [.closed(streamID: 0), .closed(streamID: 2)])
+        #expect(client.channel(streamID: 0) == nil)
+        #expect(client.channel(streamID: 2) == nil)
+        #expect(client.associationDidClose().isEmpty)
+    }
 }

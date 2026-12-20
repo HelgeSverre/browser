@@ -172,6 +172,25 @@ struct SCTPAssociationTests {
         )
     }
 
+    @Test("a peer abort closes an established SCTP association once")
+    func peerAbortReportsFailureAndTerminalClosure() async throws {
+        let (initiator, responder) = makePeers()
+        try await establish(initiator, responder)
+
+        let abort = try SCTPCodec.encode(
+            SCTPPacket(
+                sourcePort: 5_001,
+                destinationPort: 5_000,
+                verificationTag: 0x1111_1111,
+                chunks: [.abort(Data())]
+            )
+        )
+        let terminal = await initiator.receive(abort, at: 10)
+        #expect(terminal == [.event(.failed(.associationAborted)), .event(.closed)])
+        let repeated = await initiator.receive(abort, at: 11)
+        #expect(repeated.isEmpty)
+    }
+
     @Test("holds data at zero peer window and flushes it when SACK reopens the window")
     func peerWindowBlocksThenReopensQueuedData() async throws {
         let initiator = SCTPAssociation(

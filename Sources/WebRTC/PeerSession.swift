@@ -480,9 +480,12 @@ actor PeerSession {
             await activateMedia()
             await startSCTP()
         case .stateChanged(.failed), .failed:
+            await closeDataChannelsAfterTerminalTransport()
             output.yield(.connectionState(.failed))
         case .stateChanged(.closed), .closed:
-            output.yield(.connectionState(.closed))
+            // A clean peer DTLS shutdown ends its channels but does not close
+            // the peer connection's aggregate state while ICE is connected.
+            await closeDataChannelsAfterTerminalTransport()
         case .stateChanged(.new):
             break
         case .applicationData(let datagram):
@@ -774,11 +777,37 @@ actor PeerSession {
             }
             self.dcep = dcep
         case .closed:
-            output.yield(.connectionState(.closed))
+            // SCTP is optional for a peer connection. Its terminal state
+            // closes data channels without changing the ICE/DTLS aggregate.
+            await closeDataChannelsAfterTerminalTransport()
         case .failed(let failure):
+            await closeDataChannelsAfterTerminalTransport()
             output.yield(.error("SCTP failed: \(failure)"))
-            output.yield(.connectionState(.failed))
         }
+    }
+
+    /// A terminal DTLS or SCTP event has no per-stream reset exchange. Release
+    /// every DCEP channel explicitly so the browser can deliver its `close`
+    /// event before the terminal transport state. The DCEP manager handles
+    /// streams with an assigned SCTP identifier; pending handles without one
+    /// are also observable to callers and must close exactly once.
+    private func closeDataChannelsAfterTerminalTransport() async {
+        let unassigned = pendingChannels.keys.filter { streamByChannel[$0] == nil }
+        if var dcep {
+            let actions = dcep.associationDidClose()
+            self.dcep = dcep
+            await processDCEP(actions, opening: nil)
+        }
+        for identifier in unassigned.sorted(by: { $0.uuidString < $1.uuidString }) {
+            guard pendingChannels.removeValue(forKey: identifier) != nil else { continue }
+            output.yield(.channelClosed(identifier))
+        }
+        streamByChannel.removeAll()
+        channelByStream.removeAll()
+        sctpTimer?.cancel()
+        sctpTimer = nil
+        sctp = nil
+        dcep = nil
     }
 
     private func openChannel(_ identifier: UUID) async {

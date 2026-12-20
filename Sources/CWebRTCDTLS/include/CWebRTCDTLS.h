@@ -39,9 +39,11 @@ rtc_dtls_result_t rtc_dtls_write_application_data(rtc_dtls_session_t *session,
                                                   const uint8_t *payload,
                                                   size_t payload_length,
                                                   size_t *written_length);
+rtc_dtls_result_t rtc_dtls_shutdown(rtc_dtls_session_t *session);
 int64_t rtc_dtls_read_application_data(rtc_dtls_session_t *session,
                                        uint8_t *destination,
                                        size_t destination_capacity);
+bool rtc_dtls_received_close_notify(const rtc_dtls_session_t *session);
 rtc_dtls_result_t
 rtc_dtls_export_srtp_keying_material(rtc_dtls_session_t *session,
                                      uint8_t *destination,

@@ -141,6 +141,20 @@ struct PeerSessionIntegrationTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
+    func remoteTransportClosureClosesAnOpenDataChannelBeforeItsTerminalState() async throws {
+        let media: [RTCJSEPMedia] = [.dataChannel(mid: "data")]
+        let peers = try await startLoopbackPeers(offerMedia: media, answerMedia: media)
+        defer { peers.close() }
+
+        try await waitForRemoteChannelClose(
+            events: peers.events,
+            offerer: peers.offerer,
+            answerer: peers.answerer,
+            channel: UUID()
+        )
+    }
+
+    @Test(.timeLimit(.minutes(1)))
     func independentPeersDeliverAuthenticatedRTPAndRTCPOverLoopback() async throws {
         let offererSSRC: UInt32 = 0x1000_0001
         let answererSSRC: UInt32 = 0x2000_0001
@@ -430,6 +444,68 @@ struct PeerSessionIntegrationTests {
                         if textDelivered && binaryDelivered && offererClosed && answererClosed { return }
 
                     case .connectionState(.failed), .error, .channelError:
+                        throw LoopbackFailure.transportFailure
+
+                    default:
+                        break
+                    }
+                }
+                throw LoopbackFailure.eventStreamEnded
+            }
+            group.addTask {
+                try await Task.sleep(for: .seconds(12))
+                throw LoopbackFailure.timedOut
+            }
+            _ = try await group.next()
+            group.cancelAll()
+        }
+    }
+
+    private func waitForRemoteChannelClose(
+        events: AsyncStream<ObservedEvent>,
+        offerer: PeerTransport,
+        answerer: PeerTransport,
+        channel: UUID
+    ) async throws {
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                var connected = Set<PeerSide>()
+                var opened = false
+                var closedChannel = false
+
+                for await observed in events {
+                    switch observed.event {
+                    case .connectionState(.connected):
+                        connected.insert(observed.side)
+                        if connected == Set([.offerer, .answerer]) && !opened {
+                            offerer.submit(.createChannel(channel, .init(label: "terminal")))
+                        }
+
+                    case .channelOpen(let identifier, _)
+                    where observed.side == .offerer && identifier == channel:
+                        guard !opened else { continue }
+                        opened = true
+                        answerer.close()
+
+                    case .channelClosed(let identifier)
+                    where observed.side == .offerer && identifier == channel:
+                        guard opened, !closedChannel else { throw LoopbackFailure.transportFailure }
+                        closedChannel = true
+                        // The queued rollback is an ordering marker: events
+                        // emitted by the remote terminal notification must
+                        // precede the subsequent command's `.new` state.
+                        offerer.submit(.rollback(local: true))
+
+                    case .connectionState(.new) where observed.side == .offerer:
+                        guard closedChannel else { throw LoopbackFailure.transportFailure }
+                        return
+
+                    case .connectionState(.failed),
+                        .connectionState(.closed)
+                    where observed.side == .offerer:
+                        throw LoopbackFailure.transportFailure
+
+                    case .error, .channelError:
                         throw LoopbackFailure.transportFailure
 
                     default:
