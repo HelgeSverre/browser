@@ -22,6 +22,7 @@ final class ScriptBridge {
     let modules: DocumentModules
     var imageRequests: DocumentImages { loader.images }
     let document: Node
+    let permitsDocumentScripts: Bool
     let implementation = JSHostSlot("implementation")
     let authorSheets: DocumentStyleSheets
     let timers: ScriptTimers
@@ -185,6 +186,7 @@ final class ScriptBridge {
 
     init(
         document: Node,
+        permitsDocumentScripts: Bool = true,
         loader: DocumentLoader = DocumentLoader(),
         windowTarget: DOMEventTarget = DOMEventTarget(),
         windowDocument: WindowDocument? = nil,
@@ -205,6 +207,7 @@ final class ScriptBridge {
         workerScriptLoader: WorkerScriptLoader? = nil,
         navigatorOverrides: NavigatorOverrides? = nil
     ) {
+        self.permitsDocumentScripts = permitsDocumentScripts
         self.loader = loader
         modules = DocumentModules(context: context)
         self.policy = policy

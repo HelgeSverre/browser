@@ -71,7 +71,7 @@ struct FrameAccess {
     }
 
     func realm(for document: WindowDocument) throws -> ScriptBridge? {
-        try resolve(document)?.scriptRealm(using: session)
+        try resolve(document)?.ensureWindowRealm(using: session)
     }
 }
 

@@ -158,7 +158,8 @@ extension ScriptBridge {
     }
 
     func prepareInsertedScript(_ node: Node) {
-        guard node.tag == "script", let script = node.prepareScript(in: document, parser: false)
+        guard permitsDocumentScripts, node.tag == "script",
+            let script = node.prepareScript(in: document, parser: false)
         else { return }
         if case .importMap = script.kind {
             processImportMap(script)
