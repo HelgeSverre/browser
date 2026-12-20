@@ -63,7 +63,8 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
 
     public var utf16: [UInt16] {
         switch storage {
-        case .ascii(let text), .unicode(let text): Array(text.utf16)
+        case .ascii(let text): text.utf8.map { UInt16($0) }
+        case .unicode(let text): Array(text.utf16)
         case .unpaired(let units): units
         }
     }

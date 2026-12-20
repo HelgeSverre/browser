@@ -873,6 +873,21 @@ extension JSInterpreter {
     private func evaluateArrayOrObjectExpression(_ expression: JSExpression, in scope: JSScope) throws
         -> JSValue
     {
+        if case .object(let properties) = expression,
+            properties.allSatisfy({ property in
+                guard case .fixed = property.key else { return false }
+                return property.value.isLeafArgument
+            })
+        {
+            let object = makeObject()
+            object.storage.reserveCapacity(properties.count)
+            for property in properties {
+                guard case .fixed(let name) = property.key else { preconditionFailure() }
+                let value = try evaluate(property.value, in: scope)
+                try define(property, on: object, key: .string(name), value: value)
+            }
+            return .object(object)
+        }
         guard case .array(let elements) = expression else {
             return try evaluateListExpression(expression, in: scope)
         }
@@ -1112,9 +1127,7 @@ extension JSInterpreter {
                 return try call(function, this: receiver, try evaluateList(arguments, in: scope))
             }
         case .new(let callee, let arguments):
-            let constructor = try evaluate(callee, in: scope)
-            let values = try evaluateList(arguments, in: scope)
-            return try construct(callee, constructor: constructor, arguments: values)
+            return try evaluateConstruction(callee, arguments, in: scope)
         case .dynamicImport(let specifier, let options):
             return try dynamicImport(
                 try evaluate(specifier, in: scope),
@@ -1123,6 +1136,37 @@ extension JSInterpreter {
             )
         default: preconditionFailure("expression classification changed")
         }
+    }
+
+    private func evaluateConstruction(
+        _ callee: JSExpression,
+        _ arguments: [JSExpression],
+        in scope: JSScope
+    ) throws -> JSValue {
+        // An anonymous inline constructor cannot escape through a name.
+        // If its body cannot observe the function or receiver and returns
+        // an object, enter the ordinary call frame directly. Still charge
+        // the callee expression and evaluate arguments in the caller.
+        if case .function(let node) = callee, node.isOrdinaryConstructor,
+            !node.bindsOwnName, node.returnsObjectWithoutReceiver,
+            arguments.count <= 2, !arguments.contains(where: \.isSpread)
+        {
+            try step()
+            let first = arguments.isEmpty ? .undefined : try evaluate(arguments[0], in: scope)
+            let second = arguments.count < 2 ? .undefined : try evaluate(arguments[1], in: scope)
+            return try callSimpleUser(
+                node,
+                closure: scope,
+                function: nil,
+                this: .undefined,
+                argCount: arguments.count,
+                arg0: first,
+                arg1: second
+            )
+        }
+        let constructor = try evaluate(callee, in: scope)
+        let values = try evaluateList(arguments, in: scope)
+        return try construct(callee, constructor: constructor, arguments: values)
     }
 
     func construct(_ callee: JSExpression, constructor: JSValue, arguments: [JSValue]) throws -> JSValue {

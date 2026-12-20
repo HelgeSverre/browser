@@ -63,10 +63,7 @@ extension JSInterpreter {
     /// `RegExpAlloc`.
     private func allocateRegExp(prototype: JSObject) -> JSObject {
         let object = makeObject(prototype: prototype, kind: .regExp)
-        object.defineOwn(
-            "lastIndex",
-            JSProperty(slot: .data(.number(0)), enumerable: false, configurable: false)
-        )
+        object.initializeProperties(initialRegExpProperties)
         return object
     }
 
@@ -149,6 +146,7 @@ extension JSInterpreter {
                 ? captures[group * 2]..<captures[group * 2 + 1] : nil
         }
         var values: [JSValue] = []
+        values.reserveCapacity(program.groupCount + 1)
         var pairs: [JSValue] = []
         for group in 0...program.groupCount {
             if let range = range(group) {
@@ -166,6 +164,7 @@ extension JSInterpreter {
             }
         }
         let result = makeArray(values)
+        result.storage.reserveCapacity(flags.contains(.hasIndices) ? 4 : 3)
         // A fresh, extensible array has no own named properties besides
         // length. These non-index keys always get ordinary data descriptors.
         result.defineOwn("index", JSProperty(slot: .data(.number(Double(captures[0])))))
