@@ -74,6 +74,44 @@ package func textBounds(_ line: CTLine, at origin: CGPoint) -> CGRect {
     )
 }
 
+/// The outlines of a shaped Core Text line in the top-left CSS coordinate
+/// system. Core Text glyph paths use a baseline-relative, Y-up coordinate
+/// system, so each outline is flipped as it is placed at the Canvas baseline.
+package func glyphPath(_ line: CTLine, at baseline: CGPoint) -> CGPath {
+    let result = CGMutablePath()
+    let runs = CTLineGetGlyphRuns(line) as NSArray
+    for index in 0..<runs.count {
+        let run = runs[index] as! CTRun
+        let count = CTRunGetGlyphCount(run)
+        guard count > 0,
+            let font = (CTRunGetAttributes(run) as NSDictionary)
+                .object(forKey: kCTFontAttributeName) as? CTFont
+        else { continue }
+
+        var glyphs = [CGGlyph](repeating: 0, count: count)
+        var positions = [CGPoint](repeating: .zero, count: count)
+        CTRunGetGlyphs(run, CFRangeMake(0, count), &glyphs)
+        CTRunGetPositions(run, CFRangeMake(0, count), &positions)
+        let textMatrix = CTRunGetTextMatrix(run)
+        for glyphIndex in 0..<count {
+            guard let outline = CTFontCreatePathForGlyph(font, glyphs[glyphIndex], nil) else { continue }
+            let position = positions[glyphIndex]
+            var transform = CGAffineTransform(
+                a: textMatrix.a,
+                b: -textMatrix.b,
+                c: textMatrix.c,
+                d: -textMatrix.d,
+                tx: baseline.x + position.x,
+                ty: baseline.y - position.y
+            )
+            if let placed = outline.copy(using: &transform) {
+                result.addPath(placed)
+            }
+        }
+    }
+    return result
+}
+
 /// Fast glyph bounding box using font metrics instead of extracting vector paths.
 /// Returns `nil` when any run has a non-identity matrix or color glyphs so the
 /// caller falls back to Core Text's path bounds.
