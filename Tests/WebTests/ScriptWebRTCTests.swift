@@ -466,6 +466,9 @@ struct ScriptWebRTCTests {
                   checks.push(
                     sctp.state === "closed" && dtls.state === "closed" && ice.state === "closed"
                   );
+                  window.peer = connection;
+                  window.keptTransport = sctp;
+                  ice.onstatechange = Math.abs;
                   document.title = checks.join(",");
                 })();
                 </script>
@@ -476,6 +479,19 @@ struct ScriptWebRTCTests {
         try await page.prepare(session: BrowserSession())
         #expect(page.title == Array(repeating: "true", count: 15).joined(separator: ","))
         #expect(page.diagnostics.isEmpty)
+        let context = try #require(page.scripts?.context)
+        weak var peer: JSObject?
+        try autoreleasepool {
+            if case .object(let object) = try context.evaluate("peer") { peer = object }
+            #expect(peer != nil)
+            try context.evaluate("peer = undefined")
+        }
+        context.collectCycles()
+        #expect(peer == nil)
+        let retained = try context.evaluate(
+            "keptTransport.transport?.iceTransport?.onstatechange === Math.abs"
+        )
+        #expect(retained.description == "true")
     }
 
     @Test func signalingOfferAnswerIceGatheringAndAddIceCandidate() async throws {
@@ -917,6 +933,44 @@ struct ScriptWebRTCTests {
         )
     }
 
+    @Test func retainedReceiverKeepsItsTrackAcrossCycleCollection() async throws {
+        let page = Page(html: "<script></script>", url: URL(string: "https://example.test/")!)
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        let context = try #require(page.scripts?.context)
+        weak var transceiver: JSObject?
+        weak var track: JSObject?
+        try autoreleasepool {
+            let value = try context.evaluate(
+                """
+                (() => {
+                  const pc = new RTCPeerConnection();
+                  const pair = pc.addTransceiver("audio");
+                  globalThis.receiver = pair.receiver;
+                  pc.close();
+                  return pair;
+                })()
+                """
+            )
+            if case .object(let object) = value { transceiver = object }
+            if case .object(let object) = try context.evaluate("receiver.track") { track = object }
+            #expect(transceiver != nil)
+            #expect(track != nil)
+        }
+        context.collectCycles()
+        #expect(transceiver == nil)
+        try autoreleasepool {
+            guard case .object(let object) = try context.evaluate("receiver.track") else {
+                Issue.record("A reachable receiver lost its track")
+                return
+            }
+            #expect(object === track)
+        }
+        try context.evaluate("receiver = undefined")
+        context.collectCycles()
+        #expect(track == nil)
+    }
+
     @Test func peerConnectionAndDataChannelReleaseOnCycleCollectionAndPageClose() async throws {
         // 1. Transport work must not retain wrappers after the realm drops them.
         do {
@@ -951,6 +1005,7 @@ struct ScriptWebRTCTests {
             context.collectCycles()
             #expect(weakPC == nil)
             #expect(weakDC == nil)
+            #expect(!connections.hasActiveConnections)
             #expect(!timers.isDue)
         }
 
@@ -977,6 +1032,7 @@ struct ScriptWebRTCTests {
                     """
                     (() => {
                       const pc = new RTCPeerConnection();
+                      globalThis.live = new RTCPeerConnection();
                       const dc = pc.createDataChannel("ephemeral");
                       track(pc, dc);
                       pc.setLocalDescription();
@@ -989,6 +1045,9 @@ struct ScriptWebRTCTests {
             context.collectCycles()
             #expect(weakPC == nil)
             #expect(weakDC == nil)
+            #expect(connections.hasActiveConnections)
+            try context.evaluate("live.close()")
+            #expect(!connections.hasActiveConnections)
             #expect(!timers.isDue)
         }
 

@@ -432,7 +432,7 @@ final class StreamFromIterable: JSReferenceHolder {
         }
 
         func visitReferences(_ graph: inout JSReferenceGraph) {
-            iterator.visitReferences(&graph)
+            graph.visit(record: iterator)
             graph.visit(.object(controller))
             graph.visit(promise)
         }
@@ -443,7 +443,7 @@ final class StreamFromIterable: JSReferenceHolder {
     }
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
-        iterator.visitReferences(&graph)
+        graph.visit(record: iterator)
     }
 
     func pull(_ stream: ScriptStream) throws -> JSValue {

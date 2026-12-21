@@ -651,7 +651,8 @@ public final class JSContext {
 
     /// Frees script objects that only reference cycles keep alive. The context does this by itself
     /// as allocations accumulate, so a host calls it only to reclaim memory at a time it chooses.
-    /// Nothing is freed while script is running.
+    /// Explicit host requests require an idle context. During execution only
+    /// the interpreter can initiate a pass, without evicting host cache entries.
     @discardableResult
     package func collectCycles() -> JSCycleCollection {
         guard !invalidated, interpreter.activations == 0 else {
@@ -829,7 +830,7 @@ public final class JSContext {
         guard interpreter.activations == 0 else { return }
         if invalidated {
             interpreter.releaseObjectGraph()
-        } else if interpreter.realm.isDueForCollection {
+        } else if interpreter.realm.isDueForCollection || interpreter.realm.needsIdleCollection {
             interpreter.realm.collectCycles(in: interpreter, cache: hostObjectCache)
         }
     }

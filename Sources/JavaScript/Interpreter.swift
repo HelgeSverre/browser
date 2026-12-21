@@ -550,6 +550,8 @@ final class JSInterpreter {
         }
     }
 
+    /// A step can run the cycle collector. Finish any borrowed access to
+    /// object or binding storage before calling it.
     @inline(__always) func step() throws {
         let remaining = executionState.pointee.stepsRemaining
         guard remaining > 0 else { throw JSError.budgetExceeded("maximumSteps reached") }
@@ -564,6 +566,11 @@ final class JSInterpreter {
         try checkStack()
         if remaining & 255 == 0, interruptionRequested?() == true {
             throw JSError.budgetExceeded("execution interrupted")
+        }
+        if activations > 0, realm.isDueForCollection {
+            // Active frames hold retains outside the graph. Treat host caches
+            // as roots until their callbacks have finished unwinding.
+            realm.collectCycles(in: self, cache: nil)
         }
     }
 

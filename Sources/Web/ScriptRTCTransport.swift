@@ -137,7 +137,7 @@ final class ScriptRTCDTLSTransport: ScriptEventTarget {
     let target = DOMEventTarget()
     let listeners: ScriptEventListeners
     weak var wrapperObject: JSObject?
-    weak var iceTransportObject: JSObject?
+    var iceTransportObject: JSObject?
     var certificates: [Data] = []
 
     private(set) var state: State
@@ -159,6 +159,7 @@ final class ScriptRTCDTLSTransport: ScriptEventTarget {
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
         listeners.visitReferences(&graph)
+        if let iceTransportObject { graph.visit(.object(iceTransportObject)) }
     }
 
     func releaseReferences() {
@@ -182,13 +183,8 @@ struct ScriptRTCTransportObjects {
     func visitReferences(_ graph: inout JSReferenceGraph) {
         graph.visit(.object(iceObject))
         graph.visit(.object(dtlsObject))
-        iceState.visitReferences(&graph)
-        dtlsState.visitReferences(&graph)
-    }
-
-    func releaseReferences() {
-        iceState.releaseReferences()
-        dtlsState.releaseReferences()
+        graph.visit(record: iceState)
+        graph.visit(record: dtlsState)
     }
 
     func closeWithPeerConnection() {

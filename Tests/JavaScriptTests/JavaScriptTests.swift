@@ -1704,6 +1704,42 @@ struct JavaScriptTests {
         #expect(try context.evaluate("survivor.self === survivor").description == "true")
     }
 
+    @Test("a long script releases dead cycles while retaining active callers and kept objects")
+    func cyclePassDuringEvaluation() throws {
+        let context = JSContext()
+        weak var observed: JSObject?
+        context.setHostFunction("observe") { values in
+            if case .object(let object) = values.first { observed = object }
+            return .undefined
+        }
+        context.setHostFunction("isReleased") { _ in .boolean(observed == nil) }
+        let result = try context.evaluate(
+            """
+            function make(value) {
+                const read = () => value;
+                return read;
+            }
+            function work() {
+                observe(make(-1));
+                const before = isReleased();
+                for (let i = 0; i < 20000; ++i) make(i);
+                return [before, isReleased()];
+            }
+            function outer() {
+                const read = make(37);
+                const ref = new WeakRef(make(5));
+                const result = work();
+                const kept = ref.deref();
+                observe(kept);
+                return [...result, read() + kept()].join();
+            }
+            outer()
+            """
+        )
+        #expect(result.description == "false,true,42")
+        #expect(observed == nil, "The turn is over, so the kept object is collectible again")
+    }
+
     @Test("reused call scopes, numeric switches, string classes, and stack frames keep exact semantics")
     func hotPathSemanticBoundaries() throws {
         let context = JSContext()

@@ -430,6 +430,14 @@ struct ScriptStreamsTests {
         pair.readable.cancel(controller).then(() => pair);
         """,
         """
+        const iterator = {
+          [Symbol.asyncIterator]() { return this; },
+          next() { return this.pending = new Promise(() => {}); }
+        };
+        track(iterator);
+        ReadableStream.from(iterator).getReader().read();
+        """,
+        """
         const pair = new TransformStream({ start(c) { track(c); c.error(c); } });
         pair.readable.getReader();
         pair.writable.getWriter();
@@ -460,7 +468,12 @@ struct ScriptStreamsTests {
         ScriptStreams.install(in: context)
         try context.evaluate(
             """
-            let resume, controller, result, same;
+            let resume, controller, result, same, deliver, received;
+            const reader = ReadableStream.from({
+              [Symbol.asyncIterator]() { return this; },
+              next() { return new Promise(resolve => { deliver = resolve; }); }
+            }).getReader();
+            reader.read().then(r => { received = r.value; });
             const failed = new ReadableStream({ start(c) { controller = c; c.error(c); } });
             (() => {
               const source = new ReadableStream({
@@ -476,13 +489,14 @@ struct ScriptStreamsTests {
         try context.evaluate(
             """
             failed.getReader().read().catch(reason => { same = reason === controller; });
+            deliver({ value: 42, done: false });
             resume();
             """
         )
         context.collectCycles()
         let checkpoint = try context.performMicrotaskCheckpoint()
         #expect(checkpoint.uncaughtErrors.isEmpty)
-        #expect(try context.evaluate("same && result === 7").description == "true")
+        #expect(try context.evaluate("same && result === 7 && received === 42").description == "true")
     }
 
     @Test func byteReaderAfterAutomaticAllocationSeesClosedStream() throws {

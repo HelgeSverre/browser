@@ -345,7 +345,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
     let rtpState = ScriptRTCRtpPeerState()
     private let transport: PeerTransport
     private let mediaBridge: ScriptRTCMediaBridge
-    private var transportDeliveryTask: Task<Void, Never>?
+    private var transportDelivery: (identifier: Int, task: Task<Void, Never>)?
     private var hasDataChannel = false
     private var negotiationNeeded = false
     private var negotiationGeneration: UInt64 = 0
@@ -424,11 +424,14 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         graph.visit(pendingLocalDescription.map { .object($0.object) })
         graph.visit(currentRemoteDescription.map { .object($0.object) })
         graph.visit(pendingRemoteDescription.map { .object($0.object) })
-        graph.visit(sctpTransport.map { .object($0.object) })
+        if let sctpTransport {
+            graph.visit(.object(sctpTransport.object))
+            graph.visit(record: sctpTransport.state)
+        }
         transportObjects?.visitReferences(&graph)
         certificateObjects.claimStorage()
         for certificate in certificateObjects { graph.visit(.object(certificate)) }
-        rtpState.visitReferences(&graph)
+        graph.visit(record: rtpState)
     }
 
     func releaseReferences() {
@@ -439,14 +442,11 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         pendingLocalDescription = nil
         currentRemoteDescription = nil
         pendingRemoteDescription = nil
-        sctpTransport?.state.releaseReferences()
         sctpTransport = nil
-        transportObjects?.releaseReferences()
         transportObjects = nil
         certificateObjects.removeAll()
         channels.removeAll()
         mediaBridge.close(rtpState.transceivers)
-        rtpState.releaseReferences()
         discardTransport()
     }
 
@@ -1063,22 +1063,28 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
 
     /// The event task captures only the transport stream and this Sendable
     /// inbox closure. It never captures a JavaScript object or this peer.
-    func attachTransportDelivery(_ deliver: @escaping @Sendable (PeerTransport.Event) -> Void) {
-        guard transportDeliveryTask == nil else { return }
+    func attachTransportDelivery(
+        identifier: Int,
+        _ deliver: @escaping @Sendable (PeerTransport.Event) -> Void
+    ) {
+        guard transportDelivery == nil else { return }
         let stream = transport.events
-        transportDeliveryTask = Task {
+        let task = Task {
             for await event in stream {
                 guard !Task.isCancelled else { return }
                 deliver(event)
             }
         }
+        transportDelivery = (identifier, task)
     }
 
     func discardTransport() {
-        transportDeliveryTask?.cancel()
-        transportDeliveryTask = nil
+        if let delivery = transportDelivery {
+            delivery.task.cancel()
+            transportDelivery = nil
+            connections?.unregister(identifier: delivery.identifier)
+        }
         transport.close()
-        connections?.unregister(self)
     }
 
     func deliverTransportEvent(

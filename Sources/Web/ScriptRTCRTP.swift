@@ -93,9 +93,8 @@ final class ScriptRTCRtpSender: JSReferenceHolder {
     private(set) var streamObjects: [JSObject]
     private(set) var encodings: [Encoding]
     let transactionID = UUID().uuidString
-    // The peer connection owns sender identity for its lifetime. The object is
-    // released from `releaseReferences()` when the owning connection is
-    // collected or closed.
+    // Each RTP record owns its wrapper. A script can keep it independently of
+    // the peer connection, so only the record itself traces and drops this edge.
     var wrapperObject: JSObject?
     var dtlsTransport: JSObject?
     weak var peerState: ScriptRTCRtpPeerState?
@@ -146,6 +145,7 @@ final class ScriptRTCRtpSender: JSReferenceHolder {
     }
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
+        if let wrapperObject { graph.visit(.object(wrapperObject)) }
         if let dtlsTransport { graph.visit(.object(dtlsTransport)) }
         if let trackObject { graph.visit(.object(trackObject)) }
         streamObjects.claimStorage()
@@ -203,6 +203,7 @@ final class ScriptRTCRtpReceiver: JSReferenceHolder {
     func setStreams(_ streams: [JSObject]) { streamObjects = streams }
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
+        if let wrapperObject { graph.visit(.object(wrapperObject)) }
         if let dtlsTransport { graph.visit(.object(dtlsTransport)) }
         if let trackObject { graph.visit(.object(trackObject)) }
         streamObjects.claimStorage()
@@ -306,15 +307,12 @@ final class ScriptRTCRtpTransceiver: JSReferenceHolder {
     }
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
-        sender.visitReferences(&graph)
-        receiver.visitReferences(&graph)
-        if let senderObject = sender.wrapperObject { graph.visit(.object(senderObject)) }
-        if let receiverObject = receiver.wrapperObject { graph.visit(.object(receiverObject)) }
+        if let wrapperObject { graph.visit(.object(wrapperObject)) }
+        graph.visit(record: sender)
+        graph.visit(record: receiver)
     }
 
     func releaseReferences() {
-        sender.releaseReferences()
-        receiver.releaseReferences()
         wrapperObject = nil
     }
 }
@@ -363,14 +361,11 @@ final class ScriptRTCRtpPeerState: JSReferenceHolder {
     }
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
-        for transceiver in transceivers {
-            transceiver.visitReferences(&graph)
-            if let transceiverObject = transceiver.wrapperObject { graph.visit(.object(transceiverObject)) }
-        }
+        transceivers.claimStorage()
+        for transceiver in transceivers { graph.visit(record: transceiver) }
     }
 
     func releaseReferences() {
-        for transceiver in transceivers { transceiver.releaseReferences() }
         transceivers.removeAll()
         allocatedSSRCs.removeAll()
         onMutation = nil
