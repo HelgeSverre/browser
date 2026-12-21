@@ -60,6 +60,7 @@ Target sites, screenshots and conformance pages are test inputs only. This binds
 
 - Do not impose arbitrary limits. Accept valid inputs without fixed item, size, nesting or execution cutoffs unless a specification or a concrete technical requirement demands one. Document the reason at the check. Preserve explicit caller controls and cancellation. Batching may delay work but must not silently drop it.
 - Swift 6 and system frameworks only; embed no third-party browser engine. The JavaScript engine stays independent of HTML, layout and rendering.
+- Parse CLI flags and arguments with `Commands` (`Sources/Commands`) — extend it rather than writing a new parser, using `lenient: true` for launch flags that must ignore unknown tokens, `implicitValue` for optional inline values, and `CommandError.diagnostic` for usage errors. Multi-file `swiftc` tools under `agent/` compile `Sources/Commands/*.swift` directly; only standalone single-file `swift` scripts stay self-contained.
 - Plans, research, standards snapshots, fixtures and decisions go under `agent/`; transient output goes in `agent/output/`.
 - Preserve other contributors' edits. Coordinate shared files with the integrator, especially `Package.swift` and workflows.
 - Refactor duplicated or needlessly complicated code in the area being changed, at the layer that owns the behavior. Leave unrelated code alone.
