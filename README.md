@@ -80,6 +80,7 @@ swift run js --test Tests/JavaScriptTests/Runtime/built-ins/promise.js
 | Full suite | `swift test` |
 | Fast loop | `swift test --skip Test262ConformanceTests` |
 | [Web Platform Tests](agent/specs/wpt/PROVENANCE.md) | `swift test --filter WebPlatformTests` |
+| [Upstream WPT by category](agent/qa/wpt/README.md) | `agent/qa/wpt/build` and the manifest runner |
 | Visual Acid1, Acid2 and Acid3 comparison | `just acid` |
 | Generated Swift and pinned inputs | `swift run SpecGen --check` |
 | [Web API inventory](https://github.com/HelgeSverre/browser/issues/903) · writes `agent/output/web-apis/report/index.html` | `swift run WebAPIInventory --download` |

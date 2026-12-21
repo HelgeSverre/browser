@@ -4,6 +4,7 @@ import Networking
 import PixelTest
 import Rendering
 import Testing
+import WPTSupport
 import Web
 
 @Suite("Web Platform Tests", .serialized)
@@ -307,5 +308,18 @@ private final class PopupFixtures: OfflineTransport, @unchecked Sendable {
         default: return try super.responseBody(path: path)
         }
         return Data(body.utf8)
+    }
+}
+
+extension OfflineWindows {
+    convenience init(transport: OfflineTransport.Type = OfflineTransport.self, viewport: CGSize) {
+        self.init(
+            session: transport.session(),
+            viewport: viewport,
+            timeout: .seconds(4),
+            checkResources: OfflineTransport.checkResources
+        ) { page in
+            #expect(page.diagnostics.isEmpty, "\(page.url) \(page.diagnostics)")
+        }
     }
 }

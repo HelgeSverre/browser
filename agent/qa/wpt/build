@@ -1,0 +1,6 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/../../.."
+swift build -c release --product WPTWorker
+mkdir -p agent/output
+install -m 755 "$(swift build -c release --show-bin-path)/WPTWorker" agent/output/wpt-worker

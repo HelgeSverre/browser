@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Web Platform Tests by category</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0 auto;padding:3vw;max-width:1500px;background:#f7f8f6;color:#162f30;font:15px/1.5 system-ui,sans-serif}
+h1{font-size:clamp(26px,4vw,52px);letter-spacing:-.045em;line-height:1.1;margin:.4em 0}
+p{max-width:84ch;color:#466061}
+header{border-top:4px solid #076353;padding-top:18px}
+small{font-weight:650;letter-spacing:.1em;color:#076353}
+section{display:flex;flex-wrap:wrap;gap:22px;padding:20px 0;border-block:1px solid #ccd9d4;margin:24px 0}
+section div{flex:1;min-width:145px}
+strong{font:600 25px/1.4 system-ui;display:block;font-variant-numeric:tabular-nums}
+nav{display:flex;flex-wrap:wrap;gap:15px;align-items:center}
+input,select{font:inherit;padding:7px 10px;background:white;border:1px solid #acbdb8;border-radius:5px;color:inherit}
+label{display:flex;gap:8px;align-items:center}
+main{overflow:auto;max-height:68vh;border:1px solid #ccd9d4;background:white}
+table{border-collapse:separate;border-spacing:0;width:100%;white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums;font-size:14px}
+td,th{padding:9px 8px;border-bottom:1px solid #e3eae7}
+td:first-child,th:first-child{text-align:left;position:sticky;left:0;background:white;font-weight:600}
+th,th:first-child{position:sticky;top:0;background:#193c3d;color:white;z-index:1}
+th:first-child{z-index:2}
+button{font:inherit;border:0;background:none;color:inherit;padding:0;cursor:pointer}
+tr:hover td{background-color:#eff6f3}
+td.rate{background-image:linear-gradient(to right,#c1eadc var(--value),transparent var(--value))}
+a{color:#076353}
+</style>
+<header>
+<small>BROWSER &nbsp; / &nbsp; LOCAL DIAGNOSTICS</small>
+<h1>Web Platform Tests by category</h1>
+<p>Single HTTP origin on loopback. Tests that rely on HTTPS, multiple origins or automated input may give misleading results. Compare runs made under the same conditions.</p>
+</header>
+<nav>
+<label>Suite <select id="suite"></select></label>
+<label>Category <input id="query" type="search" placeholder="Filter directories"></label>
+<a href="categories.csv" download>Download all categories</a>
+</nav>
+<section id="totals" aria-live="polite"></section>
+<p id="note"></p>
+<main>
+<table><thead><tr id="columns"></tr></thead><tbody id="rows"></tbody></table>
+</main>
+<p>Page rates include errors, crashes and timeouts. Skipped and pending entries are excluded. Assertion rates count only subtests that returned a result. Select a column heading to sort. Totals cover the selected suite.</p>
+<script>
+const data = /*DATA*/[];
+const el = id => document.getElementById(id);
+const names = {
+  testharness:'Test harness',reftest:'Reference images',crashtest:'Crash tests',
+  test262:'Test262 in frames',wdspec:'WebDriver','print-reftest':'Print references',
+  aamtest:'Accessibility',manual:'Manual',visual:'Visual'
+};
+for(const [key,name] of Object.entries(names)){
+  if(data.some(row=>row.suite===key)) el('suite').add(new Option(name,key));
+}
+const fmt = n => n===''?'—':n.toLocaleString('en-US');
+let sort='entries',direction=-1;
+function draw(){
+  const suite=el('suite').value;
+  const all=data.filter(row=>row.suite===suite);
+  const sum=all.find(row=>row.category==='ALL');
+  const assertions=suite==='testharness'||suite==='test262';
+  const label=suite==='reftest'?'Matched':suite==='crashtest'?'Loaded':'Passed';
+  const fields={category:'Directory',entries:'Entries',attempted:'Attempted',success:label,success_pct:'Page %'};
+  if(assertions) Object.assign(fields,{passed:'Assertions passed',total:'Reported',subtest_pct:'Assertion %',FAIL:'Failed pages'});
+  if(suite==='reftest') Object.assign(fields,{MISMATCH:'Mismatch',SOLID:'Solid'});
+  Object.assign(fields,{ERROR:'Error',CRASH:'Crash',TIMEOUT:'Timeout',SKIP:'Skip',PENDING:'Pending'});
+  el('note').textContent=assertions?'A passing page needs a complete, clean report with every assertion passing. Errors include missing reports.':
+    suite==='reftest'?'Initial 800 × 600 renders only. Identical solid images are inconclusive.':
+    suite==='crashtest'?'A clean initial load cannot rule out a later crash.':'This suite requires a separate execution environment.';
+  el('totals').replaceChildren();
+  for(const key of ['entries','attempted','success','success_pct',...(assertions?['subtest_pct']:[]),'PENDING']){
+    const cell=document.createElement('div'),value=document.createElement('strong');
+    value.textContent=fmt(sum[key])+(sum[key]!==''&&key.endsWith('_pct')?'%':'');
+    cell.append(fields[key],value);
+    el('totals').append(cell);
+  }
+  el('columns').replaceChildren();
+  for(const [key,name] of Object.entries(fields)){
+    const th=document.createElement('th'),button=document.createElement('button');
+    button.textContent=name+(key===sort?(direction===1?' ↑':' ↓'):'');
+    button.onclick=()=>{direction=sort===key?-direction:key==='category'?1:-1;sort=key;draw()};
+    th.append(button);
+    el('columns').append(th);
+  }
+  const list=all.filter(row=>row.category!=='ALL'&&row.category.toLowerCase().includes(el('query').value.toLowerCase()));
+  list.sort((a,b)=>{
+    if(a[sort]===''||b[sort]==='')return Number(a[sort]==='')-Number(b[sort]==='');
+    return direction*(sort==='category'?a.category.localeCompare(b.category):a[sort]-b[sort]);
+  });
+  el('rows').replaceChildren();
+  for(const row of list){
+    const tr=el('rows').insertRow();
+    for(const key of Object.keys(fields)){
+      const cell=tr.insertCell();
+      cell.textContent=fmt(row[key]);
+      if(key.endsWith('_pct')&&row[key]!==''){
+        cell.className='rate';
+        cell.style.setProperty('--value',row[key]+'%');
+      }
+    }
+  }
+  if(!list.length)el('rows').insertRow().insertCell().textContent='No matching directories';
+}
+el('suite').onchange=()=>{sort='entries';direction=-1;draw()};
+el('query').oninput=draw;
+draw();
+</script>
+</html>
