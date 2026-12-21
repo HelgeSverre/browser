@@ -82,6 +82,7 @@ struct Resources: Sendable {
                     request.url,
                     inspector: network?.source(.styleSheet, from: base),
                     collectTiming: true,
+                    defaultAccept: Self.styleSheetAccept,
                     hints: settings[request.settings]
                 )
             }
@@ -222,6 +223,7 @@ struct Resources: Sendable {
             credentials: target.isWebAddress ? credentials : nil,
             collectTiming: kind == .styleSheet,
             referrer: referrer,
+            defaultAccept: kind == .styleSheet ? Self.styleSheetAccept : nil,
             hints: hints
         )
         try response.verifyScriptIntegrity(integrity, from: base)
@@ -369,6 +371,7 @@ struct Resources: Sendable {
         collectTiming: Bool = false,
         referrer: (source: URL, policy: ReferrerPolicy)? = nil,
         imageWidth: Int? = nil,
+        defaultAccept: String? = nil,
         hints override: ClientHintContext? = nil
     ) async throws -> Response {
         var hints = override ?? clientHints
@@ -381,6 +384,7 @@ struct Resources: Sendable {
                 credentials: credentials,
                 referrer: referrer.map { RequestReferrer($0.source, policy: $0.policy) },
                 requestPolicy: policy,
+                defaultAccept: defaultAccept,
                 inspector: inspector,
                 clientHints: hints
             )
@@ -400,6 +404,7 @@ struct Resources: Sendable {
                 requestPolicy: policy,
                 referrer: referrer?.source,
                 referrerPolicy: referrer?.policy ?? .strictOriginWhenCrossOrigin,
+                defaultAccept: defaultAccept,
                 inspector: inspector,
                 clientHints: hints,
                 timingForDocument: collectTiming
@@ -408,6 +413,9 @@ struct Resources: Sendable {
         guard (200..<300).contains(response.status) else { throw URLError(.badServerResponse) }
         return response
     }
+
+    /// Fetch §4.1's destination-specific default for style requests.
+    private static let styleSheetAccept = "text/css,*/*;q=0.1"
 
     private func localResponse(_ url: URL, policy: ResourceRequestPolicy?, audio: Bool, video: Bool) throws
         -> Response

@@ -8,6 +8,7 @@ private final class DOMParser {}
 
 extension ScriptBridge {
     func installDOMParser() {
+        installXMLSerializer()
         fetches.parseDocument = { [weak self] bytes, mimeType, url in
             self?.parseResponseDocument(bytes, mimeType: mimeType, address: url.absoluteString) ?? .null
         }
