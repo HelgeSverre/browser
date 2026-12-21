@@ -107,7 +107,7 @@ extension ScriptBridge {
                 get: { [weak self] receiver in
                     guard let self else { return .undefined }
                     let control = try wrappedElement(receiver, as: kind)
-                    return .number(Double(control.lengthLimit(attribute) ?? -1))
+                    return .number(Double(control.nonNegativeInteger(attribute) ?? -1))
                 },
                 set: { [weak self] receiver, value in
                     guard let self else { return }
