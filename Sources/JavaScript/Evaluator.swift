@@ -142,10 +142,12 @@ extension JSInterpreter {
     }
 
     private func executeStatements(_ statements: [JSStatement], in scope: JSScope) throws -> JSCompletion {
-        if statements.count == 1 { return try execute(statements[0], in: scope) }
+        let count = statements.count
+        if count == 1 { return try execute(statements[0], in: scope) }
+        if count == 0 { return .normal(nil) }
         var value: JSValue?
-        for statement in statements {
-            switch try execute(statement, in: scope) {
+        for index in 0..<count {
+            switch try execute(statements[index], in: scope) {
             case .normal(let result): value = result ?? value
             case .breakTo(let label, let result): return .breakTo(label, result ?? value)
             case .continueTo(let label, let result): return .continueTo(label, result ?? value)
@@ -197,12 +199,16 @@ extension JSInterpreter {
             guard let name = node.name else { return }
             scope.bindings[name] = JSScope.Binding(value: try evaluateClass(node, in: scope), lexical: true)
         case .variable(let kind, let declarators):
-            for declarator in declarators {
-                if declarator.pattern == nil {
-                    try executeSimpleDeclaration(kind, declarator, in: scope)
+            let count = declarators.count
+            for index in 0..<count {
+                if declarators[index].pattern == nil {
+                    try executeSimpleDeclaration(kind, declarators[index], in: scope)
                 } else {
-                    try declare(kind, declarator, in: scope) {
-                        try declarator.initializer.map { try evaluate($0, in: scope) } ?? .undefined
+                    let pattern = declarators[index].pattern!
+                    let initial =
+                        try declarators[index].initializer.map { try evaluate($0, in: scope) } ?? .undefined
+                    if try !bindFast(pattern, to: initial, mode: JSBindingMode(kind), in: scope) {
+                        try bind(pattern, to: initial, mode: JSBindingMode(kind), in: scope)
                     }
                 }
             }
@@ -448,6 +454,105 @@ extension JSInterpreter {
         return copy
     }
 
+    /// Fast-paths simple object (`const {x, y, z} = v`) and dense array (`const [a, b] = arr`)
+    /// destructuring without allocating `JSDestructuring`, iterators, or `JSIdentifier` objects.
+    private func bindFast(
+        _ pattern: JSPattern,
+        to value: JSValue,
+        mode: JSBindingMode,
+        in scope: JSScope
+    ) throws -> Bool {
+        let isLexical: Bool
+        let mutable: Bool
+        switch mode {
+        case .lexical(let isMutable):
+            isLexical = true
+            mutable = isMutable
+        case .parameter:
+            isLexical = false
+            mutable = true
+        case .variable:
+            guard scope.isVarScope, scope.objectRaw == nil else { return false }
+            isLexical = false
+            mutable = true
+        case .assign:
+            return false
+        }
+        switch pattern {
+        case .object(let properties, rest: nil):
+            for index in 0..<properties.count {
+                guard case .fixed = properties[index].key,
+                    properties[index].element.initializer == nil,
+                    case .target(.identifier) = properties[index].element.pattern
+                else { return false }
+            }
+            if JSInterpreter.isNullish(value) {
+                throw JSError.type("cannot destructure \(value.description)")
+            }
+            for index in 0..<properties.count {
+                guard case .fixed(let name) = properties[index].key,
+                    case .target(.identifier(let identifier)) = properties[index].element.pattern
+                else { preconditionFailure() }
+                let packed = name.packedASCII
+                let site = UnsafeRawPointer(Unmanaged.passUnretained(identifier).toOpaque())
+                var propertyValue = try getNamed(value, name, packed: packed, site: site)
+                if isLexical {
+                    scope.bindLexical(
+                        packed: identifier.packed,
+                        name: identifier.name,
+                        mutable: mutable,
+                        &propertyValue
+                    )
+                } else {
+                    scope.bindValue(packed: identifier.packed, name: identifier.name, &propertyValue)
+                }
+            }
+            return true
+        case .array(let elements, rest: nil):
+            guard case .object(let array) = value,
+                array.kind == .array,
+                array.proxy == nil,
+                array.prototype === arrayPrototype,
+                array.symbolStorage.isEmpty,
+                let arrayValues,
+                let initialArrayIteratorNext,
+                case .data(.object(let iteratorMethod))? = arrayPrototype.symbolStorage[symbols.iterator]?
+                    .slot,
+                iteratorMethod === arrayValues,
+                case .data(.object(let nextMethod))? = arrayIteratorPrototypeObject.ownProperty("next")?.slot,
+                nextMethod === initialArrayIteratorNext
+            else { return false }
+            let denseCount = array.elements.count
+            let length = array.arrayLength
+            for index in 0..<elements.count {
+                guard let element = elements[index] else { continue }
+                guard element.initializer == nil,
+                    case .target(.identifier) = element.pattern,
+                    index < denseCount || index >= length
+                else { return false }
+            }
+            for index in 0..<elements.count {
+                guard let element = elements[index],
+                    case .target(.identifier(let identifier)) = element.pattern
+                else { continue }
+                var item = index < denseCount ? array.elements[index] : .undefined
+                if isLexical {
+                    scope.bindLexical(
+                        packed: identifier.packed,
+                        name: identifier.name,
+                        mutable: mutable,
+                        &item
+                    )
+                } else {
+                    scope.bindValue(packed: identifier.packed, name: identifier.name, &item)
+                }
+            }
+            return true
+        default:
+            return false
+        }
+    }
+
     private func executeFor(
         _ initializer: JSStatement?,
         _ test: JSExpression?,
@@ -465,7 +570,18 @@ extension JSInterpreter {
             if let first = perIteration.first {
                 setStaticLayout(loopScope, first.layout)
             }
-            instantiate(JSDeclarations(lexicals: perIteration), in: loopScope)
+            for index in 0..<perIteration.count {
+                let lexical = perIteration[index]
+                loopScope.setBinding(
+                    named: lexical.name,
+                    JSScope.Binding(
+                        value: .undefined,
+                        initialized: false,
+                        mutable: !lexical.isConstant,
+                        lexical: true
+                    )
+                )
+            }
         }
         defer {
             if ownsLoopScope { recycleScopeIfUnregistered(loopScope) }
@@ -492,6 +608,16 @@ extension JSInterpreter {
             let copy = copyBindings(of: loopScope)
             recycleScopeIfUnregistered(loopScope)
             loopScope = copy
+        } else if let test, let update,
+            let completion = try executeNumericFor(
+                test,
+                update,
+                body,
+                in: loopScope,
+                labels: labels
+            )
+        {
+            return completion
         }
         var value: JSValue = .undefined
         while true {
@@ -505,6 +631,134 @@ extension JSInterpreter {
                 loopScope = copy
             }
             if let update { _ = try evaluate(update, in: loopScope) }
+        }
+        return .normal(value)
+    }
+
+    /// Fast-paths simple numeric loops (`for (let i = 0; i < n; i++)`) by checking
+    /// and updating the counter directly in its cached declarative binding slot.
+    /// Returns nil when the loop shape is not eligible or falls back mid-loop.
+    private func executeNumericFor(
+        _ test: JSExpression,
+        _ update: JSExpression,
+        _ body: JSStatement,
+        in loopScope: JSScope,
+        labels: [JSString]
+    ) throws -> JSCompletion? {
+        guard case .binary(.identifier(let loopId), let operation, let limitExpr) = test,
+            case .update(.identifier(let updateId), let delta, _) = update,
+            loopId.name == updateId.name,
+            loopId.packed != nil
+        else { return nil }
+        switch operation {
+        case .lessThan, .lessThanOrEqual, .greaterThan, .greaterThanOrEqual,
+            .strictlyNotEqual, .looselyNotEqual:
+            break
+        default:
+            return nil
+        }
+        let constLimit: Double?
+        let limitId: JSIdentifier?
+        switch limitExpr {
+        case .literal(.number(let number)):
+            constLimit = number
+            limitId = nil
+        case .identifier(let identifier) where identifier.packed != nil:
+            constLimit = nil
+            limitId = identifier
+        default:
+            return nil
+        }
+        guard let holderRaw = try lookupRaw(loopId, in: loopScope) else { return nil }
+        let holder = Unmanaged<JSScope>.fromOpaque(holderRaw).takeUnretainedValue()
+        guard holder.objectRaw == nil, !holder.hasWith, loopId.cachedScopeRaw == holderRaw,
+            loopId.cachedSlot >= 0
+        else { return nil }
+        let counterSlot = loopId.cachedSlot
+        var value: JSValue = .undefined
+        while true {
+            guard
+                let current = holder.withCachedBinding(
+                    slot: counterSlot,
+                    identifier: loopId,
+                    {
+                        if case .number(let number) = $0.pointee.value { return number }
+                        return Double?.none
+                    }
+                ) ?? nil
+            else {
+                return try continueForLoop(
+                    value: value,
+                    test: test,
+                    update: update,
+                    body: body,
+                    in: loopScope,
+                    labels: labels
+                )
+            }
+            let limit: Double
+            if let constLimit {
+                limit = constLimit
+            } else if let limitId, let dynamicLimit = cachedNumber(limitId, in: loopScope) {
+                limit = dynamicLimit
+            } else {
+                return try continueForLoop(
+                    value: value,
+                    test: test,
+                    update: update,
+                    body: body,
+                    in: loopScope,
+                    labels: labels
+                )
+            }
+            try step()
+            let keepGoing: Bool
+            switch operation {
+            case .lessThan: keepGoing = current < limit
+            case .lessThanOrEqual: keepGoing = current <= limit
+            case .greaterThan: keepGoing = current > limit
+            case .greaterThanOrEqual: keepGoing = current >= limit
+            case .strictlyNotEqual, .looselyNotEqual: keepGoing = current != limit
+            default: keepGoing = false
+            }
+            if !keepGoing { return .normal(value) }
+            if case .exit(let completion) = loopStep(try execute(body, in: loopScope), labels, &value) {
+                return completion
+            }
+            try step()
+            if holder.incrementCachedBinding(
+                slot: counterSlot,
+                identifier: loopId,
+                delta: delta,
+                prefix: true
+            ) == nil {
+                _ = try evaluate(update, in: loopScope)
+                return try continueForLoop(
+                    value: value,
+                    test: test,
+                    update: update,
+                    body: body,
+                    in: loopScope,
+                    labels: labels
+                )
+            }
+        }
+    }
+
+    private func continueForLoop(
+        value initialValue: JSValue,
+        test: JSExpression,
+        update: JSExpression,
+        body: JSStatement,
+        in loopScope: JSScope,
+        labels: [JSString]
+    ) throws -> JSCompletion {
+        var value = initialValue
+        while JSInterpreter.toBoolean(try evaluate(test, in: loopScope)) {
+            if case .exit(let completion) = loopStep(try execute(body, in: loopScope), labels, &value) {
+                return completion
+            }
+            _ = try evaluate(update, in: loopScope)
         }
         return .normal(value)
     }
@@ -853,7 +1107,9 @@ extension JSInterpreter {
             return try evaluateUpdate(target, delta: delta, prefix: prefix, in: scope)
         case .destructure(let pattern, let source):
             let value = try evaluate(source, in: scope)
-            try bind(pattern, to: value, mode: .assign, in: scope)
+            if try !bindFast(pattern, to: value, mode: .assign, in: scope) {
+                try bind(pattern, to: value, mode: .assign, in: scope)
+            }
             return value
         default: preconditionFailure("expression classification changed")
         }
@@ -1017,18 +1273,30 @@ extension JSInterpreter {
             if case .identifier(let identifier) = object, !key.isLiteralString {
                 let borrowed: JSValue?? = withCachedIdentifierValue(identifier, in: scope) {
                     pointer -> JSValue? in
-                    guard case .object(let baseObject) = pointer.pointee.value, baseObject.proxy == nil,
-                        baseObject.kind == .array,
-                        let index = self.numericElementIndexBorrowed(key, in: scope),
-                        index < baseObject.elements.count
+                    guard case .object(let baseObject) = pointer.pointee.value,
+                        let index = self.numericElementIndexBorrowed(key, in: scope)
                     else { return nil }
-                    return baseObject.elements[index]
+                    if baseObject.kind == .array, baseObject.proxy == nil,
+                        index < baseObject.elements.count
+                    {
+                        return baseObject.elements[index]
+                    }
+                    if baseObject.kind == .typedArray, let view = baseObject.typedArray,
+                        !view.isDetached, index < view.length
+                    {
+                        return try? view.elementKind.read(
+                            from: view.buffer,
+                            at: view.byteOffset + index * view.elementKind.byteWidth
+                        )
+                    }
+                    return nil
                 }
                 if let value = borrowed ?? nil { return value }
             }
             let base = try evaluate(object, in: scope)
             if case .literal(.string(let name)) = key, !JSInterpreter.isNullish(base) {
-                return try getValue(base, .string(name), packed: packed)
+                let site = packed.flatMap { memberSite(for: object, packed: $0) }
+                return try getNamed(base, name, packed: packed, site: site)
             }
             let keyValue = try evaluate(key, in: scope)
             if let value = try fastGetElement(base, keyValue) { return value }
@@ -1092,16 +1360,21 @@ extension JSInterpreter {
             let node = Unmanaged<JSFunctionNode>.fromOpaque(nodeRaw).takeUnretainedValue()
             if node.isDirectCallable, !(object === evalFunction && isEvalCallee(callee)) {
                 let closure = Unmanaged<JSScope>.fromOpaque(closureRaw).takeUnretainedValue()
-                let arg0 = arguments.count > 0 ? try evaluate(arguments[0], in: scope) : .undefined
-                let arg1 = arguments.count > 1 ? try evaluate(arguments[1], in: scope) : .undefined
+                let count = arguments.count
+                let arg0 = count > 0 ? try evaluate(arguments[0], in: scope) : .undefined
+                let arg1 = count > 1 ? try evaluate(arguments[1], in: scope) : .undefined
+                let arg2 = count > 2 ? try evaluate(arguments[2], in: scope) : .undefined
+                let arg3 = count > 3 ? try evaluate(arguments[3], in: scope) : .undefined
                 return try callSimpleUser(
                     node,
                     closure: closure,
                     function: object,
                     this: receiver,
-                    argCount: arguments.count,
+                    argCount: count,
                     arg0: arg0,
-                    arg1: arg1
+                    arg1: arg1,
+                    arg2: arg2,
+                    arg3: arg3
                 )
             }
         }
@@ -1115,7 +1388,7 @@ extension JSInterpreter {
     private func evaluateCallExpression(_ expression: JSExpression, in scope: JSScope) throws -> JSValue {
         switch expression {
         case .call(let callee, let arguments, let position):
-            if let sourceStack, let position {
+            if executionState.pointee.hasSourceStack, let position, let sourceStack {
                 return try sourceStack.at(position) {
                     try evaluateCall(callee, arguments, in: scope)
                 }
@@ -1150,19 +1423,24 @@ extension JSInterpreter {
         // the callee expression and evaluate arguments in the caller.
         if case .function(let node) = callee, node.isOrdinaryConstructor,
             !node.bindsOwnName, node.returnsObjectWithoutReceiver,
-            arguments.count <= 2, !arguments.contains(where: \.isSpread)
+            arguments.count <= 4, !arguments.contains(where: \.isSpread)
         {
             try step()
-            let first = arguments.isEmpty ? .undefined : try evaluate(arguments[0], in: scope)
-            let second = arguments.count < 2 ? .undefined : try evaluate(arguments[1], in: scope)
+            let count = arguments.count
+            let arg0 = count > 0 ? try evaluate(arguments[0], in: scope) : .undefined
+            let arg1 = count > 1 ? try evaluate(arguments[1], in: scope) : .undefined
+            let arg2 = count > 2 ? try evaluate(arguments[2], in: scope) : .undefined
+            let arg3 = count > 3 ? try evaluate(arguments[3], in: scope) : .undefined
             return try callSimpleUser(
                 node,
                 closure: scope,
                 function: nil,
                 this: .undefined,
-                argCount: arguments.count,
-                arg0: first,
-                arg1: second
+                argCount: count,
+                arg0: arg0,
+                arg1: arg1,
+                arg2: arg2,
+                arg3: arg3
             )
         }
         let constructor = try evaluate(callee, in: scope)
@@ -1260,7 +1538,8 @@ extension JSInterpreter {
             try step()
             let base = try evaluate(object, in: scope)
             if case .literal(.string(let name)) = key, !JSInterpreter.isNullish(base) {
-                return (try getValue(base, .string(name), packed: packed), base)
+                let site = packed.flatMap { memberSite(for: object, packed: $0) }
+                return (try getNamed(base, name, packed: packed, site: site), base)
             }
             let keyValue = try evaluate(key, in: scope)
             if let value = try fastGetElement(base, keyValue) { return (value, base) }
@@ -1474,25 +1753,56 @@ extension JSInterpreter {
                 try writeBinding(identifier, value, inRaw: holder)
                 return value
             }
-            if case .member(let objectExpression, let keyExpression, _) = target {
+            if case .member(let objectExpression, let keyExpression, let packed) = target {
                 if case .identifier(let identifier) = objectExpression,
                     !keyExpression.isLiteralString
                 {
                     let stored: JSValue?? = withCachedIdentifierValue(identifier, in: scope) {
                         pointer -> JSValue? in
                         guard case .object(let baseObject) = pointer.pointee.value,
-                            baseObject.proxy == nil, baseObject.kind == .array
-                        else { return nil }
-                        guard let index = self.numericElementIndexBorrowed(keyExpression, in: scope),
-                            index < baseObject.elements.count,
+                            let index = self.numericElementIndexBorrowed(keyExpression, in: scope),
                             let value = self.evaluatePureValue(expression, in: scope)
                         else { return nil }
-                        baseObject.elements[index] = value
-                        return value
+                        if baseObject.kind == .array, baseObject.proxy == nil,
+                            index < baseObject.elements.count
+                        {
+                            baseObject.elements[index] = value
+                            return value
+                        }
+                        if baseObject.kind == .typedArray, let view = baseObject.typedArray,
+                            !view.isDetached, !view.elementKind.isBigInt, index < view.length,
+                            case .number = value
+                        {
+                            guard
+                                (try? view.elementKind.write(
+                                    value,
+                                    to: view.buffer,
+                                    at: view.byteOffset + index * view.elementKind.byteWidth
+                                )) != nil
+                            else { return nil }
+                            return value
+                        }
+                        return nil
                     }
                     if let value = stored ?? nil { return value }
                 }
                 let base = try evaluate(objectExpression, in: scope)
+                if case .literal(.string(let name)) = keyExpression, !JSInterpreter.isNullish(base) {
+                    try step()
+                    let value = try evaluate(expression, in: scope)
+                    if case .object(let object) = base,
+                        object.fastSetOwnData(.string(name), value)
+                    {
+                        if let packed {
+                            invalidateOwnProperty(object, packed: packed)
+                        } else {
+                            invalidateMemberStructure()
+                        }
+                        return value
+                    }
+                    try put(base, .string(name), value)
+                    return value
+                }
                 let keyValue = try evaluate(keyExpression, in: scope)
                 let value = try evaluate(expression, in: scope)
                 if try fastPutElement(base, keyValue, value) != nil { return value }
@@ -1516,8 +1826,32 @@ extension JSInterpreter {
                 try writeBinding(identifier, value, inRaw: holderRaw)
                 return value
             }
-            if case .member(let objectExpression, let keyExpression, _) = target {
+            if case .member(let objectExpression, let keyExpression, let packed) = target {
                 let base = try evaluate(objectExpression, in: scope)
+                if case .literal(.string(let name)) = keyExpression, !JSInterpreter.isNullish(base) {
+                    try step()
+                    let site = packed.flatMap { memberSite(for: objectExpression, packed: $0) }
+                    let existing = try getNamed(base, name, packed: packed, site: site)
+                    guard
+                        let value = try combineAssignment(
+                            operation,
+                            existing,
+                            try evaluate(expression, in: scope)
+                        )
+                    else { return existing }
+                    if case .object(let object) = base,
+                        object.fastSetOwnData(.string(name), value)
+                    {
+                        if let packed {
+                            invalidateOwnProperty(object, packed: packed)
+                        } else {
+                            invalidateMemberStructure()
+                        }
+                        return value
+                    }
+                    try put(base, .string(name), value)
+                    return value
+                }
                 let keyValue = try evaluate(keyExpression, in: scope)
                 let existing: JSValue
                 var resolvedKey: JSPropertyKey?
@@ -1603,6 +1937,7 @@ extension JSInterpreter {
                 {
                     let newValue = JSValue.number(number + delta)
                     if object.fastSetOwnData(identifier, newValue) {
+                        invalidateOwnProperty(object, identifier)
                         return prefix ? newValue : oldValue
                     }
                 }

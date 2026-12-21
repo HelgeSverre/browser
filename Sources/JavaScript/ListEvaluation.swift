@@ -22,8 +22,29 @@ extension JSInterpreter {
         let arguments = operands.expressions
         guard operands.canPassDirectly else { return try evaluateList(arguments, in: scope) }
         // The empty list was handled with the other constant arguments.
-        let first = try evaluateArgument(arguments[0], in: scope)
-        return arguments.count == 1 ? [first] : [first, try evaluateArgument(arguments[1], in: scope)]
+        switch arguments.count {
+        case 0:
+            return []
+        case 1:
+            return [try evaluateArgument(arguments[0], in: scope)]
+        case 2:
+            let arg0 = try evaluateArgument(arguments[0], in: scope)
+            let arg1 = try evaluateArgument(arguments[1], in: scope)
+            return [arg0, arg1]
+        case 3:
+            let arg0 = try evaluateArgument(arguments[0], in: scope)
+            let arg1 = try evaluateArgument(arguments[1], in: scope)
+            let arg2 = try evaluateArgument(arguments[2], in: scope)
+            return [arg0, arg1, arg2]
+        case 4:
+            let arg0 = try evaluateArgument(arguments[0], in: scope)
+            let arg1 = try evaluateArgument(arguments[1], in: scope)
+            let arg2 = try evaluateArgument(arguments[2], in: scope)
+            let arg3 = try evaluateArgument(arguments[3], in: scope)
+            return [arg0, arg1, arg2, arg3]
+        default:
+            return try evaluateList(arguments, in: scope)
+        }
     }
 
     /// Evaluate the arguments of a call or construction in order.

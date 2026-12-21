@@ -63,6 +63,85 @@ enum ScriptBenchmarks {
                 """,
             expected: 4_095 * 4_096 / 2
         ),
+        ScriptWorkload(
+            name: "js.vec3-methods",
+            source: """
+                (function () {
+                    "use strict";
+                    function Vec3(x, y, z) {
+                        this.x = x;
+                        this.y = y;
+                        this.z = z;
+                    }
+                    Vec3.prototype.addScaled = function (x, y, z) {
+                        this.x += x;
+                        this.y += y;
+                        this.z += z;
+                        return this;
+                    };
+                    Vec3.prototype.dot = function (x, y, z) {
+                        return this.x * x + this.y * y + this.z * z;
+                    };
+                    const v = new Vec3(1, 2, 3);
+                    let acc = 0;
+                    for (let i = 0; i < 4000; i++) {
+                        v.addScaled(1, 2, 3);
+                        acc += v.dot(1, -1, 1);
+                    }
+                    return acc;
+                })
+                """,
+            expected: 16_012_000
+        ),
+        ScriptWorkload(
+            name: "js.mat4-transform",
+            source: """
+                (function () {
+                    "use strict";
+                    const count = 2048;
+                    const src = new Float32Array(count * 3);
+                    const dst = new Float32Array(count * 3);
+                    for (let i = 0; i < count; i++) {
+                        const o = i * 3;
+                        src[o] = i & 15;
+                        src[o + 1] = (i >> 4) & 15;
+                        src[o + 2] = 1;
+                    }
+                    function project(idx, x, y, z) {
+                        const o = idx * 3;
+                        dst[o] = x * 2 + y + z;
+                        dst[o + 1] = x + y * 2 - z;
+                        dst[o + 2] = z * 3 + x - y;
+                    }
+                    let sum = 0;
+                    for (let i = 0; i < count; i++) {
+                        const o = i * 3;
+                        project(i, src[o], src[o + 1], src[o + 2]);
+                        sum += dst[o] + dst[o + 1] + dst[o + 2];
+                    }
+                    return sum;
+                })
+                """,
+            expected: 98_304
+        ),
+        ScriptWorkload(
+            name: "js.destructure-vec",
+            source: """
+                (function () {
+                    "use strict";
+                    const vec = { x: 3, y: 5, z: 7 };
+                    const pair = [11, 13];
+                    let total = 0;
+                    for (let i = 0; i < 4000; i++) {
+                        const { x, y, z } = vec;
+                        const [a, b] = pair;
+                        total += x + y + z + a + b;
+                    }
+                    return total;
+                })
+                """,
+            expected: 156_000
+        ),
     ]
 
     static func make() -> [Benchmark] {
