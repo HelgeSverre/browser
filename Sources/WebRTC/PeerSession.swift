@@ -48,6 +48,9 @@ actor PeerSession {
     private var reportedSCTPState: PeerTransport.SCTPState?
     private var dcep: DCEPChannelManager?
     private var sctpTimer: Task<Void, Never>?
+    /// Drives retryable RTCP feedback even in media-only sessions, where SCTP
+    /// (and its maintenance timer) is deliberately absent.
+    private var mediaFeedbackTimer: (deadline: UInt64, task: Task<Void, Never>)?
     private var closed = false
     private var hasReportedMissingDTLS = false
     private var localDescription: RTCSDPDocument?
@@ -670,6 +673,7 @@ actor PeerSession {
             }
         }
         mediaConfigurations = next
+        scheduleMediaFeedbackTimer(generation: transportGeneration)
         await activateMedia()
     }
 
@@ -741,6 +745,7 @@ actor PeerSession {
         mediaConfigurations.removeValue(forKey: mid)
         guard mediaBindings.removeValue(forKey: mid) != nil else { return }
         output.yield(.mediaState(mid: mid, state: .stopped))
+        scheduleMediaFeedbackTimer(generation: transportGeneration)
     }
 
     private func sendMedia(mid: String, frame: RTPFrame) async {
@@ -813,20 +818,24 @@ actor PeerSession {
             let mid = mediaBindings.first(where: { $0.value.stream.section.remoteSSRC == ssrc })?.key,
             let binding = mediaBindings[mid]
         else { return }
+        let receivedAt = now()
+        let previousDeadline = binding.stream.pictureLossIndicationDeadline
         do {
             guard let data = try inboundMedia?.unprotectRTP(datagram) else { return }
             let packet = try RTPPacket(wireData: data)
             let frames = try binding.stream.receiveAuthenticatedPacket(
                 packet,
-                arrivalTimestamp: UInt32(truncatingIfNeeded: now())
+                arrivalTimestamp: UInt32(truncatingIfNeeded: receivedAt)
             )
             for frame in frames { output.yield(.mediaFrame(mid: mid, frame: frame)) }
-            if packet.marker, let feedback = binding.stream.pictureLossIndication() {
-                await sendRTCP(mid: mid, packet: feedback)
-            }
         } catch {
             output.yield(.mediaError(mid: mid, message: "Discarded invalid RTP: \(error)"))
         }
+        let feedback = binding.stream.pictureLossIndication(at: receivedAt)
+        if binding.stream.pictureLossIndicationDeadline != previousDeadline {
+            scheduleMediaFeedbackTimer(generation: transportGeneration)
+        }
+        if let feedback { await sendRTCP(mid: mid, packet: feedback) }
     }
 
     private func remoteMids(for sources: Set<UInt32>) -> [String] {
@@ -877,6 +886,43 @@ actor PeerSession {
     private func advanceSCTP(generation: UInt64) async {
         guard let sctp, !closed, generation == transportGeneration else { return }
         await process(await sctp.advance(to: now()))
+    }
+
+    private func scheduleMediaFeedbackTimer(generation: UInt64) {
+        guard !closed, generation == transportGeneration else { return }
+        let deadline = mediaBindings.values.lazy.compactMap(\.stream.pictureLossIndicationDeadline).min()
+        guard deadline != mediaFeedbackTimer?.deadline else { return }
+        mediaFeedbackTimer?.task.cancel()
+        mediaFeedbackTimer = nil
+        guard let deadline else { return }
+        let time = now()
+        let delay = deadline > time ? deadline - time : 0
+        let task = Task { [weak self] in
+            if delay > 0 { try? await Task.sleep(for: .milliseconds(Int64(clamping: delay))) }
+            guard !Task.isCancelled else { return }
+            await self?.retryMediaFeedback(generation: generation)
+        }
+        mediaFeedbackTimer = (deadline, task)
+    }
+
+    private func retryMediaFeedback(generation: UInt64) async {
+        guard !Task.isCancelled, !closed, generation == transportGeneration else { return }
+        mediaFeedbackTimer = nil
+        let time = now()
+        var feedbacks: [(String, RTPMediaBinding, RTCPPacket)] = []
+        for mid in mediaBindings.keys.sorted() {
+            guard let binding = mediaBindings[mid],
+                let feedback = binding.stream.pictureLossIndication(at: time)
+            else { continue }
+            feedbacks.append((mid, binding, feedback))
+        }
+        scheduleMediaFeedbackTimer(generation: generation)
+        for (mid, binding, feedback) in feedbacks {
+            guard mediaBindings[mid] === binding, binding.stream.pictureLossIndicationDeadline != nil else {
+                continue
+            }
+            await sendRTCP(mid: mid, packet: feedback)
+        }
     }
 
     private func process(_ outputs: [SCTPOutput]) async {
@@ -1333,6 +1379,8 @@ actor PeerSession {
         dtlsEvents = nil
         sctpTimer?.cancel()
         sctpTimer = nil
+        mediaFeedbackTimer?.task.cancel()
+        mediaFeedbackTimer = nil
         if let dtls { await dtls.close() }
         if let ice { await ice.close() }
         await mdnsPublisher.close()

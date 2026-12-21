@@ -198,21 +198,70 @@ struct VP8DepacketizerTests {
         stream.start()
         let delta = packet(marker: true, sequence: 1, timestamp: 100, payload: Data([0x10, 1]))
         #expect(try stream.receiveAuthenticatedPacket(delta, arrivalTimestamp: 100).isEmpty)
-        #expect(stream.pictureLossIndication() == .pictureLossIndication(senderSSRC: 8, mediaSSRC: 7))
-        #expect(stream.pictureLossIndication() == nil)
+        #expect(
+            stream.pictureLossIndication(at: 100)
+                == .pictureLossIndication(senderSSRC: 8, mediaSSRC: 7)
+        )
+        #expect(stream.pictureLossIndication(at: 100) == nil)
         let key = packet(marker: true, sequence: 2, timestamp: 200, payload: Data([0x10, 0, 0]))
         let frames = try stream.receiveAuthenticatedPacket(key, arrivalTimestamp: 200)
         #expect(frames.first?.receivedCodec == inbound)
-        #expect(stream.pictureLossIndication() == nil)
+        #expect(stream.pictureLossIndication(at: 200) == nil)
         let lost = packet(marker: true, sequence: 4, timestamp: 400, payload: Data([0x10, 1]))
         #expect(try stream.receiveAuthenticatedPacket(lost, arrivalTimestamp: 400).isEmpty)
-        #expect(stream.pictureLossIndication() != nil)
+        #expect(stream.pictureLossIndication(at: 400) != nil)
         let packets = try stream.outgoingPackets(forH264NALUnits: [Data([0x65, 1])], timestamp: 42)
         #expect(packets.first?.payloadType == 102)
         #expect(
             try stream.receiveAuthenticatedPacket(packets[0], arrivalTimestamp: 500).first?.receivedCodec
                 == outbound
         )
+    }
+
+    @Test func retriesOutstandingLossFeedbackWithoutInterruptingHealthyStartup() throws {
+        let inbound = RTPCodec(
+            mimeType: "video/VP8",
+            clockRate: 90_000,
+            payloadType: 96,
+            supportsPictureLossIndication: true
+        )
+        var stream = try RTPMediaStream(
+            section: .init(
+                mid: "v",
+                mediaType: .video,
+                codecs: [inbound],
+                localSSRC: 8,
+                remoteSSRC: 7
+            ),
+            codec: inbound,
+            initialSequenceNumber: 1,
+            maximumPacketSize: 1200
+        )
+        stream.start()
+
+        // A valid first keyframe can span RTP packets; it must not prompt a
+        // PLI while its remaining fragments are still arriving.
+        let keyStart = packet(sequence: 1, timestamp: 100, payload: Data([0x10, 0, 0xA0]))
+        let keyEnd = packet(marker: true, sequence: 2, timestamp: 100, payload: Data([0, 0xB0]))
+        #expect(try stream.receiveAuthenticatedPacket(keyStart, arrivalTimestamp: 100).isEmpty)
+        #expect(stream.pictureLossIndication(at: 100) == nil)
+        #expect(try stream.receiveAuthenticatedPacket(keyEnd, arrivalTimestamp: 101).count == 1)
+        #expect(stream.pictureLossIndication(at: 101) == nil)
+
+        let delta = packet(marker: true, sequence: 4, timestamp: 200, payload: Data([0x10, 1, 0xC0]))
+        #expect(try stream.receiveAuthenticatedPacket(delta, arrivalTimestamp: 200).isEmpty)
+        #expect(
+            stream.pictureLossIndication(at: 200)
+                == .pictureLossIndication(senderSSRC: 8, mediaSSRC: 7)
+        )
+        #expect(stream.pictureLossIndication(at: 1_199) == nil)
+        #expect(
+            stream.pictureLossIndication(at: 1_200)
+                == .pictureLossIndication(senderSSRC: 8, mediaSSRC: 7)
+        )
+
+        stream.stop()
+        #expect(stream.pictureLossIndication(at: 2_200) == nil)
     }
 
     private func packet(
