@@ -48,23 +48,31 @@ def inventory(manifest):
             }
 
 
+def prepare_output(output, signature):
+    output.mkdir(exist_ok=True)
+    key = output / "signature"
+    results = output / "results.jsonl"
+    if results.exists() and not key.exists():
+        raise ValueError(
+            "Refusing results without a resume signature; use a new output directory"
+        )
+    if key.exists() and key.read_text() != signature:
+        raise ValueError("Use a new output directory for a changed runner or manifest")
+    key.write_text(signature)
+    return results
+
+
 async def run(args, base):
     data = args.manifest.read_bytes()
     jobs = list(inventory(json.loads(data)))
     random.Random(1401).shuffle(jobs)
-    output = args.output
-    output.mkdir(exist_ok=True)
     signature = hashlib.sha256(
         data
         + WORKER.read_bytes()
         + Path(__file__).read_bytes()
         + (HERE / "report.js").read_bytes()
     ).hexdigest()
-    key = output / "signature"
-    if key.exists() and key.read_text() != signature:
-        raise ValueError("Use a new output directory for a changed runner or manifest")
-    key.write_text(signature)
-    results = output / "results.jsonl"
+    results = prepare_output(args.output, signature)
     done = set()
     if results.exists():
         for line in results.read_text().splitlines():

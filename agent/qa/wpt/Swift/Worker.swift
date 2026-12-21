@@ -58,21 +58,21 @@ struct ResultRow: Codable {
                 try SoftwareRenderer.render(page.layout(viewport: size).displayList)
             }
             let actual = try draw(page)
+            var comparisons: [ReftestOutcome.Comparison] = []
             for link in job.refs {
+                guard link.count == 2 else { return ResultRow(status: "ERROR") }
                 let other = try await load(link[0])
                 defer { other.close() }
                 guard other.diagnostics.isEmpty else { return ResultRow(status: "ERROR") }
                 let diff = try PixelDifference(actual, draw(other))
-                if (diff.count == 0) == (link[1] == "==") {
-                    if diff.count == 0, let data = actual.dataProvider?.data as Data?,
-                        !data.enumerated().contains(where: { $0.element != data[$0.offset % 4] })
-                    {
-                        return ResultRow(status: "SOLID")
-                    }
-                    return ResultRow(status: "MATCH")
-                }
+                let solid =
+                    diff.count == 0
+                    && (actual.dataProvider?.data as Data?).map {
+                        data in !data.enumerated().contains { offset, byte in byte != data[offset % 4] }
+                    } == true
+                comparisons.append(.init(relation: link[1], identical: diff.count == 0, solid: solid))
             }
-            return ResultRow(status: "MISMATCH")
+            return ResultRow(status: ReftestOutcome.evaluate(comparisons).rawValue)
         }
         var diagnostics = false
         let windows = OfflineWindows(

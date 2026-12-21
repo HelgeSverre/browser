@@ -1,6 +1,9 @@
 import unittest
+from pathlib import Path
+from subprocess import run
+from tempfile import TemporaryDirectory
 
-from run import inventory
+from run import inventory, prepare_output
 from summary import metrics, reconcile
 
 
@@ -73,3 +76,37 @@ class ScoreTests(unittest.TestCase):
         ]:
             with self.assertRaises(ValueError):
                 reconcile(self.jobs, rows)
+
+    def test_resume_requires_the_original_signature(self):
+        with TemporaryDirectory() as directory:
+            output = Path(directory)
+            results = output / "results.jsonl"
+            results.write_text('{"id": 1}\n')
+            with self.assertRaisesRegex(ValueError, "resume signature"):
+                prepare_output(output, "first")
+
+            results.unlink()
+            self.assertEqual(prepare_output(output, "first"), results)
+            self.assertEqual((output / "signature").read_text(), "first")
+            with self.assertRaisesRegex(ValueError, "new output directory"):
+                prepare_output(output, "second")
+
+    def test_reftest_relations_require_all_negative_and_one_positive_match(self):
+        source = Path(__file__).with_name("Swift") / "ReftestOutcome.swift"
+        with TemporaryDirectory() as directory:
+            main = Path(directory) / "main.swift"
+            main.write_text(
+                """
+                let outcomes = [
+                    ReftestOutcome.evaluate([.init(relation: "==", identical: true, solid: false), .init(relation: "!=", identical: false, solid: false)]),
+                    ReftestOutcome.evaluate([.init(relation: "==", identical: true, solid: false), .init(relation: "!=", identical: true, solid: false)]),
+                    ReftestOutcome.evaluate([.init(relation: "==", identical: false, solid: false), .init(relation: "!=", identical: false, solid: false)]),
+                    ReftestOutcome.evaluate([.init(relation: "!=", identical: false, solid: false)]),
+                ]
+                print(outcomes.map(\\.rawValue).joined(separator: ","))
+                """
+            )
+            executable = Path(directory) / "outcome"
+            run(["swiftc", source, main, "-o", executable], check=True)
+            result = run([executable], check=True, capture_output=True, text=True)
+        self.assertEqual(result.stdout.strip(), "MATCH,MISMATCH,MISMATCH,MATCH")

@@ -27,8 +27,9 @@ Repeat without the prefix to finish. Run only one controller per output
 directory. Interrupt with Ctrl-C and rerun with the same worker, checkout,
 manifest and controller. The signature checks the worker, manifest, controller
 and reporter. It cannot detect edits to fixtures after manifest generation.
-Use a new output directory after rebuilding. Workers recycle after 100 jobs
-to release retained engine state. Each URL gets a new ephemeral session.
+The controller rejects a result log without its signature. Use a new output
+directory after rebuilding. Workers recycle after 100 jobs to release retained
+engine state. Each URL gets a new ephemeral session.
 The controller enforces the manifest's normal or long timeout (10 or 60
 seconds) plus one second for process communication and cleanup.
 
@@ -48,9 +49,10 @@ one row per top-level WPT directory. Keep the suites separate.
   subtest_pct uses only reported assertions, including partial counts from
   harness errors. A page with no report contributes no assertions.
 - Reference tests compare initial 800 × 600 software renders against direct
-  references. MATCH means a relation held, MISMATCH means none held.
-  Identical solid renders are inconclusive (SOLID). There is no wait for
-  async changes, chained references or font stabilization.
+  references. A MATCH needs every `!=` reference to differ and, when `==`
+  references exist, at least one to be identical. Identical solid renders are
+  inconclusive (SOLID). There is no wait for async changes, chained references
+  or font stabilization.
 - Crash tests report LOADED for a clean initial load. Later crashes can be
   missed. CRASH indicates loss of the worker or its reporting channel.
 - SKIP covers manual, visual, accessibility, print and WebDriver tests,
