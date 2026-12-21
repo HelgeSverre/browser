@@ -77,6 +77,23 @@ struct LinkedStyleSheetTests {
         #expect(page.title == "1|1|2|true|link|true|200|true|true|blocking|link|true|0|0|non-blocking")
     }
 
+    @Test("Stylesheet requests prefer CSS through redirects")
+    func stylesheetRequestsPreferCSS() async throws {
+        _ = try await prepareLinks(
+            """
+            <link rel=stylesheet href="/direct.css">
+            <link rel=stylesheet href="/same-redirect.css">
+            <link rel=stylesheet crossorigin href="https://other.example.test/opaque.css">
+            """
+        )
+
+        let accepts = LinkedSheetProtocol.accepts.withLock { $0 }
+        #expect(accepts["origin.example.test/direct.css"] == "text/css,*/*;q=0.1")
+        #expect(accepts["origin.example.test/same-redirect.css"] == "text/css,*/*;q=0.1")
+        #expect(accepts["origin.example.test/same-final.css"] == "text/css,*/*;q=0.1")
+        #expect(accepts["other.example.test/opaque.css"] == "text/css,*/*;q=0.1")
+    }
+
     @Test func lateRealmSeesNonMatchingStyleSheetTiming() async throws {
         let page = try await prepareLinks(
             "<link rel=stylesheet href='/direct.css' media=print>",
@@ -314,8 +331,12 @@ struct LinkedStyleSheetTests {
 
 private final class LinkedSheetProtocol: URLProtocol, @unchecked Sendable {
     static let requests = Mutex<[String]>([])
+    static let accepts = Mutex<[String: String]>([:])
 
-    static func reset() { requests.withLock { $0.removeAll() } }
+    static func reset() {
+        requests.withLock { $0.removeAll() }
+        accepts.withLock { $0.removeAll() }
+    }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -323,7 +344,11 @@ private final class LinkedSheetProtocol: URLProtocol, @unchecked Sendable {
 
     override func startLoading() {
         guard let url = request.url else { return }
-        Self.requests.withLock { $0.append("\(url.host ?? "")\(url.path)") }
+        let path = (url.host ?? "") + url.path
+        Self.requests.withLock { $0.append(path) }
+        if let accept = request.value(forHTTPHeaderField: "Accept") {
+            Self.accepts.withLock { $0[path] = accept }
+        }
         let response: HTTPURLResponse
         let data: Data
         switch (url.host, url.path) {
@@ -361,7 +386,11 @@ private final class LinkedSheetProtocol: URLProtocol, @unchecked Sendable {
             response = httpResponse(url, status: 200)
             data = Data("p { color: orange }".utf8)
         case ("other.example.test", "/opaque.css"):
-            response = httpResponse(url, status: 200)
+            response = httpResponse(
+                url,
+                status: 200,
+                headers: ["Access-Control-Allow-Origin": "https://origin.example.test"]
+            )
             data = Data("p { color: blue }".utf8)
         default:
             response = httpResponse(url, status: 404)
