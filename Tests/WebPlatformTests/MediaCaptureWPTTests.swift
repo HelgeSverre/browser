@@ -28,10 +28,14 @@ struct MediaCaptureWPTTests {
                 try await Page.load(
                     OfflineTransport.origin.appending(path: path),
                     session: session,
-                    viewport: .init(size: Self.viewport),
-                    history: NavigationHistory(),
-                    mediaCapture: MediaCaptureWPTProvider(),
-                    context: context
+                    environment: Page.HostEnvironment(
+                        viewport: .init(size: Self.viewport),
+                        mediaCapture: MediaCaptureWPTProvider()
+                    ),
+                    options: Page.LoadOptions(
+                        history: NavigationHistory(),
+                        context: context
+                    )
                 )
             },
             report: Report.decode,

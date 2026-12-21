@@ -43,8 +43,7 @@ struct AuxiliaryWindowBindingTests {
         let page = try await Page.load(
             url,
             session: session,
-            history: NavigationHistory(),
-            context: root
+            options: Page.LoadOptions(history: NavigationHistory(), context: root)
         )
         defer { page.close() }
         #expect(page.diagnostics.isEmpty)
@@ -62,10 +61,12 @@ struct AuxiliaryWindowBindingTests {
         let loaded = try await Page.load(
             navigation.url,
             session: session,
-            history: blank.history,
-            context: child,
-            auxiliary: navigation,
-            replacing: blank.history.current
+            options: Page.LoadOptions(
+                history: blank.history,
+                context: child,
+                auxiliary: navigation,
+                replacing: blank.history.current
+            )
         )
         defer { loaded.close() }
         #expect(loaded.diagnostics.isEmpty)

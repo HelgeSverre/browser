@@ -825,6 +825,108 @@ public final class Page {
         case windowLoad(timeout: Duration? = nil)
     }
 
+    /// Host-provided display, input, storage, and media environment for a loaded page.
+    package struct HostEnvironment: Sendable {
+        package var viewport: LayoutViewport?
+        package var screen: ScreenMetrics?
+        package var windowMetrics: WindowMetrics?
+        package var preferences: ClientHintPreferences?
+        package var visibility: Visibility
+        package var clipboard: ClipboardBackend
+        package var downloadFolder: URL?
+        package var mediaCapture: (any ScriptMediaCaptureProvider)?
+
+        package init(
+            viewport: LayoutViewport? = nil,
+            screen: ScreenMetrics? = nil,
+            windowMetrics: WindowMetrics? = nil,
+            preferences: ClientHintPreferences? = nil,
+            visibility: Visibility = Visibility(),
+            clipboard: ClipboardBackend = ClipboardBackend(),
+            downloadFolder: URL? = nil,
+            mediaCapture: (any ScriptMediaCaptureProvider)? = nil
+        ) {
+            self.viewport = viewport
+            self.screen = screen
+            self.windowMetrics = windowMetrics
+            self.preferences = preferences
+            self.visibility = visibility
+            self.clipboard = clipboard
+            self.downloadFolder = downloadFolder
+            self.mediaCapture = mediaCapture
+        }
+    }
+
+    /// Navigation, history, logging, and completion options for `Page.load`.
+    package struct LoadOptions: Sendable {
+        package var scripting: Bool
+        package var networkLog: NetworkLog?
+        package var history: NavigationHistory
+        package var context: AuxiliaryContext?
+        package var auxiliary: AuxiliaryNavigation?
+        package var submission: FormNavigation?
+        package var replacing: NavigationHistory.Entry?
+        package var restoring: Bool
+        package var observeIcons: Bool
+        package var preview: LoadingPreview?
+        package var completion: LoadCompletion
+        package var automation: PageAutomationOptions?
+
+        package init(
+            scripting: Bool = true,
+            networkLog: NetworkLog? = nil,
+            history: NavigationHistory = NavigationHistory(),
+            context: AuxiliaryContext? = nil,
+            auxiliary: AuxiliaryNavigation? = nil,
+            submission: FormNavigation? = nil,
+            replacing: NavigationHistory.Entry? = nil,
+            restoring: Bool = false,
+            observeIcons: Bool = false,
+            preview: LoadingPreview? = nil,
+            completion: LoadCompletion = .interactive,
+            automation: PageAutomationOptions? = nil
+        ) {
+            self.scripting = scripting
+            self.networkLog = networkLog
+            self.history = history
+            self.context = context
+            self.auxiliary = auxiliary
+            self.submission = submission
+            self.replacing = replacing
+            self.restoring = restoring
+            self.observeIcons = observeIcons
+            self.preview = preview
+            self.completion = completion
+            self.automation = automation
+        }
+    }
+
+    private struct DocumentPolicies: Sendable {
+        var inheritedPolicy: ScriptPolicy? = nil
+        var hintContainer: ClientHintPolicy.Container? = nil
+        var permissionsPolicy: [String] = []
+        var policyHeaders: [String] = []
+        var referrerHeaders: [String] = []
+        var referrer: String = ""
+        var embedderPolicy: String? = nil
+
+        static func from(
+            _ response: Response,
+            inheritedPolicy: ScriptPolicy?,
+            hintContainer: ClientHintPolicy.Container?
+        ) -> Self {
+            Self(
+                inheritedPolicy: inheritedPolicy,
+                hintContainer: hintContainer,
+                permissionsPolicy: response.headerValues(for: "Permissions-Policy"),
+                policyHeaders: response.headerValues(for: "Content-Security-Policy"),
+                referrerHeaders: response.headerValues(for: "Referrer-Policy"),
+                referrer: response.referrer ?? "",
+                embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first
+            )
+        }
+    }
+
     public static func load(
         _ url: URL,
         source: NavigationSource = .direct,
@@ -844,15 +946,18 @@ public final class Page {
             url,
             source: source,
             session: session,
-            scripting: scripting,
-            viewport: viewport,
-            screen: screen,
-            windowMetrics: windowMetrics,
-            preferences: preferences,
-            downloadFolder: downloadFolder,
-            networkLog: networkLog,
-            history: NavigationHistory(),
-            waitingFor: completion,
+            environment: HostEnvironment(
+                viewport: viewport,
+                screen: screen,
+                windowMetrics: windowMetrics,
+                preferences: preferences,
+                downloadFolder: downloadFolder
+            ),
+            options: LoadOptions(
+                scripting: scripting,
+                networkLog: networkLog,
+                completion: completion
+            ),
             isolation: isolation,
             progress: progress
         )
@@ -862,67 +967,39 @@ public final class Page {
         _ url: URL,
         source: NavigationSource = .direct,
         session: BrowserSession = BrowserSession(),
-        scripting: Bool = true,
-        viewport: LayoutViewport? = nil,
-        screen: ScreenMetrics? = nil,
-        windowMetrics: WindowMetrics? = nil,
-        preferences: ClientHintPreferences? = nil,
-        visibility: Visibility = Visibility(),
-        clipboard: ClipboardBackend = ClipboardBackend(),
-        downloadFolder: URL? = nil,
-        networkLog: NetworkLog? = nil,
-        history: NavigationHistory,
-        mediaCapture: (any ScriptMediaCaptureProvider)? = nil,
-        context: AuxiliaryContext? = nil,
-        auxiliary: AuxiliaryNavigation? = nil,
-        submission: FormNavigation? = nil,
-        replacing entry: NavigationHistory.Entry? = nil,
-        restoring: Bool = false,
-        observeIcons: Bool = false,
-        preview: LoadingPreview? = nil,
-        waitingFor completion: LoadCompletion = .interactive,
-        automation: PageAutomationOptions? = nil,
+        environment: HostEnvironment = HostEnvironment(),
+        options: LoadOptions = LoadOptions(),
         isolation: isolated (any Actor)? = #isolation,
         progress: @escaping ProgressHandler = { _ in }
     ) async throws -> sending Page {
-        if let entry, !history.contains(entry) { throw CancellationError() }
+        if let entry = options.replacing, !options.history.contains(entry) { throw CancellationError() }
         var target = url
-        var navigationSource = auxiliary.map { NavigationSource.initiatedBy($0.source) } ?? source
-        var opening = auxiliary
-        if let auxiliary, auxiliary.url != url || context?.isCurrent(auxiliary) != true {
+        var navigationSource = options.auxiliary.map { NavigationSource.initiatedBy($0.source) } ?? source
+        var opening = options.auxiliary
+        if let auxiliary = options.auxiliary,
+            auxiliary.url != url || options.context?.isCurrent(auxiliary) != true
+        {
             throw CancellationError()
         }
-        var form = submission
+        var form = options.submission
         var attempt: NetworkLog.Navigation?
         defer { attempt?.abort() }
         while true {
             try Task.checkCancellation()
-            attempt = try networkLog?.beginNavigation(replacing: attempt)
+            attempt = try options.networkLog?.beginNavigation(replacing: attempt)
             await progress(.requesting)
+            var attemptOptions = options
+            attemptOptions.auxiliary = opening
+            attemptOptions.submission = form
+            attemptOptions.preview = target == url ? options.preview : nil
             let page = try await loadDocument(
                 target,
                 source: navigationSource,
-                context: context,
-                auxiliary: opening,
-                form: form,
                 session: session,
-                scripting: scripting,
-                viewport: viewport,
-                screen: screen,
-                windowMetrics: windowMetrics,
-                preferences: preferences,
-                visibility: visibility,
-                clipboard: clipboard,
-                downloadFolder: downloadFolder,
-                mediaCapture: mediaCapture,
-                progress: progress,
-                preview: target == url ? preview : nil,
+                environment: environment,
+                options: attemptOptions,
                 navigation: attempt,
-                history: history,
-                replacing: entry,
-                restoring: restoring,
-                waitingFor: completion,
-                automation: automation
+                progress: progress
             )
             try Task.checkCancellation()
             form = nil
@@ -943,15 +1020,15 @@ public final class Page {
                 navigationSource = .initiatedBy(page.url)
                 continue
             }
-            if !observeIcons { try await page.loadDeclaredIcon() }
+            if !options.observeIcons { try await page.loadDeclaredIcon() }
             await progress(.complete)
             // Commit on the caller's executor after the final suspension, so
             // a cancelled load cannot retire the page the caller still owns.
             try Task.checkCancellation()
-            if let context {
+            if let context = options.context {
                 try context.commit(
                     page.windowDocument,
-                    navigation: auxiliary,
+                    navigation: options.auxiliary,
                     log: attempt,
                     at: page.frameClock()
                 )
@@ -959,7 +1036,7 @@ public final class Page {
                 try attempt?.commit()
             }
             attempt = nil
-            if observeIcons { page.updateIcons(in: page.document.descendants) }
+            if options.observeIcons { page.updateIcons(in: page.document.descendants) }
             return page
         }
     }
@@ -967,33 +1044,17 @@ public final class Page {
     private static func loadDocument(
         _ url: URL,
         source: NavigationSource,
-        context: AuxiliaryContext?,
-        auxiliary: AuxiliaryNavigation?,
-        form: FormNavigation?,
         session: BrowserSession,
-        scripting: Bool,
-        viewport: LayoutViewport?,
-        screen: ScreenMetrics?,
-        windowMetrics: WindowMetrics?,
-        preferences: ClientHintPreferences?,
-        visibility: Visibility,
-        clipboard: ClipboardBackend,
-        downloadFolder: URL?,
-        mediaCapture: (any ScriptMediaCaptureProvider)?,
-        progress: @escaping ProgressHandler,
-        preview: LoadingPreview?,
+        environment: HostEnvironment,
+        options: LoadOptions,
         navigation: NetworkLog.Navigation?,
-        history: NavigationHistory,
-        replacing entry: NavigationHistory.Entry?,
-        restoring: Bool,
-        waitingFor completion: LoadCompletion,
-        automation: PageAutomationOptions? = nil
+        progress: @escaping ProgressHandler
     ) async throws -> sending Page {
         let timeOrigin = ContinuousClock.now
         var hints = ClientHintContext.navigation
         hints.preferences =
-            preferences ?? .init(dark: false, reducedMotion: false, reducedTransparency: false)
-        if let viewport { hints.setViewport(viewport.size, scale: viewport.scale) }
+            environment.preferences ?? .init(dark: false, reducedMotion: false, reducedTransparency: false)
+        if let viewport = environment.viewport { hints.setViewport(viewport.size, scale: viewport.scale) }
         var network = DocumentNetwork(navigation: navigation, hints: hints)
         let initiator: URL? = if case .initiatedBy(let origin) = source { origin } else { nil }
         let inspector = network.source(.document, from: initiator)
@@ -1016,13 +1077,14 @@ public final class Page {
             response = try await session.navigate(
                 to: url,
                 source: source,
-                requestPolicy: auxiliary?.requestPolicy
-                    ?? form.map { submission in ResourceRequestPolicy { submission.allows($0) } },
-                downloadFolder: downloadFolder,
+                requestPolicy: options.auxiliary?.requestPolicy
+                    ?? options.submission.map { submission in ResourceRequestPolicy { submission.allows($0) }
+                    },
+                downloadFolder: environment.downloadFolder,
                 inspector: inspector,
-                referrerPolicy: auxiliary?.referrerPolicy ?? form?.referrerPolicy,
-                formPost: form?.post,
-                opaqueInitiator: form?.opaqueInitiator ?? false,
+                referrerPolicy: options.auxiliary?.referrerPolicy ?? options.submission?.referrerPolicy,
+                formPost: options.submission?.post,
+                opaqueInitiator: options.submission?.opaqueInitiator ?? false,
                 clientHints: hints
             )
             if let download = response.download { throw DownloadStarted(download: download) }
@@ -1032,40 +1094,40 @@ public final class Page {
             response: response,
             origin: timeOrigin,
             source: source,
-            restoring: restoring
+            restoring: options.restoring
         )
         var root = InlineFrameContext.root
-        root.window = context?.window(for: response)
+        root.window = options.context?.window(for: response)
         let content = NavigatedDocument.content(for: response)
         let page = Page(
             html: content.html,
             url: response.url,
-            scripting: scripting,
+            scripting: options.scripting,
             navigationContext: response.navigationContext,
             inlineFrameContext: root,
-            visibility: visibility,
-            clipboard: clipboard,
+            visibility: environment.visibility,
+            clipboard: environment.clipboard,
             document: content.document
         )
-        page.mediaCapture = mediaCapture
-        if let windowMetrics { page.updateWindowMetrics(windowMetrics) }
+        page.mediaCapture = environment.mediaCapture
+        if let windowMetrics = environment.windowMetrics { page.updateWindowMetrics(windowMetrics) }
         if let charset = content.charset { page.document.documentCharset = charset }
-        var provisional = history
-        provisional.commit(response.url, replacing: entry, restoring: restoring)
+        var provisional = options.history
+        provisional.commit(response.url, replacing: options.replacing, restoring: options.restoring)
         page.location.history = provisional
         page.location.restoreScroll()
-        if let automation { page.applyAutomationOptions(automation) }
+        if let automation = options.automation { page.applyAutomationOptions(automation) }
         await progress(.parsed)
         try await page.prepare(
             response: response,
             session: session,
-            viewport: viewport,
-            screen: screen,
+            viewport: environment.viewport,
+            screen: environment.screen,
             network: network,
-            preview: response.url == url ? preview : nil,
+            preview: response.url == url ? options.preview : nil,
             progress: progress,
             timeOrigin: timeOrigin,
-            waitingFor: completion
+            waitingFor: options.completion
         )
         return page
     }
@@ -1086,11 +1148,13 @@ public final class Page {
             try await prepare(
                 session: session,
                 scripting: scripting,
+                policies: DocumentPolicies(
+                    policyHeaders: policyHeaders,
+                    referrerHeaders: referrerHeaders,
+                    embedderPolicy: embedderPolicy
+                ),
                 viewport: viewport,
                 screen: screen,
-                policyHeaders: policyHeaders,
-                referrerHeaders: referrerHeaders,
-                embedderPolicy: embedderPolicy,
                 network: DocumentNetwork(navigation: networkLog?.navigate()),
                 progress: progress,
                 now: now
@@ -1120,19 +1184,18 @@ public final class Page {
         if inlineFrameContext.ancestorURLs.isEmpty {
             network.clientHints.requested = response.acceptedClientHints
         }
+        let policies = DocumentPolicies.from(
+            response,
+            inheritedPolicy: inheritedPolicy,
+            hintContainer: hintContainer
+        )
         try await withTaskExecutorPreference(DocumentExecutor.shared) { [network] in
             try await prepare(
                 session: session,
                 scripting: scriptingEnabled,
-                inheritedPolicy: inheritedPolicy,
-                hintContainer: hintContainer,
-                permissionsPolicy: response.headerValues(for: "Permissions-Policy"),
+                policies: policies,
                 viewport: viewport,
                 screen: screen,
-                policyHeaders: response.headerValues(for: "Content-Security-Policy"),
-                referrerHeaders: response.headerValues(for: "Referrer-Policy"),
-                referrer: response.referrer ?? "",
-                embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first,
                 network: network,
                 preview: preview,
                 progress: progress,
@@ -1146,15 +1209,9 @@ public final class Page {
     private func prepare(
         session: BrowserSession,
         scripting: Bool,
-        inheritedPolicy: ScriptPolicy? = nil,
-        hintContainer: ClientHintPolicy.Container? = nil,
-        permissionsPolicy: [String] = [],
+        policies: DocumentPolicies,
         viewport: LayoutViewport?,
         screen: ScreenMetrics?,
-        policyHeaders: [String],
-        referrerHeaders: [String],
-        referrer: String = "",
-        embedderPolicy: String?,
         network: DocumentNetwork,
         preview: LoadingPreview? = nil,
         progress: ProgressHandler = { _ in },
@@ -1164,7 +1221,7 @@ public final class Page {
     ) async throws {
         close()
         documentNetwork = network
-        documentReferrer = referrer
+        documentReferrer = policies.referrer
         // Headless renders use the initial output canvas as a fixed virtual display.
         screenMetrics = screen ?? ScreenMetrics(size: viewport?.size ?? .zero)
         if !hasWindowMetrics {
@@ -1175,7 +1232,7 @@ public final class Page {
         viewportWidth = Double(viewport?.size.width ?? 0)
         viewportHeight = viewport.map { Double($0.size.height) }
         console = network.console
-        let sandboxPolicies = policyHeaders.flatMap(splitCSPPolicies).compactMap {
+        let sandboxPolicies = policies.policyHeaders.flatMap(splitCSPPolicies).compactMap {
             cspDirectives(in: $0)["sandbox"].map(FrameSandbox.parse(tokens:))
         }
         permitsScripting =
@@ -1204,7 +1261,7 @@ public final class Page {
             if node !== document { elements.append(node) }
         }
         let documentElements = document.descendants
-        document.hidesNonces = !policyHeaders.isEmpty
+        document.hidesNonces = !policies.policyHeaders.isEmpty
         if document.hidesNonces {
             for element in elements { element.hideNonce() }
         }
@@ -1234,11 +1291,11 @@ public final class Page {
                         || ($0.tag == "video" && $0.namespace == .html)
                 })
         var policy =
-            inheritedPolicy
+            policies.inheritedPolicy
             ?? ScriptPolicy(
                 documentURL: url,
-                headerValues: policyHeaders,
-                embedderPolicy: embedderPolicy,
+                headerValues: policies.policyHeaders,
+                embedderPolicy: policies.embedderPolicy,
                 ancestorURLs: inlineFrameContext.ancestorURLs
             )
         policy.network = network
@@ -1247,8 +1304,8 @@ public final class Page {
         hints.isSecureContext = policy.isSecureContext
         hints.policy = ClientHintPolicy(
             origin: windowDocument.origin,
-            permissionsPolicy: permissionsPolicy,
-            container: hintContainer
+            permissionsPolicy: policies.permissionsPolicy,
+            container: policies.hintContainer
         )
         if let viewport { hints.setViewport(viewport.size, scale: viewport.scale) }
         network.clientHints = hints
@@ -1263,7 +1320,9 @@ public final class Page {
                 ancestors: inlineFrameContext.ancestorURLs
             )
         }
-        if let referrer = ReferrerPolicy.last(in: referrerHeaders) { policy.referrerPolicy = referrer }
+        if let referrer = ReferrerPolicy.last(in: policies.referrerHeaders) {
+            policy.referrerPolicy = referrer
+        }
         let fonts = DocumentFonts(resources: resources, now: frameClock)
         documentFonts = fonts
         var prepared = false

@@ -240,15 +240,10 @@ actor Content {
     func navigate(
         to url: URL,
         action: NavigationAction = .direct,
-        viewport: LayoutViewport? = nil,
-        screen: ScreenMetrics? = nil,
-        windowMetrics: WindowMetrics? = nil,
-        preferences: ClientHintPreferences? = nil,
-        mediaCapture: (any ScriptMediaCaptureProvider)? = nil,
+        environment: Page.HostEnvironment = Page.HostEnvironment(),
         history committed: NavigationHistory? = nil,
         context: AuxiliaryContext? = nil,
         replacing entry: NavigationHistory.Entry? = nil,
-        downloadFolder: URL? = nil,
         preview: Page.LoadingPreview? = nil,
         progress: @escaping Page.ProgressHandler = { _ in }
     ) async throws -> Navigation {
@@ -296,28 +291,26 @@ actor Content {
             case .auxiliary(let request): .initiatedBy(request.source)
             case .userReload: .userReload(page?.navigationContext ?? .sameSite)
             }
+        var hostEnvironment = environment
+        hostEnvironment.visibility = visibility
+        hostEnvironment.clipboard = clipboard
         let loaded = try await Page.load(
             url,
             source: source,
             session: session,
-            scripting: true,
-            viewport: viewport,
-            screen: screen,
-            windowMetrics: windowMetrics,
-            preferences: preferences,
-            visibility: visibility,
-            clipboard: clipboard,
-            downloadFolder: downloadFolder,
-            networkLog: networkLog,
-            history: history,
-            mediaCapture: mediaCapture,
-            context: context,
-            auxiliary: auxiliary,
-            submission: submission,
-            replacing: target,
-            restoring: traversing || reload,
-            observeIcons: true,
-            preview: preview,
+            environment: hostEnvironment,
+            options: Page.LoadOptions(
+                scripting: true,
+                networkLog: networkLog,
+                history: history,
+                context: context,
+                auxiliary: auxiliary,
+                submission: submission,
+                replacing: target,
+                restoring: traversing || reload,
+                observeIcons: true,
+                preview: preview
+            ),
             isolation: self,
             progress: progress
         )

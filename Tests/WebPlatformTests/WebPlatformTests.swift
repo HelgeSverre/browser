@@ -207,9 +207,11 @@ struct WebPlatformTests {
         let page = try await Page.load(
             url,
             session: session,
-            viewport: .init(size: viewport),
-            history: NavigationHistory(),
-            context: context
+            environment: Page.HostEnvironment(viewport: .init(size: viewport)),
+            options: Page.LoadOptions(
+                history: NavigationHistory(),
+                context: context
+            )
         )
         if page.url != url {
             retire(page, report: nil)

@@ -16,31 +16,39 @@ struct NavigationSessionTests {
         let session = BrowserSession(configuration: configuration())
         let url = URL(string: "https://origin.example.test/session")!
         let other = URL(string: "https://other.example.test/session")!
-        let first = try await Page.load(url, session: session, history: NavigationHistory())
+        let first = try await Page.load(
+            url,
+            session: session,
+            options: Page.LoadOptions(history: NavigationHistory())
+        )
         #expect(first.title == "1")
         let copy = NavigationHistory(opener: first.history)
         let entry = try #require(first.history.current)
         let reloaded = try await Page.load(
             url,
             session: session,
-            history: first.history,
-            replacing: entry,
-            restoring: true
+            options: Page.LoadOptions(history: first.history, replacing: entry, restoring: true)
         )
         #expect(reloaded.title == "2")
-        let away = try await Page.load(other, session: session, history: reloaded.history)
+        let away = try await Page.load(
+            other,
+            session: session,
+            options: Page.LoadOptions(history: reloaded.history)
+        )
         #expect(away.title == "1")
         let back = try await Page.load(
             url,
             session: session,
-            history: away.history,
-            replacing: entry,
-            restoring: true
+            options: Page.LoadOptions(history: away.history, replacing: entry, restoring: true)
         )
         #expect(back.title == "3")
-        let child = try await Page.load(url, session: session, history: copy)
+        let child = try await Page.load(url, session: session, options: Page.LoadOptions(history: copy))
         #expect(child.title == "2")
-        let independent = try await Page.load(url, session: session, history: NavigationHistory())
+        let independent = try await Page.load(
+            url,
+            session: session,
+            options: Page.LoadOptions(history: NavigationHistory())
+        )
         #expect(independent.title == "1")
     }
 

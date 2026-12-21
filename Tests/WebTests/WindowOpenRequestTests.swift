@@ -81,8 +81,7 @@ struct WindowOpenRequestTests {
         let page = try await Page.load(
             URL(string: path, relativeTo: source)!.absoluteURL,
             session: session(),
-            history: NavigationHistory(),
-            context: root
+            options: Page.LoadOptions(history: NavigationHistory(), context: root)
         )
         defer { page.close() }
         #expect(page.diagnostics.isEmpty)

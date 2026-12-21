@@ -114,8 +114,7 @@ struct AuxiliaryContextTests {
         let creator = try await Page.load(
             URL(string: "https://example.test/creator")!,
             session: session,
-            history: NavigationHistory(),
-            context: root
+            options: Page.LoadOptions(history: NavigationHistory(), context: root)
         )
         defer { creator.close() }
         guard case .open(let source) = host.commands.withLock({ $0.popLast() }) else {
@@ -128,8 +127,7 @@ struct AuxiliaryContextTests {
         let page = try await Page.load(
             URL(string: "https://example.test/source")!,
             session: session,
-            history: blank.history,
-            context: source
+            options: Page.LoadOptions(history: blank.history, context: source)
         )
         defer { page.close() }
         #expect(page.diagnostics.isEmpty)
@@ -162,10 +160,12 @@ struct AuxiliaryContextTests {
             let discarded = try await Page.load(
                 navigation.url,
                 session: session,
-                networkLog: log,
-                history: initial.history,
-                context: context,
-                auxiliary: navigation,
+                options: Page.LoadOptions(
+                    networkLog: log,
+                    history: initial.history,
+                    context: context,
+                    auxiliary: navigation
+                ),
                 progress: { phase in
                     if phase == .complete {
                         if replaceLog { _ = log.navigate() } else { context.cancelPendingNavigation() }
@@ -184,9 +184,11 @@ struct AuxiliaryContextTests {
         let loaded = try await Page.load(
             URL(string: "https://example.test/destination")!,
             session: session,
-            history: initial.history,
-            context: context,
-            replacing: initial.history.current
+            options: Page.LoadOptions(
+                history: initial.history,
+                context: context,
+                replacing: initial.history.current
+            )
         )
         defer { loaded.close() }
         initial.close()
@@ -212,15 +214,13 @@ struct AuxiliaryContextTests {
         let restricted = try await Page.load(
             URL(string: "https://example.test/isolated")!,
             session: session,
-            history: NavigationHistory(),
-            context: root
+            options: Page.LoadOptions(history: NavigationHistory(), context: root)
         )
         defer { restricted.close() }
         let page = try await Page.load(
             URL(string: "https://example.test/independent")!,
             session: session,
-            history: restricted.history,
-            context: root
+            options: Page.LoadOptions(history: restricted.history, context: root)
         )
         defer { page.close() }
         #expect(page.title == "detached")
@@ -248,8 +248,7 @@ struct AuxiliaryContextTests {
         let page = try await Page.load(
             URL(string: "https://example.test/listen")!,
             session: session,
-            history: NavigationHistory(),
-            context: root
+            options: Page.LoadOptions(history: NavigationHistory(), context: root)
         )
         defer { page.close() }
         guard case .navigate(let context, let navigation) = host.commands.withLock({ $0.last }) else {
@@ -261,10 +260,12 @@ struct AuxiliaryContextTests {
         let pending = try await Page.load(
             navigation.url,
             session: session,
-            history: initial.history,
-            context: context,
-            auxiliary: navigation,
-            replacing: initial.history.current
+            options: Page.LoadOptions(
+                history: initial.history,
+                context: context,
+                auxiliary: navigation,
+                replacing: initial.history.current
+            )
         )
         initial.close()
         defer { pending.close() }
@@ -274,8 +275,7 @@ struct AuxiliaryContextTests {
         let next = try await Page.load(
             URL(string: "https://example.test/next")!,
             session: session,
-            history: pending.history,
-            context: context
+            options: Page.LoadOptions(history: pending.history, context: context)
         )
         defer { next.close() }
         pending.close()

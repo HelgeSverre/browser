@@ -44,9 +44,11 @@ struct ResultRow: Codable {
             return try await Page.load(
                 url,
                 session: session,
-                viewport: .init(size: size),
-                history: NavigationHistory(),
-                context: context
+                environment: Page.HostEnvironment(viewport: .init(size: size)),
+                options: Page.LoadOptions(
+                    history: NavigationHistory(),
+                    context: context
+                )
             )
         }
         if job.kind == "reftest" || job.kind == "crashtest" {

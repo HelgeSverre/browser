@@ -122,11 +122,13 @@ enum PageBenchmark {
         let page = try await Page.load(
             url,
             session: session,
-            viewport: .init(size: viewport),
-            networkLog: log,
-            history: NavigationHistory(),
-            observeIcons: true,
-            waitingFor: .windowLoad()
+            environment: Page.HostEnvironment(viewport: .init(size: viewport)),
+            options: Page.LoadOptions(
+                networkLog: log,
+                history: NavigationHistory(),
+                observeIcons: true,
+                completion: .windowLoad()
+            )
         )
         defer { page.close() }
         let layout = page.layout(viewport: viewport)

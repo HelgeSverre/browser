@@ -1657,16 +1657,20 @@ extension Page {
             url,
             source: .direct,
             session: session,
-            scripting: true,
-            viewport: viewport,
-            screen: ScreenMetrics(size: viewport.size),
-            preferences: preferences,
-            visibility: visibility,
-            networkLog: networkLog,
-            history: NavigationHistory(),
-            mediaCapture: mediaCapture,
-            waitingFor: completion,
-            automation: automation,
+            environment: Page.HostEnvironment(
+                viewport: viewport,
+                screen: ScreenMetrics(size: viewport.size),
+                preferences: preferences,
+                visibility: visibility,
+                mediaCapture: mediaCapture
+            ),
+            options: Page.LoadOptions(
+                scripting: true,
+                networkLog: networkLog,
+                history: NavigationHistory(),
+                completion: completion,
+                automation: automation
+            ),
             isolation: isolation
         )
     }

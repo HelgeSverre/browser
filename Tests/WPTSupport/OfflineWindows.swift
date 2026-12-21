@@ -255,13 +255,15 @@ package final class OfflineWindows {
                     url,
                     source: source,
                     session: session,
-                    viewport: .init(size: viewport),
-                    history: history,
-                    context: context,
-                    auxiliary: auxiliary,
-                    submission: form,
-                    replacing: entry,
-                    restoring: restoring
+                    environment: Page.HostEnvironment(viewport: .init(size: viewport)),
+                    options: Page.LoadOptions(
+                        history: history,
+                        context: context,
+                        auxiliary: auxiliary,
+                        submission: form,
+                        replacing: entry,
+                        restoring: restoring
+                    )
                 )
                 inbox.post(.loaded(id, context, auxiliary, .success(Prepared(page))))
             } catch {

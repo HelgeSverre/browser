@@ -512,15 +512,17 @@ final class BrowserTab: Hashable {
                 let page = try await content.navigate(
                     to: url,
                     action: action,
-                    viewport: initialViewport,
-                    screen: initialScreen,
-                    windowMetrics: initialWindowMetrics,
-                    preferences: preferences,
-                    mediaCapture: captureProvider,
+                    environment: Page.HostEnvironment(
+                        viewport: initialViewport,
+                        screen: initialScreen,
+                        windowMetrics: initialWindowMetrics,
+                        preferences: preferences,
+                        downloadFolder: folder,
+                        mediaCapture: captureProvider
+                    ),
                     history: history,
                     context: context,
                     replacing: entry,
-                    downloadFolder: folder,
                     preview: preview
                 ) { [weak self] stage in
                     await self?.updateProgress(stage)
