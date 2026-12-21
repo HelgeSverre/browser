@@ -30,6 +30,13 @@ struct WebAssemblyStorageTests {
         try run(vm, .memoryAccess(opcode: 0x36, offset: 0), [.i32(65532), .i32(0x1234_5678)])
         let memory = try exportedMemory(vm)
         #expect(try memory.read(at: 65532, count: 4) == [0x78, 0x56, 0x34, 0x12])
+        let high = UInt128(0x1234_5678) << 96
+        let lane = WebAssemblyInstruction.vectorMemory(opcode: 0x56, offset: 0, lane: 3)
+        #expect(try run(vm, lane, [.i32(65532), .v128(7)]) == [.v128(high | 7)])
+        #expect(throws: WebAssemblyTrap.memoryOutOfBounds) {
+            try run(vm, .vectorMemory(opcode: 11, offset: 0, lane: 0), [.i32(65532), .v128(0)])
+        }
+        #expect(try memory.read(at: 65532, count: 4) == [0x78, 0x56, 0x34, 0x12])
         for (index, offset) in [(65533, 0), (-1, 1), (1, UInt32.max)] {
             #expect(throws: WebAssemblyTrap.memoryOutOfBounds) {
                 try run(vm, .memoryAccess(opcode: 0x36, offset: offset), [.i32(Int32(index)), .i32(0)])

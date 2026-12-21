@@ -15,16 +15,21 @@ extension InstructionValidator {
         default: throw Failure.unsupportedInstruction(opcode: opcode, offset: reader.offset - 1)
         }
 
-        let flags = try reader.readUnsignedLEB32()
-        guard flags < 128, flags & 63 <= naturalAlignment else { throw Failure.invalidAlignment }
-        try context.checkMemory(flags & 64 == 0 ? 0 : reader.readUnsignedLEB32())
-        let offset = try reader.readUnsignedLEB64(or: .truncatedSectionContents)
-        guard let offset = UInt32(exactly: offset) else { throw Failure.invalidMemoryOffset }
+        let offset = try memoryOffset(naturalAlignment: naturalAlignment)
         let store = opcode >= 0x36
         if store { try pop(type) }
         try pop(.i32)
         if !store { try push(type) }
         return .memoryAccess(opcode: opcode, offset: offset)
+    }
+
+    mutating func memoryOffset(naturalAlignment: UInt32) throws -> UInt32 {
+        let flags = try reader.readUnsignedLEB32()
+        guard flags < 128, flags & 63 <= naturalAlignment else { throw Failure.invalidAlignment }
+        try context.checkMemory(flags & 64 == 0 ? 0 : reader.readUnsignedLEB32())
+        let offset = try reader.readUnsignedLEB64(or: .truncatedSectionContents)
+        guard let offset = UInt32(exactly: offset) else { throw Failure.invalidMemoryOffset }
+        return offset
     }
 
     mutating func extendedInstruction() throws -> Instruction {

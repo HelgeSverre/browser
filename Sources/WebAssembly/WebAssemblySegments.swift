@@ -8,6 +8,7 @@ public enum WebAssemblyConstantExpression: Sendable, Equatable {
     case i64(Int64)
     case f32(UInt32)
     case f64(UInt64)
+    case v128(UInt128)
     case globalGet(UInt32)
     case refNull(WebAssemblyHeapType)
     case refFunction(UInt32)
@@ -248,7 +249,7 @@ struct SegmentDecoder: Sendable {
         case .i32 where expected == .i32,
             .i64 where expected == .i64,
             .f32 where expected == .f32,
-            .f64 where expected == .f64:
+            .f64 where expected == .f64, .v128 where expected == .v128:
             break
         default: throw WebAssemblyBinaryError.invalidInitializerType
         }
@@ -311,6 +312,11 @@ extension BinaryReader {
         case 0x42: return .i64(try readSignedLEB64(or: .truncatedSectionContents))
         case 0x43: return .f32(try readFloat32Bits())
         case 0x44: return .f64(try readFloat64Bits())
+        case 0xfd:
+            guard try readUnsignedLEB32() == 12 else {
+                throw WebAssemblyBinaryError.invalidConstantExpression
+            }
+            return .v128(try readVectorBits())
         case 0x23: return .globalGet(try readUnsignedLEB32(or: .truncatedSectionContents))
         case 0xd0: return .refNull(try readHeapType())
         case 0xd2: return .refFunction(try readUnsignedLEB32(or: .truncatedSectionContents))

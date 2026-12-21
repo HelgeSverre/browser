@@ -70,6 +70,7 @@ extension InstructionValidator {
             try push(.i32)
             return .refIsNull
         case 0xfc: return try extendedInstruction()
+        case 0xfd: return try vectorInstruction()
         default: throw Failure.unsupportedInstruction(opcode: opcode, offset: reader.offset - 1)
         }
     }
@@ -85,6 +86,7 @@ extension InstructionValidator {
         case .i64: try push(.i64)
         case .f32: try push(.f32)
         case .f64: try push(.f64)
+        case .v128: try push(.v128)
         case .globalGet(let index): try push(context.global(index).value)
         case .refNull(let heap):
             let type = Value.nullable(heap)

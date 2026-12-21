@@ -20,6 +20,7 @@ final class WebAssemblyStorage {
             memories.append(memory)
         case (.table(let type), .table(let table))
         where type.element.heapType == table.element
+            && type.limits.uses64BitAddresses == table.uses64BitAddresses
             && type.limits.matches(current: table.count, maximum: table.maximum):
             guard table.count <= limits.maximumTableElements else { throw WebAssemblyLinkError.resourceLimit }
             tables.append(table)
@@ -144,6 +145,8 @@ final class WebAssemblyStorage {
         budget: WebAssemblyExecutionBudget
     ) throws {
         switch instruction {
+        case .vectorMemory(let opcode, let offset, let lane):
+            try memories[0].vectorAccess(opcode, offset: offset, lane: lane, stack: &stack)
         case .memoryAccess(let opcode, let offset):
             try memories[0].access(opcode, offset: offset, stack: &stack)
         case .memorySize:

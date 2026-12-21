@@ -159,7 +159,7 @@ extension FixedWidthInteger where Self: SignedInteger {
 }
 
 extension BinaryFloatingPoint {
-    fileprivate func compare(_ opcode: UInt8, _ rhs: Self) throws -> Bool {
+    func compare(_ opcode: UInt8, _ rhs: Self) throws -> Bool {
         switch opcode {
         case 0x5b, 0x61: self == rhs
         case 0x5c, 0x62: self != rhs
@@ -171,7 +171,7 @@ extension BinaryFloatingPoint {
         }
     }
 
-    fileprivate func unary(_ opcode: UInt8) throws -> Self {
+    func unary(_ opcode: UInt8) throws -> Self {
         switch opcode {
         case 0x8b, 0x99: magnitude
         case 0x8c, 0x9a: -self
@@ -184,7 +184,7 @@ extension BinaryFloatingPoint {
         }
     }
 
-    fileprivate func binary(_ opcode: UInt8, _ rhs: Self) throws -> Self {
+    func binary(_ opcode: UInt8, _ rhs: Self) throws -> Self {
         switch opcode {
         case 0x92, 0xa0: return self + rhs
         case 0x93, 0xa1: return self - rhs

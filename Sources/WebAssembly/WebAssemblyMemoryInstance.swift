@@ -192,3 +192,41 @@ public final class WebAssemblyMemoryInstance {
         }
     }
 }
+
+extension WebAssemblyMemoryInstance {
+    func vectorAccess(_ op: UInt8, offset: UInt32, lane: Int, stack: inout [WebAssemblyValue]) throws {
+        let input = op == 11 || (0x54...0x5b).contains(op) ? try stack.popVector() : 0
+        let address = try stack.popAddress() + Int(offset)
+        let result: UInt128
+        switch op {
+        case 0: result = try load(UInt128.self, at: address)
+        case 1...6:
+            let bits = UInt128(try load(UInt64.self, at: address))
+            let width = 8 << ((op - 1) / 2)
+            result = .lanes(width * 2) { bits.lane(width, $0, signed: op & 1 == 1) }
+        case 11: return try store(input, at: address)
+        case 0x58...0x5b:
+            let width = 8 << (op & 3)
+            let x = input.lane(width, lane)
+            switch width {
+            case 8: return try store(UInt8(truncatingIfNeeded: x), at: address)
+            case 16: return try store(UInt16(truncatingIfNeeded: x), at: address)
+            case 32: return try store(UInt32(truncatingIfNeeded: x), at: address)
+            default: return try store(x, at: address)
+            }
+        case 0x5c: result = UInt128(try load(UInt32.self, at: address))
+        case 0x5d: result = UInt128(try load(UInt64.self, at: address))
+        default:
+            let width = 8 << (op < 11 ? op - 7 : op & 3)
+            let x: Int64
+            switch width {
+            case 8: x = Int64(try load(UInt8.self, at: address))
+            case 16: x = Int64(try load(UInt16.self, at: address))
+            case 32: x = Int64(try load(UInt32.self, at: address))
+            default: x = try load(Int64.self, at: address)
+            }
+            result = op < 11 ? .lanes(width) { _ in x } : input.replacing(width, lane, with: x)
+        }
+        stack.append(.v128(result))
+    }
+}

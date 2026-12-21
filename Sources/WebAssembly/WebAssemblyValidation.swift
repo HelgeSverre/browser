@@ -23,6 +23,7 @@ public enum WebAssemblyValidationError: Error, Sendable, Equatable {
     case instructionLimit, signatureLimit, nestingLimit, operandLimit
     case missingEnd, trailingInstructions, unexpectedElse, missingElse
     case stackUnderflow, typeMismatch, extraOperands, inconsistentBranchArity
+    case invalidLane
     case invalidBlockType, invalidSelectArity, invalidAlignment, invalidMemoryOffset
     case invalidLabel(UInt32)
     case invalidLocal(UInt32)
@@ -74,6 +75,8 @@ enum WebAssemblyInstruction: Sendable, Equatable {
     case globalSet(UInt32)
     case constant(WebAssemblyConstantExpression)
     case numeric(UInt8)
+    case vector(VectorInstruction)
+    case vectorMemory(opcode: UInt8, offset: UInt32, lane: Int)
     case saturatingConversion(UInt32)
     case memoryAccess(opcode: UInt8, offset: UInt32)
     case memorySize, memoryGrow
@@ -243,8 +246,8 @@ struct ValidationContext: Sendable {
         dataCount = segments.dataCount.map(Int.init)
 
         for type in types {
-            for value in type.parameters { try value.checkSupported(typeCount: types.count) }
-            for value in type.results { try value.checkSupported(typeCount: types.count) }
+            for value in type.parameters { try value.checkSignatureType(typeCount: types.count) }
+            for value in type.results { try value.checkSignatureType(typeCount: types.count) }
         }
         for table in tables {
             try WebAssemblyValueType.reference(table.element).checkSupported(typeCount: types.count)
@@ -298,10 +301,20 @@ extension WebAssemblyValueType {
         }
     }
 
+    // Nullable abstract references can appear in imported signatures even
+    // when the module has no GC instructions or reference storage.
+    func checkSignatureType(typeCount: Int) throws {
+        if case .reference(let ref) = self, ref.isNullable, ref.heapType == .any || ref.heapType == .equality
+        {
+            return
+        }
+        try checkSupported(typeCount: typeCount)
+    }
+
     func checkSupported(typeCount: Int? = nil) throws {
         if let typeCount { try checkTypeIndex(count: typeCount) }
         switch self {
-        case .i32, .i64, .f32, .f64: return
+        case .i32, .i64, .f32, .f64, .v128: return
         case .reference(let type)
         where type.isNullable && (type.heapType == .function || type.heapType == .external):
             return

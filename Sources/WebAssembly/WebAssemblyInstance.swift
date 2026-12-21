@@ -127,6 +127,7 @@ public final class WebAssemblyInstance {
         case .i64(let value): .i64(value)
         case .f32(let bits): .f32(bits)
         case .f64(let bits): .f64(bits)
+        case .v128(let bits): .v128(bits)
         case .globalGet(let index): globals[Int(index)].value
         case .refNull(let heap): heap == .function ? .function(nil) : .external(nil)
         case .refFunction(let index): .function(function(index))

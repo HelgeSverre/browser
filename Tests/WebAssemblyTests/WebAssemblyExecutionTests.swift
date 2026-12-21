@@ -3,6 +3,16 @@ import WebAssembly
 
 @Suite("WebAssembly execution")
 struct WebAssemblyExecutionTests {
+    @Test("byte lane addition wraps without carrying into the next lane")
+    func vectorAddition() throws {
+        let module = try wasmTestModule([
+            (1, [1, 0x60, 1, 0x7f, 1, 0x7f]), (3, [1, 0]), (7, [1, 1, 102, 0, 0]),
+            (10, wasmCode([[0, 0x20, 0, 0xfd, 15, 0x41, 1, 0xfd, 15, 0xfd, 110, 0xfd, 22, 15, 0x0b]])),
+        ])
+        let instance = try WebAssemblyInstance(module: module)
+        #expect(try instance.call("f", arguments: [.i32(255)]) == [.i32(0)])
+        #expect(try instance.call("f", arguments: [.i32(127)]) == [.i32(128)])
+    }
     @Test("a typed host function checks arguments before entry and results before return")
     func hostTypes() throws {
         var called = false

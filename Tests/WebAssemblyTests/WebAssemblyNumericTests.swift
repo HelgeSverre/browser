@@ -10,6 +10,29 @@ struct WebAssemblyNumericTests {
         return try #require(stack.first)
     }
 
+    @Test("vector saturation, pairwise widening and signed dot products respect lane boundaries")
+    func vectorIntegers() throws {
+        let a: UInt128 = 0x01ff_807f
+        let b: UInt128 = 0x0101_ffff
+        #expect(try a.applying(0x70, b) == 0x02ff_ffff)
+        #expect(try a.applying(0x6f, b) == 0x0200_807e)
+        #expect(try a.applying(0x7c) == 0x0000_ffff)
+        var stack: [WebAssemblyValue] = [.v128(a), .v128(b), .v128(5)]
+        try stack.vector(.byteDot(add: true))
+        #expect(stack == [.v128(6)])
+    }
+
+    @Test("vector minimum distinguishes signed zero and pseudo-minimum keeps its first unordered operand")
+    func vectorFloats() throws {
+        let a: UInt128 = 0x7fc01234_00000000
+        let b: UInt128 = 0x3f800000_80000000
+        let minimum = try a.applying(0xe8, b)
+        #expect(UInt32(truncatingIfNeeded: minimum) == 0x8000_0000)
+        #expect(Float(bitPattern: UInt32(minimum >> 32)).isNaN)
+        #expect(try a.applying(0xea, b) == a)
+        #expect(try b.applying(0xea, a) == b)
+    }
+
     @Test("integer arithmetic wraps and shift counts use only the low bits")
     func wrapping() throws {
         #expect(try evaluate(0x6a, .i32(.max), .i32(1)) == .i32(.min))
