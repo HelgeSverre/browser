@@ -3,6 +3,49 @@ import WebAssembly
 
 @Suite("WebAssembly execution")
 struct WebAssemblyExecutionTests {
+    @Test("wide signed and unsigned products return the low half first")
+    func wideProducts() throws {
+        for opcode: UInt8 in [21, 22] {
+            let module = try function(
+                signature: [96, 0, 2, 126, 126],
+                body: [0, 66, 127, 66, 3, 252, opcode, 11]
+            )
+            let result = try WebAssemblyInstance(module: module).call("f")
+            #expect(result == [.i64(-3), .i64(opcode == 21 ? -1 : 2)])
+        }
+    }
+
+    @Test("initializers can multiply an earlier immutable global")
+    func extendedInitializer() throws {
+        let module = try wasmTestModule([
+            (6, [2, 127, 0, 65, 7, 11, 127, 0, 35, 0, 65, 3, 108, 11]), (7, [1, 1, 103, 3, 1]),
+        ])
+        let instance = try WebAssemblyInstance(module: module)
+        guard case .global(let global) = instance.export("g") else {
+            Issue.record("Missing global")
+            return
+        }
+        #expect(global.value == .i32(21))
+    }
+
+    @Test("distinct exception tags keep identity when imported and re-exported")
+    func tagIdentity() throws {
+        let module = try wasmTestModule([
+            (1, [1, 96, 1, 127, 0]), (2, [1, 1, 109, 1, 116, 4, 0, 0]), (13, [1, 0, 0]),
+            (7, [2, 1, 97, 4, 0, 1, 98, 4, 1]),
+        ])
+        let tag = WebAssemblyTag(parameters: [.i32])
+        let instance = try WebAssemblyInstance(module: module, imports: { _ in .tag(tag) })
+        guard case .tag(let a) = instance.export("a"), case .tag(let b) = instance.export("b") else {
+            Issue.record("Missing tag")
+            return
+        }
+        #expect(a === tag && b !== tag)
+        #expect(throws: WebAssemblyLinkError.incompatibleImport(module: "m", name: "t")) {
+            try WebAssemblyInstance(module: module, imports: { _ in .tag(WebAssemblyTag(parameters: [])) })
+        }
+    }
+
     @Test("byte lane addition wraps without carrying into the next lane")
     func vectorAddition() throws {
         let module = try wasmTestModule([
@@ -142,17 +185,25 @@ struct WebAssemblyExecutionTests {
     @Test("guest recursion can unwind a deep stack of calls")
     func recursiveCountdown() throws {
         // Return 42 at zero, otherwise call f(n - 1).
-        let binary = try function(
-            signature: [0x60, 1, 0x7f, 1, 0x7f],
-            body: [
-                0, 0x20, 0, 0x04, 0x7f, 0x20, 0, 0x41, 1, 0x6b, 0x10, 0,
-                0x05, 0x41, 42, 0x0b, 0x0b,
-            ]
-        )
+        func countdown(_ opcode: UInt8) throws -> WebAssemblyValidatedModule {
+            try function(
+                signature: [0x60, 1, 0x7f, 1, 0x7f],
+                body: [
+                    0, 0x20, 0, 0x04, 0x7f, 0x20, 0, 0x41, 1, 0x6b, opcode, 0,
+                    0x05, 0x41, 42, 0x0b, 0x0b,
+                ]
+            )
+        }
+        let binary = try countdown(0x10)
         let instance = try WebAssemblyInstance(module: binary)
         #expect(try instance.call("f", arguments: [.i32(2048)]) == [.i32(42)])
         let limited = try WebAssemblyInstance(module: binary, limits: .init(maximumCallDepth: 8))
         #expect(throws: WebAssemblyTrap.callDepthExceeded) { try limited.call("f", arguments: [.i32(8)]) }
+        let tail = try WebAssemblyInstance(
+            module: countdown(0x12),
+            limits: .init(maximumCallDepth: 1, maximumStackValues: 4)
+        )
+        #expect(try tail.call("f", arguments: [.i32(64)]) == [.i32(42)])
     }
 
     @Test("operand growth and endless loops exhaust independent budgets")

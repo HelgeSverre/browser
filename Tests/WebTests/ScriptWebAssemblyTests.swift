@@ -5,16 +5,17 @@ import Web
 
 @Suite("WebAssembly in a script realm")
 struct ScriptWebAssemblyTests {
-    @Test func tableUsesItsDeclaredAddressType() async throws {
+    @Test func storageUsesItsDeclaredAddressType() async throws {
         let page = Page(
             html: """
                 <script>
+                const memory = new WebAssembly.Memory({address:"i64",initial:0n,maximum:1n});
                 const table = new WebAssembly.Table({element:"externref",address:"i64",initial:1n,maximum:3n});
                 table.set(0n,"a");
                 const before = table.grow(1n,"b");
                 let rejected = false;
                 try {table.get(0)} catch(e){rejected = e instanceof TypeError}
-                document.title = String(table.length === 2n && before === 1n && table.get(0n) === "a" && table.get(1n) === "b" && rejected);
+                document.title = String(memory.grow(1n) === 0n && table.length === 2n && before === 1n && table.get(0n) === "a" && table.get(1n) === "b" && rejected);
                 </script>
                 """,
             url: URL(string: "https://example.test/")!

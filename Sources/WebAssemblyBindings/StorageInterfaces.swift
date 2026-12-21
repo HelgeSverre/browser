@@ -5,7 +5,8 @@ extension WebAssemblyHost {
     func installMemory() {
         let type = interface("Memory", length: 1) { host, object, args in
             let descriptor = try descriptor(args)
-            let (initial, maximum) = try host.bounds(descriptor)
+            let wide = try host.wideAddress(descriptor)
+            let (initial, maximum) = try host.bounds(descriptor, wide: wide)
             if try host.context.property("shared", of: descriptor).isTruthy {
                 throw JSError.type("Shared WebAssembly memory is unavailable")
             }
@@ -14,7 +15,8 @@ extension WebAssemblyHost {
                 memory = try WebAssemblyMemoryInstance(
                     minimum: initial,
                     maximum: maximum,
-                    limits: host.limits
+                    limits: host.limits,
+                    uses64BitAddresses: wide
                 )
             } catch {
                 throw JSError.range("WebAssembly memory exceeds the allocation limit")
@@ -30,10 +32,12 @@ extension WebAssemblyHost {
         type.method("grow", length: 1) { [weak self] receiver, args in
             guard let self else { throw JSError.host("Realm has been closed") }
             let buffer: MemoryBuffer = try state(receiver)
-            let delta = try index(args.first)
+            let wide = buffer.memory.uses64BitAddresses
+            let delta = try index(args.first, wide: wide)
             let previous = try buffer.memory.grow(delta)
             guard previous >= 0 else { throw JSError.range("WebAssembly memory cannot grow") }
-            return .number(Double(previous))
+            return wide
+                ? .bigInt(JSBigInt(bitPattern: UInt64(previous), signed: false)) : .number(Double(previous))
         }
     }
 
@@ -46,17 +50,7 @@ extension WebAssemblyHost {
             case "externref": element = .external
             default: throw JSError.type("Invalid WebAssembly table element")
             }
-            let address = try host.context.property("address", of: descriptor)
-            let wide: Bool
-            if case .undefined = address {
-                wide = false
-            } else {
-                switch try host.context.string(address) {
-                case "i32": wide = false
-                case "i64": wide = true
-                default: throw JSError.type("Invalid table address type")
-                }
-            }
+            let wide = try host.wideAddress(descriptor)
             let (initial, maximum) = try host.bounds(descriptor, wide: wide)
             let fill = try host.tableValue(args, as: element)
             let table: WebAssemblyTableInstance
@@ -112,20 +106,31 @@ extension WebAssemblyHost {
         return try guestReference(args.count > 1 ? args[1] : fallback, as: element)
     }
 
+    func installTag() {
+        _ = interface("Tag", length: 1) { host, object, args in
+            let parameters = try host.context.property("parameters", of: descriptor(args))
+            let tag = WebAssemblyTag(parameters: try host.context.iterate(parameters).map(host.valueType))
+            object.hostState = tag
+            host.remember(object, as: .tag(ObjectIdentifier(tag)))
+        }
+    }
+    private func valueType(_ value: JSValue) throws -> WebAssemblyValueType {
+        switch try context.string(value) {
+        case "i32": return .i32
+        case "i64": return .i64
+        case "f32": return .f32
+        case "f64": return .f64
+        case "anyfunc": return .nullable(.function)
+        case "externref": return .nullable(.external)
+        default: throw JSError.type("Unsupported WebAssembly value type")
+        }
+    }
+
     func installGlobal() {
         let type = interface("Global", length: 1) { host, object, args in
             let descriptor = try descriptor(args)
             let mutable = try host.context.property("mutable", of: descriptor).isTruthy
-            let type: WebAssemblyValueType
-            switch try host.context.string(host.context.property("value", of: descriptor)) {
-            case "i32": type = .i32
-            case "i64": type = .i64
-            case "f32": type = .f32
-            case "f64": type = .f64
-            case "anyfunc": type = .nullable(.function)
-            case "externref": type = .nullable(.external)
-            default: throw JSError.type("Unsupported WebAssembly global type")
-            }
+            let type = try host.valueType(host.context.property("value", of: descriptor))
             let input: JSValue = args.count > 1 ? args[1] : .undefined
             let initial: WebAssemblyValue
             if case .undefined = input {
@@ -159,6 +164,16 @@ extension WebAssemblyHost {
         type.method("valueOf", length: 0) { receiver, _ in try read(receiver) }
     }
 
+    private func wideAddress(_ descriptor: JSValue) throws -> Bool {
+        let address = try context.property("address", of: descriptor)
+        if case .undefined = address { return false }
+        switch try context.string(address) {
+        case "i32": return false
+        case "i64": return true
+        default: throw JSError.type("Invalid WebAssembly address type")
+        }
+    }
+
     private func bounds(_ descriptor: JSValue, wide: Bool = false) throws -> (Int, Int?) {
         let initial = try index(context.property("initial", of: descriptor), wide: wide)
         let value = try context.property("maximum", of: descriptor)
@@ -173,7 +188,7 @@ extension WebAssemblyHost {
         if wide {
             let n = try context.bigInt(value)
             guard n == JSBigInt(bitPattern: n.lowWord, signed: false), let index = Int(exactly: n.lowWord)
-            else { throw JSError.range("Table index out of range") }
+            else { throw JSError.range("WebAssembly index out of range") }
             return index
         }
         let index = try context.number(value).rounded(.towardZero)

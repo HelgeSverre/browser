@@ -28,6 +28,7 @@ public struct WebAssemblyLimits: Sendable, Equatable {
     public let minimum: UInt64
     public let maximum: UInt64?
     public let uses64BitAddresses: Bool
+    var addressType: WebAssemblyValueType { uses64BitAddresses ? .i64 : .i32 }
 }
 
 public struct WebAssemblyTableType: Sendable, Equatable {
@@ -119,6 +120,13 @@ extension WebAssemblyDeclarations {
     }
 
     var importedGlobals: [WebAssemblyGlobalType] { imports.globalTypes }
+
+    var importedMemories: [WebAssemblyMemoryType] {
+        imports.compactMap {
+            if case .memory(let memory) = $0.descriptor { return memory }
+            return nil
+        }
+    }
 
     var importedTables: [WebAssemblyTableType] {
         imports.compactMap {

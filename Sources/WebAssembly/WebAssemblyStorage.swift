@@ -14,7 +14,8 @@ final class WebAssemblyStorage {
     ) throws {
         switch (item.descriptor, value) {
         case (.memory(let type), .memory(let memory))
-        where type.limits.matches(current: memory.pages, maximum: memory.maximum):
+        where type.limits.uses64BitAddresses == memory.uses64BitAddresses
+            && type.limits.matches(current: memory.pages, maximum: memory.maximum.map(UInt64.init)):
             guard memory.pages <= limits.maximumMemoryPages else { throw WebAssemblyLinkError.resourceLimit }
             memories.append(memory)
         case (.table(let type), .table(let table))
@@ -52,6 +53,7 @@ final class WebAssemblyStorage {
                 minimum: Int(memory.limits.minimum),
                 maximum: memory.limits.maximum.map(Int.init),
                 limits: limits,
+                uses64BitAddresses: memory.limits.uses64BitAddresses,
                 budget: budget
             )
             memories.append(instance)
@@ -60,14 +62,16 @@ final class WebAssemblyStorage {
         guard available >= 0 else { throw WebAssemblyLinkError.resourceLimit }
         for table in module.segments.tables {
             try budget.consume()
-            let minimum = Int(table.limits.minimum)
-            guard minimum <= available else { throw WebAssemblyLinkError.resourceLimit }
+            guard let minimum = Int(exactly: table.limits.minimum), minimum <= available else {
+                throw WebAssemblyLinkError.resourceLimit
+            }
             available -= minimum
             let instance = try WebAssemblyTableInstance(
                 element: table.element.heapType,
                 minimum: minimum,
-                maximum: table.limits.maximum.map(Int.init),
+                maximum: table.limits.maximum,
                 limits: limits,
+                uses64BitAddresses: table.limits.uses64BitAddresses,
                 owner: owner,
                 budget: budget
             )
@@ -83,7 +87,7 @@ final class WebAssemblyStorage {
             }
             switch segment.mode {
             case .active(let table, let offset):
-                let destination = try address(evaluate(offset))
+                let destination = try evaluate(offset).address()
                 try tables[Int(table)].copy(
                     to: destination,
                     from: 0,
@@ -102,7 +106,7 @@ final class WebAssemblyStorage {
             switch segment.mode {
             case .active(let memory, let offset):
                 try memories[Int(memory)].initialize(
-                    at: address(evaluate(offset)),
+                    at: evaluate(offset).address(),
                     from: bytes,
                     source: 0,
                     count: bytes.count,
@@ -112,11 +116,6 @@ final class WebAssemblyStorage {
             case .passive: data.append(bytes)
             }
         }
-    }
-
-    private func address(_ value: WebAssemblyValue) throws -> Int {
-        guard case .i32(let offset) = value else { throw WebAssemblyTrap.typeMismatch }
-        return Int(UInt32(bitPattern: offset))
     }
 
     // Imports can alias a resource and another instance can grow it between calls.
@@ -147,10 +146,10 @@ final class WebAssemblyStorage {
 
     func indirectFunction(
         table: UInt32,
-        index: Int32,
+        index: Int,
         type: WebAssemblyFunctionType
     ) throws -> WebAssemblyFunction {
-        let value = try tables[Int(table)].get(Int(UInt32(bitPattern: index)))
+        let value = try tables[Int(table)].get(index)
         guard case .function(let function?) = value else { throw WebAssemblyTrap.uninitializedElement }
         guard type == function.type else { throw WebAssemblyTrap.indirectCallTypeMismatch }
         return function
@@ -167,13 +166,13 @@ final class WebAssemblyStorage {
         case .memoryAccess(let opcode, let offset, let index):
             try memories[Int(index)].access(opcode, offset: offset, stack: &stack)
         case .memorySize(let index):
-            stack.append(.i32(Int32(memories[Int(index)].pages)))
+            stack.append(.size(memories[Int(index)].pages, wide: memories[Int(index)].uses64BitAddresses))
         case .memoryGrow(let index):
             let delta = try stack.popAddress()
             let memory = memories[Int(index)]
             let available = try remainingMemoryPages(budget: budget)
             let result = try memory.grow(delta, limit: memory.pages + available, budget: budget)
-            stack.append(.i32(result))
+            stack.append(.size(result, wide: memory.uses64BitAddresses))
         case .memoryInit(let index, let memory):
             let count = try stack.popAddress()
             let source = try stack.popAddress()
@@ -207,15 +206,20 @@ final class WebAssemblyStorage {
             let value = try stack.popReference()
             try tables[Int(index)].set(stack.popAddress(), to: value)
         case .tableSize(let index):
-            stack.append(.i32(Int32(truncatingIfNeeded: tables[Int(index)].count)))
+            stack.append(.size(tables[Int(index)].count, wide: tables[Int(index)].uses64BitAddresses))
         case .tableGrow(let index):
             let delta = try stack.popAddress()
             let value = try stack.popReference()
             if delta > 0, try delta > remainingTableSpace(budget: budget) {
-                stack.append(.i32(-1))
+                stack.append(.size(-1, wide: tables[Int(index)].uses64BitAddresses))
             } else {
                 let old = try tables[Int(index)].grow(delta, value: value, budget: budget)
-                stack.append(.i32(old))
+                stack.append(
+                    .size(
+                        old == -1 && delta != 0 ? -1 : Int(UInt32(bitPattern: old)),
+                        wide: tables[Int(index)].uses64BitAddresses
+                    )
+                )
             }
         case .tableFill(let index):
             let count = try stack.popAddress()

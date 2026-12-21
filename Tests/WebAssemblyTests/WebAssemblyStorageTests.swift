@@ -27,6 +27,29 @@ struct WebAssemblyStorageTests {
         #expect(try run(vm, .memorySize(1)) == [.i32(2)])
     }
 
+    @Test("mixed memories use the smaller copy length type and never wrap wide addresses")
+    func wideAddresses() throws {
+        let body: [UInt8] = [
+            0, 0x42, 2, 0x41, 19, 0x3a, 0, 0, 0x41, 0, 0x42, 2, 0x41, 1, 0xfc, 10, 1, 0, 0x41, 0, 0x2d, 64, 1,
+            0, 0x3f, 0, 11,
+        ]
+
+        let module = try wasmTestModule([
+            (1, [1, 96, 0, 2, 127, 126]), (3, [1, 0]), (5, [2, 4, 1, 0, 1]), (7, [1, 1, 102, 0, 0]),
+            (10, wasmCode([body])),
+        ])
+        #expect(try WebAssemblyInstance(module: module).call("f") == [.i32(19), .i64(1)])
+        let vm = try makeStorage(table: [1, 0x70, 5, 1] + unsignedLEB(.max), memory: [1, 4, 1])
+        #expect(try run(vm, .tableSize(0)) == [.i64(1)])
+        #expect(try run(vm, .memoryGrow(0), [.i64(-1)]) == [.i64(-1)])
+        #expect(throws: WebAssemblyTrap.tableOutOfBounds) { try run(vm, .tableGet(0), [.i64(1 << 32)]) }
+        for offset: UInt64 in [1, .max] {
+            #expect(throws: WebAssemblyTrap.memoryOutOfBounds) {
+                try run(vm, .memoryAccess(opcode: 0x28, offset: offset), [.i64(-1)])
+            }
+        }
+    }
+
     @Test("unaligned stores preserve little-endian bits and narrow loads extend their result")
     func memoryAccess() throws {
         let vm = try makeStorage(memory: [1, 0, 1])
@@ -62,7 +85,11 @@ struct WebAssemblyStorageTests {
         #expect(try memory.read(at: 65532, count: 4) == [0x78, 0x56, 0x34, 0x12])
         for (index, offset) in [(65533, 0), (-1, 1), (1, UInt32.max)] {
             #expect(throws: WebAssemblyTrap.memoryOutOfBounds) {
-                try run(vm, .memoryAccess(opcode: 0x36, offset: offset), [.i32(Int32(index)), .i32(0)])
+                try run(
+                    vm,
+                    .memoryAccess(opcode: 0x36, offset: UInt64(offset)),
+                    [.i32(Int32(index)), .i32(0)]
+                )
             }
         }
         #expect(try memory.read(at: 65532, count: 4) == [0x78, 0x56, 0x34, 0x12])

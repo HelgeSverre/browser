@@ -135,7 +135,7 @@ extension InstructionValidator {
         let hasLane = (0x54...0x5b).contains(op)
         let lane = hasLane ? try reader.readLane(width: 8 << alignment) : 0
         if op == 11 || hasLane { try pop(.v128) }
-        try pop(.i32)
+        try pop(context.memoryAddress(memory))
         if op != 11 && !(0x58...0x5b).contains(op) { try push(.v128) }
         return .vectorMemory(opcode: op, offset: offset, lane: lane, memory: memory)
     }

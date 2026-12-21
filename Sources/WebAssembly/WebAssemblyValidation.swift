@@ -33,7 +33,6 @@ public enum WebAssemblyValidationError: Error, Sendable, Equatable {
     case invalidElement(UInt32)
     case invalidData(UInt32)
     case missingDataCount
-    case unsupportedTags
     case unsupportedType(WebAssemblyValueType)
     case unsupportedInstruction(opcode: UInt8, offset: Int)
     case unsupportedExtendedInstruction(opcode: UInt32, offset: Int)
@@ -67,8 +66,8 @@ enum WebAssemblyInstruction: Sendable, Equatable {
     case branchIf(UInt32)
     case branchTable([UInt32], fallback: UInt32)
     case `return`
-    case call(UInt32)
-    case callIndirect(type: UInt32, table: UInt32)
+    case call(UInt32, tail: Bool = false)
+    case callIndirect(type: UInt32, table: UInt32, tail: Bool = false)
     case localGet(UInt32)
     case localSet(UInt32)
     case localTee(UInt32)
@@ -76,9 +75,10 @@ enum WebAssemblyInstruction: Sendable, Equatable {
     case constant(WebAssemblyConstantExpression)
     case numeric(UInt8)
     case vector(VectorInstruction)
-    case vectorMemory(opcode: UInt8, offset: UInt32, lane: Int, memory: UInt32 = 0)
+    case vectorMemory(opcode: UInt8, offset: UInt64, lane: Int, memory: UInt32 = 0)
     case saturatingConversion(UInt32)
-    case memoryAccess(opcode: UInt8, offset: UInt32, memory: UInt32 = 0)
+    case wideArithmetic(UInt32)
+    case memoryAccess(opcode: UInt8, offset: UInt64, memory: UInt32 = 0)
     case memorySize(UInt32)
     case memoryGrow(UInt32)
     case memoryInit(UInt32, memory: UInt32 = 0)
@@ -118,7 +118,6 @@ struct ModuleValidation: Sendable {
     let isCancelled: @Sendable () -> Bool
     private var declarations = DeclarationDecoder()
     private var segments = SegmentDecoder()
-    private var hasTags = false
     private var code: CodeSectionReader?
     private var prepared: (WebAssemblyDeclarations, ValidationContext)?
     private(set) var functions: [WebAssemblyValidatedFunction] = []
@@ -148,7 +147,6 @@ struct ModuleValidation: Sendable {
         var reader = BinaryReader(bytes: bytes, range: section.payloadRange, isCancelled: isCancelled)
         switch section.id {
         case .custom: _ = try reader.readName(limits: limits)
-        case .tag: hasTags = true
         case .type, .importSection, .function, .export:
             try declarations.read(section.id, from: &reader, limits: limits)
         default:
@@ -168,7 +166,6 @@ struct ModuleValidation: Sendable {
         try segments.validatePrefix(using: declarations)
         let context = try ValidationContext(
             limits: limits,
-            hasTags: hasTags,
             declarations: declarations,
             segments: segments
         )
@@ -219,24 +216,19 @@ struct ValidationContext: Sendable {
     let functions: [UInt32]
     let tables: [WebAssemblyTableType]
     let globals: [WebAssemblyGlobalType]
-    let memoryCount: Int
+    let memories: [WebAssemblyMemoryType]
     let elements: [WebAssemblyElementSegment]
     let dataCount: Int?
     let declaredFunctions: Set<UInt32>
 
     init(
         limits: WebAssemblyDecodingLimits,
-        hasTags: Bool,
         declarations: WebAssemblyDeclarations,
         segments: SegmentDecoder
     )
         throws
     {
-        let spaces = declarations.indexSpaces
-        guard spaces.importedTagCount == 0, !hasTags else {
-            throw WebAssemblyValidationError.unsupportedTags
-        }
-        memoryCount = spaces.importedMemoryCount + segments.memories.count
+        memories = declarations.importedMemories + segments.memories
         self.limits = limits
         types = declarations.functionTypes
         functions = declarations.functionTypeIndices
@@ -283,8 +275,9 @@ struct ValidationContext: Sendable {
         return .reference(tables[Int(index)].element)
     }
 
-    func checkMemory(_ index: UInt32) throws {
-        guard index < memoryCount else { throw WebAssemblyBinaryError.invalidMemoryIndex(index) }
+    func memoryAddress(_ index: UInt32) throws -> WebAssemblyValueType {
+        guard index < memories.count else { throw WebAssemblyBinaryError.invalidMemoryIndex(index) }
+        return memories[Int(index)].limits.addressType
     }
 }
 
