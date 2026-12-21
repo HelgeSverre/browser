@@ -7,6 +7,12 @@ public final class WebAssemblyInstance {
     private var tags: [WebAssemblyTag] = []
     private var importedFunctions: [WebAssemblyFunction] = []
     private(set) var globals: [WebAssemblyGlobalInstance] = []
+    private(set) var directCallTable: UnsafeMutablePointer<DirectCallEntry>?
+    private(set) var directCallCount = 0
+
+    deinit {
+        directCallTable?.deallocate()
+    }
 
     public convenience init(
         module: WebAssemblyValidatedModule,
@@ -95,9 +101,66 @@ public final class WebAssemblyInstance {
             budget: budget,
             evaluate: { try evaluate($0, budget: budget) }
         )
+        buildDirectCallTable()
         if let start = module.segments.startFunctionIndex {
             _ = try invoke(function(start), arguments: [])
         }
+    }
+
+    private func buildDirectCallTable() {
+        let importedCount = importedFunctions.count
+        let definedCount = module.functions.count
+        let total = importedCount + definedCount
+        guard total > 0 else { return }
+        let table = UnsafeMutablePointer<DirectCallEntry>.allocate(capacity: total)
+        let declarations = module.declarations
+        for i in 0..<importedCount {
+            let fn = importedFunctions[i]
+            if case .guest(let targetInstance, let targetIndex) = fn.body {
+                let targetBody = targetInstance.module.functions[targetIndex]
+                let compiled = targetBody.compiled
+                let type = targetInstance.definedFunctionType(at: targetIndex)
+                var flags: UInt8 = 0
+                if targetInstance === self { flags |= DirectCallEntry.sameInstanceFlag }
+                if compiled.hasNonScalarLocals { flags |= DirectCallEntry.nonScalarLocalsFlag }
+                table[i] = DirectCallEntry(
+                    compiled: Unmanaged.passUnretained(compiled),
+                    code: compiled.base,
+                    paramCount: type.parameters.count,
+                    resultCount: type.results.count,
+                    localCount: compiled.localCount,
+                    referencedLocalCount: compiled.referencedLocalCount,
+                    localFuelCost: compiled.localFuelCost,
+                    maxOperandDepth: compiled.maxOperandDepth,
+                    maxLabelDepth: compiled.maxLabelDepth,
+                    functionIndex: targetIndex,
+                    flags: flags
+                )
+            } else {
+                table[i] = DirectCallEntry.hostPlaceholder(index: i)
+            }
+        }
+        for j in 0..<definedCount {
+            let compiled = module.functions[j].compiled
+            let type = declarations.functionTypes[Int(declarations.definedFunctionTypeIndices[j])]
+            var flags: UInt8 = DirectCallEntry.sameInstanceFlag
+            if compiled.hasNonScalarLocals { flags |= DirectCallEntry.nonScalarLocalsFlag }
+            table[importedCount + j] = DirectCallEntry(
+                compiled: Unmanaged.passUnretained(compiled),
+                code: compiled.base,
+                paramCount: type.parameters.count,
+                resultCount: type.results.count,
+                localCount: compiled.localCount,
+                referencedLocalCount: compiled.referencedLocalCount,
+                localFuelCost: compiled.localFuelCost,
+                maxOperandDepth: compiled.maxOperandDepth,
+                maxLabelDepth: compiled.maxLabelDepth,
+                functionIndex: j,
+                flags: flags
+            )
+        }
+        directCallTable = table
+        directCallCount = total
     }
 
     public func export(_ name: String) -> WebAssemblyExternal? {
@@ -151,6 +214,27 @@ public final class WebAssemblyInstance {
     func function(_ index: UInt32) -> WebAssemblyFunction {
         if index < importedFunctions.count { return importedFunctions[Int(index)] }
         return WebAssemblyFunction(instance: self, index: Int(index) - importedFunctions.count)
+    }
+
+    @inline(__always)
+    func resolveCall(_ index: UInt32) -> (
+        instance: WebAssemblyInstance, functionIndex: Int, host: WebAssemblyFunction?
+    ) {
+        let i = Int(index)
+        if i < importedFunctions.count {
+            let imported = importedFunctions[i]
+            if case .guest(let targetInstance, let targetIndex) = imported.body {
+                return (targetInstance, targetIndex, nil)
+            }
+            return (self, 0, imported)
+        }
+        return (self, i - importedFunctions.count, nil)
+    }
+
+    @inline(__always)
+    func definedFunctionType(at index: Int) -> WebAssemblyFunctionType {
+        let declarations = module.declarations
+        return declarations.functionTypes[Int(declarations.definedFunctionTypeIndices[index])]
     }
 
     func evaluate(_ expression: WebAssemblyConstantExpression, budget: WebAssemblyExecutionBudget) throws

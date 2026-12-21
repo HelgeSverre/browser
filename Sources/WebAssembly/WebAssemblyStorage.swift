@@ -7,6 +7,15 @@ final class WebAssemblyStorage {
     private var elements: [[WebAssemblyValue]] = []
     private var data: [ArraySlice<UInt8>] = []
 
+    @inline(__always)
+    var primaryMemory: WebAssemblyMemoryInstance? { memories.first }
+
+    @inline(__always)
+    func memory(at index: UInt32) -> WebAssemblyMemoryInstance { memories[Int(index)] }
+
+    @inline(__always)
+    func table(at index: UInt32) -> WebAssemblyTableInstance { tables[Int(index)] }
+
     func link(
         _ item: WebAssemblyImport,
         value: WebAssemblyExternal,

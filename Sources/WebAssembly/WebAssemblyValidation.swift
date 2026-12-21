@@ -51,6 +51,7 @@ public struct WebAssemblyValidatedFunction: Sendable {
     public var instructionCount: Int { instructions.count }
     let referencedLocals: [WebAssemblyValueType]
     let instructions: [WebAssemblyInstruction]
+    let compiled: CompiledFunction
 }
 
 /// Flat code with decoded immediates. Control targets index the matching delimiter
@@ -194,11 +195,20 @@ struct ModuleValidation: Sendable {
             )
             try validator.validate(results: declarations.functionTypes[Int(type)].results)
             budget = validator.budget
+            let compiled = CompiledFunction(
+                instructions: validator.instructions,
+                body: body,
+                referencedLocals: validator.referencedLocals,
+                memories: context.memories,
+                maxOperandDepth: validator.maxOperandDepth,
+                maxLabelDepth: validator.maxLabelDepth
+            )
             functions.append(
                 .init(
                     body: body,
                     referencedLocals: validator.referencedLocals,
-                    instructions: validator.instructions
+                    instructions: validator.instructions,
+                    compiled: compiled
                 )
             )
         }

@@ -58,9 +58,9 @@ package final class WebAssemblyExecutionContext {
 }
 
 final class WebAssemblyExecutionBudget {
-    private var fuel: Int?
-    private var pollCounter: UInt8 = 0
-    private let isCancelled: () -> Bool
+    var fuel: Int?
+    var pollCounter: UInt8 = 0
+    let isCancelled: () -> Bool
 
     init(fuel: Int?, isCancelled: @escaping () -> Bool) {
         self.fuel = fuel

@@ -29,6 +29,8 @@ struct InstructionValidator {
     var controls: [Frame] = []
     // nil represents the unknown value type in stack-polymorphic code.
     var operands: [Value?] = []
+    var maxOperandDepth = 0
+    var maxLabelDepth = 0
 
     mutating func validate(results: [Value]) throws {
         let signature = WebAssemblyFunctionType(parameters: [], results: results)
@@ -61,6 +63,7 @@ struct InstructionValidator {
     mutating func push(_ value: Value?) throws {
         guard operands.count < budget.maximumOperands else { throw Failure.operandLimit }
         operands.append(value)
+        if operands.count > maxOperandDepth { maxOperandDepth = operands.count }
     }
 
     // A tiny call, block or branch can reuse a very large type vector many times.
@@ -93,6 +96,7 @@ struct InstructionValidator {
         controls.append(
             Frame(kind: kind, signature: type, opening: instructions.count, height: operands.count)
         )
+        if controls.count - 1 > maxLabelDepth { maxLabelDepth = controls.count - 1 }
         try produce(type.parameters)
         // Patched with the delimiter index when this block closes.
         return .nop
