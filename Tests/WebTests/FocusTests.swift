@@ -3,12 +3,86 @@ import Foundation
 import Graphics
 import Layout
 import Networking
+import Synchronization
 import Testing
 
 @testable import Web
 
 @Suite struct FocusTests {
     private let origin = URL(string: "https://example.test/")!
+
+    @Test func documentHasFocusTracksTheActiveDocumentAndTopLevelFocus() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <iframe srcdoc='<input id=child>'></iframe>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        #expect(page.diagnostics.isEmpty)
+
+        let bridge = try #require(try page.scriptRealm(using: session))
+        #expect(
+            try bridge.context.evaluate(
+                """
+                const frame = document.querySelector('iframe');
+                const field = frame.contentDocument.querySelector('#child');
+                field.focus();
+                const detached = document.implementation.createHTMLDocument('detached');
+                let badReceiver;
+                try { Document.prototype.hasFocus.call({}); } catch (error) { badReceiver = error.name; }
+                [typeof Document.prototype.hasFocus, document.hasFocus(), frame.contentDocument.hasFocus(),
+                 document.activeElement === frame, detached.hasFocus(), badReceiver].join('|');
+                """
+            ).description == "function|true|true|true|false|TypeError"
+        )
+        #expect(
+            try bridge.context.evaluate(
+                "document.body.tabIndex = 0; document.body.focus(); document.querySelector('iframe').contentDocument.hasFocus()"
+            ).isTruthy == false
+        )
+        _ = try bridge.context.evaluate("field.focus()")
+        #expect(
+            try bridge.context.evaluate(
+                "[document.hasFocus(), document.querySelector('iframe').contentDocument.hasFocus(), document.activeElement === document.querySelector('iframe')].join('|')"
+            ).description == "true|true|true"
+        )
+
+        page.visibility.focused = false
+        #expect(
+            try bridge.context.evaluate(
+                "document.hasFocus() || document.querySelector('iframe').contentDocument.hasFocus()"
+            ).isTruthy == false
+        )
+    }
+
+    @Test func documentHasFocusRemainsAvailableAcrossAnimationFrames() async throws {
+        let session = BrowserSession()
+        let clock = Mutex(ContinuousClock.now)
+        let page = Page(
+            html: """
+                <script>
+                  requestAnimationFrame(() => {
+                    const first = document.hasFocus();
+                    requestAnimationFrame(() => { document.title = first + '|' + document.hasFocus(); });
+                  });
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+        let first = try #require(page.nextTaskDeadline)
+        clock.withLock { $0 = first + .milliseconds(20) }
+        _ = try await page.runDueTask(session: session)
+        let second = try #require(page.nextTaskDeadline)
+        clock.withLock { $0 = second + .milliseconds(20) }
+        _ = try await page.runDueTask(session: session)
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true|true")
+    }
 
     @Test func nativeEditingFollowsTheHitControlWhileEachTreeSeesItsOwnFocus() async throws {
         let page = Page(

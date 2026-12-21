@@ -368,7 +368,19 @@ extension ViewportTests {
         #expect(first.title == "visible")
         #expect(second.title == "hidden")
 
+        // A visible window can lose keyboard focus without being occluded.
+        let becameKey = Notification(name: NSWindow.didBecomeKeyNotification, object: controller.window)
+        controller.windowDidBecomeKey(becameKey)
+        #expect(first.viewport.content.visibility.focused)
+        controller.windowDidResignKey(
+            Notification(name: NSWindow.didResignKeyNotification, object: controller.window)
+        )
+        #expect(!first.viewport.content.visibility.focused)
+        #expect(!first.viewport.content.visibility.hidden)
+        controller.windowDidBecomeKey(becameKey)
+
         controller.select(second)
+        #expect(!first.viewport.content.visibility.focused)
         controller.select(first)
         await settle(first)
         await settle(second)

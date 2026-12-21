@@ -158,6 +158,53 @@ struct HeadlessBrowserHostTests {
         #expect(await host.listUserContexts() == ["default"])
     }
 
+    @Test func documentFocusFollowsTargetActivationAcrossNavigationAndClose() async throws {
+        let host = HeadlessBrowserHost()
+        defer { Task { await host.closeBrowser() } }
+
+        func focus(_ target: AutomationTargetInfo) async throws -> JSONValue? {
+            let reply = try await host.evaluate(
+                targetId: target.id,
+                frameId: nil,
+                expression: "document.hasFocus()",
+                awaitPromise: false,
+                returnByValue: true,
+                objectGroup: nil
+            )
+            return reply.result.value
+        }
+
+        let first = try await host.createTarget(
+            url: "about:blank",
+            width: nil,
+            height: nil,
+            userContextId: nil
+        )
+        let second = try await host.createTarget(
+            url: "about:blank",
+            width: nil,
+            height: nil,
+            userContextId: nil
+        )
+        #expect(try await focus(first) == .bool(false))
+        #expect(try await focus(second) == .bool(true))
+
+        // A background navigation must see its actual focus from the first script.
+        _ = try await host.navigate(
+            targetId: first.id,
+            url: "data:text/html,<script>document.title=String(document.hasFocus())</script>",
+            frameId: nil,
+            waitUntil: .complete
+        )
+        let targets = await host.listTargets()
+        #expect(targets.first { $0.id == first.id }?.title == "false")
+        try await host.activateTarget(first.id)
+        #expect(try await focus(first) == .bool(true))
+        #expect(try await focus(second) == .bool(false))
+        try await host.closeTarget(first.id)
+        #expect(try await focus(second) == .bool(true))
+    }
+
     @Test func evaluateCallFunctionOnAndInputInteraction() async throws {
         let host = HeadlessBrowserHost()
         defer { Task { await host.closeBrowser() } }

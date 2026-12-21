@@ -1328,6 +1328,7 @@ extension Content {
             session: session,
             viewport: LayoutViewport(size: size, scale: scale),
             preferences: automationState?.emulatedPreferences ?? snapshot.preferences,
+            visibility: visibility,
             networkLog: networkLog,
             waitingFor: .interactive,
             automation: makeAutomationOptions(
@@ -1405,6 +1406,7 @@ extension Content {
             session: session,
             viewport: LayoutViewport(size: size, scale: scale),
             preferences: state.emulatedPreferences ?? snapshot.preferences,
+            visibility: visibility,
             networkLog: networkLog,
             waitingFor: completion,
             automation: options,

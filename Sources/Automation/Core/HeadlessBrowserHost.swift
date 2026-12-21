@@ -207,7 +207,13 @@ public actor HeadlessBrowserHost: AutomationBackend {
     private var targets: [String: HeadlessTarget] = [:]
     private var targetOrder: [String] = []
     private var nextTargetID = 1
-    private var activeTargetId: String?
+    private var activeTarget: HeadlessTarget? {
+        didSet {
+            guard oldValue !== activeTarget else { return }
+            oldValue?.visibility.focused = false
+            activeTarget?.visibility.focused = true
+        }
+    }
 
     private var globalPreloadScripts: [(id: String, source: String)] = []
     private var nextPreloadID = 1
@@ -272,7 +278,7 @@ public actor HeadlessBrowserHost: AutomationBackend {
         )
         targets[targetId] = target
         targetOrder.append(targetId)
-        if activeTargetId == nil { activeTargetId = targetId }
+        activeTarget = target
 
         let initialInfo = await target.targetInfo()
         eventBus.emit(.targetCreated(initialInfo))
@@ -293,7 +299,7 @@ public actor HeadlessBrowserHost: AutomationBackend {
             throw AutomationError.targetNotFound(targetId)
         }
         targetOrder.removeAll { $0 == targetId }
-        if activeTargetId == targetId { activeTargetId = targetOrder.first }
+        if activeTarget === target { activeTarget = targetOrder.last.flatMap { targets[$0] } }
         dialogs.cancel(targetId: targetId)
         await target.close()
         eventBus.emit(.targetDestroyed(targetId: targetId))
@@ -303,7 +309,7 @@ public actor HeadlessBrowserHost: AutomationBackend {
         guard let target = targets[targetId] else {
             throw AutomationError.targetNotFound(targetId)
         }
-        activeTargetId = targetId
+        activeTarget = target
         await target.activate()
     }
 
@@ -335,6 +341,7 @@ public actor HeadlessBrowserHost: AutomationBackend {
 
     public func closeBrowser() async {
         dialogs.cancelAll()
+        activeTarget = nil
         let ids = targetOrder
         for id in ids {
             if let target = targets.removeValue(forKey: id) {
@@ -343,7 +350,6 @@ public actor HeadlessBrowserHost: AutomationBackend {
             }
         }
         targetOrder.removeAll()
-        activeTargetId = nil
         eventBus.close()
     }
 
@@ -936,6 +942,7 @@ private actor HeadlessTarget {
     nonisolated let targetId: String
     nonisolated let userContextId: String
     nonisolated let session: BrowserSession
+    nonisolated let visibility = Page.Visibility()
     private let networkLog = NetworkLog()
     private let eventBus: AutomationEventBus
     private let dialogs: DialogCoordinator
@@ -1100,6 +1107,7 @@ private actor HeadlessTarget {
                 session: session,
                 viewport: layoutViewport,
                 preferences: preferences,
+                visibility: visibility,
                 networkLog: networkLog,
                 waitingFor: completion,
                 automation: options
