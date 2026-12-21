@@ -196,6 +196,7 @@ public actor HeadlessBrowserHost: AutomationBackend {
 
     private let defaultViewport: CGSize
     private let sessionFactory: @Sendable () -> BrowserSession
+    private let mediaCaptureFactory: @Sendable () -> (any ScriptMediaCaptureProvider)?
     private let axTreeProvider: AXTreeProvider?
     private nonisolated let eventBus = AutomationEventBus()
     private nonisolated let dialogs: DialogCoordinator
@@ -223,10 +224,12 @@ public actor HeadlessBrowserHost: AutomationBackend {
         dialogTimeout: Duration = .seconds(5),
         defaultSession: BrowserSession? = nil,
         sessionFactory: @escaping @Sendable () -> BrowserSession = { BrowserSession() },
+        mediaCaptureFactory: @escaping @Sendable () -> (any ScriptMediaCaptureProvider)? = { nil },
         axTreeProvider: AXTreeProvider? = nil
     ) {
         self.defaultViewport = defaultViewport
         self.sessionFactory = sessionFactory
+        self.mediaCaptureFactory = mediaCaptureFactory
         self.axTreeProvider = axTreeProvider
         self.dialogs = DialogCoordinator(timeout: dialogTimeout)
         userContexts["default"] = defaultSession ?? sessionFactory()
@@ -274,6 +277,7 @@ public actor HeadlessBrowserHost: AutomationBackend {
             viewport: viewport,
             eventBus: eventBus,
             dialogs: dialogs,
+            mediaCapture: mediaCaptureFactory(),
             axTreeProvider: axTreeProvider
         )
         targets[targetId] = target
@@ -946,6 +950,7 @@ private actor HeadlessTarget {
     private let networkLog = NetworkLog()
     private let eventBus: AutomationEventBus
     private let dialogs: DialogCoordinator
+    private let mediaCapture: (any ScriptMediaCaptureProvider)?
     private let axTreeProvider: HeadlessBrowserHost.AXTreeProvider?
 
     private var page: Page?
@@ -1000,6 +1005,7 @@ private actor HeadlessTarget {
         viewport: CGSize,
         eventBus: AutomationEventBus,
         dialogs: DialogCoordinator,
+        mediaCapture: (any ScriptMediaCaptureProvider)?,
         axTreeProvider: HeadlessBrowserHost.AXTreeProvider?
     ) {
         self.targetId = targetId
@@ -1012,6 +1018,7 @@ private actor HeadlessTarget {
         )
         self.eventBus = eventBus
         self.dialogs = dialogs
+        self.mediaCapture = mediaCapture
         self.axTreeProvider = axTreeProvider
         self.networkLog.isRecording = true
         self.networkTask = Self.startNetworkForwarder(
@@ -1109,6 +1116,7 @@ private actor HeadlessTarget {
                 preferences: preferences,
                 visibility: visibility,
                 networkLog: networkLog,
+                mediaCapture: mediaCapture,
                 waitingFor: completion,
                 automation: options
             )

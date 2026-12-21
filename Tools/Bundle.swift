@@ -58,6 +58,8 @@ func build(_ configuration: String) throws {
         // Explicit HTTP navigations and their resources use URLSession in our own engine.
         "NSAppTransportSecurity": ["NSAllowsArbitraryLoads": true],
         "CFBundleIconFile": "AppIcon",
+        "NSCameraUsageDescription": "Allow camera access for websites you explicitly approve.",
+        "NSMicrophoneUsageDescription": "Allow microphone access for websites you explicitly approve.",
         "NSHumanReadableCopyright": "Copyright © 2026 Helge Sverre",
         "LSApplicationCategoryType": "public.app-category.productivity",
     ]
@@ -69,6 +71,10 @@ func build(_ configuration: String) throws {
     try files.copyItem(
         at: root.appending(path: "Tools/AppIcon.icns"),
         to: staged.appending(path: "Contents/Resources/AppIcon.icns")
+    )
+    try files.copyItem(
+        at: root.appending(path: ".build/webrtc-openssl/openssl-4.1.1/LICENSE.txt"),
+        to: staged.appending(path: "Contents/Resources/OpenSSL-LICENSE.txt")
     )
     let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
     try data.write(to: staged.appending(path: "Contents/Info.plist"))

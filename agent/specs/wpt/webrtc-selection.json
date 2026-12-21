@@ -1,0 +1,46 @@
+{
+  "revision": "67800dc28b488f37022d30fcc34dec51121f2398",
+  "tests": [
+    {
+      "path": "/webrtc/RTCPeerConnection-constructor.html",
+      "hash": "8c6c52334308e28148d901761d32a144f66a1a0c",
+      "kind": "testharness"
+    },
+    {
+      "path": "/webrtc/RTCPeerConnection-createAnswer.html",
+      "hash": "7e31dda62906c93fc2bd4907d09bc56e5c6c465f",
+      "kind": "testharness"
+    },
+    {
+      "path": "/webrtc/RTCDataChannelEvent-constructor.html",
+      "hash": "a4029ce734905e40b51f9208dcaced3613f90f45",
+      "kind": "testharness"
+    },
+    {
+      "path": "/webrtc/RTCIceCandidate-constructor.html",
+      "hash": "35291e41b32ff2ce4055dbf92b8edb7c9993d703",
+      "kind": "testharness"
+    },
+    {
+      "path": "/mediacapture-streams/MediaDevices-SecureContext.html",
+      "hash": "bada62817691373d16cf0ab18d2d61bec2dc12f0",
+      "kind": "testharness",
+      "skip_reason": "Requires a non-secure HTTP origin; the local WPT transport currently exposes only its secure origin."
+    },
+    {
+      "path": "/webrtc/RTCPeerConnection-canTrickleIceCandidates.html",
+      "hash": "09ad67751a73a6482415a6ff6c2dac70e049c82c",
+      "kind": "testharness"
+    },
+    {
+      "path": "/webrtc/RTCDataChannelInit-maxPacketLifeTime-enforce-range.html",
+      "hash": "7faed6d64f3304c1238644f7e7a5347b86cef02b",
+      "kind": "testharness"
+    },
+    {
+      "path": "/webrtc/RTCDataChannelInit-maxRetransmits-enforce-range.html",
+      "hash": "b77c3e33ba54368553655bd43bbbe3ddc738d309",
+      "kind": "testharness"
+    }
+  ]
+}

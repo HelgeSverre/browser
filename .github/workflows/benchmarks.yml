@@ -31,6 +31,7 @@ jobs:
       - name: Build optimized runner
         run: |
           swift --version
+          Tools/BuildWebRTCOpenSSL.sh
           swift build --product Benchmarks -c release
       - name: Measure and check results
         shell: bash

@@ -126,6 +126,12 @@
      ]
     }
    },
+   "webrtc": {
+    "RTCPeerConnection-helper.js": [
+     "aa26606f80a397980f0419a8261f546e5610a10e",
+     []
+    ]
+   },
    "wasm": {
     "jsapi": {
      "assertions.js": [

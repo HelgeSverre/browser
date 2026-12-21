@@ -457,8 +457,10 @@ final class CanvasBindings {
     private let patternPrototype: JSObject
     private let gradientPrototype: JSObject
     private let imagePrototype: JSObject
+    private var captureTrackPrototype: JSObject?
     let webgl: WebGLBindings
     private var contexts: [ObjectIdentifier: JSObject] = [:]
+    private var captures: [UUID: CanvasCaptureSource] = [:]
 
     init(_ bridge: ScriptBridge) {
         self.bridge = bridge
@@ -546,6 +548,35 @@ final class CanvasBindings {
                 return .undefined
             }
         }
+    }
+
+    /// Installs the Web IDL subtype eagerly, so feature detection is stable
+    /// before a page creates its first canvas capture stream.
+    func installCaptureTrack(inheriting trackPrototype: JSObject) {
+        guard captureTrackPrototype == nil else { return }
+        let prototype = bridge.context.installHostInterface(
+            "CanvasCaptureMediaStreamTrack",
+            inheriting: trackPrototype
+        ) { interface in
+            interface.getter("canvas") { receiver in
+                let (object, track) = try ScriptMediaTrack.require(receiver)
+                guard track.kind == .video,
+                    let canvas = ScriptMedia.canvasCaptureElementSlot[object]
+                else {
+                    throw JSError.type("Expected a CanvasCaptureMediaStreamTrack receiver")
+                }
+                return canvas
+            }
+            interface.method("requestFrame", length: 0) { receiver, _ in
+                let (_, track) = try ScriptMediaTrack.require(receiver)
+                guard let source = track.captureSource as? CanvasCaptureSource else {
+                    throw JSHostException("InvalidStateError", "The canvas capture track has ended")
+                }
+                try source.requestFrame()
+                return .undefined
+            }
+        }
+        captureTrackPrototype = prototype
     }
 
     private static func installStateProperties(on context: JSHostInterface, bridge: ScriptBridge) {
@@ -1055,6 +1086,51 @@ final class CanvasBindings {
                     return .null
                 }
             }
+            element.method("captureStream", length: 0) { [weak self] receiver, arguments in
+                guard let self else { throw JSError.host("Document closed") }
+                let node = try self.canvas(receiver)
+                let frameRequestRate: Double?
+                if let argument = arguments.first, case .undefined = argument {
+                    frameRequestRate = nil
+                } else if let argument = arguments.first {
+                    let rate = try bridge.context.number(argument)
+                    guard rate.isFinite, rate >= 0 else {
+                        throw JSHostException(
+                            "NotSupportedError",
+                            "Canvas capture frame rate must be non-negative"
+                        )
+                    }
+                    frameRequestRate = rate
+                } else {
+                    frameRequestRate = nil
+                }
+                let backing = contexts[ObjectIdentifier(node)]?.hostState as? any CanvasBackingContext
+                if backing?.originClean == false {
+                    throw JSHostException("SecurityError", "Canvas bitmap is not origin-clean")
+                }
+                guard let trackPrototype = self.captureTrackPrototype else {
+                    throw JSError.host("CanvasCaptureMediaStreamTrack is unavailable")
+                }
+                let captureID = UUID()
+                let source = CanvasCaptureSource(
+                    identifier: captureID,
+                    canvas: node,
+                    frameRequestRate: frameRequestRate,
+                    onStop: { [weak self] identifier in self?.captures.removeValue(forKey: identifier) }
+                )
+                self.captures[captureID] = source
+                let stream = try ScriptMedia.makeLocalStream(
+                    kind: .video,
+                    source: source,
+                    in: bridge,
+                    trackPrototype: trackPrototype
+                )
+                guard let streamState = stream.hostState as? ScriptMediaStream,
+                    let track = streamState.tracks.first
+                else { throw JSError.host("Canvas capture stream initialization failed") }
+                ScriptMedia.canvasCaptureElementSlot[track] = receiver
+                return .object(stream)
+            }
             element.method("toDataURL", length: 0) { [weak self] receiver, arguments in
                 guard let self else { return .string("data:,") }
                 let node = try canvas(receiver)
@@ -1121,6 +1197,12 @@ final class CanvasBindings {
     }
 
     func didPresentFrame() {
+        // Read WebGL buffers before presentation schedules their implicit clear.
+        for source in captures.values {
+            guard let node = source.canvas else { continue }
+            let backing = contexts[ObjectIdentifier(node)]?.hostState as? any CanvasBackingContext
+            source.canvasDidPaint(node, originClean: backing?.originClean ?? true, in: bridge)
+        }
         for context in contexts.values {
             (context.hostState as? any CanvasBackingContext)?.didPresentFrame()
         }
@@ -1163,6 +1245,9 @@ final class CanvasBindings {
             (context.hostState as? any CanvasBackingContext)?.close()
         }
         contexts.removeAll()
+        let activeCaptures = captures.values
+        captures.removeAll()
+        for source in activeCaptures { source.stop() }
     }
 
     /// Canvas pixel operations use Web IDL [EnforceRange] long, so out-of-range

@@ -6,6 +6,7 @@ import WebAssemblyBindings
 /// HTML's WindowOrWorkerGlobalScope operations shared by both kinds of realm.
 enum WebGlobals {
     struct SharedSubsystems {
+        let domException: JSHostExceptionType?
         let matrixPrototype: JSObject
         let textEncoding: TextEncodingInstaller
         let webAssembly: WebAssemblyHost
@@ -29,7 +30,7 @@ enum WebGlobals {
         navigatorOverrides: NavigatorOverrides? = nil,
         policyAllows: @escaping (String) -> Bool = { _ in true }
     ) -> SharedSubsystems {
-        DOMException.install(in: context)
+        let domException = DOMException.install(in: context)
         let point = DOMPoint.install(in: context, isWindow: isWindow)
         DOMQuad.install(in: context, pointPrototype: point, rectanglePrototype: rectanglePrototype)
         let matrixPrototype = DOMMatrix.install(in: context, isWindow: isWindow, pointPrototype: point)
@@ -81,6 +82,7 @@ enum WebGlobals {
         ImageBitmap.install(in: context)
         timers.install(in: context)
         return SharedSubsystems(
+            domException: domException,
             matrixPrototype: matrixPrototype,
             textEncoding: textEncoding,
             webAssembly: webAssembly,

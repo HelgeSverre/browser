@@ -7,6 +7,8 @@ import Networking
 final class AudioElement {
     let node: Node
     var muted: Bool
+    /// Shell-only route identifier. It is never reflected as a DOM attribute.
+    var outputRoutingID: String?
     var ended = false
     var paused = true
 
@@ -52,7 +54,9 @@ final class DocumentAudio {
     }
 
     private var inbox = DocumentInbox<(id: Int, event: Event)>()
+    private var liveInbox = DocumentInbox<Void>()
     private var tracks: [Int: Track] = [:]
+    private var liveOutputs: [ObjectIdentifier: any DocumentLiveAudioOutput] = [:]
     private let elements = NSMapTable<Node, AudioElement>(
         keyOptions: [.weakMemory, .objectPointerPersonality],
         valueOptions: .weakMemory
@@ -70,7 +74,13 @@ final class DocumentAudio {
     weak var video: DocumentVideo?
     var activated = false
     var makeOutput: OutputFactory = SystemAudioOutput.init
-    var nextDeadline: ContinuousClock.Instant? { inbox.nextDeadline }
+    var nextDeadline: ContinuousClock.Instant? {
+        switch (inbox.nextDeadline, liveInbox.nextDeadline) {
+        case (let left?, let right?): min(left, right)
+        case (let deadline?, nil), (nil, let deadline?): deadline
+        case (nil, nil): nil
+        }
+    }
 
     /// The wrapper and a borrowed HTMLMediaElement method share one player.
     func element(for node: Node) -> AudioElement {
@@ -91,7 +101,9 @@ final class DocumentAudio {
 
     func observeTasks(_ wake: AsyncStream<Void>.Continuation) -> Bool {
         inbox.observe { wake.yield() }
+        liveInbox.observe { wake.yield() }
         return tracks.values.contains { $0.load != nil || !$0.element.paused }
+            || liveOutputs.values.contains { $0.playing }
     }
 
     func toggleMute() {
@@ -127,6 +139,7 @@ final class DocumentAudio {
         let changed = self.muted != muted
         self.muted = muted
         for track in tracks.values { track.player?.muted = muted || track.element.muted }
+        for output in liveOutputs.values { output.muted = muted }
         video?.setTabMuted(muted)
         for descendant in descendants.values { descendant.setTabMuted(muted) }
         if changed {
@@ -135,9 +148,36 @@ final class DocumentAudio {
         }
     }
 
+    func attachLiveOutput(_ output: any DocumentLiveAudioOutput) {
+        output.muted = muted
+        liveOutputs[ObjectIdentifier(output)] = output
+    }
+
+    func makeLiveOutput() -> RemoteAudioOutput {
+        let inbox = liveInbox
+        let output = RemoteAudioOutput { inbox.post((), at: .now) }
+        attachLiveOutput(output)
+        return output
+    }
+
+    func detachLiveOutput(_ output: any DocumentLiveAudioOutput) {
+        liveOutputs.removeValue(forKey: ObjectIdentifier(output))
+        output.stop()
+        updatePlaying()
+    }
+
     func applyMute(to element: AudioElement) {
         track(for: element)?.player?.muted = muted || element.muted
         updatePlaying()
+    }
+
+    /// Route an element's resource playback. The caller has already checked
+    /// that the opaque web device ID is user-permitted for this document.
+    func setOutputRoutingID(_ routingID: String?, for element: AudioElement) throws {
+        if let player = track(for: element)?.player {
+            try player.setOutputDevice(routingID)
+        }
+        element.outputRoutingID = routingID
     }
 
     func updatePlaying() {
@@ -146,6 +186,7 @@ final class DocumentAudio {
             || tracks.values.contains {
                 $0.player?.playing == true && !$0.element.muted
             } || descendants.values.contains { $0.playing }
+            || liveOutputs.values.contains { $0.playing }
         guard active != playing else { return }
         playing = active
         observer?(playing, muted)
@@ -221,6 +262,9 @@ final class DocumentAudio {
     }
 
     func deliver(in bridge: ScriptBridge, session: BrowserSession) throws {
+        var stateChanged = false
+        while liveInbox.take(before: nil) != nil { stateChanged = true }
+        if stateChanged { updatePlaying() }
         guard let (id, event) = inbox.take(before: nil)?.message, let track = tracks[id] else { return }
         let element = track.element
         let now = bridge.timers.now
@@ -252,6 +296,13 @@ final class DocumentAudio {
             if let data {
                 track.player = try? makeOutput(data) { [inbox] success in
                     inbox.post((id, .finished(success)), at: now())
+                }
+                if let player = track.player {
+                    do {
+                        try player.setOutputDevice(element.outputRoutingID)
+                    } catch {
+                        track.player = nil
+                    }
                 }
             }
         case .finished(let success):
@@ -298,8 +349,11 @@ final class DocumentAudio {
         }
         descendants.removeAll()
         for track in tracks.values { track.stop() }
+        for output in liveOutputs.values { output.stop() }
         tracks.removeAll()
+        liveOutputs.removeAll()
         inbox = DocumentInbox()
+        liveInbox = DocumentInbox()
         let changed = playing || muted
         playing = false
         muted = false

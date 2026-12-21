@@ -1613,6 +1613,7 @@ extension Page {
         preferences: ClientHintPreferences? = nil,
         visibility: Visibility = Visibility(),
         networkLog: NetworkLog? = nil,
+        mediaCapture: (any ScriptMediaCaptureProvider)? = nil,
         waitingFor completion: LoadCompletion = .windowLoad(),
         automation: PageAutomationOptions = PageAutomationOptions(),
         isolation: isolated (any Actor)? = #isolation
@@ -1634,6 +1635,7 @@ extension Page {
                 inlineFrameContext: .root,
                 visibility: visibility
             )
+            page.mediaCapture = mediaCapture
             page.applyAutomationOptions(automation)
             var hints = ClientHintContext.navigation
             hints.preferences =
@@ -1662,6 +1664,7 @@ extension Page {
             visibility: visibility,
             networkLog: networkLog,
             history: NavigationHistory(),
+            mediaCapture: mediaCapture,
             waitingFor: completion,
             automation: automation,
             isolation: isolation
