@@ -5,6 +5,7 @@ import DOM
 import Foundation
 import Graphics
 import JavaScript
+import Layout
 
 /// The bitmap's natural dimensions are independent of CSS sizing. HTML's
 /// non-negative integer parser accepts a leading plus and ignores trailing text.
@@ -245,109 +246,47 @@ private struct CanvasTextState {
 }
 
 private struct CanvasFont {
-    static var `default`: CanvasFont { CanvasFont(
-        css: "10px sans-serif",
-        size: 10,
-        coreText: CTFontCreateWithName("Helvetica" as CFString, 10, nil)
-    ) }
+    static var `default`: CanvasFont {
+        CanvasFont(
+            css: "10px sans-serif",
+            size: 10,
+            weight: CSSFontWeight.normal,
+            coreText: resolvedSystemFont(
+                family: "sans-serif",
+                size: 10,
+                weight: CSSFontWeight.normal,
+                width: CSSFontWidth.normal,
+                italic: false
+            )
+        )
+    }
 
     let css: String
     let size: CGFloat
+    let weight: Double
     let coreText: CTFont
 
-    static func parse(_ css: String) -> CanvasFont? {
+    static func parse(_ css: String, inheriting current: CanvasFont) -> CanvasFont? {
         let source = css.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !source.isEmpty else { return nil }
-
-        var index = source.startIndex
-        while index < source.endIndex {
-            skipWhitespace(in: source, index: &index)
-            let start = index
-            while index < source.endIndex, !source[index].isWhitespace { index = source.index(after: index) }
-            let token = source[start..<index]
-            guard let size = fontSize(in: token), size >= 0 else { continue }
-
-            skipWhitespace(in: source, index: &index)
-            guard index < source.endIndex else { return nil }
-            let family = firstFamily(in: source[index...])
-            guard !family.isEmpty else { return nil }
-            return CanvasFont(
-                css: source,
-                size: CGFloat(size),
-                coreText: CTFontCreateWithName(
-                    coreTextName(for: family) as CFString,
-                    CGFloat(size),
-                    nil
-                )
+        guard
+            let parsed = CSSFontShorthand.parse(
+                source,
+                inheritedSize: Double(current.size),
+                inheritedWeight: current.weight
             )
-        }
-        return nil
-    }
-
-    private static func skipWhitespace(in source: String, index: inout String.Index) {
-        while index < source.endIndex, source[index].isWhitespace {
-            index = source.index(after: index)
-        }
-    }
-
-    private static func fontSize(in token: Substring) -> Double? {
-        var index = token.startIndex
-        var sawDigit = false
-        var sawDecimalPoint = false
-        while index < token.endIndex {
-            let character = token[index]
-            if character.isNumber {
-                sawDigit = true
-                index = token.index(after: index)
-            } else if character == ".", !sawDecimalPoint {
-                sawDecimalPoint = true
-                index = token.index(after: index)
-            } else {
-                break
-            }
-        }
-        guard sawDigit, let value = Double(token[..<index]) else { return nil }
-        let unitStart = index
-        while index < token.endIndex, token[index].isLetter || token[index] == "%" {
-            index = token.index(after: index)
-        }
-        let unit = token[unitStart..<index].lowercased()
-        let multiplier: Double
-        switch unit {
-        case "px": multiplier = 1
-        case "pt": multiplier = 96.0 / 72.0
-        case "pc": multiplier = 16
-        case "in": multiplier = 96
-        case "cm": multiplier = 96.0 / 2.54
-        case "mm": multiplier = 96.0 / 25.4
-        case "q": multiplier = 96.0 / 101.6
-        default: return nil
-        }
-        guard value.isFinite, (value * multiplier).isFinite else { return nil }
-        return value * multiplier
-    }
-
-    private static func firstFamily(in source: Substring) -> String {
-        let trimmed = source.drop { $0.isWhitespace }
-        guard let first = trimmed.first else { return "" }
-        if first == "\"" || first == "'" {
-            let afterQuote = trimmed.index(after: trimmed.startIndex)
-            guard let closing = trimmed[afterQuote...].firstIndex(of: first) else { return "" }
-            return String(trimmed[afterQuote..<closing])
-        }
-        let family = trimmed.prefix { $0 != "," }
-        return String(family).trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private static func coreTextName(for family: String) -> String {
-        switch family.lowercased() {
-        case "sans-serif", "system-ui", "ui-sans-serif": "Helvetica"
-        case "serif", "ui-serif": "Times New Roman"
-        case "monospace", "ui-monospace": "Menlo"
-        case "cursive": "Apple Chancery"
-        case "fantasy": "Papyrus"
-        default: family
-        }
+        else { return nil }
+        return CanvasFont(
+            css: source,
+            size: CGFloat(parsed.size),
+            weight: parsed.weight,
+            coreText: resolvedSystemFont(
+                family: parsed.family,
+                size: parsed.size,
+                weight: parsed.weight,
+                width: parsed.width,
+                italic: parsed.italic
+            )
+        )
     }
 }
 
@@ -363,7 +302,15 @@ private struct CanvasTextLayout {
     ) {
         guard !text.isEmpty, state.text.font.size > 0 else { return nil }
         let line = CTLineCreateWithAttributedString(
-            attributedText(text.map { "\t\n\r\u{C}".contains($0) ? " " : String($0) }.joined(), font: state.text.font.coreText, spacing: .init())
+            attributedText(
+                String(
+                    text.unicodeScalars.map {
+                        "\t\n\r\u{C}".unicodeScalars.contains($0) ? " " : Character($0)
+                    }
+                ),
+                font: state.text.font.coreText,
+                spacing: .init()
+            )
         )
         var ascent: CGFloat = 0
         var descent: CGFloat = 0
@@ -764,7 +711,9 @@ final class CanvasBindings {
                 guard let bridge else { return }
                 let target = try CanvasContext.from(receiver)
                 let font = try bridge.context.string(value)
-                if let parsed = CanvasFont.parse(font) { target.state.text.font = parsed }
+                if let parsed = CanvasFont.parse(font, inheriting: target.state.text.font) {
+                    target.state.text.font = parsed
+                }
             }
         )
         context.accessor(
@@ -997,7 +946,13 @@ final class CanvasBindings {
                 let y = try bridge.context.number(arguments[2])
                 let maxWidth = arguments.count >= 4 ? try bridge.context.number(arguments[3]) : nil
                 guard x.isFinite, y.isFinite,
-                    let layout = CanvasTextLayout(text: text, state: target.state, x: x, y: y, maxWidth: maxWidth)
+                    let layout = CanvasTextLayout(
+                        text: text,
+                        state: target.state,
+                        x: x,
+                        y: y,
+                        maxWidth: maxWidth
+                    )
                 else { return .undefined }
                 let painted = stroke ? target.stroke(layout.path) : target.fill(layout.path)
                 if painted { bridge.needsLayout = true }
