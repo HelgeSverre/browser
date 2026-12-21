@@ -31,27 +31,22 @@ package struct CanvasPatternFill {
     }
 }
 
-package final class CanvasLinearGradient {
-    private let start: CGPoint
-    private let end: CGPoint
-    private var stops: [(offset: Double, color: SIMD4<Float>)] = []
-    private var cachedGradient: CGGradient?
-
-    package init(start: CGPoint, end: CGPoint) {
-        self.start = start
-        self.end = end
+package struct CanvasGradientPaint {
+    package enum Shape {
+        case linear(start: CGPoint, end: CGPoint)
+        case radial(start: CGPoint, startRadius: CGFloat, end: CGPoint, endRadius: CGFloat)
     }
 
-    package func addColorStop(offset: Double, color: SIMD4<Float>) {
-        stops.append((offset, color))
-        cachedGradient = nil
-    }
+    private let shape: Shape
+    private let gradient: CGGradient?
 
-    private func makeGradient() -> CGGradient? {
-        guard let space = CGColorSpace(name: CGColorSpace.sRGB), !stops.isEmpty else { return nil }
-        // The stable sort keeps coincident stops in insertion order. Supply
-        // unpremultiplied sRGB components without a device RGB conversion.
-        stops.sort { $0.offset < $1.offset }
+    /// Stops are in paint order and expressed in unpremultiplied sRGB.
+    package init(shape: Shape, stops: [(offset: Double, color: SIMD4<Float>)]) {
+        self.shape = shape
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB), !stops.isEmpty else {
+            gradient = nil
+            return
+        }
         var components: [CGFloat] = []
         var locations: [CGFloat] = []
         for (offset, color) in stops {
@@ -64,7 +59,7 @@ package final class CanvasLinearGradient {
             components += components
             locations = [0, 1]
         }
-        return CGGradient(
+        gradient = CGGradient(
             colorSpace: space,
             colorComponents: components,
             locations: locations,
@@ -73,25 +68,33 @@ package final class CanvasLinearGradient {
     }
 
     fileprivate func draw(in context: CGContext, transform: CGAffineTransform) {
-        guard start != end else { return }
-        if cachedGradient == nil { cachedGradient = makeGradient() }
-        guard let gradient = cachedGradient else { return }
+        guard let gradient else { return }
         context.saveGState()
+        defer { context.restoreGState() }
         context.concatenate(transform)
-        context.drawLinearGradient(
-            gradient,
-            start: start,
-            end: end,
-            options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
-        )
-        context.restoreGState()
+        let extend: CGGradientDrawingOptions = [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+        switch shape {
+        case .linear(let start, let end):
+            guard start != end else { return }
+            context.drawLinearGradient(gradient, start: start, end: end, options: extend)
+        case .radial(let start, let startRadius, let end, let endRadius):
+            guard start != end || startRadius != endRadius else { return }
+            context.drawRadialGradient(
+                gradient,
+                startCenter: start,
+                startRadius: startRadius,
+                endCenter: end,
+                endRadius: endRadius,
+                options: extend
+            )
+        }
     }
 }
 
 package enum CanvasPaint {
     case color(SIMD4<Float>)
     case pattern(CanvasPatternFill)
-    case linearGradient(CanvasLinearGradient)
+    case gradient(CanvasGradientPaint)
 }
 
 /// A canvas stores premultiplied sRGB bytes in row order. Each display list gets
@@ -304,7 +307,7 @@ package final class CanvasBitmap {
                 context.addPath(path)
                 context.clip(using: evenOdd ? .evenOdd : .winding)
                 drawPattern(pattern, transform: transform, in: context)
-            case .linearGradient(let gradient):
+            case .gradient(let gradient):
                 context.addPath(path)
                 context.clip(using: evenOdd ? .evenOdd : .winding)
                 gradient.draw(in: context, transform: transform)
@@ -391,7 +394,7 @@ package final class CanvasBitmap {
             case .pattern(let pattern):
                 clipToStroke()
                 drawPattern(pattern, transform: transform, in: context)
-            case .linearGradient(let gradient):
+            case .gradient(let gradient):
                 clipToStroke()
                 gradient.draw(in: context, transform: transform)
             }

@@ -278,6 +278,106 @@ import Web
         #expect(parts[1] == "#000000|1|0,0,0,255")
     }
 
+    @Test func ellipseBuildsRotatedAndPartialCanvasPaths() async throws {
+        let page = Page(
+            html: """
+                <canvas width=48 height=32></canvas>
+                <script>
+                  const ctx = document.querySelector("canvas").getContext("2d");
+                  const alpha = (x, y) => ctx.getImageData(x, y, 1, 1).data[3];
+                  const errors = [];
+                  const check = action => { try { action(); } catch (error) { errors.push(error.name); } };
+
+                  ctx.fillStyle = "#007000";
+                  ctx.beginPath();
+                  ctx.ellipse(12, 12, 8, 3, Math.PI / 2, 0, Math.PI * 2);
+                  ctx.fill();
+
+                  ctx.strokeStyle = "#aa0000";
+                  ctx.lineWidth = 1;
+                  ctx.beginPath();
+                  ctx.moveTo(24, 24);
+                  ctx.ellipse(30, 24, 6, 4, 0, 0, Math.PI / 2);
+                  ctx.stroke();
+
+                  ctx.save();
+                  ctx.translate(28, 4);
+                  ctx.fillStyle = "#0000aa";
+                  ctx.beginPath();
+                  ctx.ellipse(4, 4, 3, 2, 0, 0, Math.PI * 2, true);
+                  ctx.fill();
+                  ctx.restore();
+
+                  ctx.beginPath();
+                  ctx.ellipse(1, 1, 0, 3, 0, 0, Math.PI * 2);
+                  ctx.stroke();
+                  check(() => ctx.ellipse(0, 0, -1, 1, 0, 0, 1));
+                  check(() => ctx.ellipse(0, 0, 1, -1, 0, 0, 1));
+                  check(() => ctx.ellipse(0, 0, 1, 1, 0, 0, Infinity));
+                  document.title = [
+                    alpha(12, 4) > 0,
+                    alpha(4, 12) === 0,
+                    alpha(30, 24) > 0,
+                    alpha(36, 24) > 0,
+                    alpha(32, 8) > 0,
+                    errors.join(",")
+                  ].join("|");
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true|true|true|true|true|IndexSizeError,IndexSizeError")
+    }
+
+    @Test func canvasTextUsesFontAndTextStateForFillAndStroke() async throws {
+        let page = Page(
+            html: """
+                <canvas width=64 height=24></canvas>
+                <script>
+                  const ctx = document.querySelector("canvas").getContext("2d");
+                  const alpha = (x = 0, width = 64) => {
+                    const bytes = ctx.getImageData(x, 0, width, 24).data;
+                    let total = 0;
+                    for (let index = 3; index < bytes.length; index += 4) total += bytes[index];
+                    return total;
+                  };
+                  const defaults = [ctx.font, ctx.textAlign, ctx.textBaseline].join("|");
+                  ctx.save();
+                  ctx.font = "bold italic 16px/20px serif, sans-serif";
+                  const font = ctx.font;
+                  ctx.textAlign = "right";
+                  ctx.textBaseline = "top";
+                  ctx.textAlign = "invalid";
+                  ctx.textBaseline = "invalid";
+                  ctx.font = "not a font";
+                  const accepted = [ctx.font === font && font.includes("16px"), ctx.textAlign, ctx.textBaseline].join("|");
+                  ctx.fillStyle = "#ff0000";
+                  ctx.fillText("Wide", 24, 0, 12);
+                  const filled = alpha();
+                  const aligned = alpha(12, 12) > 0 && alpha(0, 10) === 0;
+                  ctx.strokeStyle = "#0000ff";
+                  ctx.strokeText("A", 50, 0);
+                  const stroked = alpha();
+                  ctx.fillText("A", 62, 0, 0);
+                  ctx.strokeText("A", 62, 0, -1);
+                  const zeroMaximumWidth = alpha();
+                  ctx.restore();
+                  document.title = [defaults, accepted, aligned, stroked > filled,
+                    zeroMaximumWidth === stroked, ctx.textAlign, ctx.textBaseline].join("|");
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "10px sans-serif|start|alphabetic|true|right|top|true|true|true|start|alphabetic"
+        )
+    }
+
     @Test func drawImageRespectsTransformsAndToDataURLHandlesEncodingZeroAndTaint() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [CanvasImageProtocol.self]
@@ -390,6 +490,33 @@ import Web
         #expect(page.title == "pass")
     }
 
+    @Test func radialGradientsExtendTheirStopsAndIgnoreIdenticalCircles() async throws {
+        let page = Page(
+            html: """
+                <canvas width=16 height=4></canvas>
+                <script>
+                  const ctx = document.querySelector("canvas").getContext("2d");
+                  const pixel = x => Array.from(ctx.getImageData(x, 1, 1, 1).data).join(",");
+                  const g = ctx.createRadialGradient(2, 1, 1, 3, 1, 4);
+                  g.addColorStop(0, "red");
+                  g.addColorStop(1, "blue");
+                  ctx.translate(2, 0);
+                  ctx.fillStyle = g;
+                  ctx.fillRect(0, 0, 14, 4);
+                  const same = ctx.createRadialGradient(1, 0, 2, 1, 0, 2);
+                  same.addColorStop(0, "lime");
+                  ctx.fillStyle = same;
+                  ctx.fillRect(0, 0, 14, 4);
+                  document.title = [g instanceof CanvasGradient, pixel(0), pixel(4), pixel(11)].join("|");
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true|0,0,0,0|255,0,0,255|0,0,255,255")
+    }
+
     @Test func gradientArgumentConversionsPrecedeStopValidation() async throws {
         let page = Page(
             html: """
@@ -402,6 +529,8 @@ import Web
                     try { action(); } catch (error) { errors.push(error.name); }
                   }
                   check(() => ctx.createLinearGradient(1, 0, 1, Infinity));
+                  check(() => ctx.createRadialGradient(0, 0, -1, 0, 0, NaN));
+                  check(() => ctx.createRadialGradient(0, 0, 1, 0, 0, -2));
                   check(() => g.addColorStop(NaN, "red"));
                   check(() => g.addColorStop(-1, "red"));
                   check(() => g.addColorStop(0, "not-a-color"));
@@ -413,7 +542,9 @@ import Web
         )
         try await page.prepare(session: BrowserSession())
         #expect(page.diagnostics.isEmpty)
-        #expect(page.title == "TypeError,TypeError,IndexSizeError,SyntaxError,RangeError")
+        #expect(
+            page.title == "TypeError,TypeError,IndexSizeError,TypeError,IndexSizeError,SyntaxError,RangeError"
+        )
     }
 
     @Test func patternsAndLineDashesRenderAndRespectStateStack() async throws {

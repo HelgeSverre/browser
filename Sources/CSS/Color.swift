@@ -1,11 +1,60 @@
 import Foundation
 import Platform
 
+/// Canvas gradients retain the color space distinction after conversion to sRGB.
+package struct GradientColor {
+    package let rgba: SIMD4<Float>
+    package let isLegacy: Bool
+
+    package init?(_ source: String) {
+        let input = source.trimmingCharacters(in: .cssWhitespace).lowercased()
+        guard let parsed = parseGradientColor(input) else { return nil }
+        rgba = parsed.rgba
+        isLegacy = parsed.isLegacy
+    }
+}
+
 /// Parses an absolute CSS color into unpremultiplied, gamma-encoded sRGB.
 /// `currentColor` intentionally remains unresolved: it is a property-level
 /// dependency and is handled by cascade/layout.
 package func parseColor(_ source: String) -> SIMD4<Float>? {
     return parseNormalizedColor(source.trimmingCharacters(in: .cssWhitespace).lowercased())
+}
+
+/// Gradients have no associated element, so currentColor resolves to black.
+private func parseGradientColor(_ input: String) -> (rgba: SIMD4<Float>, isLegacy: Bool)? {
+    guard !input.isEmpty else { return nil }
+    if input == "currentcolor" { return (SIMD4<Float>(0, 0, 0, 1), true) }
+
+    if input.hasPrefix("light-dark("), input.last == ")" {
+        let body = String(input.dropFirst("light-dark(".count).dropLast())
+        guard NativeStackLimit().hasSpace else { return nil }
+        let arguments = CSSComponentScanner.splitTopLevel(body, separator: ",", keepEmptyLast: true)
+        guard arguments.count == 2,
+            let light = parseGradientColor(arguments[0]),
+            parseGradientColor(arguments[1]) != nil
+        else { return nil }
+        // Canvas has no associated element color scheme. Its canvas-neutral
+        // color parsing therefore uses the light alternative.
+        return light
+    }
+
+    guard let rgba = parseNormalizedColor(input) else { return nil }
+    return (rgba, usesLegacyColorSyntax(input))
+}
+
+/// CSS Color 4 legacy color spaces include both absolute rgb()/hsl()
+/// syntaxes and hwb(). Relative colors and color-mix() carry modern color
+/// semantics even when all input colors were legacy.
+private func usesLegacyColorSyntax(_ input: String) -> Bool {
+    guard let open = input.firstIndex(of: "(") else { return true }
+    switch input[..<open] {
+    case "rgb", "rgba", "hsl", "hsla", "hwb":
+        let body = input[input.index(after: open)...].drop(while: isCSSWhitespace)
+        return !body.hasPrefix("from")
+    default:
+        return false
+    }
 }
 
 private func parseNormalizedColor(_ input: String) -> SIMD4<Float>? {
