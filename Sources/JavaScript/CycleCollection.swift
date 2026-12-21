@@ -149,8 +149,39 @@ package struct JSReferenceGraph {
         if let position = positions[ObjectIdentifier(record)] { targets.append(position) }
     }
 
+    var holderCount: Int { holders.count }
+
     /// Releases the references of every holder no root reaches.
     mutating func releaseUnreachable(cache: (any JSHostObjectCache)?) -> JSCycleCollection {
+        findAndReleaseUnreachable(cache: cache).outcome
+    }
+
+    /// Releases unreachable holders and appends surviving holders in each given range.
+    mutating func releaseUnreachable(
+        cache: (any JSHostObjectCache)?,
+        objectRange: Range<Int>,
+        scopeRange: Range<Int>,
+        survivingObjects: inout [JSObject],
+        survivingScopes: inout [JSScope]
+    ) -> JSCycleCollection {
+        let (outcome, reachable) = findAndReleaseUnreachable(cache: cache)
+        // On a release-build abort (`reachable == nil`), keep every enrolled holder registered.
+        for position in objectRange where reachable?[position] ?? true {
+            if let object = holders[position] as? JSObject {
+                survivingObjects.append(object)
+            }
+        }
+        for position in scopeRange where reachable?[position] ?? true {
+            if let scope = holders[position] as? JSScope {
+                survivingScopes.append(scope)
+            }
+        }
+        return outcome
+    }
+
+    private mutating func findAndReleaseUnreachable(
+        cache: (any JSHostObjectCache)?
+    ) -> (outcome: JSCycleCollection, reachable: [Bool]?) {
         cache?.visitCachedObjects(&self)
         var position = 0
         while position < holders.count {
@@ -184,7 +215,7 @@ package struct JSReferenceGraph {
             let outside = retainCounts[position] - retainCounts[0] - incoming[position]
             guard outside >= 0 else {
                 assertionFailure("a holder reported more references than its target retains")
-                return JSCycleCollection(examined: examined, reclaimed: 0)
+                return (JSCycleCollection(examined: examined, reclaimed: 0), nil)
             }
             if outside > 0 { mark(position) }
         }
@@ -227,7 +258,7 @@ package struct JSReferenceGraph {
                 collection?.removeEntry(for: holders[entry.key])
             }
         }
-        return JSCycleCollection(examined: examined, reclaimed: reclaimed)
+        return (JSCycleCollection(examined: examined, reclaimed: reclaimed), reachable)
     }
 }
 
