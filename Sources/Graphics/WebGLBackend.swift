@@ -35,6 +35,7 @@ package final class WebGLBackend: @unchecked Sendable {
 
     private final class State: @unchecked Sendable {
         var context: CGLContextObj?
+        let contextID: UInt64
         var isClosed = false
         let drawingBuffer: WebGLDrawingBuffer
         var defaultVAO: GLuint = 0
@@ -47,8 +48,9 @@ package final class WebGLBackend: @unchecked Sendable {
         var nextSyncHandle: UInt64 = 1
         var syncObjects: [UInt64: GLsync] = [:]
 
-        init(context: CGLContextObj, attributes: WebGLAttributes) {
+        init(context: CGLContextObj, contextID: UInt64, attributes: WebGLAttributes) {
             self.context = context
+            self.contextID = contextID
             self.drawingBuffer = WebGLDrawingBuffer(attributes: attributes)
         }
     }
@@ -69,10 +71,10 @@ package final class WebGLBackend: @unchecked Sendable {
 
         self.attributes = attributes
         self.isWebGL2 = isWebGL2
-        let state = State(context: context, attributes: attributes)
+        let contextID = copengl_next_context_id()
+        let state = State(context: context, contextID: contextID, attributes: attributes)
 
-        copengl_set_current_context(context)
-        defer { copengl_set_current_context(nil) }
+        copengl_make_current_context(context, contextID)
 
         // Core Profile bootstrap: mandatory default VAO, programmable point size, seamless cubemaps.
         var defaultVAO: GLuint = 0
@@ -180,7 +182,7 @@ package final class WebGLBackend: @unchecked Sendable {
 
     package func snapshotCGImage() -> CGImage? {
         withContext { state in
-            state.drawingBuffer.snapshotCGImage()
+            state.drawingBuffer.snapshotCGImage(boundReadFramebuffer: state.boundReadFramebuffer)
         } ?? nil
     }
 
@@ -191,7 +193,7 @@ package final class WebGLBackend: @unchecked Sendable {
             guard let context = state.context else { return }
             state.context = nil
 
-            copengl_set_current_context(context)
+            copengl_make_current_context(context, state.contextID)
             state.drawingBuffer.destroy()
             if state.defaultVAO != 0 {
                 var vao = state.defaultVAO
@@ -202,7 +204,7 @@ package final class WebGLBackend: @unchecked Sendable {
                 copengl_glDeleteSync(sync)
             }
             state.syncObjects.removeAll()
-            copengl_set_current_context(nil)
+            copengl_clear_current_context(context)
             copengl_release_context(context)
         }
     }
@@ -213,8 +215,7 @@ package final class WebGLBackend: @unchecked Sendable {
     private func withContext<T>(_ body: (State) -> T) -> T? {
         mutex.withLock { state in
             guard !state.isClosed, let context = state.context else { return nil }
-            copengl_set_current_context(context)
-            defer { copengl_set_current_context(nil) }
+            copengl_make_current_context(context, state.contextID)
             return body(state)
         }
     }
@@ -912,276 +913,310 @@ package final class WebGLBackend: @unchecked Sendable {
         withContext { _ in copengl_glUniform4ui(location, v0, v1, v2, v3) }
     }
 
+    package func uniform1fv(_ location: Int32, _ values: UnsafeBufferPointer<Float>) {
+        guard !values.isEmpty, let base = values.baseAddress else { return }
+        withContext { _ in copengl_glUniform1fv(location, GLsizei(values.count), base) }
+    }
+
     package func uniform1fv(_ location: Int32, _ values: [Float]) {
-        guard !values.isEmpty else { return }
-        withContext { _ in
-            values.withUnsafeBufferPointer { buf in
-                if let base = buf.baseAddress { copengl_glUniform1fv(location, GLsizei(values.count), base) }
-            }
-        }
+        values.withUnsafeBufferPointer { uniform1fv(location, $0) }
+    }
+
+    package func uniform2fv(_ location: Int32, _ values: UnsafeBufferPointer<Float>) {
+        let count = values.count / 2
+        guard count > 0, let base = values.baseAddress else { return }
+        withContext { _ in copengl_glUniform2fv(location, GLsizei(count), base) }
     }
 
     package func uniform2fv(_ location: Int32, _ values: [Float]) {
-        let count = values.count / 2
-        guard count > 0 else { return }
-        withContext { _ in
-            values.withUnsafeBufferPointer { buf in
-                if let base = buf.baseAddress { copengl_glUniform2fv(location, GLsizei(count), base) }
-            }
-        }
+        values.withUnsafeBufferPointer { uniform2fv(location, $0) }
+    }
+
+    package func uniform3fv(_ location: Int32, _ values: UnsafeBufferPointer<Float>) {
+        let count = values.count / 3
+        guard count > 0, let base = values.baseAddress else { return }
+        withContext { _ in copengl_glUniform3fv(location, GLsizei(count), base) }
     }
 
     package func uniform3fv(_ location: Int32, _ values: [Float]) {
-        let count = values.count / 3
-        guard count > 0 else { return }
-        withContext { _ in
-            values.withUnsafeBufferPointer { buf in
-                if let base = buf.baseAddress { copengl_glUniform3fv(location, GLsizei(count), base) }
-            }
-        }
+        values.withUnsafeBufferPointer { uniform3fv(location, $0) }
+    }
+
+    package func uniform4fv(_ location: Int32, _ values: UnsafeBufferPointer<Float>) {
+        let count = values.count / 4
+        guard count > 0, let base = values.baseAddress else { return }
+        withContext { _ in copengl_glUniform4fv(location, GLsizei(count), base) }
     }
 
     package func uniform4fv(_ location: Int32, _ values: [Float]) {
-        let count = values.count / 4
-        guard count > 0 else { return }
-        withContext { _ in
-            values.withUnsafeBufferPointer { buf in
-                if let base = buf.baseAddress { copengl_glUniform4fv(location, GLsizei(count), base) }
-            }
-        }
+        values.withUnsafeBufferPointer { uniform4fv(location, $0) }
+    }
+
+    package func uniform1iv(_ location: Int32, _ values: UnsafeBufferPointer<Int32>) {
+        guard !values.isEmpty, let base = values.baseAddress else { return }
+        withContext { _ in copengl_glUniform1iv(location, GLsizei(values.count), base) }
     }
 
     package func uniform1iv(_ location: Int32, _ values: [Int32]) {
-        guard !values.isEmpty else { return }
-        withContext { _ in
-            values.withUnsafeBufferPointer { buf in
-                if let base = buf.baseAddress { copengl_glUniform1iv(location, GLsizei(values.count), base) }
-            }
-        }
+        values.withUnsafeBufferPointer { uniform1iv(location, $0) }
+    }
+
+    package func uniform2iv(_ location: Int32, _ values: UnsafeBufferPointer<Int32>) {
+        let count = values.count / 2
+        guard count > 0, let base = values.baseAddress else { return }
+        withContext { _ in copengl_glUniform2iv(location, GLsizei(count), base) }
     }
 
     package func uniform2iv(_ location: Int32, _ values: [Int32]) {
-        let count = values.count / 2
-        guard count > 0 else { return }
-        withContext { _ in
-            values.withUnsafeBufferPointer { buf in
-                if let base = buf.baseAddress { copengl_glUniform2iv(location, GLsizei(count), base) }
-            }
-        }
+        values.withUnsafeBufferPointer { uniform2iv(location, $0) }
+    }
+
+    package func uniform3iv(_ location: Int32, _ values: UnsafeBufferPointer<Int32>) {
+        let count = values.count / 3
+        guard count > 0, let base = values.baseAddress else { return }
+        withContext { _ in copengl_glUniform3iv(location, GLsizei(count), base) }
     }
 
     package func uniform3iv(_ location: Int32, _ values: [Int32]) {
-        let count = values.count / 3
-        guard count > 0 else { return }
-        withContext { _ in
-            values.withUnsafeBufferPointer { buf in
-                if let base = buf.baseAddress { copengl_glUniform3iv(location, GLsizei(count), base) }
-            }
-        }
+        values.withUnsafeBufferPointer { uniform3iv(location, $0) }
+    }
+
+    package func uniform4iv(_ location: Int32, _ values: UnsafeBufferPointer<Int32>) {
+        let count = values.count / 4
+        guard count > 0, let base = values.baseAddress else { return }
+        withContext { _ in copengl_glUniform4iv(location, GLsizei(count), base) }
     }
 
     package func uniform4iv(_ location: Int32, _ values: [Int32]) {
-        let count = values.count / 4
-        guard count > 0 else { return }
-        withContext { _ in
-            values.withUnsafeBufferPointer { buf in
-                if let base = buf.baseAddress { copengl_glUniform4iv(location, GLsizei(count), base) }
-            }
-        }
+        values.withUnsafeBufferPointer { uniform4iv(location, $0) }
+    }
+
+    package func uniform1uiv(_ location: Int32, _ values: UnsafeBufferPointer<UInt32>) {
+        guard !values.isEmpty, let base = values.baseAddress else { return }
+        withContext { _ in copengl_glUniform1uiv(location, GLsizei(values.count), base) }
     }
 
     package func uniform1uiv(_ location: Int32, _ values: [UInt32]) {
-        guard !values.isEmpty else { return }
-        withContext { _ in
-            values.withUnsafeBufferPointer { buf in
-                if let base = buf.baseAddress {
-                    copengl_glUniform1uiv(location, GLsizei(values.count), base)
-                }
-            }
-        }
+        values.withUnsafeBufferPointer { uniform1uiv(location, $0) }
+    }
+
+    package func uniform2uiv(_ location: Int32, _ values: UnsafeBufferPointer<UInt32>) {
+        let count = values.count / 2
+        guard count > 0, let base = values.baseAddress else { return }
+        withContext { _ in copengl_glUniform2uiv(location, GLsizei(count), base) }
     }
 
     package func uniform2uiv(_ location: Int32, _ values: [UInt32]) {
-        let count = values.count / 2
-        guard count > 0 else { return }
-        withContext { _ in
-            values.withUnsafeBufferPointer { buf in
-                if let base = buf.baseAddress { copengl_glUniform2uiv(location, GLsizei(count), base) }
-            }
-        }
+        values.withUnsafeBufferPointer { uniform2uiv(location, $0) }
+    }
+
+    package func uniform3uiv(_ location: Int32, _ values: UnsafeBufferPointer<UInt32>) {
+        let count = values.count / 3
+        guard count > 0, let base = values.baseAddress else { return }
+        withContext { _ in copengl_glUniform3uiv(location, GLsizei(count), base) }
     }
 
     package func uniform3uiv(_ location: Int32, _ values: [UInt32]) {
-        let count = values.count / 3
-        guard count > 0 else { return }
-        withContext { _ in
-            values.withUnsafeBufferPointer { buf in
-                if let base = buf.baseAddress { copengl_glUniform3uiv(location, GLsizei(count), base) }
-            }
-        }
+        values.withUnsafeBufferPointer { uniform3uiv(location, $0) }
+    }
+
+    package func uniform4uiv(_ location: Int32, _ values: UnsafeBufferPointer<UInt32>) {
+        let count = values.count / 4
+        guard count > 0, let base = values.baseAddress else { return }
+        withContext { _ in copengl_glUniform4uiv(location, GLsizei(count), base) }
     }
 
     package func uniform4uiv(_ location: Int32, _ values: [UInt32]) {
+        values.withUnsafeBufferPointer { uniform4uiv(location, $0) }
+    }
+
+    package func uniformMatrix2fv(
+        _ location: Int32,
+        transpose: Bool,
+        values: UnsafeBufferPointer<Float>
+    ) {
         let count = values.count / 4
-        guard count > 0 else { return }
+        guard count > 0, let base = values.baseAddress else { return }
         withContext { _ in
-            values.withUnsafeBufferPointer { buf in
-                if let base = buf.baseAddress { copengl_glUniform4uiv(location, GLsizei(count), base) }
-            }
+            copengl_glUniformMatrix2fv(
+                location,
+                GLsizei(count),
+                transpose ? GLboolean(GL_TRUE) : GLboolean(GL_FALSE),
+                base
+            )
         }
     }
 
     package func uniformMatrix2fv(_ location: Int32, transpose: Bool, values: [Float]) {
-        let count = values.count / 4
-        guard count > 0 else { return }
+        values.withUnsafeBufferPointer { uniformMatrix2fv(location, transpose: transpose, values: $0) }
+    }
+
+    package func uniformMatrix3fv(
+        _ location: Int32,
+        transpose: Bool,
+        values: UnsafeBufferPointer<Float>
+    ) {
+        let count = values.count / 9
+        guard count > 0, let base = values.baseAddress else { return }
         withContext { _ in
-            values.withUnsafeBufferPointer { buf in
-                if let base = buf.baseAddress {
-                    copengl_glUniformMatrix2fv(
-                        location,
-                        GLsizei(count),
-                        transpose ? GLboolean(GL_TRUE) : GLboolean(GL_FALSE),
-                        base
-                    )
-                }
-            }
+            copengl_glUniformMatrix3fv(
+                location,
+                GLsizei(count),
+                transpose ? GLboolean(GL_TRUE) : GLboolean(GL_FALSE),
+                base
+            )
         }
     }
 
     package func uniformMatrix3fv(_ location: Int32, transpose: Bool, values: [Float]) {
-        let count = values.count / 9
-        guard count > 0 else { return }
+        values.withUnsafeBufferPointer { uniformMatrix3fv(location, transpose: transpose, values: $0) }
+    }
+
+    package func uniformMatrix4fv(
+        _ location: Int32,
+        transpose: Bool,
+        values: UnsafeBufferPointer<Float>
+    ) {
+        let count = values.count / 16
+        guard count > 0, let base = values.baseAddress else { return }
         withContext { _ in
-            values.withUnsafeBufferPointer { buf in
-                if let base = buf.baseAddress {
-                    copengl_glUniformMatrix3fv(
-                        location,
-                        GLsizei(count),
-                        transpose ? GLboolean(GL_TRUE) : GLboolean(GL_FALSE),
-                        base
-                    )
-                }
-            }
+            copengl_glUniformMatrix4fv(
+                location,
+                GLsizei(count),
+                transpose ? GLboolean(GL_TRUE) : GLboolean(GL_FALSE),
+                base
+            )
         }
     }
 
     package func uniformMatrix4fv(_ location: Int32, transpose: Bool, values: [Float]) {
-        let count = values.count / 16
-        guard count > 0 else { return }
+        values.withUnsafeBufferPointer { uniformMatrix4fv(location, transpose: transpose, values: $0) }
+    }
+
+    package func uniformMatrix2x3fv(
+        _ location: Int32,
+        transpose: Bool,
+        values: UnsafeBufferPointer<Float>
+    ) {
+        let count = values.count / 6
+        guard count > 0, let base = values.baseAddress else { return }
         withContext { _ in
-            values.withUnsafeBufferPointer { buf in
-                if let base = buf.baseAddress {
-                    copengl_glUniformMatrix4fv(
-                        location,
-                        GLsizei(count),
-                        transpose ? GLboolean(GL_TRUE) : GLboolean(GL_FALSE),
-                        base
-                    )
-                }
-            }
+            copengl_glUniformMatrix2x3fv(
+                location,
+                GLsizei(count),
+                transpose ? GLboolean(GL_TRUE) : GLboolean(GL_FALSE),
+                base
+            )
         }
     }
 
     package func uniformMatrix2x3fv(_ location: Int32, transpose: Bool, values: [Float]) {
+        values.withUnsafeBufferPointer { uniformMatrix2x3fv(location, transpose: transpose, values: $0) }
+    }
+
+    package func uniformMatrix3x2fv(
+        _ location: Int32,
+        transpose: Bool,
+        values: UnsafeBufferPointer<Float>
+    ) {
         let count = values.count / 6
-        guard count > 0 else { return }
+        guard count > 0, let base = values.baseAddress else { return }
         withContext { _ in
-            values.withUnsafeBufferPointer { buf in
-                if let base = buf.baseAddress {
-                    copengl_glUniformMatrix2x3fv(
-                        location,
-                        GLsizei(count),
-                        transpose ? GLboolean(GL_TRUE) : GLboolean(GL_FALSE),
-                        base
-                    )
-                }
-            }
+            copengl_glUniformMatrix3x2fv(
+                location,
+                GLsizei(count),
+                transpose ? GLboolean(GL_TRUE) : GLboolean(GL_FALSE),
+                base
+            )
         }
     }
 
     package func uniformMatrix3x2fv(_ location: Int32, transpose: Bool, values: [Float]) {
-        let count = values.count / 6
-        guard count > 0 else { return }
+        values.withUnsafeBufferPointer { uniformMatrix3x2fv(location, transpose: transpose, values: $0) }
+    }
+
+    package func uniformMatrix2x4fv(
+        _ location: Int32,
+        transpose: Bool,
+        values: UnsafeBufferPointer<Float>
+    ) {
+        let count = values.count / 8
+        guard count > 0, let base = values.baseAddress else { return }
         withContext { _ in
-            values.withUnsafeBufferPointer { buf in
-                if let base = buf.baseAddress {
-                    copengl_glUniformMatrix3x2fv(
-                        location,
-                        GLsizei(count),
-                        transpose ? GLboolean(GL_TRUE) : GLboolean(GL_FALSE),
-                        base
-                    )
-                }
-            }
+            copengl_glUniformMatrix2x4fv(
+                location,
+                GLsizei(count),
+                transpose ? GLboolean(GL_TRUE) : GLboolean(GL_FALSE),
+                base
+            )
         }
     }
 
     package func uniformMatrix2x4fv(_ location: Int32, transpose: Bool, values: [Float]) {
+        values.withUnsafeBufferPointer { uniformMatrix2x4fv(location, transpose: transpose, values: $0) }
+    }
+
+    package func uniformMatrix4x2fv(
+        _ location: Int32,
+        transpose: Bool,
+        values: UnsafeBufferPointer<Float>
+    ) {
         let count = values.count / 8
-        guard count > 0 else { return }
+        guard count > 0, let base = values.baseAddress else { return }
         withContext { _ in
-            values.withUnsafeBufferPointer { buf in
-                if let base = buf.baseAddress {
-                    copengl_glUniformMatrix2x4fv(
-                        location,
-                        GLsizei(count),
-                        transpose ? GLboolean(GL_TRUE) : GLboolean(GL_FALSE),
-                        base
-                    )
-                }
-            }
+            copengl_glUniformMatrix4x2fv(
+                location,
+                GLsizei(count),
+                transpose ? GLboolean(GL_TRUE) : GLboolean(GL_FALSE),
+                base
+            )
         }
     }
 
     package func uniformMatrix4x2fv(_ location: Int32, transpose: Bool, values: [Float]) {
-        let count = values.count / 8
-        guard count > 0 else { return }
+        values.withUnsafeBufferPointer { uniformMatrix4x2fv(location, transpose: transpose, values: $0) }
+    }
+
+    package func uniformMatrix3x4fv(
+        _ location: Int32,
+        transpose: Bool,
+        values: UnsafeBufferPointer<Float>
+    ) {
+        let count = values.count / 12
+        guard count > 0, let base = values.baseAddress else { return }
         withContext { _ in
-            values.withUnsafeBufferPointer { buf in
-                if let base = buf.baseAddress {
-                    copengl_glUniformMatrix4x2fv(
-                        location,
-                        GLsizei(count),
-                        transpose ? GLboolean(GL_TRUE) : GLboolean(GL_FALSE),
-                        base
-                    )
-                }
-            }
+            copengl_glUniformMatrix3x4fv(
+                location,
+                GLsizei(count),
+                transpose ? GLboolean(GL_TRUE) : GLboolean(GL_FALSE),
+                base
+            )
         }
     }
 
     package func uniformMatrix3x4fv(_ location: Int32, transpose: Bool, values: [Float]) {
+        values.withUnsafeBufferPointer { uniformMatrix3x4fv(location, transpose: transpose, values: $0) }
+    }
+
+    package func uniformMatrix4x3fv(
+        _ location: Int32,
+        transpose: Bool,
+        values: UnsafeBufferPointer<Float>
+    ) {
         let count = values.count / 12
-        guard count > 0 else { return }
+        guard count > 0, let base = values.baseAddress else { return }
         withContext { _ in
-            values.withUnsafeBufferPointer { buf in
-                if let base = buf.baseAddress {
-                    copengl_glUniformMatrix3x4fv(
-                        location,
-                        GLsizei(count),
-                        transpose ? GLboolean(GL_TRUE) : GLboolean(GL_FALSE),
-                        base
-                    )
-                }
-            }
+            copengl_glUniformMatrix4x3fv(
+                location,
+                GLsizei(count),
+                transpose ? GLboolean(GL_TRUE) : GLboolean(GL_FALSE),
+                base
+            )
         }
     }
 
     package func uniformMatrix4x3fv(_ location: Int32, transpose: Bool, values: [Float]) {
-        let count = values.count / 12
-        guard count > 0 else { return }
-        withContext { _ in
-            values.withUnsafeBufferPointer { buf in
-                if let base = buf.baseAddress {
-                    copengl_glUniformMatrix4x3fv(
-                        location,
-                        GLsizei(count),
-                        transpose ? GLboolean(GL_TRUE) : GLboolean(GL_FALSE),
-                        base
-                    )
-                }
-            }
-        }
+        values.withUnsafeBufferPointer { uniformMatrix4x3fv(location, transpose: transpose, values: $0) }
     }
 
     // MARK: - Buffers & Vertex Arrays
@@ -1196,7 +1231,10 @@ package final class WebGLBackend: @unchecked Sendable {
 
     package func deleteBuffer(_ buffer: UInt32) {
         guard buffer != 0 else { return }
-        withContext { _ in
+        withContext { state in
+            if state.drawingBuffer.boundPixelPackBuffer == buffer {
+                state.drawingBuffer.boundPixelPackBuffer = 0
+            }
             var id = buffer
             copengl_glDeleteBuffers(1, &id)
         }
@@ -1207,11 +1245,18 @@ package final class WebGLBackend: @unchecked Sendable {
     }
 
     package func bindBuffer(_ target: UInt32, _ buffer: UInt32) {
-        withContext { _ in copengl_glBindBuffer(GLenum(target), buffer) }
+        withContext { state in
+            if target == UInt32(GL_PIXEL_PACK_BUFFER) {
+                state.drawingBuffer.boundPixelPackBuffer = buffer
+            }
+            copengl_glBindBuffer(GLenum(target), buffer)
+        }
     }
 
     package func bindBufferBase(_ target: UInt32, index: UInt32, buffer: UInt32) {
-        withContext { _ in copengl_glBindBufferBase(GLenum(target), index, buffer) }
+        withContext { _ in
+            copengl_glBindBufferBase(GLenum(target), index, buffer)
+        }
     }
 
     package func bindBufferRange(_ target: UInt32, index: UInt32, buffer: UInt32, offset: Int, size: Int) {
@@ -2309,6 +2354,12 @@ package final class WebGLBackend: @unchecked Sendable {
                 ? GLenum(GL_COLOR_ATTACHMENT0)
                 : GLenum(src)
             copengl_glReadBuffer(mapped)
+            if state.boundReadFramebuffer == 0 {
+                // Record the actual accepted GL_READ_BUFFER so rejected enums cannot poison snapshotCGImage().
+                var actual: GLint = GLint(GL_COLOR_ATTACHMENT0)
+                copengl_glGetIntegerv(GLenum(GL_READ_BUFFER), &actual)
+                state.drawingBuffer.defaultReadBuffer = GLenum(bitPattern: actual)
+            }
         }
     }
 
@@ -2489,43 +2540,43 @@ package final class WebGLBackend: @unchecked Sendable {
         withContext { _ in copengl_glClearStencil(stencil) }
     }
 
-    package func clearBufferfv(_ buffer: UInt32, drawBuffer: Int32, values: [Float]) {
-        guard !values.isEmpty else { return }
+    package func clearBufferfv(_ buffer: UInt32, drawBuffer: Int32, values: UnsafeBufferPointer<Float>) {
+        guard !values.isEmpty, let base = values.baseAddress else { return }
         withContext { state in
             guard prepareDefaultFramebufferForWrite(state) else { return }
-            values.withUnsafeBufferPointer { buf in
-                if let base = buf.baseAddress {
-                    copengl_glClearBufferfv(GLenum(buffer), drawBuffer, base)
-                }
-            }
+            copengl_glClearBufferfv(GLenum(buffer), drawBuffer, base)
+            markDefaultFramebufferMutated(state)
+        }
+    }
+
+    package func clearBufferfv(_ buffer: UInt32, drawBuffer: Int32, values: [Float]) {
+        values.withUnsafeBufferPointer { clearBufferfv(buffer, drawBuffer: drawBuffer, values: $0) }
+    }
+
+    package func clearBufferiv(_ buffer: UInt32, drawBuffer: Int32, values: UnsafeBufferPointer<Int32>) {
+        guard !values.isEmpty, let base = values.baseAddress else { return }
+        withContext { state in
+            guard prepareDefaultFramebufferForWrite(state) else { return }
+            copengl_glClearBufferiv(GLenum(buffer), drawBuffer, base)
             markDefaultFramebufferMutated(state)
         }
     }
 
     package func clearBufferiv(_ buffer: UInt32, drawBuffer: Int32, values: [Int32]) {
-        guard !values.isEmpty else { return }
+        values.withUnsafeBufferPointer { clearBufferiv(buffer, drawBuffer: drawBuffer, values: $0) }
+    }
+
+    package func clearBufferuiv(_ buffer: UInt32, drawBuffer: Int32, values: UnsafeBufferPointer<UInt32>) {
+        guard !values.isEmpty, let base = values.baseAddress else { return }
         withContext { state in
             guard prepareDefaultFramebufferForWrite(state) else { return }
-            values.withUnsafeBufferPointer { buf in
-                if let base = buf.baseAddress {
-                    copengl_glClearBufferiv(GLenum(buffer), drawBuffer, base)
-                }
-            }
+            copengl_glClearBufferuiv(GLenum(buffer), drawBuffer, base)
             markDefaultFramebufferMutated(state)
         }
     }
 
     package func clearBufferuiv(_ buffer: UInt32, drawBuffer: Int32, values: [UInt32]) {
-        guard !values.isEmpty else { return }
-        withContext { state in
-            guard prepareDefaultFramebufferForWrite(state) else { return }
-            values.withUnsafeBufferPointer { buf in
-                if let base = buf.baseAddress {
-                    copengl_glClearBufferuiv(GLenum(buffer), drawBuffer, base)
-                }
-            }
-            markDefaultFramebufferMutated(state)
-        }
+        values.withUnsafeBufferPointer { clearBufferuiv(buffer, drawBuffer: drawBuffer, values: $0) }
     }
 
     package func clearBufferfi(_ buffer: UInt32, drawBuffer: Int32, depth: Float, stencil: Int32) {
@@ -2734,7 +2785,23 @@ package final class WebGLBackend: @unchecked Sendable {
             // Handled in the WebGL image-upload layer, not in GL 4.1 Core.
             return
         default:
-            withContext { _ in copengl_glPixelStorei(GLenum(pname), param) }
+            withContext { state in
+                switch pname {
+                case UInt32(GL_PACK_ALIGNMENT):
+                    if param == 1 || param == 2 || param == 4 || param == 8 {
+                        state.drawingBuffer.packAlignment = param
+                    }
+                case UInt32(GL_PACK_ROW_LENGTH):
+                    if param >= 0 { state.drawingBuffer.packRowLength = param }
+                case UInt32(GL_PACK_SKIP_PIXELS):
+                    if param >= 0 { state.drawingBuffer.packSkipPixels = param }
+                case UInt32(GL_PACK_SKIP_ROWS):
+                    if param >= 0 { state.drawingBuffer.packSkipRows = param }
+                default:
+                    break
+                }
+                copengl_glPixelStorei(GLenum(pname), param)
+            }
         }
     }
 

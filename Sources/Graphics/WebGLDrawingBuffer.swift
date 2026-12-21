@@ -88,6 +88,15 @@ internal final class WebGLDrawingBuffer {
     var needsResolve: Bool = false
     var needsClearBeforeUse: Bool = false
     var cachedSnapshot: CGImage?
+    private var readbackBuffer: [UInt8] = []
+
+    // Tracked GL pack and default read-buffer state owned by the backend context.
+    var packAlignment: GLint = 4
+    var packRowLength: GLint = 0
+    var packSkipPixels: GLint = 0
+    var packSkipRows: GLint = 0
+    var boundPixelPackBuffer: GLuint = 0
+    var defaultReadBuffer: GLenum = GLenum(GL_COLOR_ATTACHMENT0)
 
     var isZeroSized: Bool { width == 0 || height == 0 }
     var isMultisampled: Bool { multisampleFramebuffer != 0 }
@@ -231,6 +240,7 @@ internal final class WebGLDrawingBuffer {
 
         clearToInitialState()
         resolveIfNeeded()
+        defaultReadBuffer = GLenum(GL_COLOR_ATTACHMENT0)
     }
 
     private func attachDepthStencil(
@@ -381,7 +391,7 @@ internal final class WebGLDrawingBuffer {
 
     /// Reads back the resolved drawing buffer as a top-down, premultiplied sRGB `CGImage`,
     /// caching the result until the next mutating draw, clear, resize, or present.
-    func snapshotCGImage() -> CGImage? {
+    func snapshotCGImage(boundReadFramebuffer: GLuint = 0) -> CGImage? {
         guard !isZeroSized, resolveFramebuffer != 0 else { return nil }
         if needsClearBeforeUse {
             clearToInitialState()
@@ -392,34 +402,43 @@ internal final class WebGLDrawingBuffer {
 
         resolveIfNeeded()
 
-        var prevReadFBO: GLint = 0
-        var prevReadBuffer: GLint = 0
-        var prevPackBuffer: GLint = 0
-        var prevPackAlignment: GLint = 4
-        var prevPackRowLength: GLint = 0
-        var prevPackSkipPixels: GLint = 0
-        var prevPackSkipRows: GLint = 0
+        let needsBindReadFBO = boundReadFramebuffer != 0
+        let prevReadFBO: GLuint =
+            needsBindReadFBO ? boundReadFramebuffer : readFramebuffer
+        let needsPackBufferUnbind = boundPixelPackBuffer != 0
+        let prevPackBuffer = boundPixelPackBuffer
+        // RGBA8 rows are always 4-byte aligned, so packAlignment of 1, 2, or 4 is already tight.
+        let needsPackAlignment = packAlignment > 4 && (width & 1) != 0
+        let prevPackAlignment = packAlignment
+        let needsPackRowLength = packRowLength != 0
+        let prevPackRowLength = packRowLength
+        let needsPackSkipPixels = packSkipPixels != 0
+        let prevPackSkipPixels = packSkipPixels
+        let needsPackSkipRows = packSkipRows != 0
+        let prevPackSkipRows = packSkipRows
+        let needsReadBufferSwitch = defaultReadBuffer != GLenum(GL_COLOR_ATTACHMENT0)
+        let prevReadBuffer = defaultReadBuffer
 
-        copengl_glGetIntegerv(GLenum(GL_READ_FRAMEBUFFER_BINDING), &prevReadFBO)
-        copengl_glGetIntegerv(GLenum(GL_PIXEL_PACK_BUFFER_BINDING), &prevPackBuffer)
-        copengl_glGetIntegerv(GLenum(GL_PACK_ALIGNMENT), &prevPackAlignment)
-        copengl_glGetIntegerv(GLenum(GL_PACK_ROW_LENGTH), &prevPackRowLength)
-        copengl_glGetIntegerv(GLenum(GL_PACK_SKIP_PIXELS), &prevPackSkipPixels)
-        copengl_glGetIntegerv(GLenum(GL_PACK_SKIP_ROWS), &prevPackSkipRows)
-
-        copengl_glBindFramebuffer(GLenum(GL_READ_FRAMEBUFFER), resolveFramebuffer)
-        copengl_glGetIntegerv(GLenum(GL_READ_BUFFER), &prevReadBuffer)
-        copengl_glReadBuffer(GLenum(GL_COLOR_ATTACHMENT0))
-        if prevPackBuffer != 0 { copengl_glBindBuffer(GLenum(GL_PIXEL_PACK_BUFFER), 0) }
-        copengl_glPixelStorei(GLenum(GL_PACK_ALIGNMENT), 1)
-        copengl_glPixelStorei(GLenum(GL_PACK_ROW_LENGTH), 0)
-        copengl_glPixelStorei(GLenum(GL_PACK_SKIP_PIXELS), 0)
-        copengl_glPixelStorei(GLenum(GL_PACK_SKIP_ROWS), 0)
+        if needsBindReadFBO {
+            copengl_glBindFramebuffer(GLenum(GL_READ_FRAMEBUFFER), resolveFramebuffer)
+        }
+        if needsReadBufferSwitch {
+            copengl_glReadBuffer(GLenum(GL_COLOR_ATTACHMENT0))
+        }
+        if needsPackBufferUnbind {
+            copengl_glBindBuffer(GLenum(GL_PIXEL_PACK_BUFFER), 0)
+        }
+        if needsPackAlignment { copengl_glPixelStorei(GLenum(GL_PACK_ALIGNMENT), 1) }
+        if needsPackRowLength { copengl_glPixelStorei(GLenum(GL_PACK_ROW_LENGTH), 0) }
+        if needsPackSkipPixels { copengl_glPixelStorei(GLenum(GL_PACK_SKIP_PIXELS), 0) }
+        if needsPackSkipRows { copengl_glPixelStorei(GLenum(GL_PACK_SKIP_ROWS), 0) }
 
         let rowBytes = width * 4
         let byteCount = rowBytes * height
-        var bottomUp = [UInt8](repeating: 0, count: byteCount)
-        bottomUp.withUnsafeMutableBytes { buffer in
+        if readbackBuffer.count != byteCount {
+            readbackBuffer = [UInt8](repeating: 0, count: byteCount)
+        }
+        readbackBuffer.withUnsafeMutableBytes { buffer in
             copengl_glReadPixels(
                 0,
                 0,
@@ -431,61 +450,117 @@ internal final class WebGLDrawingBuffer {
             )
         }
 
-        copengl_glPixelStorei(GLenum(GL_PACK_ALIGNMENT), prevPackAlignment)
-        copengl_glPixelStorei(GLenum(GL_PACK_ROW_LENGTH), prevPackRowLength)
-        copengl_glPixelStorei(GLenum(GL_PACK_SKIP_PIXELS), prevPackSkipPixels)
-        copengl_glPixelStorei(GLenum(GL_PACK_SKIP_ROWS), prevPackSkipRows)
-        if prevPackBuffer != 0 {
-            copengl_glBindBuffer(GLenum(GL_PIXEL_PACK_BUFFER), GLuint(prevPackBuffer))
+        if needsPackAlignment { copengl_glPixelStorei(GLenum(GL_PACK_ALIGNMENT), prevPackAlignment) }
+        if needsPackRowLength { copengl_glPixelStorei(GLenum(GL_PACK_ROW_LENGTH), prevPackRowLength) }
+        if needsPackSkipPixels { copengl_glPixelStorei(GLenum(GL_PACK_SKIP_PIXELS), prevPackSkipPixels) }
+        if needsPackSkipRows { copengl_glPixelStorei(GLenum(GL_PACK_SKIP_ROWS), prevPackSkipRows) }
+        if needsPackBufferUnbind {
+            copengl_glBindBuffer(GLenum(GL_PIXEL_PACK_BUFFER), prevPackBuffer)
         }
-        if prevReadBuffer != GLint(GL_COLOR_ATTACHMENT0) {
-            copengl_glReadBuffer(GLenum(prevReadBuffer))
+        if needsReadBufferSwitch {
+            copengl_glReadBuffer(prevReadBuffer)
         }
-        copengl_glBindFramebuffer(GLenum(GL_READ_FRAMEBUFFER), GLuint(max(0, prevReadFBO)))
+        if needsBindReadFBO {
+            copengl_glBindFramebuffer(GLenum(GL_READ_FRAMEBUFFER), prevReadFBO)
+        }
 
-        var topDown = Data(count: byteCount)
+        // Allocate a fresh uninitialized buffer owned by the CGImage's CGDataProvider so live images
+        // are never mutated across frames, skipping redundant zero-fill since every byte is written.
+        guard let topDownPtr = malloc(byteCount) else { return nil }
         let forceOpaque = !attributes.alpha
         let shouldPremultiply = attributes.alpha && !attributes.premultipliedAlpha
-        topDown.withUnsafeMutableBytes { dstRaw in
-            guard let dst = dstRaw.bindMemory(to: UInt8.self).baseAddress else { return }
-            bottomUp.withUnsafeBufferPointer { srcBuf in
-                guard let src = srcBuf.baseAddress else { return }
-                for y in 0..<height {
-                    let srcRow = (height - 1 - y) * rowBytes
-                    let dstRow = y * rowBytes
-                    if forceOpaque {
-                        for x in stride(from: 0, to: rowBytes, by: 4) {
-                            dst[dstRow + x] = src[srcRow + x]
-                            dst[dstRow + x + 1] = src[srcRow + x + 1]
-                            dst[dstRow + x + 2] = src[srcRow + x + 2]
-                            dst[dstRow + x + 3] = 255
+        let pixelWidth = width
+        #if _endian(little)
+            let opaqueAlphaMask: UInt32 = 0xFF00_0000
+        #else
+            let opaqueAlphaMask: UInt32 = 0x0000_00FF
+        #endif
+
+        readbackBuffer.withUnsafeBytes { srcRaw in
+            guard let srcBase = srcRaw.baseAddress else { return }
+            if forceOpaque {
+                let dstAll = topDownPtr.bindMemory(to: UInt32.self, capacity: pixelWidth * height)
+                srcRaw.withMemoryRebound(to: UInt32.self) { srcAll in
+                    guard let srcPixelsBase = srcAll.baseAddress else { return }
+                    for y in 0..<height {
+                        let srcPixels = srcPixelsBase.advanced(by: (height - 1 - y) * pixelWidth)
+                        let dstPixels = dstAll.advanced(by: y * pixelWidth)
+                        for x in 0..<pixelWidth {
+                            dstPixels[x] = srcPixels[x] | opaqueAlphaMask
                         }
-                    } else if shouldPremultiply {
-                        for x in stride(from: 0, to: rowBytes, by: 4) {
-                            let a = Int(src[srcRow + x + 3])
-                            if a == 255 {
-                                dst[dstRow + x] = src[srcRow + x]
-                                dst[dstRow + x + 1] = src[srcRow + x + 1]
-                                dst[dstRow + x + 2] = src[srcRow + x + 2]
-                                dst[dstRow + x + 3] = 255
-                            } else if a == 0 {
-                                dst[dstRow + x] = 0
-                                dst[dstRow + x + 1] = 0
-                                dst[dstRow + x + 2] = 0
-                                dst[dstRow + x + 3] = 0
-                            } else {
-                                dst[dstRow + x] = UInt8((Int(src[srcRow + x]) * a + 127) / 255)
-                                dst[dstRow + x + 1] = UInt8((Int(src[srcRow + x + 1]) * a + 127) / 255)
-                                dst[dstRow + x + 2] = UInt8((Int(src[srcRow + x + 2]) * a + 127) / 255)
-                                dst[dstRow + x + 3] = UInt8(a)
+                    }
+                }
+            } else if shouldPremultiply {
+                #if _endian(little)
+                    let dstAll = topDownPtr.bindMemory(to: UInt32.self, capacity: pixelWidth * height)
+                    srcRaw.withMemoryRebound(to: UInt32.self) { srcAll in
+                        guard let srcPixelsBase = srcAll.baseAddress else { return }
+                        for y in 0..<height {
+                            let srcPixels = srcPixelsBase.advanced(by: (height - 1 - y) * pixelWidth)
+                            let dstPixels = dstAll.advanced(by: y * pixelWidth)
+                            for x in 0..<pixelWidth {
+                                let pixel = srcPixels[x]
+                                let a = pixel >> 24
+                                if a == 255 {
+                                    dstPixels[x] = pixel
+                                } else if a == 0 {
+                                    dstPixels[x] = 0
+                                } else {
+                                    let rn = (pixel & 0xFF) &* a &+ 128
+                                    let gn = ((pixel >> 8) & 0xFF) &* a &+ 128
+                                    let bn = ((pixel >> 16) & 0xFF) &* a &+ 128
+                                    let r = (rn &+ (rn >> 8)) >> 8
+                                    let g = (gn &+ (gn >> 8)) >> 8
+                                    let b = (bn &+ (bn >> 8)) >> 8
+                                    dstPixels[x] = r | (g << 8) | (b << 16) | (a << 24)
+                                }
                             }
                         }
-                    } else {
-                        dst.advanced(by: dstRow).update(from: src.advanced(by: srcRow), count: rowBytes)
                     }
+                #else
+                    let dstAll = topDownPtr.bindMemory(to: UInt8.self, capacity: byteCount)
+                    let srcBytesBase = srcBase.assumingMemoryBound(to: UInt8.self)
+                    for y in 0..<height {
+                        let src = srcBytesBase.advanced(by: (height - 1 - y) * rowBytes)
+                        let dst = dstAll.advanced(by: y * rowBytes)
+                        for x in stride(from: 0, to: rowBytes, by: 4) {
+                            let a = UInt32(src[x + 3])
+                            if a == 255 {
+                                dst[x] = src[x]
+                                dst[x + 1] = src[x + 1]
+                                dst[x + 2] = src[x + 2]
+                                dst[x + 3] = 255
+                            } else if a == 0 {
+                                dst[x] = 0
+                                dst[x + 1] = 0
+                                dst[x + 2] = 0
+                                dst[x + 3] = 0
+                            } else {
+                                let rn = UInt32(src[x]) &* a &+ 128
+                                let gn = UInt32(src[x + 1]) &* a &+ 128
+                                let bn = UInt32(src[x + 2]) &* a &+ 128
+                                dst[x] = UInt8((rn &+ (rn >> 8)) >> 8)
+                                dst[x + 1] = UInt8((gn &+ (gn >> 8)) >> 8)
+                                dst[x + 2] = UInt8((bn &+ (bn >> 8)) >> 8)
+                                dst[x + 3] = UInt8(a)
+                            }
+                        }
+                    }
+                #endif
+            } else {
+                for y in 0..<height {
+                    let srcRowOffset = (height - 1 - y) * rowBytes
+                    let dstRowOffset = y * rowBytes
+                    memcpy(
+                        topDownPtr.advanced(by: dstRowOffset),
+                        srcBase.advanced(by: srcRowOffset),
+                        rowBytes
+                    )
                 }
             }
         }
+
+        let topDown = Data(bytesNoCopy: topDownPtr, count: byteCount, deallocator: .free)
 
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
             let provider = CGDataProvider(data: topDown as CFData),
@@ -512,6 +587,7 @@ internal final class WebGLDrawingBuffer {
 
     func destroy() {
         cachedSnapshot = nil
+        readbackBuffer.removeAll()
         destroyMultisampleResources()
         if depthStencilRenderbuffer != 0 {
             var id = depthStencilRenderbuffer

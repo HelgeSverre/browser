@@ -5,7 +5,8 @@ import ImageIO
 import Layout
 import Networking
 import Testing
-import Web
+
+@testable import Web
 
 @Suite struct WebGLTests {
     private let url = URL(string: "https://example.org/")!
@@ -665,6 +666,116 @@ import Web
         )
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "ok|SecurityError|SecurityError|0")
+    }
+
+    @Test func typedArrayAndIterableUploadsWithOffsetsAndPixelStoreRounding() async throws {
+        // Exhaustively verify premultiplyRGBA8 and unpremultiplyRGBA8 match exact integer rounding
+        // across all 65,536 (channel, alpha) pairs.
+        var pixels = [UInt8](repeating: 0, count: 256 * 256 * 4)
+        for a in 0..<256 {
+            for c in 0..<256 {
+                let i = (a * 256 + c) * 4
+                pixels[i] = UInt8(c)
+                pixels[i + 1] = UInt8(255 - c)
+                pixels[i + 2] = UInt8(c / 2)
+                pixels[i + 3] = UInt8(a)
+            }
+        }
+        var premultiplied = pixels
+        WebGLPixelStore.premultiplyRGBA8(&premultiplied)
+        for a in 0..<256 {
+            for c in 0..<256 {
+                let i = (a * 256 + c) * 4
+                let expR = a == 0 ? 0 : (a == 255 ? c : (c * a + 127) / 255)
+                let expG = a == 0 ? 0 : (a == 255 ? 255 - c : ((255 - c) * a + 127) / 255)
+                let expB = a == 0 ? 0 : (a == 255 ? c / 2 : ((c / 2) * a + 127) / 255)
+                #expect(premultiplied[i] == UInt8(expR))
+                #expect(premultiplied[i + 1] == UInt8(expG))
+                #expect(premultiplied[i + 2] == UInt8(expB))
+                #expect(premultiplied[i + 3] == UInt8(a))
+            }
+        }
+
+        var unpremultiplied = pixels
+        WebGLPixelStore.unpremultiplyRGBA8(&unpremultiplied)
+        for a in 0..<256 {
+            for c in 0..<256 {
+                let i = (a * 256 + c) * 4
+                let expR = (a == 0 || a == 255) ? c : min(255, (c * 255 + a / 2) / a)
+                let expG = (a == 0 || a == 255) ? 255 - c : min(255, ((255 - c) * 255 + a / 2) / a)
+                let expB = (a == 0 || a == 255) ? c / 2 : min(255, ((c / 2) * 255 + a / 2) / a)
+                #expect(unpremultiplied[i] == UInt8(expR))
+                #expect(unpremultiplied[i + 1] == UInt8(expG))
+                #expect(unpremultiplied[i + 2] == UInt8(expB))
+                #expect(unpremultiplied[i + 3] == UInt8(a))
+            }
+        }
+
+        // Verify typed-array sliced uploads (srcOffset/srcLength) and plain array fallbacks.
+        let page = Page(
+            html: """
+                <canvas id="c" width="8" height="8"></canvas>
+                <script>
+                  const gl = document.getElementById("c").getContext("webgl2", { antialias: false, preserveDrawingBuffer: true });
+                  const vs = gl.createShader(gl.VERTEX_SHADER);
+                  gl.shaderSource(vs, "#version 300 es\\nin vec2 aPos; void main() { gl_Position = vec4(aPos, 0.0, 1.0); }");
+                  gl.compileShader(vs);
+                  const fs = gl.createShader(gl.FRAGMENT_SHADER);
+                  gl.shaderSource(fs, "#version 300 es\\nprecision highp float; uniform vec4 uC; uniform mat4 uM; uniform ivec4 uI; uniform uvec4 uU; out vec4 o; void main() { o = (uM * uC) + vec4(uI) * 0.0 + vec4(uU) * 0.0; }");
+                  gl.compileShader(fs);
+                  const p = gl.createProgram();
+                  gl.attachShader(p, vs); gl.attachShader(p, fs); gl.linkProgram(p); gl.useProgram(p);
+
+                  const verts = new Float32Array([9, 9, -1, -1, 3, -1, -1, 3, 9, 9]);
+                  const buf = gl.createBuffer();
+                  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+                  gl.bufferData(gl.ARRAY_BUFFER, 6 * 4, gl.STATIC_DRAW);
+                  gl.bufferSubData(gl.ARRAY_BUFFER, 0, verts, 2, 6);
+                  gl.enableVertexAttribArray(0);
+                  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+                  const mat = new Float32Array(20);
+                  mat[2 + 0] = 1; mat[2 + 5] = 1; mat[2 + 10] = 1; mat[2 + 15] = 1;
+                  const vec = new Float32Array([9, 0, 1, 0, 1, 9]);
+                  const iv = new Int32Array([7, 1, 2, 3, 4]);
+                  const uv = new Uint32Array([8, 9, 5, 6, 7, 8]);
+                  gl.uniformMatrix4fv(gl.getUniformLocation(p, "uM"), false, mat, 2, 16);
+                  gl.uniform4fv(gl.getUniformLocation(p, "uC"), vec, 1, 4);
+                  gl.uniform4iv(gl.getUniformLocation(p, "uI"), iv, 1, 4);
+                  gl.uniform4uiv(gl.getUniformLocation(p, "uU"), uv, 2, 4);
+                  gl.drawArrays(gl.TRIANGLES, 0, 3);
+                  const pxTyped = new Uint8Array(4);
+                  gl.readPixels(4, 4, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pxTyped);
+
+                  // Plain JS array fallback with offset/length.
+                  gl.uniform4fv(gl.getUniformLocation(p, "uC"), [0, 1, 0, 0, 1, 0], 1, 4);
+                  gl.drawArrays(gl.TRIANGLES, 0, 3);
+                  const pxArray = new Uint8Array(4);
+                  gl.readPixels(4, 4, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pxArray);
+
+                  // Large offset/length values must record INVALID_VALUE without overflowing.
+                  gl.uniform4fv(gl.getUniformLocation(p, "uC"), vec, 2, Number.MAX_SAFE_INTEGER);
+                  const overflowErr1 = gl.getError();
+                  gl.bufferSubData(gl.ARRAY_BUFFER, 0, verts, Number.MAX_SAFE_INTEGER, 4);
+                  const overflowErr2 = gl.getError();
+                  gl.bufferSubData(gl.ARRAY_BUFFER, 0, verts, 2, Number.MAX_SAFE_INTEGER);
+                  const overflowErr3 = gl.getError();
+
+                  document.title = [
+                    Array.from(pxTyped).join(","),
+                    Array.from(pxArray).join(","),
+                    overflowErr1 === gl.INVALID_VALUE,
+                    overflowErr2 === gl.INVALID_VALUE,
+                    overflowErr3 === gl.INVALID_VALUE,
+                    gl.getError()
+                  ].join("|");
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "0,255,0,255|255,0,0,255|true|true|true|0")
     }
 }
 
