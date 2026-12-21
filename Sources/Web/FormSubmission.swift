@@ -39,11 +39,16 @@ struct FormSubmission: Sendable {
             ), ["http:", "https:"].contains(address.get(.protocol))
         else { return nil }
 
+        let encoding = Self.encoding(for: form)
         let entries = entries ?? Self.entries(of: form, submitter: submitter)
         if method == .post {
-            post = Self.body(entries, type: Enctype(button?["formenctype"] ?? form["enctype"]))
+            post = Self.body(
+                entries,
+                type: Enctype(button?["formenctype"] ?? form["enctype"]),
+                encoding: encoding
+            )
         } else {
-            address.query = Self.urlEncoded(entries)
+            address.query = Self.urlEncoded(entries, encoding: encoding)
             post = nil
         }
         guard let url = URL(string: address.href) else { return nil }
@@ -55,6 +60,15 @@ struct FormSubmission: Sendable {
         self.target =
             target.unicodeScalars.contains("<") && target.utf8.contains { $0 == 9 || $0 == 10 || $0 == 13 }
             ? "_blank" : target
+    }
+
+    static func encoding(for form: Node) -> WebTextEncoding {
+        if let labels = form["accept-charset"] {
+            for label in labels.split(whereSeparator: { " \t\n\r\u{C}".contains($0) }) {
+                if let encoding = WebTextEncoding(label: String(label)) { return encoding.output }
+            }
+        }
+        return WebTextEncoding.document(form.ownerDocument).output
     }
 
     static func entries(of form: Node, submitter: Node? = nil) -> [FormEntry] {
@@ -103,7 +117,9 @@ struct FormSubmission: Sendable {
             }
             let isCharsetField =
                 field.tag == "input" && field.inputType == "hidden" && name.asciiLowercased == "_charset_"
-            entries.append(FormEntry(name, isCharsetField ? "UTF-8" : field.controlValue))
+            entries.append(
+                FormEntry(name, isCharsetField ? encoding(for: form).documentName : field.controlValue)
+            )
             if let dirname = field["dirname"], !dirname.isEmpty,
                 field.tag == "textarea"
                     || ["hidden", "text", "search", "tel", "url", "email", "password", "submit"].contains(
@@ -134,21 +150,21 @@ struct FormSubmission: Sendable {
         return "ltr"
     }
 
-    private static func urlEncoded(_ entries: [FormEntry]) -> String {
+    private static func urlEncoded(_ entries: [FormEntry], encoding: WebTextEncoding) -> String {
         let query = URLQuery()
         query.pairs = entries.map(\.normalizedPair)
-        return query.serialized
+        return query.serialized(using: encoding)
     }
 
-    private static func body(_ entries: [FormEntry], type: Enctype) -> FormPost {
+    private static func body(_ entries: [FormEntry], type: Enctype, encoding: WebTextEncoding) -> FormPost {
         var data = Data()
         switch type {
         case .urlEncoded:
-            data = Data(urlEncoded(entries).utf8)
+            data = Data(urlEncoded(entries, encoding: encoding).utf8)
         case .plain:
             for item in entries {
                 let entry = item.normalizedPair
-                data.append(contentsOf: "\(entry.name)=\(entry.value)\r\n".utf8)
+                data.append(contentsOf: encoding.encode("\(entry.name)=\(entry.value)\r\n") { "&#\($0);" })
             }
         case .multipart: return FormDataCodec.multipart(entries)
         }

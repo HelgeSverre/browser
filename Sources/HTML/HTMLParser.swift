@@ -21,6 +21,22 @@ public enum HTMLParser {
         return builder.finish()
     }
 
+    package static func encodingDeclarations(_ source: String) -> [(charset: String?, contentType: String?)] {
+        var tokenizer = Tokenizer(source, scriptingEnabled: true)
+        var declarations: [(String?, String?)] = []
+        tokenizer.tokenize { token in
+            guard case .startTag("meta", let attributes, _, _) = token else { return }
+            if let charset = attributes["charset"] {
+                declarations.append((charset, nil))
+            } else if attributes["http-equiv"]?.asciiLowercased == "content-type",
+                let content = attributes["content"]
+            {
+                declarations.append((nil, content))
+            }
+        }
+        return declarations
+    }
+
     package static func parseInert(
         _ source: String,
         fragmentContext: Node? = nil,

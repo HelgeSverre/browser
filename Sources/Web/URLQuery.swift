@@ -27,9 +27,16 @@ enum URLCoding {
         }
     }
 
-    func encode(_ input: String) -> String {
+    func encode(_ input: String) -> String { percentEncode(input.utf8) }
+
+    func encode(_ input: String, using encoding: WebTextEncoding) -> String {
+        if encoding == .utf8 { return encode(input) }
+        return percentEncode(encoding.encode(input) { self == .form ? "&#\($0);" : "%26%23\($0)%3B" })
+    }
+
+    private func percentEncode(_ input: some Sequence<UInt8>) -> String {
         var bytes: [UInt8] = []
-        for byte in input.utf8 {
+        for byte in input {
             if self == .form && byte == 32 {
                 bytes.append(43)
             } else if escapes(byte) {
@@ -104,9 +111,14 @@ final class URLQuery {
         }
     }
 
-    var serialized: String {
-        pairs.map { URLCoding.form.encode($0.name) + "=" + URLCoding.form.encode($0.value) }
-            .joined(separator: "&")
+    var serialized: String { serialized(using: .utf8) }
+
+    func serialized(using encoding: WebTextEncoding) -> String {
+        pairs.map {
+            URLCoding.form.encode($0.name, using: encoding) + "="
+                + URLCoding.form.encode($0.value, using: encoding)
+        }
+        .joined(separator: "&")
     }
 
     var query: String? { original ?? (pairs.isEmpty ? nil : serialized) }
