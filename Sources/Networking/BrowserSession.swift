@@ -445,18 +445,20 @@ public actor BrowserSession {
         let initiator = opaqueInitiator ? nil : referrer
         return try await request(
             url,
-            site: site,
-            secureContext: secureContext ?? topLevel,
-            kind: topLevel == nil ? .navigation : .subresource,
-            topLevel: opaqueInitiator ? nil : topLevel,
-            requestPolicy: requestPolicy,
-            form: formPost.map { FormRequest($0, from: initiator) },
-            referrer: initiator.map { RequestReferrer($0, policy: referrerPolicy) },
-            defaultAccept: defaultAccept,
-            maxBytes: maxBytes,
-            inspector: inspector,
-            clientHints: clientHints,
-            timingForDocument: timingForDocument
+            options: RequestOptions(
+                site: site,
+                secureContext: secureContext ?? topLevel,
+                kind: topLevel == nil ? .navigation : .subresource,
+                topLevel: opaqueInitiator ? nil : topLevel,
+                requestPolicy: requestPolicy,
+                form: formPost.map { FormRequest($0, from: initiator) },
+                referrer: initiator.map { RequestReferrer($0, policy: referrerPolicy) },
+                defaultAccept: defaultAccept,
+                maxBytes: maxBytes,
+                inspector: inspector,
+                clientHints: clientHints,
+                timingForDocument: timingForDocument
+            )
         ).response
     }
 
@@ -489,16 +491,18 @@ public actor BrowserSession {
         }
         return try await request(
             url,
-            site: provenance.site,
-            secureContext: nil,
-            kind: .navigation,
-            cachePolicy: source.cachePolicy,
-            requestPolicy: requestPolicy,
-            form: formPost.map { FormRequest($0, from: provenance.initiator) },
-            referrer: referrer,
-            downloadFolder: downloadFolder,
-            inspector: inspector,
-            clientHints: clientHints
+            options: RequestOptions(
+                site: provenance.site,
+                secureContext: nil,
+                kind: .navigation,
+                cachePolicy: source.cachePolicy,
+                requestPolicy: requestPolicy,
+                form: formPost.map { FormRequest($0, from: provenance.initiator) },
+                referrer: referrer,
+                downloadFolder: downloadFolder,
+                inspector: inspector,
+                clientHints: clientHints
+            )
         ).response
     }
 
@@ -541,16 +545,18 @@ public actor BrowserSession {
     ) async throws -> Response {
         try await scriptRequest(
             url,
-            from: owner,
-            credentials: credentials,
-            fetchMode: fetchMode,
-            referrer: referrer,
-            requestPolicy: requestPolicy,
-            opaqueImport: opaqueImport,
-            method: method,
-            defaultAccept: defaultAccept,
-            inspector: inspector,
-            clientHints: clientHints
+            options: ScriptRequestOptions(
+                owner: owner,
+                credentials: credentials,
+                fetchMode: fetchMode,
+                referrer: referrer,
+                requestPolicy: requestPolicy,
+                opaqueImport: opaqueImport,
+                method: method,
+                defaultAccept: defaultAccept,
+                inspector: inspector,
+                clientHints: clientHints
+            )
         ).response
     }
 
@@ -574,20 +580,22 @@ public actor BrowserSession {
     ) async throws -> ResponseStream {
         let transfer = try await scriptRequest(
             url,
-            from: owner,
-            topLevel: topLevel,
-            credentials: credentials,
-            fetchMode: fetchMode,
-            referrer: referrer,
-            requestPolicy: requestPolicy,
-            opaqueImport: false,
-            method: method,
-            headers: headers,
-            cacheMode: cacheMode,
-            inspector: inspector,
-            streaming: true,
-            maxBytes: maxBytes,
-            clientHints: clientHints
+            options: ScriptRequestOptions(
+                owner: owner,
+                topLevel: topLevel,
+                credentials: credentials,
+                fetchMode: fetchMode,
+                referrer: referrer,
+                requestPolicy: requestPolicy,
+                opaqueImport: false,
+                method: method,
+                headers: headers,
+                cacheMode: cacheMode,
+                inspector: inspector,
+                streaming: true,
+                maxBytes: maxBytes,
+                clientHints: clientHints
+            )
         )
         return ResponseStream(
             head: transfer.response,
@@ -615,16 +623,18 @@ public actor BrowserSession {
         }
         let transfer = try await request(
             url,
-            site: documentURL,
-            secureContext: documentURL,
-            kind: .subresource,
-            topLevel: documentURL,
-            requestPolicy: requestPolicy,
-            referrer: RequestReferrer(documentURL, policy: .strictOriginWhenCrossOrigin),
-            requestHeaders: headers,
-            streaming: true,
-            inspector: inspector,
-            clientHints: nil
+            options: RequestOptions(
+                site: documentURL,
+                secureContext: documentURL,
+                kind: .subresource,
+                topLevel: documentURL,
+                requestPolicy: requestPolicy,
+                referrer: RequestReferrer(documentURL, policy: .strictOriginWhenCrossOrigin),
+                requestHeaders: headers,
+                streaming: true,
+                inspector: inspector,
+                clientHints: nil
+            )
         )
         return ResponseStream(
             head: transfer.response,
@@ -640,78 +650,103 @@ public actor BrowserSession {
         let collector: ResponseCollector
     }
 
+    private struct ScriptRequestOptions {
+        var owner: URL
+        var topLevel: URL? = nil
+        var credentials: ScriptCredentials
+        var fetchMode: ScriptFetchMode? = nil
+        var referrer: RequestReferrer? = nil
+        var requestPolicy: ResourceRequestPolicy? = nil
+        var opaqueImport: Bool = false
+        var method: FetchMethod = .get
+        var headers: AuthorRequestHeaders = .init()
+        var defaultAccept: String? = nil
+        var cacheMode: FetchCacheMode = .default
+        var inspector: NetworkLog.Source? = nil
+        var streaming: Bool = false
+        var maxBytes: Int = .max
+        var clientHints: ClientHintContext? = nil
+    }
+
+    private struct RequestOptions {
+        var site: URL?
+        var secureContext: URL?
+        var kind: RequestKind
+        var topLevel: URL? = nil
+        var cachePolicy: URLRequest.CachePolicy = .useProtocolCachePolicy
+        var requestPolicy: ResourceRequestPolicy? = nil
+        var script: ScriptRequest? = nil
+        var form: FormRequest? = nil
+        var referrer: RequestReferrer? = nil
+        var requestHeaders: [String: String] = [:]
+        var defaultAccept: String? = nil
+        var opaqueImport: Bool = false
+        var downloadFolder: URL? = nil
+        var streaming: Bool = false
+        var maxBytes: Int = .max
+        var inspector: NetworkLog.Source? = nil
+        var clientHints: ClientHintContext? = nil
+        var timingForDocument: Bool = false
+    }
+
     private func scriptRequest(
         _ url: URL,
-        from owner: URL,
-        topLevel: URL? = nil,
-        credentials: ScriptCredentials,
-        fetchMode: ScriptFetchMode? = nil,
-        referrer: RequestReferrer?,
-        requestPolicy: ResourceRequestPolicy?,
-        opaqueImport: Bool,
-        method: FetchMethod,
-        headers: AuthorRequestHeaders = .init(),
-        defaultAccept: String? = nil,
-        cacheMode: FetchCacheMode = .default,
-        inspector: NetworkLog.Source?,
-        streaming: Bool = false,
-        maxBytes: Int = .max,
-        clientHints: ClientHintContext? = nil
+        options: ScriptRequestOptions
     ) async throws -> Transfer {
         let script: ScriptRequest
         do {
             script = try ScriptRequest(
-                documentURL: owner,
-                topLevel: topLevel,
-                credentials: opaqueImport ? .sameOrigin : credentials,
-                cacheMode: cacheMode,
-                fetchMode: fetchMode,
-                method: opaqueImport ? .get : method,
-                headers: opaqueImport ? .init() : headers
+                documentURL: options.owner,
+                topLevel: options.topLevel,
+                credentials: options.opaqueImport ? .sameOrigin : options.credentials,
+                cacheMode: options.cacheMode,
+                fetchMode: options.fetchMode,
+                method: options.opaqueImport ? .get : options.method,
+                headers: options.opaqueImport ? .init() : options.headers
             )
         } catch {
-            inspector?.begin(url, method: method.name).fail(error)
+            options.inspector?.begin(url, method: options.method.name).fail(error)
             throw error
         }
         return try await request(
             url,
-            site: owner,
-            secureContext: owner,
-            kind: .subresource,
-            topLevel: topLevel ?? owner,
-            requestPolicy: requestPolicy,
-            script: script,
-            referrer: referrer,
-            defaultAccept: defaultAccept,
-            opaqueImport: opaqueImport,
-            streaming: streaming,
-            maxBytes: maxBytes,
-            inspector: inspector,
-            clientHints: clientHints
+            options: RequestOptions(
+                site: options.owner,
+                secureContext: options.owner,
+                kind: .subresource,
+                topLevel: options.topLevel ?? options.owner,
+                requestPolicy: options.requestPolicy,
+                script: script,
+                referrer: options.referrer,
+                defaultAccept: options.defaultAccept,
+                opaqueImport: options.opaqueImport,
+                streaming: options.streaming,
+                maxBytes: options.maxBytes,
+                inspector: options.inspector,
+                clientHints: options.clientHints
+            )
         )
     }
 
     private func request(
         _ url: URL,
-        site: URL?,
-        secureContext: URL?,
-        kind: RequestKind,
-        topLevel: URL? = nil,
-        cachePolicy: URLRequest.CachePolicy = .useProtocolCachePolicy,
-        requestPolicy: ResourceRequestPolicy?,
-        script: ScriptRequest? = nil,
-        form: FormRequest? = nil,
-        referrer: RequestReferrer? = nil,
-        requestHeaders: [String: String] = [:],
-        defaultAccept: String? = nil,
-        opaqueImport: Bool = false,
-        downloadFolder: URL? = nil,
-        streaming: Bool = false,
-        maxBytes: Int = .max,
-        inspector: NetworkLog.Source?,
-        clientHints context: ClientHintContext?,
-        timingForDocument: Bool = false
+        options: RequestOptions
     ) async throws -> Transfer {
+        let site = options.site
+        let secureContext = options.secureContext
+        let kind = options.kind
+        let topLevel = options.topLevel
+        let cachePolicy = options.cachePolicy
+        let requestPolicy = options.requestPolicy
+        let requestHeaders = options.requestHeaders
+        let defaultAccept = options.defaultAccept
+        let opaqueImport = options.opaqueImport
+        let downloadFolder = options.downloadFolder
+        let streaming = options.streaming
+        let maxBytes = options.maxBytes
+        let inspector = options.inspector
+        let context = options.clientHints
+        let timingForDocument = options.timingForDocument
         let cookieSite = site.flatMap(schemefulSite)
         let requiresHTTPS = kind == .subresource && secureContext?.scheme?.lowercased() == "https"
         var hints = context ?? (kind == .navigation ? .navigation : nil)
@@ -725,11 +760,11 @@ public actor BrowserSession {
         var redirects = 0
         var crossedOrigin = false
         var timingAllowPassed = true
-        let clientOrigin = (script == nil ? secureContext : site).flatMap(HTTPOrigin.init)
-        let checkTimingAccess = (script != nil && !opaqueImport) || timingForDocument
-        var script = script
-        var form = form
-        var currentReferrer = referrer
+        let clientOrigin = (options.script == nil ? secureContext : site).flatMap(HTTPOrigin.init)
+        let checkTimingAccess = (options.script != nil && !opaqueImport) || timingForDocument
+        var script = options.script
+        var form = options.form
+        var currentReferrer = options.referrer
         while true {
             let method = script?.method.name ?? (form?.post == nil ? "GET" : "POST")
             var hop: NetworkLog.Hop?
@@ -884,7 +919,7 @@ public actor BrowserSession {
                         redirectStart = nil
                         redirectEnd = nil
                         current = url
-                        currentReferrer = referrer
+                        currentReferrer = options.referrer
                         crossedSite = cookieSite == nil
                         crossedOrigin = false
                         redirects = 0
