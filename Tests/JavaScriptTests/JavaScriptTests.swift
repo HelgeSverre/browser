@@ -1808,6 +1808,147 @@ struct JavaScriptTests {
                 """
             ).description == "4,6,13,true,-8"
         )
+
+        // Direct 3/4-arg calls, member inline cache invalidation, and typed-array element fast paths.
+        #expect(
+            try context.evaluate(
+                """
+                function Box(x, y, z) { this.x = x; this.y = y; this.z = z; }
+                Box.prototype.mix = function (a, b, c) { return this.x * a + this.y * b + this.z * c; };
+                function pack4(a, b, c, d) { return (a || 0) + (b || 0) * 10 + (c || 0) * 100 + (d || 0) * 1000; }
+                const first = new Box(1, 2, 3);
+                const second = new Box(4, 5, 6);
+                const m1 = first.mix(1, 2, 3);
+                const m2 = second.mix(1, 2, 3);
+                first.x = 10;
+                const m3 = first.mix(1, 0, 0);
+                const m4 = second.mix(1, 0, 0);
+                Box.prototype.mix = function (a, b, c) { return a + b + c; };
+                const m5 = first.mix(1, 2, 3);
+                const altProto = { mix(a, b, c) { return 99 + a + b + c; } };
+                Object.setPrototypeOf(second, altProto);
+                const m6 = second.mix(1, 0, 0);
+                Object.defineProperty(first, 'x', { get() { return 77; }, configurable: true });
+                const g1 = first.x;
+                const shadow = Object.create({ tag: 'proto' });
+                const s1 = shadow.tag;
+                shadow.tag = 'own';
+                const s2 = shadow.tag;
+                delete shadow.tag;
+                const s3 = shadow.tag;
+                const f32 = new Float32Array(4);
+                f32[1] = 2.5;
+                const u8 = new Uint8Array(2);
+                const assigned = (u8[0] = 300);
+                u8[5] = 9;
+                [
+                    pack4(1, 2, 3, 4),
+                    pack4(1, 2, 3),
+                    m1, m2, m3, m4, m5, m6,
+                    g1, s1, s2, s3,
+                    f32[1], f32[9] === undefined,
+                    assigned, u8[0], u8[5] === undefined,
+                ].join();
+                """
+            ).description == "4321,321,14,32,10,4,6,100,77,proto,own,proto,2.5,true,300,44,true"
+        )
+
+        // Numeric for-loop fast path honors counter/limit mutation, fallback types, labels, and TDZ.
+        #expect(
+            try context.evaluate(
+                """
+                let sum = 0;
+                let limit = 6;
+                for (let i = 0; i < limit; i++) {
+                    if (i === 1) limit = 5;
+                    if (i === 2) { i += 1; continue; }
+                    sum += i;
+                }
+                let mixed = '';
+                for (let k = 0; k < 4; k++) {
+                    mixed += k;
+                    if (k === 1) k = '2';
+                }
+                let labeled = 0;
+                outerLoop: for (let i = 0; i < 4; i++) {
+                    for (let j = 0; j < 4; j++) {
+                        if (j === 2) break outerLoop;
+                        labeled += 1;
+                    }
+                }
+                let tdzName = '';
+                try { for (let z = z; z < 1; z++) {} } catch (e) { tdzName = e.name; }
+                [sum, mixed, labeled, tdzName].join();
+                """
+            ).description == "5,013,2,ReferenceError"
+        )
+
+        // Simple destructuring fast paths preserve nullish errors, sparse holes, and iterator hooks.
+        #expect(
+            try context.evaluate(
+                """
+                const src = { x: 2, y: 4, z: 6 };
+                const { x, y, z } = src;
+                const [p0, , p2, p3] = [10, 20, 30];
+                let nullErr = '';
+                try { const { a } = null; } catch (e) { nullErr = e.name; }
+                const holeArr = [1, , 3];
+                Object.defineProperty(holeArr, 1, { value: 88 });
+                const [h0, h1, h2] = holeArr;
+                const custom = [1, 2];
+                const origIter = Array.prototype[Symbol.iterator];
+                Array.prototype[Symbol.iterator] = function () {
+                    let i = 0;
+                    return { next: () => i < 2 ? { value: 100 + i++, done: false } : { done: true } };
+                };
+                const [c0, c1] = custom;
+                Array.prototype[Symbol.iterator] = origIter;
+                [x + y + z, p0, p2, p3 === undefined, nullErr, h0, h1, h2, c0, c1].join();
+                """
+            ).description == "12,10,30,true,TypeError,1,88,3,100,101"
+        )
+
+        // Global var writes and updates invalidate cached `this.name` reads on the global object.
+        #expect(
+            try context.evaluate(
+                """
+                var readGlobal = Function.call(this, 'return this.globalCounter;');
+                var gv0 = readGlobal();
+                var globalCounter = 4;
+                var gv1 = readGlobal();
+                globalCounter++;
+                var gv2 = readGlobal();
+                [gv0 === undefined, gv1, gv2].join();
+                """
+            ).description == "true,4,5"
+        )
+        #expect(
+            try context.evaluate(
+                """
+                (() => {
+                    let i = 0;
+                    const box = { i: 5 };
+                    let seen = [];
+                    with (box) {
+                        for (i = 0; i < 3; i++) seen.push(i);
+                    }
+                    let evalSeen = [];
+                    for (var j = 0; j < 4; j++) {
+                        if (j === 1) eval("var j = 2");
+                        evalSeen.push(j);
+                    }
+                    let holeCalls = 0;
+                    Object.defineProperty(Array.prototype, 1, {
+                        configurable: true,
+                        get() { holeCalls++; return 9; }
+                    });
+                    const [first, ,] = [1, , ];
+                    delete Array.prototype[1];
+                    return [seen.join(''), i, box.i, evalSeen.join(''), first, holeCalls].join(',');
+                })()
+                """
+            ).description == "012,0,3,023,1,1"
+        )
     }
 
     @Test("lazy built-in function properties preserve descriptor, order, deletion and integrity semantics")

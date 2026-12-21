@@ -497,7 +497,7 @@ struct JSCallArguments {
     init(_ expressions: [JSExpression]) {
         self.expressions = expressions
         needsListFrame = !expressions.allSatisfy(\.isLeafArgument)
-        canPassDirectly = expressions.count <= 2 && !expressions.contains(where: \.isSpread)
+        canPassDirectly = expressions.count <= 4 && !expressions.contains(where: \.isSpread)
         var values: [JSValue] = []
         for expression in expressions {
             guard case .literal(let value) = expression else {

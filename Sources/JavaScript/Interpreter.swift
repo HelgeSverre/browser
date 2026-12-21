@@ -61,18 +61,70 @@ final class JSInterpreter {
     /// eager allocation larger than physical memory before asking Swift for it.
     static let maximumMaterializedBytes = Int(clamping: ProcessInfo.processInfo.physicalMemory)
 
+    /// Hot scalar execution state stored outside class exclusivity tracking.
+    /// `JSInterpreter` runs strictly single-threaded within a `JSContext`.
+    struct ExecutionState {
+        var stepsRemaining = 0
+        var callDepth = 0
+        var strict = false
+        var stackLimit = NativeStackLimit()
+        var hasSourceStack = false
+        var memberStructEpoch: UInt64 = 1
+        var protoHolderMask: UInt64 = 0
+        var currentNodeRaw: UnsafeMutableRawPointer?
+    }
+
+    /// Monomorphic direct-mapped property inline cache entry, cleared between
+    /// activations so cached references never retain objects across GC turns.
+    struct MemberICEntry {
+        var site: UnsafeRawPointer?
+        var object: JSObject?
+        var proto: JSObject?
+        var packed = PackedASCII()
+        var value: JSValue = .undefined
+        var structEpoch: UInt64 = 0
+        var ownEpoch: UInt64 = 0
+        var isProto = false
+
+        mutating func clear() {
+            site = nil
+            object = nil
+            proto = nil
+            value = .undefined
+            structEpoch = 0
+        }
+    }
+
+    static let memberCacheCount = 256
+    static let memberCacheMask = memberCacheCount - 1
+    static let ownEpochCount = 64
+    static let ownEpochMask = ownEpochCount - 1
+
     let limits: JSExecutionLimits
     let realm = JSRealm()
-    var stepsRemaining = 0
+    let executionState: UnsafeMutablePointer<ExecutionState>
+    let memberCache: UnsafeMutablePointer<MemberICEntry>
+    let ownEpochs: UnsafeMutablePointer<UInt64>
+    var stepsRemaining: Int {
+        @inline(__always) get { executionState.pointee.stepsRemaining }
+        @inline(__always) set { executionState.pointee.stepsRemaining = newValue }
+    }
     var interruptionRequested: (@Sendable () -> Bool)?
     var redactThrownValues = false
-    var sourceStack: JSSourceStack?
+    var sourceStack: JSSourceStack? {
+        didSet { executionState.pointee.hasSourceStack = sourceStack != nil }
+    }
     var captureException: ((JSValue?) -> Void)?
     var activations = 0
-    private var stackLimit = NativeStackLimit()
-    var callDepth = 0
+    var callDepth: Int {
+        @inline(__always) get { executionState.pointee.callDepth }
+        @inline(__always) set { executionState.pointee.callDepth = newValue }
+    }
     /// Whether the running code is strict mode code.
-    var strict = false
+    var strict: Bool {
+        @inline(__always) get { executionState.pointee.strict }
+        @inline(__always) set { executionState.pointee.strict = newValue }
+    }
     var nextAsyncModuleOrder = 0
     /// Invalidates cached static binding resolutions when a direct eval changes a scope.
     var bindingEpoch: UInt64 = 0
@@ -128,6 +180,8 @@ final class JSInterpreter {
     var throwTypeError: JSObject?
     /// `%Array.prototype.values%`, which arguments objects share as their iterator method.
     var arrayValues: JSObject?
+    /// Initial `%ArrayIteratorPrototype%.next`, used to guard fast array destructuring.
+    var initialArrayIteratorNext: JSObject?
     var generatorPrototypeObject = JSObject(prototype: nil)
     var generatorFunctionPrototype = JSObject(prototype: nil)
     var promiseConstructor: JSObject?
@@ -162,6 +216,12 @@ final class JSInterpreter {
 
     init(limits: JSExecutionLimits) {
         self.limits = limits
+        executionState = UnsafeMutablePointer<ExecutionState>.allocate(capacity: 1)
+        executionState.initialize(to: ExecutionState())
+        memberCache = UnsafeMutablePointer<MemberICEntry>.allocate(capacity: Self.memberCacheCount)
+        memberCache.initialize(repeating: MemberICEntry(), count: Self.memberCacheCount)
+        ownEpochs = UnsafeMutablePointer<UInt64>.allocate(capacity: Self.ownEpochCount)
+        ownEpochs.initialize(repeating: 1, count: Self.ownEpochCount)
         objectPrototype = JSObject(prototype: nil)
         functionPrototype = JSObject(prototype: objectPrototype, kind: .function)
         asyncFunctionPrototype = JSObject(prototype: functionPrototype)
@@ -203,6 +263,20 @@ final class JSInterpreter {
         globalObjectScope.registeredInRealm = true
         globalScope.registeredInRealm = true
         installIntrinsics()
+        if case .data(.object(let next)) = arrayIteratorPrototypeObject.ownProperty("next")?.slot {
+            initialArrayIteratorNext = next
+        }
+    }
+
+    deinit {
+        for index in 0..<Self.memberCacheCount {
+            (memberCache + index).deinitialize(count: 1)
+        }
+        memberCache.deallocate()
+        ownEpochs.deinitialize(count: Self.ownEpochCount)
+        ownEpochs.deallocate()
+        executionState.deinitialize(count: 1)
+        executionState.deallocate()
     }
 
     // MARK: Allocation
@@ -310,6 +384,7 @@ final class JSInterpreter {
     /// Breaks every reference cycle in the realm. The context cannot evaluate code afterwards, and
     /// values obtained from it lose their properties.
     func releaseObjectGraph() {
+        clearMemberCache()
         realm.releaseReferences()
         for object in permanentObjects { object.releaseReferences() }
         globalObjectScope.releaseReferences()
@@ -437,10 +512,13 @@ final class JSInterpreter {
 
     private func beginActivation() {
         if activations == 0 {
-            sourceStack?.unwinding = nil
-            sourceStack?.lastException = nil
-            stepsRemaining = limits.maximumSteps
-            stackLimit = NativeStackLimit()
+            if executionState.pointee.hasSourceStack {
+                sourceStack?.unwinding = nil
+                sourceStack?.lastException = nil
+            }
+            executionState.pointee.stepsRemaining = limits.maximumSteps
+            executionState.pointee.stackLimit = NativeStackLimit()
+            executionState.pointee.memberStructEpoch &+= 1
         }
         activations += 1
     }
@@ -448,6 +526,7 @@ final class JSInterpreter {
     private func endActivation() {
         activations -= 1
         if activations == 0 {
+            clearMemberCache()
             realm.finishRegistration()
             clearKeptObjects()
         }
@@ -466,19 +545,26 @@ final class JSInterpreter {
     }
 
     func checkStack() throws {
-        guard stackLimit.hasSpace else { throw JSError.range("native stack nesting is too deep") }
+        guard executionState.pointee.stackLimit.hasSpace else {
+            throw JSError.range("native stack nesting is too deep")
+        }
     }
 
     @inline(__always) func step() throws {
-        guard stepsRemaining > 0 else { throw JSError.budgetExceeded("maximumSteps reached") }
+        let remaining = executionState.pointee.stepsRemaining
+        guard remaining > 0 else { throw JSError.budgetExceeded("maximumSteps reached") }
         // Poll at bounded intervals to keep host synchronization off the hot path.
-        if stepsRemaining & 63 == 0 {
-            try checkStack()
-            if stepsRemaining & 255 == 0, interruptionRequested?() == true {
-                throw JSError.budgetExceeded("execution interrupted")
-            }
+        if remaining & 63 == 0 {
+            try checkPeriodicGuards(remaining)
         }
-        stepsRemaining -= 1
+        executionState.pointee.stepsRemaining = remaining &- 1
+    }
+
+    @inline(never) private func checkPeriodicGuards(_ remaining: Int) throws {
+        try checkStack()
+        if remaining & 255 == 0, interruptionRequested?() == true {
+            throw JSError.budgetExceeded("execution interrupted")
+        }
     }
 
     // MARK: Jobs
@@ -581,6 +667,158 @@ final class JSInterpreter {
         )
     }
 
+    // MARK: Property inline cache
+
+    @inline(__always)
+    static func objectBucket(_ object: JSObject) -> Int {
+        (Int(bitPattern: ObjectIdentifier(object)) >> 4) & ownEpochMask
+    }
+
+    @inline(__always)
+    static func packedEqual(_ left: PackedASCII, _ right: PackedASCII) -> Bool {
+        left.length == right.length && left.word0 == right.word0 && left.word1 == right.word1
+    }
+
+    @inline(__always)
+    func memberSite(for object: JSExpression, packed: PackedASCII) -> UnsafeRawPointer? {
+        if case .identifier(let identifier) = object {
+            return UnsafeRawPointer(Unmanaged.passUnretained(identifier).toOpaque())
+        }
+        if case .this = object, let nodeRaw = executionState.pointee.currentNodeRaw {
+            return UnsafeRawPointer(
+                bitPattern: UInt(bitPattern: nodeRaw) ^ UInt(truncatingIfNeeded: packed.hash)
+            )
+        }
+        return nil
+    }
+
+    @inline(__always)
+    func invalidateOwnProperty(_ object: JSObject, packed: PackedASCII) {
+        let bucket = Self.objectBucket(object)
+        let epochSlot = (bucket ^ Int(truncatingIfNeeded: packed.hash)) & Self.ownEpochMask
+        ownEpochs[epochSlot] &+= 1
+        if (executionState.pointee.protoHolderMask & (1 << UInt64(bucket))) != 0 {
+            executionState.pointee.memberStructEpoch &+= 1
+        }
+    }
+
+    @inline(__always)
+    func invalidateOwnProperty(_ object: JSObject, _ key: JSPropertyKey) {
+        if case .string(let name) = key, let packed = name.packedASCII {
+            invalidateOwnProperty(object, packed: packed)
+        } else {
+            executionState.pointee.memberStructEpoch &+= 1
+        }
+    }
+
+    @inline(__always)
+    func invalidateOwnProperty(_ object: JSObject, _ identifier: JSIdentifier) {
+        if let packed = identifier.packed {
+            invalidateOwnProperty(object, packed: packed)
+        } else {
+            executionState.pointee.memberStructEpoch &+= 1
+        }
+    }
+
+    @inline(__always)
+    func invalidateMemberStructure() {
+        executionState.pointee.memberStructEpoch &+= 1
+    }
+
+    func clearMemberCache() {
+        for index in 0..<Self.memberCacheCount {
+            memberCache[index].clear()
+        }
+        executionState.pointee.protoHolderMask = 0
+    }
+
+    @inline(__always)
+    func getNamed(_ base: JSValue, _ name: JSString, packed: PackedASCII?, site: UnsafeRawPointer?) throws
+        -> JSValue
+    {
+        if case .object(let object) = base, let packed, object.supportsPackedLookup {
+            if let site {
+                let structEpoch = executionState.pointee.memberStructEpoch
+                let index =
+                    (Int(bitPattern: site) >> 3 ^ Int(truncatingIfNeeded: packed.hash))
+                    & Self.memberCacheMask
+                let entry = memberCache + index
+                if entry.pointee.structEpoch == structEpoch,
+                    entry.pointee.site == site,
+                    Self.packedEqual(entry.pointee.packed, packed)
+                {
+                    if entry.pointee.isProto {
+                        if !object.usesIntrinsicPrototype,
+                            object.prototype === entry.pointee.proto,
+                            entry.pointee.object === object
+                        {
+                            return entry.pointee.value
+                        }
+                    } else if entry.pointee.object === object {
+                        let epochSlot =
+                            (Self.objectBucket(object) ^ Int(truncatingIfNeeded: packed.hash))
+                            & Self.ownEpochMask
+                        if entry.pointee.ownEpoch == ownEpochs[epochSlot] {
+                            return entry.pointee.value
+                        }
+                    }
+                }
+                return try getNamedSlow(object, name, packed: packed, site: site, entry: entry)
+            }
+            if let value = object.fastOwnDataValue(packed: packed) { return value }
+        }
+        return try getValue(base, .string(name), packed: packed)
+    }
+
+    private func getNamedSlow(
+        _ object: JSObject,
+        _ name: JSString,
+        packed: PackedASCII,
+        site: UnsafeRawPointer,
+        entry: UnsafeMutablePointer<MemberICEntry>
+    ) throws -> JSValue {
+        if let value = object.fastOwnDataValue(packed: packed) {
+            let epochSlot =
+                (Self.objectBucket(object) ^ Int(truncatingIfNeeded: packed.hash)) & Self.ownEpochMask
+            entry.pointee.site = site
+            entry.pointee.object = object
+            entry.pointee.proto = nil
+            entry.pointee.packed = packed
+            entry.pointee.value = value
+            entry.pointee.structEpoch = executionState.pointee.memberStructEpoch
+            entry.pointee.ownEpoch = ownEpochs[epochSlot]
+            entry.pointee.isProto = false
+            return value
+        }
+        if !object.usesIntrinsicPrototype,
+            let proto = object.prototype,
+            proto.supportsPackedLookup,
+            object.fastContainsOwn(.string(name)) == false
+        {
+            if entry.pointee.isProto,
+                entry.pointee.structEpoch == executionState.pointee.memberStructEpoch,
+                entry.pointee.site == site,
+                entry.pointee.proto === proto,
+                Self.packedEqual(entry.pointee.packed, packed)
+            {
+                return entry.pointee.value
+            }
+            if let value = proto.fastOwnDataValue(packed: packed) {
+                let protoBucket = Self.objectBucket(proto)
+                executionState.pointee.protoHolderMask |= 1 << UInt64(protoBucket)
+                entry.pointee.site = site
+                entry.pointee.object = object
+                entry.pointee.proto = proto
+                entry.pointee.packed = packed
+                entry.pointee.value = value
+                entry.pointee.structEpoch = executionState.pointee.memberStructEpoch
+                entry.pointee.isProto = true
+                return value
+            }
+        }
+        return try get(object, .string(name), receiver: .object(object), packed: packed)
+    }
+
     // MARK: Property access
 
     func prototype(of object: JSObject) -> JSObject? {
@@ -671,8 +909,12 @@ final class JSInterpreter {
         case .object(let object):
             if object.proxy != nil { return nil }
             if object.kind == .array, index < object.elements.count { return object.elements[index] }
-            if let view = object.typedArray {
-                return try view.element(at: index) ?? .undefined
+            if object.kind == .typedArray, let view = object.typedArray {
+                guard !view.isDetached, index < view.length else { return .undefined }
+                return try view.elementKind.read(
+                    from: view.buffer,
+                    at: view.byteOffset + index * view.elementKind.byteWidth
+                )
             }
             return nil
         case .string(let text):
@@ -691,7 +933,15 @@ final class JSInterpreter {
             object.elements[index] = value
             return true
         }
-        if let view = object.typedArray, !view.isDetached, index < view.length {
+        if object.kind == .typedArray, let view = object.typedArray, !view.isDetached, index < view.length {
+            if !view.elementKind.isBigInt, case .number = value {
+                try view.elementKind.write(
+                    value,
+                    to: view.buffer,
+                    at: view.byteOffset + index * view.elementKind.byteWidth
+                )
+                return true
+            }
             _ = try typedArraySet(object, index: index, value: value)
             return true
         }
@@ -765,8 +1015,10 @@ final class JSInterpreter {
 
     func set(_ object: JSObject, _ key: JSPropertyKey, _ value: JSValue, receiver: JSValue) throws -> Bool {
         if case .object(let target) = receiver, target === object, object.fastSetOwnData(key, value) {
+            invalidateOwnProperty(object, key)
             return true
         }
+        invalidateMemberStructure()
         if let integerIndex = integerIndexedProperty(object, key), let view = object.typedArray {
             if case .object(let target) = receiver, target === object {
                 let converted = try view.elementKind.convert(value, in: self)
@@ -849,6 +1101,7 @@ final class JSInterpreter {
             }
         }
         object.removeOwn(key)
+        invalidateMemberStructure()
         return true
     }
 
@@ -962,6 +1215,7 @@ final class JSInterpreter {
     func defineOwnProperty(_ object: JSObject, _ key: JSPropertyKey, _ descriptor: JSPropertyDescriptor)
         throws -> Bool
     {
+        invalidateMemberStructure()
         if let proxy = object.proxy { return try defineOwnProperty(proxy: proxy, key, descriptor) }
         if let integerIndex = integerIndexedProperty(object, key), let view = object.typedArray {
             guard case .index(let index) = integerIndex else { return false }
@@ -1515,6 +1769,7 @@ final class JSInterpreter {
 
     @inline(__always)
     func callHost(_ body: ([JSValue]) throws -> JSValue, arguments: [JSValue]) throws -> JSValue {
+        defer { invalidateMemberStructure() }
         do {
             return realm.adopt(try body(arguments))
         } catch let exception as JSHostException {
@@ -1773,17 +2028,21 @@ final class JSInterpreter {
         recycleScopes: Bool,
         scopeOut: UnsafeMutablePointer<JSScope?>?
     ) throws -> JSValue {
-        guard callDepth < limits.maximumCallDepth else { throw JSError.range("maximumCallDepth reached") }
-        callDepth += 1
-        sourceStack?.push(node.name ?? node.inferredName)
-        let savedStrict = strict
+        let savedDepth = executionState.pointee.callDepth
+        guard savedDepth < limits.maximumCallDepth else { throw JSError.range("maximumCallDepth reached") }
+        let savedStrict = executionState.pointee.strict
+        let savedNodeRaw = executionState.pointee.currentNodeRaw
+        let hasStack = executionState.pointee.hasSourceStack
+        executionState.pointee.callDepth = savedDepth + 1
+        executionState.pointee.strict = node.strict
+        executionState.pointee.currentNodeRaw = Unmanaged.passUnretained(node).toOpaque()
+        if hasStack { sourceStack?.push(node.name ?? node.inferredName) }
         defer {
-            sourceStack?.pop()
-            callDepth -= 1
-            strict = savedStrict
+            if hasStack { sourceStack?.pop() }
+            executionState.pointee.callDepth = savedDepth
+            executionState.pointee.strict = savedStrict
+            executionState.pointee.currentNodeRaw = savedNodeRaw
         }
-
-        strict = node.strict
         if node.formals == nil, !node.usesArguments {
             let scope = try prepareSimpleUser(
                 node,
@@ -1884,7 +2143,9 @@ final class JSInterpreter {
         this: JSValue,
         argCount: Int,
         arg0: JSValue,
-        arg1: JSValue
+        arg1: JSValue,
+        arg2: JSValue,
+        arg3: JSValue
     ) throws -> JSScope {
         let (scope, reused) = acquireFunctionScope(for: node, parent: closure)
         if !reused {
@@ -1924,9 +2185,17 @@ final class JSInterpreter {
                 var v1 = argCount > 1 ? arg1 : .undefined
                 scope.bindValue(named: node.parameterIdentifiers[1], &v1)
                 if parameterCount > 2 {
-                    for index in 2..<parameterCount {
-                        var undefined = JSValue.undefined
-                        scope.bindValue(named: node.parameterIdentifiers[index], &undefined)
+                    var v2 = argCount > 2 ? arg2 : .undefined
+                    scope.bindValue(named: node.parameterIdentifiers[2], &v2)
+                    if parameterCount > 3 {
+                        var v3 = argCount > 3 ? arg3 : .undefined
+                        scope.bindValue(named: node.parameterIdentifiers[3], &v3)
+                        if parameterCount > 4 {
+                            for index in 4..<parameterCount {
+                                var undefined = JSValue.undefined
+                                scope.bindValue(named: node.parameterIdentifiers[index], &undefined)
+                            }
+                        }
                     }
                 }
             }
@@ -1941,7 +2210,7 @@ final class JSInterpreter {
     }
 
     /// Evaluates a simple user function without allocating an argument array for
-    /// 0, 1, or 2 arguments. Arguments are already evaluated in the caller frame.
+    /// 0 to 4 arguments. Arguments are already evaluated in the caller frame.
     func callSimpleUser(
         _ node: JSFunctionNode,
         closure: JSScope,
@@ -1949,18 +2218,25 @@ final class JSInterpreter {
         this: JSValue,
         argCount: Int,
         arg0: JSValue = .undefined,
-        arg1: JSValue = .undefined
+        arg1: JSValue = .undefined,
+        arg2: JSValue = .undefined,
+        arg3: JSValue = .undefined
     ) throws -> JSValue {
         try checkStack()
-        guard callDepth < limits.maximumCallDepth else { throw JSError.range("maximumCallDepth reached") }
-        callDepth += 1
-        sourceStack?.push(node.name ?? node.inferredName)
-        let savedStrict = strict
-        strict = node.strict
+        let savedDepth = executionState.pointee.callDepth
+        guard savedDepth < limits.maximumCallDepth else { throw JSError.range("maximumCallDepth reached") }
+        let savedStrict = executionState.pointee.strict
+        let savedNodeRaw = executionState.pointee.currentNodeRaw
+        let hasStack = executionState.pointee.hasSourceStack
+        executionState.pointee.callDepth = savedDepth + 1
+        executionState.pointee.strict = node.strict
+        executionState.pointee.currentNodeRaw = Unmanaged.passUnretained(node).toOpaque()
+        if hasStack { sourceStack?.push(node.name ?? node.inferredName) }
         defer {
-            sourceStack?.pop()
-            callDepth -= 1
-            strict = savedStrict
+            if hasStack { sourceStack?.pop() }
+            executionState.pointee.callDepth = savedDepth
+            executionState.pointee.strict = savedStrict
+            executionState.pointee.currentNodeRaw = savedNodeRaw
         }
         let scope = try prepareSimpleUserDirect(
             node,
@@ -1969,7 +2245,9 @@ final class JSInterpreter {
             this: this,
             argCount: argCount,
             arg0: arg0,
-            arg1: arg1
+            arg1: arg1,
+            arg2: arg2,
+            arg3: arg3
         )
         do {
             let result: JSValue
@@ -2731,7 +3009,10 @@ final class JSInterpreter {
         if holder.isWith || strict, try !hasProperty(object, identifier), strict {
             throw JSError.reference("'\(identifier.name)' is not defined")
         }
-        if !holder.isWith, object.fastSetOwnData(identifier, value) { return }
+        if !holder.isWith, object.fastSetOwnData(identifier, value) {
+            invalidateOwnProperty(object, identifier)
+            return
+        }
         let accepted = try set(object, identifier.name, value, receiver: .object(object))
         if !accepted, strict {
             throw JSError.type("cannot assign to read-only property '\(identifier.name)'")
@@ -2875,6 +3156,7 @@ final class JSInterpreter {
                 createGlobalFunctionBinding(name, function, deletable: true)
             } else if let object = variables.object {
                 object.defineOwn(name, JSProperty(slot: .data(.object(function))))
+                invalidateMemberStructure()
             } else if variables.bindings[name] != nil {
                 variables.bindings[name]?.value = .object(function)
             } else {
@@ -2888,6 +3170,7 @@ final class JSInterpreter {
             for name in program.varNames where object.ownProperty(name) == nil {
                 object.defineOwn(name, JSProperty(slot: .data(.undefined)))
             }
+            invalidateMemberStructure()
         } else {
             for name in program.varNames where variables.bindings[name] == nil {
                 variables.bindings[name] = JSScope.Binding(value: .undefined, deletable: !program.strict)
