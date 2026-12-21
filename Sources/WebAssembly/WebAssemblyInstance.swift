@@ -4,6 +4,7 @@ public final class WebAssemblyInstance {
     let storage = WebAssemblyStorage()
     let limits: WebAssemblyExecutionLimits
     private let execution: WebAssemblyExecutionContext
+    private var tags: [WebAssemblyTag] = []
     private var importedFunctions: [WebAssemblyFunction] = []
     private(set) var globals: [WebAssemblyGlobalInstance] = []
 
@@ -52,18 +53,29 @@ public final class WebAssemblyInstance {
                 importedFunctions.append(function)
             case (.global(let type), .global(let global)) where type == global.type:
                 globals.append(global)
+            case (.tag(let index), .tag(let tag))
+            where tag.parameters == module.declarations.functionTypes[Int(index)].parameters: tags.append(tag)
             case (.memory, _), (.table, _):
                 try storage.link(item, value: value, limits: limits)
             default:
                 throw WebAssemblyLinkError.incompatibleImport(module: item.module, name: item.name)
             }
         }
+        for index in module.segments.tagTypes {
+            try budget.consume()
+            tags.append(WebAssemblyTag(parameters: module.declarations.functionTypes[Int(index)].parameters))
+        }
         for global in module.segments.globals {
             try budget.consume()
-            let value = evaluate(global.initializer)
+            let value = try evaluate(global.initializer, budget: budget)
             globals.append(.init(value, mutable: global.type.isMutable, owner: self))
         }
-        try storage.initialize(module: module, limits: limits, budget: budget, evaluate: evaluate)
+        try storage.initialize(
+            module: module,
+            limits: limits,
+            budget: budget,
+            evaluate: { try evaluate($0, budget: budget) }
+        )
         if let start = module.segments.startFunctionIndex {
             _ = try invoke(function(start), arguments: [])
         }
@@ -91,6 +103,7 @@ public final class WebAssemblyInstance {
     private func external(for descriptor: WebAssemblyExportDescriptor) -> WebAssemblyExternal? {
         switch descriptor {
         case .function(let index): return .function(function(index))
+        case .tag(let index): return .tag(tags[Int(index)])
         case .global(let index): return .global(globals[Int(index)].exported)
         default: return storage.export(descriptor)
         }
@@ -121,12 +134,29 @@ public final class WebAssemblyInstance {
         return WebAssemblyFunction(instance: self, index: Int(index) - importedFunctions.count)
     }
 
-    func evaluate(_ expression: WebAssemblyConstantExpression) -> WebAssemblyValue {
-        switch expression {
+    func evaluate(_ expression: WebAssemblyConstantExpression, budget: WebAssemblyExecutionBudget) throws
+        -> WebAssemblyValue
+    {
+        if case .arithmetic(let terms) = expression {
+            var stack: [WebAssemblyValue] = []
+            for term in terms {
+                try budget.step()
+                if case .binary(let opcode) = term {
+                    try stack.numeric(opcode)
+                } else {
+                    guard stack.count < limits.maximumStackValues else { throw WebAssemblyTrap.stackOverflow }
+                    stack.append(try evaluate(term, budget: budget))
+                }
+            }
+            return stack[0]
+        }
+        return switch expression {
+        case .binary, .arithmetic: throw WebAssemblyTrap.typeMismatch
         case .i32(let value): .i32(value)
         case .i64(let value): .i64(value)
         case .f32(let bits): .f32(bits)
         case .f64(let bits): .f64(bits)
+        case .v128(let bits): .v128(bits)
         case .globalGet(let index): globals[Int(index)].value
         case .refNull(let heap): heap == .function ? .function(nil) : .external(nil)
         case .refFunction(let index): .function(function(index))

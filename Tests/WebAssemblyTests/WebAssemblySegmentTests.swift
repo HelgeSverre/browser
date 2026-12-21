@@ -115,7 +115,7 @@ struct WebAssemblySegmentTests {
             .invalidConstantExpression,
             bytes: preamble + section(6, [1, 0x7e, 0, 0x42] + Array(repeating: 0x80, count: 10) + [0x0b])
         )
-        expectError(.invalidLimitsFlags(4), bytes: preamble + section(5, [1, 4, 1]))
+        expectError(.invalidLimitsFlags(8), bytes: preamble + section(5, [1, 8, 1]))
     }
 
     private func section(_ id: UInt8, _ payload: [UInt8]) -> [UInt8] { [id, UInt8(payload.count)] + payload }

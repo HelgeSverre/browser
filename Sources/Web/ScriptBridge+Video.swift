@@ -9,11 +9,7 @@ extension ScriptBridge {
     }
 
     private func mediaNode(_ receiver: JSValue) throws -> Node {
-        let node = try wrappedElement(from: receiver)
-        guard node.htmlInterface == .webHTMLVideoElement || node.htmlInterface == .webHTMLAudioElement else {
-            throw JSError.type("Expected an HTMLMediaElement")
-        }
-        return node
+        try wrappedElement(receiver, as: .webHTMLMediaElement)
     }
 
     private func videoElementIfVideo(_ receiver: JSValue) throws -> VideoElement? {
@@ -129,19 +125,6 @@ extension ScriptBridge {
                 default: node.setAttribute("crossorigin", value: try context.string(value))
                 }
                 attributeDidChange("crossorigin", on: node)
-            }
-        )
-        prototype.accessor(
-            "preload",
-            get: { [weak self] receiver in
-                guard let self else { return .undefined }
-                return .string(try mediaNode(receiver)["preload"] ?? "")
-            },
-            set: { [weak self] receiver, value in
-                guard let self else { return }
-                let node = try mediaNode(receiver)
-                node.setAttribute("preload", value: try context.string(value))
-                attributeDidChange("preload", on: node)
             }
         )
         for name in ["autoplay", "loop", "controls"] {
@@ -341,18 +324,12 @@ extension ScriptBridge {
                 get: { [weak self] receiver in
                     guard let self else { return .undefined }
                     let node = try wrappedElement(receiver, as: .webHTMLVideoElement)
-                    if let raw = node[name], let number = Double(raw), number.isFinite, number >= 0 {
-                        return .number(number.rounded(.towardZero))
-                    }
-                    return .number(
-                        try videoElement(receiver).naturalSize[keyPath: dimension].rounded(.towardZero)
-                    )
+                    return .number(Double(node.nonNegativeInteger(name) ?? 0))
                 },
                 set: { [weak self] receiver, value in
                     guard let self else { return }
                     let node = try wrappedElement(receiver, as: .webHTMLVideoElement)
-                    let value = UInt32(bitPattern: try context.int32(value))
-                    node.setAttribute(name, value: String(value))
+                    node.setAttribute(name, value: String(max(0, try context.int32(value))))
                     attributeDidChange(name, on: node)
                     needsLayout = true
                 }

@@ -15,17 +15,6 @@ extension ScriptBridge {
                 self?.audio.applyMute(to: element)
             }
         )
-        object.defineAccessor(
-            "src",
-            getter: { [weak self] in
-                guard let path = node["src"], let base = self?.location.url else { return .string("") }
-                return .string(URL(string: path, relativeTo: base)?.absoluteString ?? path)
-            },
-            setter: { [weak self] value in
-                node.setAttribute("src", value: value.description)
-                self?.needsLayout = true
-            }
-        )
     }
 }
 

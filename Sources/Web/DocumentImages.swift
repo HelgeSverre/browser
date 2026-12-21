@@ -543,7 +543,7 @@ extension ScriptBridge {
                 set: { [weak self] receiver, value in
                     guard let self else { return }
                     let node = try imageElement(receiver)
-                    node.setAttribute(name, value: String(UInt32(bitPattern: try context.int32(value))))
+                    node.setAttribute(name, value: String(max(0, try context.int32(value))))
                     attributeDidChange(name, on: node)
                 }
             )

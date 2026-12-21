@@ -260,6 +260,11 @@ extension JSContext {
         }
     }
 
+    package func bigInt(_ value: JSValue) throws -> JSBigInt {
+        try requireLive()
+        return try interpreter.toBigInt(value)
+    }
+
     package func number(_ value: JSValue) throws -> Double {
         try requireLive()
         return try interpreter.toNumber(value)

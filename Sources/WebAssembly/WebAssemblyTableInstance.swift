@@ -40,7 +40,8 @@ public final class WebAssemblyTableInstance {
     }
 
     public let element: WebAssemblyHeapType
-    public let maximum: Int?
+    public let maximum: UInt64?
+    package let uses64BitAddresses: Bool
     public var count: Int { slots.count }
     package var identity: ObjectIdentifier { ObjectIdentifier(slots) }
     private let capacity: Int
@@ -52,14 +53,17 @@ public final class WebAssemblyTableInstance {
         element: WebAssemblyHeapType,
         minimum: Int,
         maximum: Int? = nil,
-        limits: WebAssemblyExecutionLimits = .init()
+        limits: WebAssemblyExecutionLimits = .init(),
+        uses64BitAddresses: Bool = false
     ) throws {
+        guard maximum.map({ $0 >= 0 }) ?? true else { throw WebAssemblyLinkError.resourceLimit }
         let budget = WebAssemblyExecutionBudget(fuel: limits.fuel) { false }
         try self.init(
             element: element,
             minimum: minimum,
-            maximum: maximum,
+            maximum: maximum.map(UInt64.init),
             limits: limits,
+            uses64BitAddresses: uses64BitAddresses,
             owner: nil,
             budget: budget
         )
@@ -68,17 +72,25 @@ public final class WebAssemblyTableInstance {
     init(
         element: WebAssemblyHeapType,
         minimum: Int,
-        maximum: Int?,
+        maximum: UInt64?,
         limits: WebAssemblyExecutionLimits,
+        uses64BitAddresses: Bool = false,
         owner: AnyObject?,
         budget: WebAssemblyExecutionBudget
     ) throws {
         try WebAssemblyValueType.nullable(element).checkSupported()
+        self.uses64BitAddresses = uses64BitAddresses
         self.element = element
         self.maximum = maximum
         fuel = limits.fuel
-        capacity = min(limits.maximumTableElements, maximum ?? Int(UInt32.max))
-        guard minimum >= 0, minimum <= capacity, (maximum ?? 0) <= UInt32.max else {
+        // The paged backing store exposes at most UInt32.max slots. Keep the
+        // declared maximum intact for linking even when it exceeds host capacity.
+        capacity = min(
+            limits.maximumTableElements,
+            Int(UInt32.max),
+            maximum.map(Int.init(clamping:)) ?? Int.max
+        )
+        guard minimum >= 0, minimum <= capacity, uses64BitAddresses || (maximum ?? 0) <= UInt32.max else {
             throw WebAssemblyLinkError.resourceLimit
         }
         slots = Slots()
@@ -89,6 +101,7 @@ public final class WebAssemblyTableInstance {
     }
 
     private init(exporting table: WebAssemblyTableInstance) {
+        uses64BitAddresses = table.uses64BitAddresses
         element = table.element
         maximum = table.maximum
         capacity = table.capacity

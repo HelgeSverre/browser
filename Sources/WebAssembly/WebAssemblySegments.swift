@@ -8,9 +8,12 @@ public enum WebAssemblyConstantExpression: Sendable, Equatable {
     case i64(Int64)
     case f32(UInt32)
     case f64(UInt64)
+    case v128(UInt128)
     case globalGet(UInt32)
     case refNull(WebAssemblyHeapType)
     case refFunction(UInt32)
+    case arithmetic([WebAssemblyConstantExpression])
+    case binary(UInt8)
 }
 
 public enum WebAssemblyElementSegmentMode: Sendable, Equatable {
@@ -46,6 +49,7 @@ public struct WebAssemblyDataSegment: Sendable, Equatable {
 public struct WebAssemblySegments: Sendable, Equatable {
     public let tables: [WebAssemblyTableType]
     public let memories: [WebAssemblyMemoryType]
+    public let tagTypes: [UInt32]
     public let globals: [WebAssemblyGlobal]
     public let startFunctionIndex: UInt32?
     public let elements: [WebAssemblyElementSegment]
@@ -73,6 +77,7 @@ extension WebAssemblyModule {
 struct SegmentDecoder: Sendable {
     var tables: [WebAssemblyTableType] = []
     var memories: [WebAssemblyMemoryType] = []
+    var tagTypes: [UInt32] = []
     var globals: [WebAssemblyGlobal] = []
     var start: UInt32?
     var elements: [WebAssemblyElementSegment] = []
@@ -87,15 +92,23 @@ struct SegmentDecoder: Sendable {
         definedFunctionCount: Int
     ) throws {
         switch id {
+        case .tag:
+            tagTypes = try reader.readVector(limits: limits) { reader in
+                let attribute = try reader.readByte(or: .truncatedSectionContents)
+                guard attribute == 0 else { throw WebAssemblyBinaryError.invalidTagAttribute(attribute) }
+                return try reader.readUnsignedLEB32()
+            }
         case .table:
             tables = try reader.readVector(limits: limits) { try $0.readTableType() }
         case .memory:
             memories = try reader.readVector(limits: limits) { try $0.readMemoryType() }
         case .global:
-            let importedGlobals = imports.globalTypes
+            var available = imports.globalTypes
             let functionCount = definedFunctionCount + imports.functionCount
             globals = try reader.readVector(limits: limits) {
-                try $0.readGlobal(importedGlobals: importedGlobals, functionCount: functionCount)
+                let global = try $0.readGlobal(availableGlobals: available, functionCount: functionCount)
+                available.append(global.type)
+                return global
             }
         case .start:
             start = try reader.readUnsignedLEB32(or: .truncatedSectionContents)
@@ -113,19 +126,27 @@ struct SegmentDecoder: Sendable {
     }
 
     func validatePrefix(using declarations: WebAssemblyDeclarations) throws {
-        let importedTables = declarations.importedTables
-        let importedMemories = declarations.imports.compactMap { descriptor -> WebAssemblyMemoryType? in
-            if case .memory(let memory) = descriptor.descriptor { return memory }
+        let imports = declarations.imports.compactMap { item -> UInt32? in
+            if case .tag(let index) = item.descriptor { return index }
             return nil
         }
-        let importedGlobals = declarations.importedGlobals
+        for index in imports + tagTypes {
+            guard index < declarations.functionTypes.count,
+                declarations.functionTypes[Int(index)].results.isEmpty
+            else { throw WebAssemblyBinaryError.invalidTypeIndex(index) }
+        }
+        let importedTables = declarations.importedTables
+        let importedMemories = declarations.importedMemories
+        let available = declarations.importedGlobals + globals.map(\.type)
         let functionCount =
             declarations.indexSpaces.importedFunctionCount
             + declarations.indexSpaces.definedFunctionCount
 
         let allTables = importedTables + tables
         try Self.validateLimits(allTables.map(\.limits))
-        for table in allTables where (table.limits.maximum ?? table.limits.minimum) > UInt32.max {
+        for table in allTables
+        where !table.limits.uses64BitAddresses && (table.limits.maximum ?? table.limits.minimum) > UInt32.max
+        {
             throw WebAssemblyBinaryError.invalidLimitRange
         }
         try Self.validateMemoryLimits(importedMemories.map(\.limits) + memories.map(\.limits))
@@ -140,8 +161,8 @@ struct SegmentDecoder: Sendable {
                 }
                 try Self.validateConstantExpression(
                     offset,
-                    expected: .i32,
-                    importedGlobals: importedGlobals,
+                    expected: allTables[Int(index)].limits.addressType,
+                    availableGlobals: available,
                     functionCount: functionCount
                 )
             }
@@ -152,7 +173,7 @@ struct SegmentDecoder: Sendable {
                 try Self.validateConstantExpression(
                     value,
                     expected: .reference(element.type),
-                    importedGlobals: importedGlobals,
+                    availableGlobals: available,
                     functionCount: functionCount
                 )
             }
@@ -170,23 +191,25 @@ struct SegmentDecoder: Sendable {
             functionCount: functionCount,
             tableCount: tableCount,
             memoryCount: memoryCount,
-            globalCount: importedGlobals.count + globals.count,
-            tagCount: declarations.indexSpaces.importedTagCount
+            globalCount: available.count,
+            tagCount: declarations.indexSpaces.importedTagCount + tagTypes.count
         )
     }
 
     func finish(using declarations: WebAssemblyDeclarations) throws -> WebAssemblySegments {
-        let importedGlobals = declarations.importedGlobals
+        let available = declarations.importedGlobals + globals.map(\.type)
         let functionCount =
             declarations.indexSpaces.importedFunctionCount + declarations.indexSpaces.definedFunctionCount
-        let memoryCount = declarations.indexSpaces.importedMemoryCount + memories.count
+        let allMemories = declarations.importedMemories + memories
         for segment in data {
             if case .active(let index, let offset) = segment.mode {
-                guard index < memoryCount else { throw WebAssemblyBinaryError.invalidMemoryIndex(index) }
+                guard index < allMemories.count else {
+                    throw WebAssemblyBinaryError.invalidMemoryIndex(index)
+                }
                 try Self.validateConstantExpression(
                     offset,
-                    expected: .i32,
-                    importedGlobals: importedGlobals,
+                    expected: allMemories[Int(index)].limits.addressType,
+                    availableGlobals: available,
                     functionCount: functionCount
                 )
             }
@@ -198,6 +221,7 @@ struct SegmentDecoder: Sendable {
         return WebAssemblySegments(
             tables: tables,
             memories: memories,
+            tagTypes: tagTypes,
             globals: globals,
             startFunctionIndex: start,
             elements: elements,
@@ -213,27 +237,48 @@ struct SegmentDecoder: Sendable {
 
     private static func validateMemoryLimits(_ limits: [WebAssemblyLimits]) throws {
         try validateLimits(limits)
-        let maximumPages = WebAssemblyMemoryInstance.maximumPages
-        for limits in limits where limits.minimum > maximumPages {
-            throw WebAssemblyBinaryError.memoryLimitExceedsMaximum(limits.minimum)
-        }
-        for limits in limits where limits.maximum.map({ $0 > maximumPages }) == true {
-            throw WebAssemblyBinaryError.memoryLimitExceedsMaximum(limits.maximum!)
+        for limit in limits {
+            let maxPages = WebAssemblyMemoryInstance.maximumPages(wide: limit.uses64BitAddresses)
+            for n in [limit.minimum, limit.maximum].compactMap({ $0 }) where n > maxPages {
+                throw WebAssemblyBinaryError.memoryLimitExceedsMaximum(n)
+            }
         }
     }
 
     fileprivate static func validateConstantExpression(
         _ expression: WebAssemblyConstantExpression,
         expected: WebAssemblyValueType,
-        importedGlobals: [WebAssemblyGlobalType],
+        availableGlobals: [WebAssemblyGlobalType],
         functionCount: Int
     ) throws {
         switch expression {
+        case .arithmetic(let terms):
+            guard expected == .i32 || expected == .i64 else {
+                throw WebAssemblyBinaryError.invalidInitializerType
+            }
+            var depth = 0
+            for term in terms {
+                if case .binary(let op) = term {
+                    guard depth >= 2, (op <= 0x6c) == (expected == .i32) else {
+                        throw WebAssemblyBinaryError.invalidInitializerType
+                    }
+                    depth -= 1
+                } else {
+                    try validateConstantExpression(
+                        term,
+                        expected: expected,
+                        availableGlobals: availableGlobals,
+                        functionCount: functionCount
+                    )
+                    depth += 1
+                }
+            }
+            guard depth == 1 else { throw WebAssemblyBinaryError.invalidConstantExpression }
         case .globalGet(let index):
-            guard index < importedGlobals.count else {
+            guard index < availableGlobals.count else {
                 throw WebAssemblyBinaryError.invalidGlobalIndex(index)
             }
-            let global = importedGlobals[Int(index)]
+            let global = availableGlobals[Int(index)]
             guard !global.isMutable else { throw WebAssemblyBinaryError.immutableGlobalGet(index) }
             guard global.value == expected else { throw WebAssemblyBinaryError.invalidInitializerType }
         case .refFunction(let index):
@@ -248,7 +293,7 @@ struct SegmentDecoder: Sendable {
         case .i32 where expected == .i32,
             .i64 where expected == .i64,
             .f32 where expected == .f32,
-            .f64 where expected == .f64:
+            .f64 where expected == .f64, .v128 where expected == .v128:
             break
         default: throw WebAssemblyBinaryError.invalidInitializerType
         }
@@ -282,7 +327,7 @@ struct SegmentDecoder: Sendable {
 
 extension BinaryReader {
     fileprivate mutating func readGlobal(
-        importedGlobals: [WebAssemblyGlobalType],
+        availableGlobals: [WebAssemblyGlobalType],
         functionCount: Int
     ) throws -> WebAssemblyGlobal {
         let type = try readGlobalType()
@@ -290,19 +335,25 @@ extension BinaryReader {
         try SegmentDecoder.validateConstantExpression(
             initializer,
             expected: type.value,
-            importedGlobals: importedGlobals,
+            availableGlobals: availableGlobals,
             functionCount: functionCount
         )
         return WebAssemblyGlobal(type: type, initializer: initializer)
     }
 
     fileprivate mutating func readConstantExpression() throws -> WebAssemblyConstantExpression {
-        let opcode = try readByte(or: .truncatedSectionContents)
-        let value = try readConstantOperand(opcode)
-        guard try readByte(or: .truncatedSectionContents) == 0x0b else {
-            throw WebAssemblyBinaryError.invalidConstantExpression
+        let first = try readConstantOperand(readByte(or: .truncatedSectionContents))
+        var opcode = try readByte(or: .truncatedSectionContents)
+        if opcode == 0x0b { return first }
+        var terms = [first]
+        while opcode != 0x0b {
+            switch opcode {
+            case 0x6a...0x6c, 0x7c...0x7e: terms.append(.binary(opcode))
+            default: terms.append(try readConstantOperand(opcode))
+            }
+            opcode = try readByte(or: .truncatedSectionContents)
         }
-        return value
+        return .arithmetic(terms)
     }
 
     mutating func readConstantOperand(_ opcode: UInt8) throws -> WebAssemblyConstantExpression {
@@ -311,6 +362,11 @@ extension BinaryReader {
         case 0x42: return .i64(try readSignedLEB64(or: .truncatedSectionContents))
         case 0x43: return .f32(try readFloat32Bits())
         case 0x44: return .f64(try readFloat64Bits())
+        case 0xfd:
+            guard try readUnsignedLEB32() == 12 else {
+                throw WebAssemblyBinaryError.invalidConstantExpression
+            }
+            return .v128(try readVectorBits())
         case 0x23: return .globalGet(try readUnsignedLEB32(or: .truncatedSectionContents))
         case 0xd0: return .refNull(try readHeapType())
         case 0xd2: return .refFunction(try readUnsignedLEB32(or: .truncatedSectionContents))

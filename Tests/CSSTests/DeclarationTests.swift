@@ -68,6 +68,42 @@ struct DeclarationTests {
         }
     }
 
+    @Test("canvas gradient colors preserve CSS syntax provenance")
+    func gradientColors() throws {
+        let hex = try #require(GradientColor("#f00"))
+        #expect(hex.rgba == SIMD4<Float>(1, 0, 0, 1))
+        #expect(hex.isLegacy)
+
+        for source in ["rgb(0, 255, 0)", "rgb(0 255 0)", "hsl(120 100% 50%)", "hwb(120 0% 0%)"] {
+            #expect(GradientColor(source)?.isLegacy == true)
+        }
+
+        let mixed = try #require(GradientColor("color-mix(in srgb, #0f0, #00f)"))
+        #expect(mixed.rgba == SIMD4<Float>(0, 0.5, 0.5, 1))
+        #expect(!mixed.isLegacy)
+
+        let relative = try #require(GradientColor("rgb(from red g r b)"))
+        #expect(relative.rgba == SIMD4<Float>(0, 1, 0, 1))
+        #expect(!relative.isLegacy)
+    }
+
+    @Test("canvas gradients parse light-dark in the light scheme")
+    func gradientLightDarkColors() throws {
+        let color = try #require(GradientColor("light-dark(rgb(0, 255, 0), rgb(0, 0, 255))"))
+        #expect(color.rgba == SIMD4<Float>(0, 1, 0, 1))
+        #expect(color.isLegacy)
+        #expect(GradientColor("light-dark(currentColor, red)")?.rgba == SIMD4<Float>(0, 0, 0, 1))
+
+        for source in [
+            "light-dark(red)",
+            "light-dark(red, blue, green)",
+            "light-dark(red, notacolor)",
+            "light-dark(red, blue) extra",
+        ] {
+            #expect(GradientColor(source) == nil)
+        }
+    }
+
     @Test("CSS numbers distinguish exponents from units and reject incomplete decimals")
     func numericDeclarations() {
         let style = StyleSheet.inlineStyle(

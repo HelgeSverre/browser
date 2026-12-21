@@ -4,6 +4,52 @@ import Testing
 
 @Suite("WebAssembly memories and tables")
 struct WebAssemblyStorageTests {
+    @Test("vector and bulk operations select independent memories and share the page budget")
+    func indexedMemory() throws {
+        // Splat 7 in memory 1, copy one byte to memory 0 and read from both.
+        let body: [UInt8] = [
+            0, 0x41, 0, 0x41, 7, 0xfd, 15, 0xfd, 11, 64, 1, 0,
+            0x41, 1, 0x41, 3, 0x41, 1, 0xfc, 10, 0, 1,
+            0x41, 0, 0x28, 0, 0,
+            0x41, 0, 0xfd, 0, 64, 1, 0, 0xfd, 22, 15, 11,
+        ]
+        let module = try wasmTestModule([
+            (1, [1, 96, 0, 2, 127, 127]), (3, [1, 0]), (5, [2, 0, 1, 0, 1]),
+            (7, [1, 1, 102, 0, 0]), (10, wasmCode([body])),
+        ])
+        #expect(try WebAssemblyInstance(module: module).call("f") == [.i32(7 << 8), .i32(7)])
+        #expect(throws: WebAssemblyLinkError.resourceLimit) {
+            try makeStorage(memory: [2, 0, 1, 0, 1], limits: .init(maximumMemoryPages: 1))
+        }
+        let vm = try makeStorage(memory: [2, 0, 1, 0, 1], limits: .init(maximumMemoryPages: 3))
+        #expect(try run(vm, .memoryGrow(1), [.i32(1)]) == [.i32(1)])
+        #expect(try run(vm, .memoryGrow(0), [.i32(1)]) == [.i32(-1)])
+        #expect(try run(vm, .memorySize(1)) == [.i32(2)])
+    }
+
+    @Test("mixed memories use the smaller copy length type and never wrap wide addresses")
+    func wideAddresses() throws {
+        let body: [UInt8] = [
+            0, 0x42, 2, 0x41, 19, 0x3a, 0, 0, 0x41, 0, 0x42, 2, 0x41, 1, 0xfc, 10, 1, 0, 0x41, 0, 0x2d, 64, 1,
+            0, 0x3f, 0, 11,
+        ]
+
+        let module = try wasmTestModule([
+            (1, [1, 96, 0, 2, 127, 126]), (3, [1, 0]), (5, [2, 4, 1, 0, 1]), (7, [1, 1, 102, 0, 0]),
+            (10, wasmCode([body])),
+        ])
+        #expect(try WebAssemblyInstance(module: module).call("f") == [.i32(19), .i64(1)])
+        let vm = try makeStorage(table: [1, 0x70, 5, 1] + unsignedLEB(.max), memory: [1, 4, 1])
+        #expect(try run(vm, .tableSize(0)) == [.i64(1)])
+        #expect(try run(vm, .memoryGrow(0), [.i64(-1)]) == [.i64(-1)])
+        #expect(throws: WebAssemblyTrap.tableOutOfBounds) { try run(vm, .tableGet(0), [.i64(1 << 32)]) }
+        for offset: UInt64 in [1, .max] {
+            #expect(throws: WebAssemblyTrap.memoryOutOfBounds) {
+                try run(vm, .memoryAccess(opcode: 0x28, offset: offset), [.i64(-1)])
+            }
+        }
+    }
+
     @Test("unaligned stores preserve little-endian bits and narrow loads extend their result")
     func memoryAccess() throws {
         let vm = try makeStorage(memory: [1, 0, 1])
@@ -30,9 +76,20 @@ struct WebAssemblyStorageTests {
         try run(vm, .memoryAccess(opcode: 0x36, offset: 0), [.i32(65532), .i32(0x1234_5678)])
         let memory = try exportedMemory(vm)
         #expect(try memory.read(at: 65532, count: 4) == [0x78, 0x56, 0x34, 0x12])
+        let high = UInt128(0x1234_5678) << 96
+        let lane = WebAssemblyInstruction.vectorMemory(opcode: 0x56, offset: 0, lane: 3)
+        #expect(try run(vm, lane, [.i32(65532), .v128(7)]) == [.v128(high | 7)])
+        #expect(throws: WebAssemblyTrap.memoryOutOfBounds) {
+            try run(vm, .vectorMemory(opcode: 11, offset: 0, lane: 0), [.i32(65532), .v128(0)])
+        }
+        #expect(try memory.read(at: 65532, count: 4) == [0x78, 0x56, 0x34, 0x12])
         for (index, offset) in [(65533, 0), (-1, 1), (1, UInt32.max)] {
             #expect(throws: WebAssemblyTrap.memoryOutOfBounds) {
-                try run(vm, .memoryAccess(opcode: 0x36, offset: offset), [.i32(Int32(index)), .i32(0)])
+                try run(
+                    vm,
+                    .memoryAccess(opcode: 0x36, offset: UInt64(offset)),
+                    [.i32(Int32(index)), .i32(0)]
+                )
             }
         }
         #expect(try memory.read(at: 65532, count: 4) == [0x78, 0x56, 0x34, 0x12])
@@ -70,15 +127,19 @@ struct WebAssemblyStorageTests {
         let memory = try exportedMemory(vm)
         let original = (0..<9000).map { UInt8(truncatingIfNeeded: $0) }
         try memory.write(original, at: 0)
-        try run(vm, .memoryCopy, [.i32(3), .i32(0), .i32(9000)])
-        try run(vm, .memoryCopy, [.i32(1), .i32(3), .i32(9000)])
+        try run(vm, .memoryCopy(destination: 0, source: 0), [.i32(3), .i32(0), .i32(9000)])
+        try run(vm, .memoryCopy(destination: 0, source: 0), [.i32(1), .i32(3), .i32(9000)])
         #expect(try memory.read(at: 1, count: original.count) == original)
-        try run(vm, .memoryFill, [.i32(65534), .i32(257), .i32(2)])
+        try run(vm, .memoryFill(0), [.i32(65534), .i32(257), .i32(2)])
         for (destination, source, count): (Int32, Int32, Int32) in [
             (65535, 0, 2), (0, 65535, 2), (65537, 0, 0), (0, -1, 0), (0, 0, -1),
         ] {
             #expect(throws: WebAssemblyTrap.memoryOutOfBounds) {
-                try run(vm, .memoryCopy, [.i32(destination), .i32(source), .i32(count)])
+                try run(
+                    vm,
+                    .memoryCopy(destination: 0, source: 0),
+                    [.i32(destination), .i32(source), .i32(count)]
+                )
             }
         }
         #expect(try memory.read(at: 65534, count: 2) == [1, 1])
@@ -90,11 +151,11 @@ struct WebAssemblyStorageTests {
     func growth() throws {
         let limits = WebAssemblyExecutionLimits(maximumMemoryPages: 2, maximumTableElements: 4)
         let vm = try makeStorage(table: [2, 0x6f, 1, 1, 2, 0x6f, 0, 2], memory: [1, 0, 1], limits: limits)
-        #expect(try run(vm, .memoryGrow, [.i32(1)]) == [.i32(1)])
-        #expect(try run(vm, .memoryGrow, [.i32(0)]) == [.i32(2)])
-        #expect(try run(vm, .memoryGrow, [.i32(-1)]) == [.i32(-1)])
-        #expect(try run(vm, .memoryGrow, [.i32(1)]) == [.i32(-1)])
-        #expect(try run(vm, .memorySize) == [.i32(2)])
+        #expect(try run(vm, .memoryGrow(0), [.i32(1)]) == [.i32(1)])
+        #expect(try run(vm, .memoryGrow(0), [.i32(0)]) == [.i32(2)])
+        #expect(try run(vm, .memoryGrow(0), [.i32(-1)]) == [.i32(-1)])
+        #expect(try run(vm, .memoryGrow(0), [.i32(1)]) == [.i32(-1)])
+        #expect(try run(vm, .memorySize(0)) == [.i32(2)])
         #expect(try exportedMemory(vm).read(at: 65536, count: 2) == [0, 0])
         let reference = WebAssemblyValue.external(.init())
         #expect(try run(vm, .tableGrow(0), [reference, .i32(1)]) == [.i32(1)])
@@ -121,19 +182,19 @@ struct WebAssemblyStorageTests {
             }
             try vm.execute(instruction, stack: &stack, budget: budget)
         }
-        #expect(throws: WebAssemblyTrap.cancelled) { try interrupted(.memoryGrow, [.i32(4096)]) }
-        #expect(try run(vm, .memorySize) == [.i32(1)])
+        #expect(throws: WebAssemblyTrap.cancelled) { try interrupted(.memoryGrow(0), [.i32(4096)]) }
+        #expect(try run(vm, .memorySize(0)) == [.i32(1)])
         #expect(throws: WebAssemblyTrap.cancelled) {
             try interrupted(.tableGrow(0), [.function(nil), .i32(4096)])
         }
         #expect(try run(vm, .tableSize(0)) == [.i32(0)])
         #expect(throws: WebAssemblyTrap.cancelled) {
-            try interrupted(.memoryFill, [.i32(0), .i32(5), .i32(65536)])
+            try interrupted(.memoryFill(0), [.i32(0), .i32(5), .i32(65536)])
         }
         var stack: [WebAssemblyValue] = [.i32(0), .i32(8), .i32(65536)]
         let budget = WebAssemblyExecutionBudget(fuel: 1) { false }
         #expect(throws: WebAssemblyTrap.fuelExhausted) {
-            try vm.execute(.memoryFill, stack: &stack, budget: budget)
+            try vm.execute(.memoryFill(0), stack: &stack, budget: budget)
         }
         #expect(try exportedMemory(vm).read(at: 65535, count: 1) == [0])
     }
@@ -217,8 +278,8 @@ struct WebAssemblyStorageTests {
         )
         #expect(try table.get(0) == .external(nil))
         try run(first, .tableSet(0), [.i32(1), reference])
-        #expect(try run(first, .memoryGrow, [.i32(1)]) == [.i32(1)])
-        #expect(try run(first, .memoryGrow, [.i32(1)]) == [.i32(-1)])
+        #expect(try run(first, .memoryGrow(0), [.i32(1)]) == [.i32(1)])
+        #expect(try run(first, .memoryGrow(0), [.i32(1)]) == [.i32(-1)])
         let second = try makeStorage(
             imports: [1, 0, 1, 109, 2, 1, 2, 2],
             values: values,

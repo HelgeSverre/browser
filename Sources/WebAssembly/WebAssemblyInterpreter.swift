@@ -62,14 +62,14 @@ struct WebAssemblyInterpreter {
                 case .external(nil), .function(nil): stack.append(.i32(1))
                 default: stack.append(.i32(0))
                 }
-            case .constant(let expression): stack.append(frame.instance.evaluate(expression))
+            case .constant(let expression):
+                stack.append(try frame.instance.evaluate(expression, budget: budget))
             case .globalSet(let index): try frame.instance.globals[Int(index)].set(stack.removeLast())
             case .localGet(let index): stack.append(stack[frame.base + Int(index)])
             case .localSet(let index): stack[frame.base + Int(index)] = stack.removeLast()
             case .localTee(let index): stack[frame.base + Int(index)] = stack[stack.count - 1]
-            case .call(let index):
-                frames.append(frame)
-                return try enter(frame.instance.function(index))
+            case .call(let index, let tail):
+                return try call(frame.instance.function(index), from: frame, tail: tail)
             case .block(let parameters, let results, let end):
                 open(parameters, results, destination: Int(end) + 1)
             case .loop(let parameters, _, _):
@@ -100,16 +100,17 @@ struct WebAssemblyInterpreter {
                 let index = Int(UInt32(bitPattern: try stack.popI32()))
                 let depth = index < depths.count ? depths[index] : fallback
                 if !branch(depth, frame: &frame) { return leave(frame) }
+            case .vector(let op): try stack.vector(op)
+            case .wideArithmetic(let opcode): try stack.wideArithmetic(opcode)
             case .numeric(let opcode): try stack.numeric(opcode)
             case .saturatingConversion(let opcode): try stack.saturatingConversion(opcode)
-            case .callIndirect(let type, let table):
+            case .callIndirect(let type, let table, let tail):
                 let target = try frame.instance.storage.indirectFunction(
                     table: table,
-                    index: stack.popI32(),
+                    index: stack.popAddress(),
                     type: frame.instance.module.declarations.functionTypes[Int(type)]
                 )
-                frames.append(frame)
-                return try enter(target)
+                return try call(target, from: frame, tail: tail)
             default:
                 try frame.instance.storage.execute(instruction, stack: &stack, budget: budget)
             }
@@ -117,6 +118,11 @@ struct WebAssemblyInterpreter {
                 throw WebAssemblyTrap.stackOverflow
             }
         }
+    }
+
+    private mutating func call(_ target: WebAssemblyFunction, from frame: Frame, tail: Bool) throws {
+        if tail { leave(frame, keeping: target.type.parameters.count) } else { frames.append(frame) }
+        try enter(target)
     }
 
     private mutating func enter(_ function: WebAssemblyFunction) throws {
@@ -176,9 +182,9 @@ struct WebAssemblyInterpreter {
         )
     }
 
-    private mutating func leave(_ frame: Frame) {
+    private mutating func leave(_ frame: Frame, keeping count: Int? = nil) {
         stackLimit = frame.callerStackLimit
-        stack.removeSubrange(frame.base..<(stack.count - frame.resultCount))
+        stack.removeSubrange(frame.base..<(stack.count - (count ?? frame.resultCount)))
         labels.removeLast(labels.count - frame.labelBase)
     }
 
@@ -202,7 +208,7 @@ extension WebAssemblyValue {
         case .f64: self = .f64(0)
         case .reference(let reference):
             self = reference.heapType == .function ? .function(nil) : .external(nil)
-        case .v128: throw WebAssemblyTrap.typeMismatch
+        case .v128: self = .v128(0)
         }
     }
 }

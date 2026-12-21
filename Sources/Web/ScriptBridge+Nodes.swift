@@ -660,12 +660,19 @@ extension ScriptBridge {
 
     func wrappedElement(_ receiver: JSValue, as kind: WebInterface) throws -> Node {
         let node = try wrappedElement(from: receiver)
+        if kind == .webHTMLElement && node.namespace == .html { return node }
+        if kind == .webHTMLMediaElement
+            && (node.htmlInterface == .webHTMLAudioElement || node.htmlInterface == .webHTMLVideoElement)
+        {
+            return node
+        }
         guard node.htmlInterface == kind else { throw JSError.type("Expected a \(kind.rawValue)") }
         return node
     }
 
     func reflectString(
         _ name: String,
+        nullAsEmpty: Bool = false,
         attribute: String? = nil,
         on prototype: JSHostInterface,
         kind: WebInterface
@@ -681,7 +688,9 @@ extension ScriptBridge {
             set: { [weak self] receiver, value in
                 guard let self else { return }
                 let node = try wrappedElement(receiver, as: kind)
-                node.updateAttribute(QualifiedName(attribute), value: try context.domString(value))
+                let text: DOMString
+                if nullAsEmpty, case .null = value { text = "" } else { text = try context.domString(value) }
+                node.updateAttribute(QualifiedName(attribute), value: text)
                 attributeDidChange(attribute, on: node)
             }
         )

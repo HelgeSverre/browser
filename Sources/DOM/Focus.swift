@@ -50,17 +50,7 @@ extension Node {
 
     /// HTML's integer parser consumes a signed decimal prefix after ASCII whitespace.
     package var parsedTabIndex: Int? {
-        guard let raw = self["tabindex"] else { return nil }
-        var input = raw.utf8.drop(while: { [9, 10, 12, 13, 32].contains($0) })
-        let sign = input.first == 45 ? -1 : 1
-        if input.first == 43 || input.first == 45 { input = input.dropFirst() }
-        guard let first = input.first, (48...57).contains(first) else { return nil }
-        var value = 0
-        for digit in input {
-            guard (48...57).contains(digit) else { break }
-            value = min(Int(Int32.max), value * 10 + Int(digit - 48))
-        }
-        return sign * value
+        htmlInteger("tabindex").flatMap { Int32(exactly: $0).map(Int.init) }
     }
 
     package var isDisabledFormControl: Bool {

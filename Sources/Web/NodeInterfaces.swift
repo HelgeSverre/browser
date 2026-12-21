@@ -183,6 +183,7 @@ final class NodeInterfaces {
                 continue
             }
             elements[kind] = context.installHostInterface(kind.rawValue, inheriting: inherited) { interface in
+                bridge.installReflectedAttributes(on: interface, kind: kind)
                 switch kind {
                 case .webHTMLButtonElement, .webHTMLFieldSetElement, .webHTMLFormElement,
                     .webHTMLInputElement,

@@ -23,6 +23,7 @@ public enum WebAssemblyValidationError: Error, Sendable, Equatable {
     case instructionLimit, signatureLimit, nestingLimit, operandLimit
     case missingEnd, trailingInstructions, unexpectedElse, missingElse
     case stackUnderflow, typeMismatch, extraOperands, inconsistentBranchArity
+    case invalidLane
     case invalidBlockType, invalidSelectArity, invalidAlignment, invalidMemoryOffset
     case invalidLabel(UInt32)
     case invalidLocal(UInt32)
@@ -32,7 +33,6 @@ public enum WebAssemblyValidationError: Error, Sendable, Equatable {
     case invalidElement(UInt32)
     case invalidData(UInt32)
     case missingDataCount
-    case unsupportedTags, unsupportedMultipleMemories
     case unsupportedType(WebAssemblyValueType)
     case unsupportedInstruction(opcode: UInt8, offset: Int)
     case unsupportedExtendedInstruction(opcode: UInt32, offset: Int)
@@ -66,20 +66,25 @@ enum WebAssemblyInstruction: Sendable, Equatable {
     case branchIf(UInt32)
     case branchTable([UInt32], fallback: UInt32)
     case `return`
-    case call(UInt32)
-    case callIndirect(type: UInt32, table: UInt32)
+    case call(UInt32, tail: Bool = false)
+    case callIndirect(type: UInt32, table: UInt32, tail: Bool = false)
     case localGet(UInt32)
     case localSet(UInt32)
     case localTee(UInt32)
     case globalSet(UInt32)
     case constant(WebAssemblyConstantExpression)
     case numeric(UInt8)
+    case vector(VectorInstruction)
+    case vectorMemory(opcode: UInt8, offset: UInt64, lane: Int, memory: UInt32 = 0)
     case saturatingConversion(UInt32)
-    case memoryAccess(opcode: UInt8, offset: UInt32)
-    case memorySize, memoryGrow
-    case memoryInit(UInt32)
+    case wideArithmetic(UInt32)
+    case memoryAccess(opcode: UInt8, offset: UInt64, memory: UInt32 = 0)
+    case memorySize(UInt32)
+    case memoryGrow(UInt32)
+    case memoryInit(UInt32, memory: UInt32 = 0)
     case dataDrop(UInt32)
-    case memoryCopy, memoryFill
+    case memoryCopy(destination: UInt32, source: UInt32)
+    case memoryFill(UInt32)
     case tableGet(UInt32)
     case tableSet(UInt32)
     case tableInit(element: UInt32, table: UInt32)
@@ -113,7 +118,6 @@ struct ModuleValidation: Sendable {
     let isCancelled: @Sendable () -> Bool
     private var declarations = DeclarationDecoder()
     private var segments = SegmentDecoder()
-    private var hasTags = false
     private var code: CodeSectionReader?
     private var prepared: (WebAssemblyDeclarations, ValidationContext)?
     private(set) var functions: [WebAssemblyValidatedFunction] = []
@@ -143,7 +147,6 @@ struct ModuleValidation: Sendable {
         var reader = BinaryReader(bytes: bytes, range: section.payloadRange, isCancelled: isCancelled)
         switch section.id {
         case .custom: _ = try reader.readName(limits: limits)
-        case .tag: hasTags = true
         case .type, .importSection, .function, .export:
             try declarations.read(section.id, from: &reader, limits: limits)
         default:
@@ -163,7 +166,6 @@ struct ModuleValidation: Sendable {
         try segments.validatePrefix(using: declarations)
         let context = try ValidationContext(
             limits: limits,
-            hasTags: hasTags,
             declarations: declarations,
             segments: segments
         )
@@ -214,37 +216,30 @@ struct ValidationContext: Sendable {
     let functions: [UInt32]
     let tables: [WebAssemblyTableType]
     let globals: [WebAssemblyGlobalType]
-    let hasMemory: Bool
+    let memories: [WebAssemblyMemoryType]
     let elements: [WebAssemblyElementSegment]
     let dataCount: Int?
     let declaredFunctions: Set<UInt32>
 
     init(
         limits: WebAssemblyDecodingLimits,
-        hasTags: Bool,
         declarations: WebAssemblyDeclarations,
         segments: SegmentDecoder
     )
         throws
     {
-        let spaces = declarations.indexSpaces
-        guard spaces.importedTagCount == 0, !hasTags else {
-            throw WebAssemblyValidationError.unsupportedTags
-        }
-        let memoryCount = spaces.importedMemoryCount + segments.memories.count
-        guard memoryCount <= 1 else { throw WebAssemblyValidationError.unsupportedMultipleMemories }
+        memories = declarations.importedMemories + segments.memories
         self.limits = limits
         types = declarations.functionTypes
         functions = declarations.functionTypeIndices
         tables = declarations.importedTables + segments.tables
         globals = declarations.importedGlobals + segments.globals.map(\.type)
-        hasMemory = memoryCount == 1
         elements = segments.elements
         dataCount = segments.dataCount.map(Int.init)
 
         for type in types {
-            for value in type.parameters { try value.checkSupported(typeCount: types.count) }
-            for value in type.results { try value.checkSupported(typeCount: types.count) }
+            for value in type.parameters { try value.checkSignatureType(typeCount: types.count) }
+            for value in type.results { try value.checkSignatureType(typeCount: types.count) }
         }
         for table in tables {
             try WebAssemblyValueType.reference(table.element).checkSupported(typeCount: types.count)
@@ -280,8 +275,9 @@ struct ValidationContext: Sendable {
         return .reference(tables[Int(index)].element)
     }
 
-    func checkMemory(_ index: UInt32) throws {
-        guard hasMemory, index == 0 else { throw WebAssemblyBinaryError.invalidMemoryIndex(index) }
+    func memoryAddress(_ index: UInt32) throws -> WebAssemblyValueType {
+        guard index < memories.count else { throw WebAssemblyBinaryError.invalidMemoryIndex(index) }
+        return memories[Int(index)].limits.addressType
     }
 }
 
@@ -298,10 +294,20 @@ extension WebAssemblyValueType {
         }
     }
 
+    // Nullable abstract references can appear in imported signatures even
+    // when the module has no GC instructions or reference storage.
+    func checkSignatureType(typeCount: Int) throws {
+        if case .reference(let ref) = self, ref.isNullable, ref.heapType == .any || ref.heapType == .equality
+        {
+            return
+        }
+        try checkSupported(typeCount: typeCount)
+    }
+
     func checkSupported(typeCount: Int? = nil) throws {
         if let typeCount { try checkTypeIndex(count: typeCount) }
         switch self {
-        case .i32, .i64, .f32, .f64: return
+        case .i32, .i64, .f32, .f64, .v128: return
         case .reference(let type)
         where type.isNullable && (type.heapType == .function || type.heapType == .external):
             return

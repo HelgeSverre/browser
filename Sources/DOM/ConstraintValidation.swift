@@ -113,21 +113,13 @@ extension Node {
             && choice.optionValue.isEmpty
     }
 
-    package func lengthLimit(_ attribute: String) -> Int? {
-        guard let raw = self[attribute] else { return nil }
-        var bytes = raw.utf8.drop(while: isHTMLSpace)
-        if bytes.first == 43 { bytes = bytes.dropFirst() }
-        let digits = bytes.prefix { (48...57).contains($0) }
-        return Int32(String(decoding: digits, as: UTF8.self)).map(Int.init)
-    }
-
     private func textFailures(_ value: DOMString, type: String) -> ConstraintFailures {
         var failures: ConstraintFailures = []
         // The length constraints apply only after a change by the user.
         if valueState?.userEdited == true {
             let length = value.utf16Count
-            if let min = lengthLimit("minlength"), length < min { failures.insert(.tooShort) }
-            if let max = lengthLimit("maxlength"), length > max { failures.insert(.tooLong) }
+            if let min = nonNegativeInteger("minlength"), length < min { failures.insert(.tooShort) }
+            if let max = nonNegativeInteger("maxlength"), length > max { failures.insert(.tooLong) }
         }
         if type == "url" {
             let valid = nodeDocument?.isAbsoluteURL?(value.text) ?? (URL(string: value.text)?.scheme != nil)

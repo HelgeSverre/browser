@@ -133,6 +133,7 @@ extension ScriptBridge {
     }
 
     func installDocumentPrototype(_ prototype: JSHostInterface) {
+        installDocumentReflection(on: prototype)
         installDocumentFullscreen(on: prototype)
         if case .object(let constructor) = prototype.prototype["constructor"] {
             constructor["parseHTMLUnsafe"] = .object(
@@ -441,12 +442,16 @@ extension ScriptBridge {
         return (state.origin, state.address)
     }
 
-    func baseURL(for owner: Node?) -> URLRecord? {
+    func fallbackBaseURL(for owner: Node?) -> URLRecord? {
         guard let metadata = documentMetadata(for: owner) else { return nil }
         let inherited =
             owner === document
             ? location.inheritedBaseURL : owner.flatMap { frames?.owner(of: $0)?.location.inheritedBaseURL }
-        let fallback = URLRecord.parse(inherited?.absoluteString ?? metadata.address)
+        return URLRecord.parse(inherited?.absoluteString ?? metadata.address)
+    }
+
+    func baseURL(for owner: Node?) -> URLRecord? {
+        let fallback = fallbackBaseURL(for: owner)
         guard let href = owner?.descendants.firstBaseHref else { return fallback }
         return URLRecord.parse(href, base: fallback) ?? fallback
     }
