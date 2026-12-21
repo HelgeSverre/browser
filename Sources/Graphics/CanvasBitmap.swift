@@ -31,9 +31,26 @@ package struct CanvasPatternFill {
     }
 }
 
+package struct CanvasLinearGradient {
+    package let start: CGPoint
+    package let end: CGPoint
+    package let stops: [(offset: Double, color: SIMD4<Float>)]
+
+    package init(
+        start: CGPoint,
+        end: CGPoint,
+        stops: [(offset: Double, color: SIMD4<Float>)]
+    ) {
+        self.start = start
+        self.end = end
+        self.stops = stops
+    }
+}
+
 package enum CanvasPaint {
     case color(SIMD4<Float>)
     case pattern(CanvasPatternFill)
+    case linearGradient(CanvasLinearGradient)
 }
 
 /// A canvas stores premultiplied sRGB bytes in row order. Each display list gets
@@ -222,6 +239,52 @@ package final class CanvasBitmap {
         context.restoreGState()
     }
 
+    private func drawLinearGradient(
+        _ gradient: CanvasLinearGradient,
+        transform: CGAffineTransform,
+        in context: CGContext
+    ) {
+        guard gradient.start != gradient.end, !gradient.stops.isEmpty,
+            gradient.start.x.isFinite, gradient.start.y.isFinite,
+            gradient.end.x.isFinite, gradient.end.y.isFinite,
+            let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)
+        else { return }
+
+        let sortedStops = gradient.stops.enumerated().sorted { lhs, rhs in
+            lhs.element.offset == rhs.element.offset
+                ? lhs.offset < rhs.offset : lhs.element.offset < rhs.element.offset
+        }.map(\.element)
+        let colors = sortedStops.map {
+            CGColor(
+                red: CGFloat($0.color.x),
+                green: CGFloat($0.color.y),
+                blue: CGFloat($0.color.z),
+                alpha: CGFloat($0.color.w)
+            )
+        }
+        let locations = sortedStops.map { CGFloat($0.offset) }
+        let cgGradient: CGGradient?
+        if colors.count == 1, let color = colors.first {
+            cgGradient = CGGradient(
+                colorsSpace: colorSpace,
+                colors: [color, color] as CFArray,
+                locations: [0, 1]
+            )
+        } else {
+            cgGradient = CGGradient(colorsSpace: colorSpace, colors: colors as CFArray, locations: locations)
+        }
+        guard let cgGradient else { return }
+        context.saveGState()
+        context.concatenate(transform)
+        context.drawLinearGradient(
+            cgGradient,
+            start: gradient.start,
+            end: gradient.end,
+            options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+        )
+        context.restoreGState()
+    }
+
     package func fillPath(
         _ path: CGPath,
         evenOdd: Bool,
@@ -246,6 +309,10 @@ package final class CanvasBitmap {
                 context.addPath(path)
                 context.clip(using: evenOdd ? .evenOdd : .winding)
                 drawPattern(pattern, transform: transform, in: context)
+            case .linearGradient(let gradient):
+                context.addPath(path)
+                context.clip(using: evenOdd ? .evenOdd : .winding)
+                drawLinearGradient(gradient, transform: transform, in: context)
             }
         }
     }
@@ -329,6 +396,39 @@ package final class CanvasBitmap {
                 context.replacePathWithStrokedPath()
                 context.clip()
                 drawPattern(pattern, transform: transform, in: context)
+                context.restoreGState()
+            case .linearGradient(let gradient):
+                context.saveGState()
+                if determinant != 0 && determinant.isFinite {
+                    var inverse = transform.inverted()
+                    if let localPath = path.copy(using: &inverse) {
+                        let dashed: CGPath =
+                            lineDash.isEmpty
+                            ? localPath
+                            : localPath.copy(
+                                dashingWithPhase: CGFloat(lineDashOffset),
+                                lengths: lineDash.map { CGFloat($0) }
+                            )
+                        let stroked = dashed.copy(
+                            strokingWithWidth: CGFloat(lineWidth),
+                            lineCap: lineCap,
+                            lineJoin: lineJoin,
+                            miterLimit: CGFloat(miterLimit)
+                        )
+                        var forward = transform
+                        if let transformed = stroked.copy(using: &forward) {
+                            context.addPath(transformed)
+                            context.clip()
+                            drawLinearGradient(gradient, transform: transform, in: context)
+                            context.restoreGState()
+                            return
+                        }
+                    }
+                }
+                context.addPath(path)
+                context.replacePathWithStrokedPath()
+                context.clip()
+                drawLinearGradient(gradient, transform: transform, in: context)
                 context.restoreGState()
             }
         }

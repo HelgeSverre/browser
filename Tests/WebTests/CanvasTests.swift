@@ -335,6 +335,102 @@ import Web
         #expect(decoded.width == 20 && decoded.height == 20)
     }
 
+    @Test func linearGradientsPaintWithLiveStopsTransformsAndCanvasState() async throws {
+        let page = Page(
+            html: """
+                <canvas width=20 height=8></canvas>
+                <script>
+                  const ctx = document.querySelector("canvas").getContext("2d");
+                  const px = (x, y) => Array.from(ctx.getImageData(x, y, 1, 1).data);
+                  const redder = (a, b) => a[0] > a[2] && b[2] > b[0];
+                  const errors = [];
+                  const check = action => { try { action(); } catch (error) { errors.push(error.name); } };
+
+                  const gradient = ctx.createLinearGradient(0, 0, 8, 0);
+                  const sameGradient = gradient instanceof CanvasGradient;
+                  ctx.fillStyle = gradient;
+                  const sameStyle = ctx.fillStyle === gradient;
+                  gradient.addColorStop(0, "#ff0000");
+                  gradient.addColorStop(1, "#0000ff");
+                  ctx.fillRect(0, 0, 8, 2);
+
+                  // A saved style retains the live CanvasGradient object.
+                  ctx.save();
+                  ctx.fillStyle = "#000000";
+                  ctx.restore();
+                  gradient.addColorStop(0.5, "#00ff00");
+                  ctx.fillRect(0, 2, 8, 2);
+
+                  // Gradient coordinates follow the current transform when painted.
+                  const shifted = ctx.createLinearGradient(0, 0, 4, 0);
+                  shifted.addColorStop(0, "#ff0000");
+                  shifted.addColorStop(1, "#0000ff");
+                  ctx.save();
+                  ctx.translate(10, 0);
+                  ctx.fillStyle = shifted;
+                  ctx.fillRect(0, 4, 4, 2);
+                  ctx.restore();
+
+                  // Equal stop offsets form a discontinuity in insertion order.
+                  const abrupt = ctx.createLinearGradient(0, 0, 8, 0);
+                  abrupt.addColorStop(0, "#ff0000");
+                  abrupt.addColorStop(0.5, "#0000ff");
+                  abrupt.addColorStop(0.5, "#00ff00");
+                  abrupt.addColorStop(1, "#ffffff");
+                  ctx.fillStyle = abrupt;
+                  ctx.fillRect(0, 6, 8, 2);
+
+                  const unchanged = px(9, 4);
+                  const degenerate = ctx.createLinearGradient(1, 1, 1, 1);
+                  degenerate.addColorStop(0, "#ffffff");
+                  ctx.fillStyle = degenerate;
+                  ctx.fillRect(8, 4, 1, 1);
+
+                  const currentColor = ctx.createLinearGradient(0, 0, 1, 0);
+                  currentColor.addColorStop(0, "currentcolor");
+                  ctx.fillStyle = currentColor;
+                  ctx.fillRect(9, 4, 1, 1);
+
+                  check(() => gradient.addColorStop(-0.1, "black"));
+                  check(() => gradient.addColorStop(0.1, "not-a-color"));
+                  check(() => gradient.addColorStop(NaN, "black"));
+                  check(() => ctx.createLinearGradient(0, 0, Infinity, 0));
+                  document.title = [
+                    `gradient=${sameGradient}`,
+                    `style=${sameStyle}`,
+                    `endpoints=${redder(px(0, 0), px(7, 0))}`,
+                    `liveStops=${px(4, 3)[1] > px(4, 3)[0] && px(4, 3)[1] > px(4, 3)[2]}`,
+                    `transform=${redder(px(10, 4), px(13, 4))}`,
+                    `beforeEqualStop=${px(3, 6)[2] > px(3, 6)[1]}`,
+                    `afterEqualStop=${px(4, 6)[1] > px(4, 6)[2]}`,
+                    `degenerate=${unchanged.join(",") === px(8, 4).join(",")}`,
+                    `currentColor=${px(9, 4).join(",") === "0,0,0,255"}`,
+                    `errors=${errors.join(",")}`
+                  ].join(";");
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        let outcomes = Dictionary(
+            uniqueKeysWithValues: page.title.split(separator: ";").map {
+                let pair = $0.split(separator: "=", maxSplits: 1)
+                return (String(pair[0]), String(pair[1]))
+            }
+        )
+        #expect(outcomes["gradient"] == "true")
+        #expect(outcomes["style"] == "true")
+        #expect(outcomes["endpoints"] == "true")
+        #expect(outcomes["liveStops"] == "true")
+        #expect(outcomes["transform"] == "true")
+        #expect(outcomes["beforeEqualStop"] == "true")
+        #expect(outcomes["afterEqualStop"] == "true")
+        #expect(outcomes["degenerate"] == "true")
+        #expect(outcomes["currentColor"] == "true")
+        #expect(outcomes["errors"] == "IndexSizeError,SyntaxError,TypeError,TypeError")
+    }
+
     @Test func patternsAndLineDashesRenderAndRespectStateStack() async throws {
         let page = Page(
             html: """
