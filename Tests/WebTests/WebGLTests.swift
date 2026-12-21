@@ -753,14 +753,29 @@ import Testing
                   const pxArray = new Uint8Array(4);
                   gl.readPixels(4, 4, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pxArray);
 
-                  document.title = [Array.from(pxTyped).join(","), Array.from(pxArray).join(","), gl.getError()].join("|");
+                  // Large offset/length values must record INVALID_VALUE without overflowing.
+                  gl.uniform4fv(gl.getUniformLocation(p, "uC"), vec, 2, Number.MAX_SAFE_INTEGER);
+                  const overflowErr1 = gl.getError();
+                  gl.bufferSubData(gl.ARRAY_BUFFER, 0, verts, Number.MAX_SAFE_INTEGER, 4);
+                  const overflowErr2 = gl.getError();
+                  gl.bufferSubData(gl.ARRAY_BUFFER, 0, verts, 2, Number.MAX_SAFE_INTEGER);
+                  const overflowErr3 = gl.getError();
+
+                  document.title = [
+                    Array.from(pxTyped).join(","),
+                    Array.from(pxArray).join(","),
+                    overflowErr1 === gl.INVALID_VALUE,
+                    overflowErr2 === gl.INVALID_VALUE,
+                    overflowErr3 === gl.INVALID_VALUE,
+                    gl.getError()
+                  ].join("|");
                 </script>
                 """,
             url: url
         )
         try await page.prepare(session: BrowserSession())
         #expect(page.diagnostics.isEmpty)
-        #expect(page.title == "0,255,0,255|255,0,0,255|0")
+        #expect(page.title == "0,255,0,255|255,0,0,255|true|true|true|0")
     }
 }
 

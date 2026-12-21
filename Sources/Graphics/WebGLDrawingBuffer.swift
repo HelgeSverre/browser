@@ -478,43 +478,51 @@ internal final class WebGLDrawingBuffer {
 
         readbackBuffer.withUnsafeBytes { srcRaw in
             guard let srcBase = srcRaw.baseAddress else { return }
-            for y in 0..<height {
-                let srcRowOffset = (height - 1 - y) * rowBytes
-                let dstRowOffset = y * rowBytes
-                if forceOpaque {
-                    let srcPixels = srcBase.advanced(by: srcRowOffset).assumingMemoryBound(to: UInt32.self)
-                    let dstPixels = topDownPtr.advanced(by: dstRowOffset).assumingMemoryBound(to: UInt32.self)
-                    for x in 0..<pixelWidth {
-                        dstPixels[x] = srcPixels[x] | opaqueAlphaMask
-                    }
-                } else if shouldPremultiply {
-                    #if _endian(little)
-                        let srcPixels = srcBase.advanced(by: srcRowOffset).assumingMemoryBound(
-                            to: UInt32.self
-                        )
-                        let dstPixels = topDownPtr.advanced(by: dstRowOffset).assumingMemoryBound(
-                            to: UInt32.self
-                        )
+            if forceOpaque {
+                let dstAll = topDownPtr.bindMemory(to: UInt32.self, capacity: pixelWidth * height)
+                srcRaw.withMemoryRebound(to: UInt32.self) { srcAll in
+                    guard let srcPixelsBase = srcAll.baseAddress else { return }
+                    for y in 0..<height {
+                        let srcPixels = srcPixelsBase.advanced(by: (height - 1 - y) * pixelWidth)
+                        let dstPixels = dstAll.advanced(by: y * pixelWidth)
                         for x in 0..<pixelWidth {
-                            let pixel = srcPixels[x]
-                            let a = pixel >> 24
-                            if a == 255 {
-                                dstPixels[x] = pixel
-                            } else if a == 0 {
-                                dstPixels[x] = 0
-                            } else {
-                                let rn = (pixel & 0xFF) &* a &+ 128
-                                let gn = ((pixel >> 8) & 0xFF) &* a &+ 128
-                                let bn = ((pixel >> 16) & 0xFF) &* a &+ 128
-                                let r = (rn &+ (rn >> 8)) >> 8
-                                let g = (gn &+ (gn >> 8)) >> 8
-                                let b = (bn &+ (bn >> 8)) >> 8
-                                dstPixels[x] = r | (g << 8) | (b << 16) | (a << 24)
+                            dstPixels[x] = srcPixels[x] | opaqueAlphaMask
+                        }
+                    }
+                }
+            } else if shouldPremultiply {
+                #if _endian(little)
+                    let dstAll = topDownPtr.bindMemory(to: UInt32.self, capacity: pixelWidth * height)
+                    srcRaw.withMemoryRebound(to: UInt32.self) { srcAll in
+                        guard let srcPixelsBase = srcAll.baseAddress else { return }
+                        for y in 0..<height {
+                            let srcPixels = srcPixelsBase.advanced(by: (height - 1 - y) * pixelWidth)
+                            let dstPixels = dstAll.advanced(by: y * pixelWidth)
+                            for x in 0..<pixelWidth {
+                                let pixel = srcPixels[x]
+                                let a = pixel >> 24
+                                if a == 255 {
+                                    dstPixels[x] = pixel
+                                } else if a == 0 {
+                                    dstPixels[x] = 0
+                                } else {
+                                    let rn = (pixel & 0xFF) &* a &+ 128
+                                    let gn = ((pixel >> 8) & 0xFF) &* a &+ 128
+                                    let bn = ((pixel >> 16) & 0xFF) &* a &+ 128
+                                    let r = (rn &+ (rn >> 8)) >> 8
+                                    let g = (gn &+ (gn >> 8)) >> 8
+                                    let b = (bn &+ (bn >> 8)) >> 8
+                                    dstPixels[x] = r | (g << 8) | (b << 16) | (a << 24)
+                                }
                             }
                         }
-                    #else
-                        let src = srcBase.advanced(by: srcRowOffset).assumingMemoryBound(to: UInt8.self)
-                        let dst = topDownPtr.advanced(by: dstRowOffset).assumingMemoryBound(to: UInt8.self)
+                    }
+                #else
+                    let dstAll = topDownPtr.bindMemory(to: UInt8.self, capacity: byteCount)
+                    let srcBytesBase = srcBase.assumingMemoryBound(to: UInt8.self)
+                    for y in 0..<height {
+                        let src = srcBytesBase.advanced(by: (height - 1 - y) * rowBytes)
+                        let dst = dstAll.advanced(by: y * rowBytes)
                         for x in stride(from: 0, to: rowBytes, by: 4) {
                             let a = UInt32(src[x + 3])
                             if a == 255 {
@@ -537,8 +545,12 @@ internal final class WebGLDrawingBuffer {
                                 dst[x + 3] = UInt8(a)
                             }
                         }
-                    #endif
-                } else {
+                    }
+                #endif
+            } else {
+                for y in 0..<height {
+                    let srcRowOffset = (height - 1 - y) * rowBytes
+                    let dstRowOffset = y * rowBytes
                     memcpy(
                         topDownPtr.advanced(by: dstRowOffset),
                         srcBase.advanced(by: srcRowOffset),

@@ -158,28 +158,31 @@ final class WebGLBindings {
                 gl.recordError(WebGLConstants.invalidValue)
                 return false
             }
-            let end = length > 0 ? offset + length : totalCount
-            guard end <= totalCount else {
-                gl.recordError(WebGLConstants.invalidValue)
-                return false
+            let remaining = totalCount - offset
+            let count: Int
+            if length > 0 {
+                guard length <= remaining else {
+                    gl.recordError(WebGLConstants.invalidValue)
+                    return false
+                }
+                count = length
+            } else {
+                count = remaining
             }
-            let count = end - offset
             guard count > 0, let base = raw.baseAddress else {
                 body(UnsafeBufferPointer<T>(start: nil, count: 0))
                 return true
             }
-            let start = base.advanced(by: offset * stride)
-            if Int(bitPattern: start) & (MemoryLayout<T>.alignment - 1) == 0 {
-                let typed = UnsafeBufferPointer<T>(
-                    start: start.assumingMemoryBound(to: T.self),
-                    count: count
-                )
-                body(typed)
+            let byteStart = offset * stride
+            let byteEnd = byteStart + count * stride
+            let slice = UnsafeRawBufferPointer(rebasing: raw[byteStart..<byteEnd])
+            if Int(bitPattern: slice.baseAddress) & (MemoryLayout<T>.alignment - 1) == 0 {
+                slice.withMemoryRebound(to: T.self) { body($0) }
             } else {
                 let aligned = UnsafeMutableBufferPointer<T>.allocate(capacity: count)
                 defer { aligned.deallocate() }
                 if let dst = aligned.baseAddress {
-                    memcpy(dst, start, count * stride)
+                    memcpy(dst, base.advanced(by: byteStart), count * stride)
                 }
                 body(UnsafeBufferPointer(aligned))
             }
@@ -198,11 +201,18 @@ final class WebGLBindings {
             gl.recordError(WebGLConstants.invalidValue)
             return false
         }
-        let end = length > 0 ? offset + length : items.count
-        guard end <= items.count else {
-            gl.recordError(WebGLConstants.invalidValue)
-            return false
+        let remaining = items.count - offset
+        let count: Int
+        if length > 0 {
+            guard length <= remaining else {
+                gl.recordError(WebGLConstants.invalidValue)
+                return false
+            }
+            count = length
+        } else {
+            count = remaining
         }
+        let end = offset + count
         items.withUnsafeBufferPointer { buf in
             body(UnsafeBufferPointer(rebasing: buf[offset..<end]))
         }
@@ -297,15 +307,22 @@ final class WebGLBindings {
                 gl.recordError(WebGLConstants.invalidValue)
                 return
             }
-            let byteStart = srcOffset * elemSize
-            guard byteStart <= bytes.count else {
+            let (byteStart, startOverflow) = srcOffset.multipliedReportingOverflow(by: elemSize)
+            guard !startOverflow, byteStart <= bytes.count else {
                 gl.recordError(WebGLConstants.invalidValue)
                 return
             }
-            let byteCount = length > 0 ? (length * elemSize) : (bytes.count - byteStart)
-            guard byteStart + byteCount <= bytes.count else {
-                gl.recordError(WebGLConstants.invalidValue)
-                return
+            let remaining = bytes.count - byteStart
+            let byteCount: Int
+            if length > 0 {
+                let (requested, lenOverflow) = length.multipliedReportingOverflow(by: elemSize)
+                guard !lenOverflow, requested <= remaining else {
+                    gl.recordError(WebGLConstants.invalidValue)
+                    return
+                }
+                byteCount = requested
+            } else {
+                byteCount = remaining
             }
             bytes.withUnsafeBytes { raw in
                 body(UnsafeRawBufferPointer(rebasing: raw[byteStart..<(byteStart + byteCount)]))

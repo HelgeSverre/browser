@@ -880,6 +880,14 @@ struct WebGLBackendTests {
         #expect(opaquePx[3] == 255)
         #expect(abs(Int(opaquePx[0]) - 102) <= 2)
 
+        // Invalid readBuffer on default FBO must not poison snapshotCGImage().
+        backend.bindFramebuffer(glReadFramebuffer, 0)
+        backend.readBuffer(0x9999)
+        _ = backend.getError()  // drain expected GL_INVALID_ENUM from invalid readBuffer
+        let afterBadReadBuf = try #require(backend.snapshotCGImage())
+        #expect(snapshotPixel(afterBadReadBuf, x: 2, y: 2) == [0, 0, 255, 255])
+        #expect(backend.getError() == Self.glNoError)
+
         // Closing and recreating contexts on the same thread clears the TLS cache cleanly.
         let temp = try #require(
             WebGLBackend(width: 4, height: 4, attributes: WebGLAttributes(antialias: false))
@@ -897,5 +905,68 @@ struct WebGLBackendTests {
         replacement.clear(Self.glColorBufferBit)
         #expect(readPixel(replacement, x: 1, y: 1) == [0, 255, 0, 255])
         #expect(replacement.getError() == Self.glNoError)
+    }
+
+    @Test func crossThreadCloseKeepsOtherThreadTLSContextAliveUntilRebind() throws {
+        let first = try #require(
+            WebGLBackend(width: 4, height: 4, attributes: WebGLAttributes(antialias: false))
+        )
+        let second = try #require(
+            WebGLBackend(width: 4, height: 4, attributes: WebGLAttributes(antialias: false))
+        )
+        defer { second.close() }
+
+        let threadAReady = DispatchSemaphore(value: 0)
+        let closeDone = DispatchSemaphore(value: 0)
+        let threadADone = DispatchSemaphore(value: 0)
+        let resultBox = ThreadSafePixelBox()
+
+        let threadA = Thread {
+            first.clearColor(red: 1, green: 0, blue: 0, alpha: 1)
+            first.clear(Self.glColorBufferBit)
+            // Signal Thread B to close `first` while it remains bound in Thread A's TLS.
+            threadAReady.signal()
+            closeDone.wait()
+
+            // Rebinding a new context on Thread A must safely release the retained `first` context.
+            second.clearColor(red: 0, green: 1, blue: 0, alpha: 1)
+            second.clear(Self.glColorBufferBit)
+            var px = [UInt8](repeating: 0, count: 4)
+            px.withUnsafeMutableBytes { buf in
+                second.readPixels(
+                    x: 1,
+                    y: 1,
+                    width: 1,
+                    height: 1,
+                    format: Self.glRGBA,
+                    type: Self.glUnsignedByte,
+                    into: buf
+                )
+            }
+            resultBox.set(px, err: second.getError())
+            threadADone.signal()
+        }
+        threadA.start()
+
+        threadAReady.wait()
+        first.close()
+        closeDone.signal()
+        threadADone.wait()
+
+        #expect(resultBox.pixel == [0, 255, 0, 255])
+        #expect(resultBox.error == Self.glNoError)
+    }
+}
+
+private final class ThreadSafePixelBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private(set) var pixel: [UInt8] = []
+    private(set) var error: UInt32 = 0
+
+    func set(_ pixel: [UInt8], err: UInt32) {
+        lock.lock()
+        defer { lock.unlock() }
+        self.pixel = pixel
+        self.error = err
     }
 }

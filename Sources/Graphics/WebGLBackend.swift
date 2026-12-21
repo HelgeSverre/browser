@@ -1254,19 +1254,13 @@ package final class WebGLBackend: @unchecked Sendable {
     }
 
     package func bindBufferBase(_ target: UInt32, index: UInt32, buffer: UInt32) {
-        withContext { state in
-            if target == UInt32(GL_PIXEL_PACK_BUFFER) {
-                state.drawingBuffer.boundPixelPackBuffer = buffer
-            }
+        withContext { _ in
             copengl_glBindBufferBase(GLenum(target), index, buffer)
         }
     }
 
     package func bindBufferRange(_ target: UInt32, index: UInt32, buffer: UInt32, offset: Int, size: Int) {
-        withContext { state in
-            if target == UInt32(GL_PIXEL_PACK_BUFFER) {
-                state.drawingBuffer.boundPixelPackBuffer = buffer
-            }
+        withContext { _ in
             copengl_glBindBufferRange(
                 GLenum(target),
                 index,
@@ -2359,10 +2353,13 @@ package final class WebGLBackend: @unchecked Sendable {
                 (state.boundReadFramebuffer == 0 && src == UInt32(GL_BACK))
                 ? GLenum(GL_COLOR_ATTACHMENT0)
                 : GLenum(src)
-            if state.boundReadFramebuffer == 0 {
-                state.drawingBuffer.defaultReadBuffer = mapped
-            }
             copengl_glReadBuffer(mapped)
+            if state.boundReadFramebuffer == 0 {
+                // Record the actual accepted GL_READ_BUFFER so rejected enums cannot poison snapshotCGImage().
+                var actual: GLint = GLint(GL_COLOR_ATTACHMENT0)
+                copengl_glGetIntegerv(GLenum(GL_READ_BUFFER), &actual)
+                state.drawingBuffer.defaultReadBuffer = GLenum(bitPattern: actual)
+            }
         }
     }
 
