@@ -251,8 +251,7 @@ extension ScriptBridge {
         for name in ["characterSet", "charset", "inputEncoding"] {
             prototype.getter(name) { [weak self] receiver in
                 guard let self else { return .undefined }
-                _ = try wrappedParent(receiver, as: .document)
-                return .string("UTF-8")
+                return .string(try wrappedParent(receiver, as: .document).documentCharset ?? "UTF-8")
             }
         }
         prototype.getter("contentType") { [weak self] receiver in
@@ -384,7 +383,11 @@ extension ScriptBridge {
         }
         func address(_ node: Node, in bridge: ScriptBridge) -> URLRecord? {
             guard let href = node["href"] else { return nil }
-            return URLRecord.parse(href, base: bridge.baseURL(for: node.ownerDocument))
+            return URLRecord.parse(
+                href,
+                base: bridge.baseURL(for: node.ownerDocument),
+                encoding: .document(node.ownerDocument)
+            )
         }
         prototype.getter("origin") { [weak self] receiver in
             guard let self else { return .undefined }
@@ -404,7 +407,9 @@ extension ScriptBridge {
                     let node = try anchor(receiver, in: self)
                     var href = try context.string(value)
                     if key != .href {
-                        guard var url = address(node, in: self), url.set(key, href) else { return }
+                        guard var url = address(node, in: self),
+                            url.set(key, href, encoding: .document(node.ownerDocument))
+                        else { return }
                         href = url.href
                     }
                     node.setAttribute("href", value: href)
@@ -416,7 +421,11 @@ extension ScriptBridge {
 
     func reflectedURL(_ raw: String?, of node: Node) -> JSValue {
         guard let raw else { return .string("") }
-        let url = URLRecord.parse(raw, base: baseURL(for: node.ownerDocument))
+        let url = URLRecord.parse(
+            raw,
+            base: baseURL(for: node.ownerDocument),
+            encoding: .document(node.ownerDocument)
+        )
         return .string(url?.href ?? raw)
     }
 

@@ -362,8 +362,13 @@ final class ScriptBridge {
         _ = mutationObservers
         _ = intersectionObservers
         _ = resizeObservers
-        for name in ["window", "self", "frames"] {
-            window.defineAccessor(name) { [weak window] in window.map(JSValue.object) ?? .undefined }
+        window.defineAccessor("window") { [weak window] in window.map(JSValue.object) ?? .undefined }
+        for name in ["self", "frames"] {
+            window.defineThrowingAccessor(
+                name,
+                getter: { [weak window] in window.map(JSValue.object) ?? .undefined },
+                setter: { [weak context] value in context?.setGlobal(name, value: value) }
+            )
         }
         installWindowNames()
         location.install(document: host, window: window)

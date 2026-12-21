@@ -8,6 +8,22 @@ import Networking
 /// parser. Text and image resources get a synthesized document, so their
 /// bytes can neither create elements nor run script. XML types parse as XML.
 enum NavigatedDocument {
+    struct Content {
+        let html: String
+        let document: Node?
+        let charset: String?
+    }
+
+    /// Chooses the document source for a navigation. HTML is decoded once at
+    /// this boundary; every other supported MIME type supplies its own tree.
+    static func content(for response: Response) -> Content {
+        if let document = nonHTML(for: response) {
+            return Content(html: "", document: document, charset: nil)
+        }
+        let decoded = WebTextEncoding.html(response)
+        return Content(html: decoded.text, document: nil, charset: decoded.encoding.documentName)
+    }
+
     /// The document for a response that is not HTML, or nil when the response
     /// should be parsed as HTML.
     static func nonHTML(for response: Response) -> Node? {
@@ -23,7 +39,12 @@ enum NavigatedDocument {
             return document
         }
         if isPlainText(type) {
-            return textDocument(ScriptBodyInit.decodeText(response.data))
+            let encoding =
+                WebTextEncoding.bom(response.data) ?? response.charset.flatMap(WebTextEncoding.init(label:))
+                ?? .utf8
+            let document = textDocument(WebTextEncoding.decode(response.data, charset: encoding.name))
+            document.documentCharset = encoding.documentName
+            return document
         }
         if type.hasPrefix("image/") {
             return imageDocument(response.url)
