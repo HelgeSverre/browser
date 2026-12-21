@@ -50,13 +50,8 @@ enum URLCoding {
         return String(decoding: bytes, as: UTF8.self)
     }
 
-    /// Data resources reject malformed escapes. Form parsing keeps the percent
-    /// byte and resumes decoding at the next byte.
-    static func percentDecode(
-        _ input: ArraySlice<UInt8>,
-        plusAsSpace: Bool = false,
-        invalidEscape: () throws -> Void
-    ) rethrows -> Data {
+    /// Keep literal percent signs that do not begin a valid escape.
+    static func percentDecode(_ input: ArraySlice<UInt8>, plusAsSpace: Bool = false) -> Data {
         var bytes = Data()
         bytes.reserveCapacity(input.count)
         var i = input.startIndex
@@ -68,7 +63,6 @@ enum URLCoding {
                 bytes.append(high << 4 | low)
                 i += 3
             } else {
-                if byte == 37 { try invalidEscape() }
                 bytes.append(plusAsSpace && byte == 43 ? 32 : byte)
                 i += 1
             }
@@ -77,7 +71,7 @@ enum URLCoding {
     }
 
     static func decodeForm(_ input: ArraySlice<UInt8>) -> String {
-        String(decoding: percentDecode(input, plusAsSpace: true, invalidEscape: {}), as: UTF8.self)
+        String(decoding: percentDecode(input, plusAsSpace: true), as: UTF8.self)
     }
 
     private static func digit(_ byte: UInt8) -> UInt8? {

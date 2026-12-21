@@ -99,6 +99,8 @@ final class FrameNavigation {
         scripting: Bool,
         viewport: LayoutViewport?,
         screen: ScreenMetrics,
+        windowMetrics: WindowMetrics,
+        windowMetricsFromHost: Bool,
         visibility: Page.Visibility,
         mediaCapture: (any ScriptMediaCaptureProvider)?,
         now: @escaping @Sendable () -> ContinuousClock.Instant
@@ -169,6 +171,7 @@ final class FrameNavigation {
                     document: content.document
                 )
                 child.mediaCapture = mediaCapture
+                child.setWindowMetrics(windowMetrics, fromHost: windowMetricsFromHost)
                 if let charset = content.charset { child.document.documentCharset = charset }
                 let hints = policy.network?.clientHints ?? .navigation
                 let hintContainer = hints.policy?.container(

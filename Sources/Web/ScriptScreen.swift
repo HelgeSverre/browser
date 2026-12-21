@@ -32,6 +32,40 @@ public struct ScreenMetrics: Equatable, Sendable {
     }
 }
 
+/// Position and dimensions of the client window in CSS pixels.
+///
+/// The web-exposed screen area has a top-left origin. The native shell converts
+/// AppKit's global bottom-left coordinates before supplying this value.
+public struct WindowMetrics: Equatable, Sendable {
+    public let x: Double
+    public let y: Double
+    public let width: Double
+    public let height: Double
+
+    public init(x: Double = 0, y: Double = 0, width: Double = 0, height: Double = 0) {
+        self.x = x.isFinite ? x : 0
+        self.y = y.isFinite ? y : 0
+        self.width = width.isFinite ? max(0, width) : 0
+        self.height = height.isFinite ? max(0, height) : 0
+    }
+
+    public init(viewport: CGSize) {
+        self.init(width: viewport.width, height: viewport.height)
+    }
+}
+
+final class ScriptWindowMetrics {
+    private(set) var current: WindowMetrics
+
+    init(_ current: WindowMetrics) {
+        self.current = current
+    }
+
+    func update(to next: WindowMetrics) {
+        current = next
+    }
+}
+
 final class ScriptScreen {
     private let screen = DOMEventTarget()
     private let orientation = DOMEventTarget()

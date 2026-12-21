@@ -277,6 +277,30 @@ struct WorkerMessagingPageTests {
         try await run(page, until: "TypeError/hello!")
     }
 
+    @Test func workerFetchesDataURLs() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const worker = new Worker("worker.js");
+                  worker.onmessage = event => document.title = event.data;
+                  worker.postMessage("data:text/plain;base64,d29ya2Vy");
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        page.workerScriptLoader = { _ in
+            """
+            onmessage = async event => {
+              const response = await fetch(event.data);
+              postMessage([response.status, response.statusText, response.type,
+                response.headers.get("content-type"), await response.text()].join("|"));
+            };
+            """
+        }
+        try await run(page, until: "200|OK|basic|text/plain|worker")
+    }
+
     private func run(_ page: Page, until title: String) async throws {
         let session = BrowserSession()
         try await page.prepare(session: session)

@@ -1296,7 +1296,7 @@ import Web
     func windowResizeUsesTheCurrentCSSViewport(initialViewport: Bool) async throws {
         let page = Page(
             html: """
-                <style>body{margin:0;height:100vh}</style><body><script>
+                <style>body{margin:0;height:100vh} body[data-height]{color:navy}</style><body><script>
                   document.title = window.innerWidth + 'x' + innerHeight;
                   const narrow = matchMedia('(max-width: 200px)');
                   function removed() { document.title += '!'; }
@@ -1333,6 +1333,49 @@ import Web
         page.close()
         _ = page.layout(viewport: size)
         #expect(page.title == initial + "/240x90:false/180x80:true")
+    }
+
+    @Test func windowClientMetricsUseTheTopLevelViewportAcrossFrames() async throws {
+        let page = Page(
+            html: """
+                <iframe id="blank"></iframe><iframe id="loaded" srcdoc="<p>child</p>"></iframe>
+                <script>
+                  const blank = document.querySelector('#blank');
+                  const frame = document.querySelector('#loaded');
+                  screen.onchange = () => document.title = 'unexpected screen event';
+                  frame.onload = () => {
+                    const child = frame.contentWindow;
+                    document.title = [
+                      outerWidth, outerHeight, screenX, screenY, screenLeft, screenTop,
+                      blank.contentWindow.outerWidth, child.outerWidth, child.outerHeight, child.screenX, child.screenY
+                    ].join('/');
+                  };
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(
+            session: session,
+            viewport: .init(size: CGSize(width: 240, height: 120))
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "240/120/0/0/0/0/240/240/120/0/0")
+        _ = page.layout(viewport: CGSize(width: 300, height: 150))
+        _ = try await page.evaluateConsole(
+            "document.title = [outerWidth, outerHeight, document.querySelector('#blank').contentWindow.outerWidth, document.querySelector('#loaded').contentWindow.outerWidth].join('/')",
+            in: page.console,
+            session: session
+        )
+        #expect(page.title == "300/150/300/300")
+        page.updateWindowMetrics(.init(x: 15, y: 27, width: 310, height: 230))
+        _ = try await page.evaluateConsole(
+            "document.title = [outerWidth, outerHeight, screenX, screenY, screenLeft, screenTop, document.querySelector('#blank').contentWindow.outerWidth, document.querySelector('#loaded').contentWindow.outerWidth].join('/')",
+            in: page.console,
+            session: session
+        )
+        #expect(page.title == "310/230/15/27/15/27/310/310")
     }
 
     @Test func mediaQueriesReportOnlyMatchingStateTransitions() async throws {

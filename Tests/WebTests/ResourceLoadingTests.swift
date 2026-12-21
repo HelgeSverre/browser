@@ -498,7 +498,7 @@ struct ResourceLoadingTests {
         #expect(log.snapshot.last?.navigationID == current.navigationID)
     }
 
-    @Test(arguments: ["same-origin", "cors"], ["default", "no-store"])
+    @Test(arguments: ["same-origin", "cors"], ["default", "no-store", "no-cache", "reload"])
     func crossOriginPostRedirectRespectsRequestMode(mode: String, cache: String) async throws {
         let session = moduleSession()
         let page = Page(
@@ -520,13 +520,15 @@ struct ResourceLoadingTests {
         #expect(ModuleLoadingProtocol.requests.withLock { $0.allSatisfy { $0.httpMethod == "POST" } })
     }
 
-    @Test func noStoreFetchBypassesTheCacheAcrossRedirectsWithoutReplacingAnEntry() async throws {
+    @Test(arguments: ["no-store", "reload", "no-cache"])
+    func fetchCacheModeControlsRevalidationAndStorageAcrossRedirects(cache: String) async throws {
         let visits = Mutex(0)
+        let directives = cache == "no-cache" ? "max-age=0/-" : "no-cache/no-cache"
         try await withLoopbackServer { line, headers, _ in
             let control = headers["cache-control"] ?? "-"
             let pragma = headers["pragma"] ?? "-"
             if line.hasPrefix("GET /start ") {
-                guard control == "no-cache", pragma == "no-cache" else { return ("400 Bad Request", "") }
+                guard "\(control)/\(pragma)" == directives else { return ("400 Bad Request", "") }
                 return ("307 Temporary Redirect\r\nLocation: /item", "")
             }
             let visit = visits.withLock {
@@ -541,12 +543,13 @@ struct ResourceLoadingTests {
                     <script>
                     (async () => {
                       const read = async (...args) => (await fetch(...args)).text();
-                      const request = new Request('/start', {cache: 'no-store'});
+                      const cache = '\(cache)';
+                      const request = new Request('/start', {cache});
                       const headers = {'Cache-Control': 'max-age=99', Pragma: 'custom'};
                       document.title = [
                         await read('/item'),
                         await read(request.clone()),
-                        await read('/item', {cache: 'no-store', headers}),
+                        await read('/item', {cache, headers}),
                         await read('/item')
                       ].join('|');
                     })().catch(e => document.title = e.name);
@@ -557,7 +560,55 @@ struct ResourceLoadingTests {
             defer { page.close() }
             try await page.prepare(session: session)
             try await drainImports(on: page, session: session)
-            #expect(page.title == "1:-/-|2:no-cache/no-cache|3:max-age=99/custom|1:-/-")
+            let cached = cache == "no-store" ? "1:-/-" : "3:max-age=99/custom"
+            #expect(page.title == "1:-/-|2:\(directives)|3:max-age=99/custom|\(cached)")
+        }
+    }
+
+    @Test func fetchCacheOnlyNeverUsesNetworkAndForceCacheReusesStaleEntry() async throws {
+        let visits = Mutex(0)
+        try await withLoopbackServer { _, _, _ in
+            let visit = visits.withLock {
+                $0 += 1
+                return $0
+            }
+            return ("200 OK\r\nCache-Control: max-age=0", "response\(visit)")
+        } run: { url in
+            let session = BrowserSession()
+            let page = Page(
+                html: """
+                    <script>
+                    (async () => {
+                      const read = async cache => (await fetch('/item', {mode: 'same-origin', cache})).text();
+                      document.title = [
+                        await read('only-if-cached').catch(error => error.name),
+                        await read('force-cache'),
+                        await read('only-if-cached'),
+                        await read('force-cache')
+                      ].join('|');
+                    })().catch(e => document.title = e.name);
+                    </script>
+                    """,
+                url: url
+            )
+            defer { page.close() }
+            let log = NetworkLog()
+            try await page.prepare(session: session, networkLog: log)
+            try await drainImports(on: page, session: session)
+            #expect(page.title == "TypeError|response1|response1|response1")
+            log.isRecording = true
+            log.disableCache = true
+            _ = try await page.evaluateConsole(
+                """
+                fetch('/item', {mode:'same-origin', cache:'only-if-cached'})
+                  .then(() => document.title = 'loaded', error => document.title = error.name)
+                """,
+                in: page.console,
+                session: session
+            )
+            try await drainImports(on: page, session: session)
+            #expect(page.title == "TypeError")
+            #expect(visits.withLock { $0 } == 1)
         }
     }
 

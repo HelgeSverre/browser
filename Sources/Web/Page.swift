@@ -113,6 +113,9 @@ public final class Page {
     private var shadowSheets: [[String]: StyleSheet] = [:]
     package private(set) var authorSheetParseCount = 0
     private(set) var screenMetrics = ScreenMetrics(size: .zero)
+    package private(set) var windowMetrics = WindowMetrics()
+    private var hasWindowMetrics = false
+    package private(set) var hasHostWindowMetrics = false
     var viewportWidth: Double = 0
     var viewportHeight: Double?
     package var automationOptions = PageAutomationOptions()
@@ -829,6 +832,7 @@ public final class Page {
         scripting: Bool = true,
         viewport: LayoutViewport? = nil,
         screen: ScreenMetrics? = nil,
+        windowMetrics: WindowMetrics? = nil,
         preferences: ClientHintPreferences? = nil,
         downloadFolder: URL? = nil,
         networkLog: NetworkLog? = nil,
@@ -843,6 +847,7 @@ public final class Page {
             scripting: scripting,
             viewport: viewport,
             screen: screen,
+            windowMetrics: windowMetrics,
             preferences: preferences,
             downloadFolder: downloadFolder,
             networkLog: networkLog,
@@ -860,6 +865,7 @@ public final class Page {
         scripting: Bool = true,
         viewport: LayoutViewport? = nil,
         screen: ScreenMetrics? = nil,
+        windowMetrics: WindowMetrics? = nil,
         preferences: ClientHintPreferences? = nil,
         visibility: Visibility = Visibility(),
         clipboard: ClipboardBackend = ClipboardBackend(),
@@ -903,6 +909,7 @@ public final class Page {
                 scripting: scripting,
                 viewport: viewport,
                 screen: screen,
+                windowMetrics: windowMetrics,
                 preferences: preferences,
                 visibility: visibility,
                 clipboard: clipboard,
@@ -967,6 +974,7 @@ public final class Page {
         scripting: Bool,
         viewport: LayoutViewport?,
         screen: ScreenMetrics?,
+        windowMetrics: WindowMetrics?,
         preferences: ClientHintPreferences?,
         visibility: Visibility,
         clipboard: ClipboardBackend,
@@ -1040,6 +1048,7 @@ public final class Page {
             document: content.document
         )
         page.mediaCapture = mediaCapture
+        if let windowMetrics { page.updateWindowMetrics(windowMetrics) }
         if let charset = content.charset { page.document.documentCharset = charset }
         var provisional = history
         provisional.commit(response.url, replacing: entry, restoring: restoring)
@@ -1158,6 +1167,9 @@ public final class Page {
         documentReferrer = referrer
         // Headless renders use the initial output canvas as a fixed virtual display.
         screenMetrics = screen ?? ScreenMetrics(size: viewport?.size ?? .zero)
+        if !hasWindowMetrics {
+            setWindowMetrics(WindowMetrics(viewport: viewport?.size ?? .zero), fromHost: false)
+        }
         displayPreferences = network.clientHints.preferences
         shadowSheets.removeAll()
         viewportWidth = Double(viewport?.size.width ?? 0)
@@ -1615,6 +1627,7 @@ public final class Page {
             fullscreen: fullscreen,
             clientGeometry: clientGeometry,
             screen: screenMetrics,
+            windowMetrics: windowMetrics,
             timeline: timeline,
             computedStyle: { [weak self] node, pseudo in
                 self?.computedStyle(for: node, pseudoElement: pseudo) ?? [:]
@@ -1785,6 +1798,23 @@ public final class Page {
         for child in inlineFrames.values { child.page.updateScreen(screen) }
     }
 
+    /// CSSOM View window geometry is distinct from the screen. Moving a native
+    /// window updates these values without causing Screen change events.
+    public func updateWindowMetrics(_ metrics: WindowMetrics) {
+        setWindowMetrics(metrics, fromHost: true)
+    }
+
+    package func setWindowMetrics(_ metrics: WindowMetrics, fromHost: Bool) {
+        guard windowMetrics != metrics || hasHostWindowMetrics != fromHost || !hasWindowMetrics else {
+            return
+        }
+        windowMetrics = metrics
+        hasWindowMetrics = true
+        hasHostWindowMetrics = fromHost
+        scripts?.clientWindow.update(to: metrics)
+        for child in inlineFrames.values { child.page.setWindowMetrics(metrics, fromHost: fromHost) }
+    }
+
     /// Update geometry and media matches before reflow. Listener mutations
     /// are reported by the subsequent document task.
     package func viewportDidResize(
@@ -1794,6 +1824,9 @@ public final class Page {
         preferences: ClientHintPreferences? = nil
     ) -> Bool {
         let previous = clientGeometry?.viewport
+        if embeddingFrame == nil, !hasHostWindowMetrics {
+            setWindowMetrics(WindowMetrics(viewport: size), fromHost: false)
+        }
         documentNetwork?.clientHints.setViewport(size, scale: scale)
         clientGeometry?.resize(to: size, scale: scale, scrollbarStyle: scrollbarStyle)
         let widthChanged = viewportWidth != size.width

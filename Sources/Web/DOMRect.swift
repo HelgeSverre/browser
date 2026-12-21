@@ -117,6 +117,20 @@ extension ScriptBridge {
         expose(["devicePixelRatio"], fallback: 1) { $0.scale }
         expose(["innerWidth"]) { $0.size.width.rounded() }
         expose(["innerHeight"]) { $0.size.height.rounded() }
+        for (name, read) in [
+            ("outerWidth", { (metrics: WindowMetrics) in metrics.width }),
+            ("outerHeight", { (metrics: WindowMetrics) in metrics.height }),
+            ("screenX", { (metrics: WindowMetrics) in metrics.x }),
+            ("screenLeft", { (metrics: WindowMetrics) in metrics.x }),
+            ("screenY", { (metrics: WindowMetrics) in metrics.y }),
+            ("screenTop", { (metrics: WindowMetrics) in metrics.y }),
+        ] {
+            window.defineThrowingAccessor(
+                name,
+                getter: { [clientWindow] in .number(read(clientWindow.current).rounded()) },
+                setter: { [weak context] value in context?.setGlobal(name, value: value) }
+            )
+        }
         expose(["scrollX", "pageXOffset"]) { $0.scrollOffset.x }
         expose(["scrollY", "pageYOffset"]) { $0.scrollOffset.y }
         installVisualViewport()

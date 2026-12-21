@@ -364,7 +364,26 @@ struct ViewportTests {
         let width = Int(screen.frame.width.rounded())
         let available = Int(screen.visibleFrame.height.rounded())
         let ratio = Int(window.backingScaleFactor * tab.viewport.zoom.factor)
-        #expect(tab.title == "\(Int(size.width)),\(Int(size.height)),\(width),\(available),\(ratio)")
+        let frame = window.frame
+        let area = NSScreen.screens.map(\.frame).reduce(CGRect.null) { $0.union($1) }
+        let x = Int((frame.minX - area.minX).rounded())
+        let y = Int((area.maxY - frame.maxY).rounded())
+        let initial = [
+            Int(size.width), Int(size.height), width, available, ratio,
+            Int(frame.width.rounded()), Int(frame.height.rounded()), x, y,
+        ].map(String.init).joined(separator: ",")
+        #expect(tab.title == initial)
+
+        window.setFrameOrigin(CGPoint(x: frame.minX + 24, y: frame.minY + 18))
+        let moved = window.frame
+        let expected = WindowMetrics(
+            x: moved.minX - area.minX,
+            y: area.maxY - moved.maxY,
+            width: moved.width,
+            height: moved.height
+        )
+        try await waitFor { tab.viewport.frameData?.request.windowMetrics == expected }
+        #expect(tab.title == initial)
     }
 
     @Test(arguments: [false, true])

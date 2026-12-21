@@ -484,6 +484,78 @@ import Web
         )
     }
 
+    @Test func canvasMeasureTextReturnsFontMetricsIndependentOfPaintingTransform() async throws {
+        let page = Page(
+            html: """
+                <canvas></canvas>
+                <script>
+                  const ctx = document.querySelector("canvas").getContext("2d");
+                  const failures = [];
+                  function check(name, condition) { if (!condition) failures.push(name); }
+                  const names = [
+                    "width", "actualBoundingBoxLeft", "actualBoundingBoxRight",
+                    "fontBoundingBoxAscent", "fontBoundingBoxDescent",
+                    "actualBoundingBoxAscent", "actualBoundingBoxDescent",
+                    "emHeightAscent", "emHeightDescent", "hangingBaseline",
+                    "alphabeticBaseline", "ideographicBaseline"
+                  ];
+                  const single = ctx.measureText("M");
+                  const wide = ctx.measureText("MMMM");
+                  const controls = ctx.measureText("\\t\\n");
+                  const spaces = ctx.measureText("  ");
+                  const empty = ctx.measureText("");
+                  ctx.scale(3, 2);
+                  const transformed = ctx.measureText("M");
+                  ctx.textAlign = "right";
+                  const right = ctx.measureText("M");
+                  ctx.textAlign = "center";
+                  const center = ctx.measureText("M");
+                  ctx.textAlign = "start";
+                  ctx.direction = "rtl";
+                  const rtlStart = ctx.measureText("M");
+                  ctx.direction = "inherit";
+                  document.querySelector("canvas").style.direction = "rtl";
+                  const inheritedStart = ctx.measureText("M");
+                  document.querySelector("canvas").style.direction = "ltr";
+                  ctx.textBaseline = "top";
+                  const top = ctx.measureText("M");
+                  ctx.textBaseline = "alphabetic";
+                  var receiver = false;
+                  try { Object.getPrototypeOf(ctx).measureText.call({}, "M"); }
+                  catch (error) { receiver = error.name === "TypeError"; }
+                  var missingArgument = false;
+                  try { ctx.measureText(); }
+                  catch (error) { missingArgument = error.name === "TypeError"; }
+                  check("interface", single.constructor === TextMetrics);
+                  for (const name of names) check("metric." + name, Number.isFinite(single[name]));
+                  check("width.grows", wide.width > single.width);
+                  check("width.empty", empty.width === 0);
+                  check("em.height", Math.abs(single.emHeightAscent + single.emHeightDescent - 10) < 0.001);
+                  check("font.baseline", single.fontBoundingBoxDescent === -single.ideographicBaseline);
+                  check("controls.normalize", controls.width === spaces.width);
+                  check("transform.independent", transformed.width === single.width);
+                  check("right.left", right.actualBoundingBoxLeft > single.actualBoundingBoxLeft);
+                  check("right.right", right.actualBoundingBoxRight < single.actualBoundingBoxRight);
+                  check("center", center.actualBoundingBoxLeft > single.actualBoundingBoxLeft &&
+                    center.actualBoundingBoxRight < single.actualBoundingBoxRight);
+                  check("rtl.start", rtlStart.actualBoundingBoxLeft === right.actualBoundingBoxLeft &&
+                    rtlStart.actualBoundingBoxRight === right.actualBoundingBoxRight);
+                  check("inherit.direction", inheritedStart.actualBoundingBoxLeft === right.actualBoundingBoxLeft &&
+                    inheritedStart.actualBoundingBoxRight === right.actualBoundingBoxRight);
+                  check("baseline.top", top.actualBoundingBoxAscent < single.actualBoundingBoxAscent &&
+                    top.actualBoundingBoxDescent > single.actualBoundingBoxDescent && top.alphabeticBaseline < 0);
+                  check("receiver", receiver);
+                  check("required.text", missingArgument);
+                  document.title = failures.join(",") || "pass";
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "pass")
+    }
+
     @Test func drawImageRespectsTransformsAndToDataURLHandlesEncodingZeroAndTaint() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [CanvasImageProtocol.self]

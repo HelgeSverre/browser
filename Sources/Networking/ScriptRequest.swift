@@ -60,6 +60,33 @@ package struct FetchMethod: Sendable, Equatable {
 package enum FetchCacheMode: String, Sendable {
     case `default`
     case noStore = "no-store"
+    case reload
+    case noCache = "no-cache"
+    case forceCache = "force-cache"
+    case onlyIfCached = "only-if-cached"
+
+    /// Fetch §4.6 applies cache directives after preflight on every hop.
+    /// Author-specified headers take precedence.
+    fileprivate func apply(to request: inout URLRequest) {
+        switch self {
+        case .default:
+            break
+        case .noStore, .reload:
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            for name in ["Pragma", "Cache-Control"] where request.value(forHTTPHeaderField: name) == nil {
+                request.setValue("no-cache", forHTTPHeaderField: name)
+            }
+        case .noCache:
+            request.cachePolicy = .reloadRevalidatingCacheData
+            if request.value(forHTTPHeaderField: "Cache-Control") == nil {
+                request.setValue("max-age=0", forHTTPHeaderField: "Cache-Control")
+            }
+        case .forceCache:
+            request.cachePolicy = .returnCacheDataElseLoad
+        case .onlyIfCached:
+            request.cachePolicy = .returnCacheDataDontLoad
+        }
+    }
 }
 
 package enum ScriptFetchMode: String, Sendable {
@@ -166,14 +193,7 @@ struct ScriptRequest {
         if fetchMode != nil, request.value(forHTTPHeaderField: "Accept") == nil {
             request.setValue("*/*", forHTTPHeaderField: "Accept")
         }
-        if cacheMode == .noStore {
-            request.cachePolicy = .reloadIgnoringLocalCacheData
-            // Fetch §4.6 adds these after CORS checks, only where the author
-            // hasn't provided a value. Reapply them on each redirect.
-            for name in ["Pragma", "Cache-Control"] where request.value(forHTTPHeaderField: name) == nil {
-                request.setValue("no-cache", forHTTPHeaderField: name)
-            }
-        }
+        cacheMode.apply(to: &request)
         if method.allowsBody {
             var header = originHeader ?? origin.serialized
             if noCORS, let previous, header != "null" {
