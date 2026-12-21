@@ -9,7 +9,7 @@ extension ScriptBridge {
         reflectBoolean("disabled", on: prototype, kind: kind)
         reflectCrossOrigin(on: prototype, kind: kind)
         reflectReferrerPolicy(on: prototype, kind: kind)
-        for name in ["rel", "media", "type", "as", "hreflang", "integrity"] {
+        for name in ["rel", "media", "type", "hreflang", "integrity"] {
             reflectString(name, on: prototype, kind: kind)
         }
     }

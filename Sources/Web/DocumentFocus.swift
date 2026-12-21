@@ -303,7 +303,7 @@ extension ScriptBridge {
             set: { [weak self] receiver, value in
                 guard let self else { return }
                 let node = try element(self, receiver)
-                let text = value.description
+                let text = String(try context.int32(value))
                 guard node["tabindex"] != text else { return }
                 guard node.setAttribute("tabindex", value: text) else { return }
                 focus.reconcile()

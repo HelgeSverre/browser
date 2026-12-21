@@ -13,17 +13,8 @@ struct CanvasDimensions {
     var size: CGSize { CGSize(width: width, height: height) }
 
     init(_ node: Node) {
-        width = Self.dimension(node["width"]) ?? 300
-        height = Self.dimension(node["height"]) ?? 150
-    }
-
-    private static func dimension(_ value: String?) -> Int? {
-        guard let value else { return nil }
-        var bytes = value.utf8.drop { [9, 10, 12, 13, 32].contains($0) }
-        if bytes.first == 43 { bytes = bytes.dropFirst() }
-        let digits = bytes.prefix { (48...57).contains($0) }
-        guard let result = Int32(String(decoding: digits, as: UTF8.self)) else { return nil }
-        return Int(result)
+        width = node.nonNegativeInteger("width") ?? 300
+        height = node.nonNegativeInteger("height") ?? 150
     }
 }
 
@@ -880,7 +871,10 @@ final class CanvasBindings {
                         guard let self else { return }
                         let node = try canvas(receiver)
                         let size = try bridge.context.int32(value)
-                        node.setAttribute(attribute, value: String(UInt32(bitPattern: size)))
+                        node.setAttribute(
+                            attribute,
+                            value: String(size < 0 ? (attribute == "width" ? 300 : 150) : size)
+                        )
                         bridge.needsLayout = true
                     }
                 )

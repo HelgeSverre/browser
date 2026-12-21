@@ -530,6 +530,59 @@ import Web
         #expect(page.title == "TypeError")
     }
 
+    @Test func reflectedPropertiesPreserveRawAttributesAndApplyTypedDefaults() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const heading = document.createElement("h3");
+                  const cell = document.createElement("th");
+                  heading.dir = "RtL";
+                  cell.dir = "other";
+                  cell.inert = "false";
+                  heading.accessKey = { toString() { return "x"; } };
+                  heading.tabIndex = -2147483648;
+                  cell.colSpan = 2000;
+                  cell.setAttribute("rowspan", "  +7more");
+                  cell.bgColor = null;
+                  const result = [heading.dir, heading.getAttribute("dir"), cell.dir, cell.hasAttribute("inert"),
+                    heading.getAttribute("accesskey"), heading.tabIndex, cell.colSpan, cell.getAttribute("colspan"),
+                    cell.rowSpan, cell.getAttribute("bgcolor") === "", heading.colSpan === undefined];
+                  cell.inert = false;
+                  result.push(cell.hasAttribute("inert"));
+                  document.title = result.join("|");
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "rtl|RtL||true|x|-2147483648|1000|2000|7|true|true|false")
+    }
+
+    @Test func numericReflectionUsesLiveBoundsAndIgnoresNonpositiveProgressMaxima() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const meter = document.createElement("meter"), progress = document.createElement("progress");
+                  meter.min = 2;
+                  meter.setAttribute("max", "  1.2e1units");
+                  meter.low = 8;
+                  meter.high = 4;
+                  meter.value = 15;
+                  progress.max = 2.5;
+                  progress.max = 0;
+                  const initial = [meter.value, meter.high, meter.optimum, progress.max];
+                  meter.max = 20;
+                  document.title = initial.concat(meter.value, meter.getAttribute("value"), meter.optimum).join("|");
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "12|8|7|2.5|15|15|11")
+    }
+
     @Test func frameAllowReflectsTheContainerPolicyAsADOMString() async throws {
         let page = Page(
             html: """

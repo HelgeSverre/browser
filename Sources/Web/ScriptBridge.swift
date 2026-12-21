@@ -1090,7 +1090,7 @@ final class ScriptBridge {
         if node.namespace == .html, node.tag == "audio" { installAudio(on: object, node: node) }
         if htmlInterface == .webHTMLVideoElement { _ = video.element(for: node) }
         if htmlInterface == .webHTMLIFrameElement {
-            for attribute in ["src", "srcdoc", "sandbox", "name"] {
+            for attribute in ["srcdoc", "sandbox"] {
                 if attribute == "srcdoc" {
                     object.defineThrowingAccessor(
                         attribute,
@@ -1125,11 +1125,7 @@ final class ScriptBridge {
     }
 
     private func htmlElement(_ receiver: JSValue) throws -> Node {
-        let node = try wrappedElement(from: receiver)
-        guard node.namespace == .html else {
-            throw JSError.type("Expected an HTMLElement")
-        }
-        return node
+        try wrappedElement(receiver, as: .webHTMLElement)
     }
 
     /// HTML §3.2.6: global attributes exposed by `HTMLElement.prototype`.
@@ -1145,21 +1141,7 @@ final class ScriptBridge {
                 try setInnerText(value, on: htmlElement(receiver))
             }
         )
-        for name in ["title", "lang"] {
-            interface.accessor(
-                name,
-                get: { [weak self] receiver in
-                    guard let self else { return .undefined }
-                    return .domString(try htmlElement(receiver).attributeList[dom: QualifiedName(name)] ?? "")
-                },
-                set: { [weak self] receiver, value in
-                    guard let self else { return }
-                    let node = try htmlElement(receiver)
-                    node.updateAttribute(QualifiedName(name), value: try context.domString(value))
-                    attributeDidChange(name, on: node)
-                }
-            )
-        }
+        installGlobalAttributes(interface)
         interface.accessor(
             "hidden",
             get: { [weak self] receiver in
