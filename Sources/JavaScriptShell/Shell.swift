@@ -88,7 +88,7 @@ struct Shell {
         do {
             invocation = try Invocation.parse(arguments, terminal: interactive)
         } catch {
-            diagnose("js: \(error)\n\(error.command.usage)\nTry 'js --help' for options.\n")
+            diagnose(error.diagnostic)
             return 2
         }
         do {

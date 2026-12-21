@@ -1,66 +1,106 @@
+import Commands
 import CoreGraphics
 import Foundation
+import Profile
 
-/// Parsed launch flags controlling headless execution and the localhost automation server.
+/// Parsed launch flags controlling headless execution, profile selection, appearance, and automation.
 struct AutomationLaunchOptions: Sendable, Equatable {
     var remoteDebuggingPort: UInt16?
     var remoteDebuggingAddress: String = "127.0.0.1"
     var headless: Bool = false
     var windowSize: CGSize?
+    var profilePath: String?
+    var appearance: Settings.ColorMode?
     var initialAddress: String?
 
-    /// Flags that accept a separate space-delimited argument token when not using `=`.
-    private static let valueTakingFlags: Set<String> = [
-        "--remote-debugging-port",
-        "--remote-debugging-address",
-        "--user-data-dir",
-        "--profile",
-        "--appearance",
-        "--window-size",
-        "--window-position",
-        "--proxy-server",
-        "--proxy-bypass-list",
-        "--lang",
-        "--user-agent",
-        "--force-device-scale-factor",
-    ]
+    private static let remoteDebuggingPortOption = Option<String>(
+        "remote-debugging-port",
+        valueName: "port",
+        repeatable: true,
+        help: "Enable the localhost automation server on this port (0 for ephemeral)."
+    )
+    private static let remoteDebuggingAddressOption = Option<String>(
+        "remote-debugging-address",
+        valueName: "host",
+        repeatable: true,
+        help: "Loopback address for the automation server."
+    ) { normalizedLoopbackAddress($0) }
+    private static let headlessOption = Option<Bool>(
+        "headless",
+        valueName: "mode",
+        repeatable: true,
+        implicitValue: true,
+        help: "Run without opening windows."
+    ) { parseHeadless($0) }
+    private static let windowSizeOption = Option<CGSize>(
+        "window-size",
+        valueName: "width,height",
+        repeatable: true,
+        help: "Default viewport size for headless execution."
+    ) { parseWindowSize($0) }
+    private static let profileOption = Option<String>(
+        "profile",
+        valueName: "dir",
+        repeatable: true,
+        help: "Directory holding persistent profile data."
+    )
+    private static let appearanceOption = Option<String>(
+        "appearance",
+        valueName: "mode",
+        repeatable: true,
+        help: "Override the color mode for this launch (light, dark, or system)."
+    )
+    private static let ignoredValueFlags: [Option<String>] = [
+        "user-data-dir",
+        "window-position",
+        "proxy-server",
+        "proxy-bypass-list",
+        "lang",
+        "user-agent",
+        "force-device-scale-factor",
+    ].map { name in
+        Option<String>(
+            name,
+            valueName: "value",
+            repeatable: true,
+            help: "Accepted and ignored."
+        )
+    }
+    private static let addresses = RemainingArguments(
+        "address",
+        help: "Initial address to open."
+    )
+
+    static let command = Command(
+        "Browser",
+        summary: "Launch Browser.",
+        parameters: [
+            remoteDebuggingPortOption,
+            remoteDebuggingAddressOption,
+            headlessOption,
+            windowSizeOption,
+            profileOption,
+            appearanceOption,
+        ] + ignoredValueFlags + [addresses]
+    )
 
     /// Parses process launch arguments (skipping `argv[0]`).
     static func parse(_ arguments: [String]) -> AutomationLaunchOptions {
-        var options = AutomationLaunchOptions()
-        let args = Array(arguments.dropFirst())
-        var index = 0
-        var endOfOptions = false
-
-        while index < args.count {
-            let arg = args[index]
-            index += 1
-
-            guard !arg.isEmpty else { continue }
-
-            if endOfOptions {
-                if options.initialAddress == nil {
-                    options.initialAddress = arg
-                }
-                continue
-            }
-
-            if arg == "--" {
-                endOfOptions = true
-                continue
-            }
-
-            if arg.hasPrefix("-") {
-                parseFlag(arg, args: args, index: &index, into: &options)
-                continue
-            }
-
-            if options.initialAddress == nil {
-                options.initialAddress = arg
-            }
+        let parsed: ParsedArguments
+        do {
+            parsed = try command.parse(Array(arguments.dropFirst()), lenient: true)
+        } catch {
+            preconditionFailure("Invalid Browser command definition: \(error)")
         }
-
-        return options
+        return AutomationLaunchOptions(
+            remoteDebuggingPort: parsed[remoteDebuggingPortOption].flatMap(parsePort),
+            remoteDebuggingAddress: parsed[remoteDebuggingAddressOption] ?? "127.0.0.1",
+            headless: parsed[headlessOption] ?? false,
+            windowSize: parsed[windowSizeOption],
+            profilePath: parsed[profileOption].flatMap { $0.isEmpty ? nil : $0 },
+            appearance: parsed[appearanceOption].flatMap(Settings.ColorMode.init(rawValue:)),
+            initialAddress: parsed[addresses].first { !$0.isEmpty }
+        )
     }
 
     static func isLoopbackAddress(_ raw: String) -> Bool {
@@ -80,70 +120,13 @@ struct AutomationLaunchOptions: Sendable, Equatable {
         }
     }
 
-    private static func parseFlag(
-        _ arg: String,
-        args: [String],
-        index: inout Int,
-        into options: inout AutomationLaunchOptions
-    ) {
-        let name: String
-        let inlineValue: String?
-        if let equalsIndex = arg.firstIndex(of: "=") {
-            name = String(arg[..<equalsIndex])
-            inlineValue = String(arg[arg.index(after: equalsIndex)...])
-        } else {
-            name = arg
-            inlineValue = nil
-        }
-
-        switch name {
-        case "--remote-debugging-port":
-            let value = inlineValue ?? consumeValue(from: args, index: &index)
-            if let value, let port = parsePort(value) {
-                options.remoteDebuggingPort = port
-            } else {
-                options.remoteDebuggingPort = nil
-            }
-
-        case "--remote-debugging-address":
-            let value = inlineValue ?? consumeValue(from: args, index: &index)
-            if let value, let loopback = normalizedLoopbackAddress(value) {
-                options.remoteDebuggingAddress = loopback
-            }
-
-        case "--headless":
-            if let inlineValue {
-                switch inlineValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-                case "", "new", "old", "true", "1":
-                    options.headless = true
-                case "false", "0":
-                    options.headless = false
-                default:
-                    options.headless = true
-                }
-            } else {
-                options.headless = true
-            }
-
-        case "--window-size":
-            let value = inlineValue ?? consumeValue(from: args, index: &index)
-            if let value, let size = parseWindowSize(value) {
-                options.windowSize = size
-            }
-
+    private static func parseHeadless(_ raw: String) -> Bool {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "false", "0":
+            return false
         default:
-            if inlineValue == nil, valueTakingFlags.contains(name) {
-                _ = consumeValue(from: args, index: &index)
-            }
+            return true
         }
-    }
-
-    private static func consumeValue(from args: [String], index: inout Int) -> String? {
-        guard index < args.count else { return nil }
-        let next = args[index]
-        guard !next.isEmpty, !next.hasPrefix("-") else { return nil }
-        index += 1
-        return next
     }
 
     private static func parsePort(_ raw: String) -> UInt16? {

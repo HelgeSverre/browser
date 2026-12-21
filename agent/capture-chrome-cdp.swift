@@ -3,9 +3,57 @@ import Foundation
 /// Development-only Chrome DevTools Protocol capture. It is not linked into Browser.
 @main
 struct ChromeCDPCapture {
+    private static let scaleOption = Option<Double>(
+        "scale",
+        valueName: "factor",
+        help: "Positive device scale factor. Defaults to 1."
+    ) { Double($0).flatMap { $0.isFinite && $0 > 0 ? $0 : nil } }
+    private static let classicOption = Flag(
+        "classic-scrollbars",
+        help: "Disable overlay scrollbars."
+    )
+    private static let fixtureArgument = Argument<String>(
+        "fixture",
+        help: "Input HTML file to capture."
+    )
+    private static let screenshotArgument = Argument<String>(
+        "screenshot",
+        help: "Output PNG screenshot path."
+    )
+    private static let framesArgument = Argument<String>(
+        "frames",
+        help: "Output JSON frame dump path."
+    )
+    private static let widthArgument = Argument<Int>(
+        "width",
+        required: false,
+        help: "Viewport width in CSS pixels. Defaults to 1280."
+    ) { Int($0).flatMap { $0 > 0 ? $0 : nil } }
+    private static let heightArgument = Argument<Int>(
+        "height",
+        required: false,
+        help: "Viewport height in CSS pixels. Defaults to 900."
+    ) { Int($0).flatMap { $0 > 0 ? $0 : nil } }
+    private static let command = Command(
+        "capture-chrome-cdp",
+        summary: "Capture a fixture screenshot and frame dump using Chrome DevTools Protocol.",
+        parameters: [
+            scaleOption,
+            classicOption,
+            fixtureArgument,
+            screenshotArgument,
+            framesArgument,
+            widthArgument,
+            heightArgument,
+        ]
+    )
+
     static func main() async {
         do {
             try await run()
+        } catch let error as CommandError {
+            FileHandle.standardError.write(Data(error.diagnostic.utf8))
+            Foundation.exit(2)
         } catch {
             FileHandle.standardError.write(Data("error: \(error.localizedDescription)\n".utf8))
             Foundation.exit(EXIT_FAILURE)
@@ -13,31 +61,36 @@ struct ChromeCDPCapture {
     }
 
     private static func run() async throws {
-        var arguments = Array(CommandLine.arguments.dropFirst())
-        var scale = 1.0
-        if let index = arguments.firstIndex(of: "--scale") {
-            guard index + 1 < arguments.count, let value = Double(arguments[index + 1]),
-                value.isFinite, value > 0
-            else { throw CaptureError.usage }
-            scale = value
-            arguments.removeSubrange(index...index + 1)
+        let parsed = try command.parse(Array(CommandLine.arguments.dropFirst()))
+        if parsed.helpRequested {
+            print(command.help)
+            return
         }
-        let classic = arguments.last == "--classic-scrollbars"
-        if classic { arguments.removeLast() }
-        guard arguments.count == 3 || arguments.count == 5,
-            let width = Int(arguments.count == 5 ? arguments[3] : "1280"),
-            let height = Int(arguments.count == 5 ? arguments[4] : "900"),
-            width > 0, height > 0, width <= Int.max / 4 / height
+        let scale = parsed[scaleOption] ?? 1.0
+        let classic = parsed[classicOption]
+        guard let fixturePath = parsed[fixtureArgument],
+            let screenshotPath = parsed[screenshotArgument],
+            let frameDumpPath = parsed[framesArgument]
         else {
-            throw CaptureError.usage
+            throw parsed.error("Missing required arguments.")
+        }
+        let rawWidth = parsed[widthArgument]
+        let rawHeight = parsed[heightArgument]
+        guard (rawWidth == nil) == (rawHeight == nil) else {
+            throw parsed.error("Specify both <width> and <height>, or omit both.")
+        }
+        let width = rawWidth ?? 1280
+        let height = rawHeight ?? 900
+        guard width <= Int.max / 4 / height else {
+            throw parsed.error("Viewport \(width) × \(height) exceeds the size limit.")
         }
 
-        let fixtureURL = URL(fileURLWithPath: arguments[0]).standardizedFileURL
+        let fixtureURL = URL(fileURLWithPath: fixturePath).standardizedFileURL
         guard FileManager.default.isReadableFile(atPath: fixtureURL.path) else {
             throw CocoaError(.fileReadNoSuchFile)
         }
-        let screenshotURL = URL(fileURLWithPath: arguments[1]).standardizedFileURL
-        let frameDumpURL = URL(fileURLWithPath: arguments[2]).standardizedFileURL
+        let screenshotURL = URL(fileURLWithPath: screenshotPath).standardizedFileURL
+        let frameDumpURL = URL(fileURLWithPath: frameDumpPath).standardizedFileURL
         let flags = [
             // Cross-origin frames can bypass CDP. Block network resolution for the whole profile too.
             "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND",
@@ -165,12 +218,10 @@ struct ChromeCDPCapture {
     }
 
     private enum CaptureError: LocalizedError {
-        case usage, invalidScreenshot
+        case invalidScreenshot
 
         var errorDescription: String? {
             switch self {
-            case .usage:
-                "usage: chrome-cdp fixture.html screenshot.png frame.json [width height] [--scale factor] [--classic-scrollbars]"
             case .invalidScreenshot: "Chrome returned an invalid PNG payload"
             }
         }

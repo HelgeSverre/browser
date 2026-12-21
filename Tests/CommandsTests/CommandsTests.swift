@@ -145,6 +145,117 @@ struct CommandsTests {
         #expect(shell.zshCompletion.contains("--eval="))
     }
 
+    @Test("options with an implicit value accept bare flags without consuming positionals")
+    func implicitOptionValue() throws {
+        let mode = Option<String>(
+            "mode",
+            valueName: "kind",
+            implicitValue: "auto",
+            help: "Select mode."
+        )
+        let target = Argument<String>("target", required: false, help: "Input target.")
+        let command = Command("tool", summary: "Run tool.", parameters: [mode, target])
+
+        let bare = try command.parse(["--mode", "file.txt"])
+        #expect(bare[mode] == "auto")
+        #expect(bare[target] == "file.txt")
+
+        let explicit = try command.parse(["--mode=fast", "file.txt"])
+        #expect(explicit[mode] == "fast")
+        #expect(explicit[target] == "file.txt")
+
+        #expect(command.help.contains("--mode[=<kind>]"))
+        #expect(command.zshCompletion.contains("--mode=-"))
+    }
+
+    @Test("lenient parsing ignores unknown flags, macOS single-dash tokens, and malformed values")
+    func lenientParsing() throws {
+        let count = Option<Int>("count", valueName: "n", help: "Positive count.") {
+            Int($0).flatMap { $0 > 0 ? $0 : nil }
+        }
+        let target = Argument<String>("target", help: "Required target.")
+        let command = Command("app", summary: "Run app.", parameters: [check, count, target])
+
+        let parsed = try command.parse(
+            [
+                "-psn_0_123",
+                "-hardwareAccelerated",
+                "--unknown",
+                "--check=true",
+                "--count", "1",
+                "--count", "bad",
+                "--count", "3",
+                "--count", "not-a-number",
+                "first",
+                "extra",
+                "--",
+                "--literal",
+            ],
+            lenient: true
+        )
+        #expect(!parsed.helpRequested)
+        #expect(!parsed[check])
+        #expect(parsed[count] == 3)
+        #expect(parsed[target] == "first")
+
+        let trailingMissing = try command.parse(["--count", "5", "--count"], lenient: true)
+        #expect(trailingMissing[count] == 5)
+        #expect(trailingMissing[target] == nil)
+
+        let beforeFlag = try command.parse(["--count", "7", "--count", "-c", "file"], lenient: true)
+        #expect(beforeFlag[count] == 7)
+        #expect(beforeFlag[check])
+        #expect(beforeFlag[target] == "file")
+
+        let empty = try command.parse([], lenient: true)
+        #expect(empty[target] == nil)
+
+        let duplicate = Flag("copy", short: "c", help: "Copy.")
+        do {
+            _ = try Command("app", summary: "Run app.", parameters: [check, duplicate]).parse(
+                [],
+                lenient: true
+            )
+            Issue.record("Expected invalid declaration error")
+        } catch {
+            #expect(error.description.contains("Duplicate option declaration '-c'"))
+        }
+    }
+
+    @Test("CommandError diagnostic formats root and subcommand usage consistently")
+    func diagnosticFormatting() {
+        let sub = Command("render", summary: "Draw.", parameters: [Argument<Int>("width", help: "Width.")])
+        let root = Command("image", summary: "Tools.", subcommands: [sub])
+
+        do {
+            _ = try shell.parse(["-x"])
+            Issue.record("Expected unknown option error")
+        } catch {
+            #expect(
+                error.diagnostic == """
+                    run: Unknown option '-x'.
+                    Usage: run [options] [file|-] [args...]
+                    Try 'run --help' for options.
+
+                    """
+            )
+        }
+
+        do {
+            _ = try root.parse(["render"])
+            Issue.record("Expected missing argument error")
+        } catch {
+            #expect(
+                error.diagnostic == """
+                    image: Missing required argument <width>.
+                    Usage: image render [options] <width>
+                    Try 'image render --help' for options.
+
+                    """
+            )
+        }
+    }
+
     private func expectError(_ command: Command, _ tokens: [String], _ reason: String) {
         do {
             _ = try command.parse(tokens)

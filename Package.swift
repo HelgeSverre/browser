@@ -93,11 +93,11 @@ let package = Package(
         .executableTarget(
             name: "Browser",
             dependencies: [
-                "Web", "Rendering", "Networking", "Layout", "DOM", "HTML", "Graphics", "Automation",
-                "Interface", "Workspace", "Profile",
+                "Commands", "Web", "Rendering", "Networking", "Layout", "DOM", "HTML", "Graphics",
+                "Automation", "Interface", "Workspace", "Profile",
             ]
         ),
-        .executableTarget(name: "Gallery", dependencies: ["Interface"]),
+        .executableTarget(name: "Gallery", dependencies: ["Commands", "Interface"]),
         .executableTarget(
             name: "JavaScriptShell",
             dependencies: ["Commands", "JavaScript", "JavaScriptTesting", "LineEditor"],

@@ -8,7 +8,7 @@ enum BenchmarkCLI {
         do {
             try await Runner.run(Array(CommandLine.arguments.dropFirst()))
         } catch let error as CommandError {
-            diagnose("\(error)\n\(error.command.usage)\nTry 'Benchmarks --help'.")
+            FileHandle.standardError.write(Data(error.diagnostic.utf8))
             exit(2)
         } catch {
             diagnose("\(error)")

@@ -29,7 +29,7 @@ enum Snapshot {
             }
             options = parsed
         } catch {
-            diagnose("Snapshot: \(error)\n\(error.command.usage)\nTry 'Snapshot --help' for options.\n")
+            diagnose(error.diagnostic)
             return 2
         }
         do {

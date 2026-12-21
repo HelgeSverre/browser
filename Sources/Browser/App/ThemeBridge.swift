@@ -46,9 +46,7 @@ enum ThemeBridge {
     /// The colour mode a launch argument such as `--appearance=light` asks for, if any. It replaces
     /// the profile's setting for that launch.
     nonisolated static func colorMode(in arguments: [String]) -> Settings.ColorMode? {
-        let prefix = "--appearance="
-        let value = arguments.last { $0.hasPrefix(prefix) }?.dropFirst(prefix.count)
-        return value.flatMap { Settings.ColorMode(rawValue: String($0)) }
+        AutomationLaunchOptions.parse(arguments).appearance
     }
 
     /// The theme root `installRoot` gave a window.

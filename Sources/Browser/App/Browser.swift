@@ -87,10 +87,9 @@ final class Browser: NSObject, NSApplicationDelegate {
     }
 
     static func main() {
-        let arguments = CommandLine.arguments
-        let launchOptions = AutomationLaunchOptions.parse(arguments)
+        let launchOptions = AutomationLaunchOptions.parse(CommandLine.arguments)
         let location = profileLocation(
-            arguments: arguments,
+            path: launchOptions.profilePath,
             bundleIdentifier: launchOptions.headless ? nil : Bundle.main.bundleIdentifier,
             applicationSupport: FileManager.default.urls(
                 for: .applicationSupportDirectory,
@@ -105,7 +104,7 @@ final class Browser: NSObject, NSApplicationDelegate {
         let app = NSApplication.shared
         let delegate = Browser(
             profile: profile,
-            appearance: ThemeBridge.colorMode(in: arguments),
+            appearance: launchOptions.appearance,
             launchOptions: launchOptions
         )
         app.delegate = delegate
@@ -260,11 +259,22 @@ final class Browser: NSObject, NSApplicationDelegate {
         applicationSupport: URL?,
         suffix: String = profileSuffix
     ) -> ProfileLocation {
-        let prefix = "--profile="
-        if let path = arguments.dropFirst().last(where: { $0.hasPrefix(prefix) })?.dropFirst(prefix.count),
-            !path.isEmpty
-        {
-            let expanded = NSString(string: String(path)).expandingTildeInPath
+        profileLocation(
+            path: AutomationLaunchOptions.parse(arguments).profilePath,
+            bundleIdentifier: bundleIdentifier,
+            applicationSupport: applicationSupport,
+            suffix: suffix
+        )
+    }
+
+    nonisolated static func profileLocation(
+        path: String?,
+        bundleIdentifier: String?,
+        applicationSupport: URL?,
+        suffix: String = profileSuffix
+    ) -> ProfileLocation {
+        if let path, !path.isEmpty {
+            let expanded = NSString(string: path).expandingTildeInPath
             return .directory(URL(fileURLWithPath: expanded, isDirectory: true).standardizedFileURL)
         }
         guard let bundleIdentifier, let applicationSupport else { return .memory }
@@ -277,7 +287,7 @@ final class Browser: NSObject, NSApplicationDelegate {
         let menus = MenuCommands.mainMenu()
         NSApp.mainMenu = menus.main
         NSApp.windowsMenu = menus.window
-        openInitialWindows(address: Self.initialAddress(in: CommandLine.arguments))
+        openInitialWindows(address: launchOptions.initialAddress)
         NSApp.activate(ignoringOtherApps: true)
         startAutomationServerIfNeeded()
     }

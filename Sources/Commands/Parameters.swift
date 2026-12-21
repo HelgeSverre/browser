@@ -8,7 +8,7 @@ public protocol CommandParameter: Sendable {
 public final class ParameterDefinition: Sendable, Hashable {
     enum Kind {
         case flag
-        case option(valueName: String, repeatable: Bool)
+        case option(valueName: String, repeatable: Bool, implicitValue: (any Sendable)? = nil)
         case values(names: [String])
         case argument(required: Bool)
         case remaining(passthrough: Bool)
@@ -61,9 +61,17 @@ public struct Option<Value: Sendable>: CommandParameter {
         short: Character? = nil,
         valueName: String,
         repeatable: Bool = false,
+        implicitValue: Value? = nil,
         help: String
     ) where Value: LosslessStringConvertible {
-        self.init(name, short: short, valueName: valueName, repeatable: repeatable, help: help) { Value($0) }
+        self.init(
+            name,
+            short: short,
+            valueName: valueName,
+            repeatable: repeatable,
+            implicitValue: implicitValue,
+            help: help
+        ) { Value($0) }
     }
 
     /// Return nil from the converter to reject the supplied value.
@@ -72,6 +80,7 @@ public struct Option<Value: Sendable>: CommandParameter {
         short: Character? = nil,
         valueName: String,
         repeatable: Bool = false,
+        implicitValue: Value? = nil,
         help: String,
         transform: @escaping @Sendable (String) -> Value?
     ) {
@@ -79,7 +88,11 @@ public struct Option<Value: Sendable>: CommandParameter {
             name,
             short: short,
             help: help,
-            kind: .option(valueName: valueName, repeatable: repeatable),
+            kind: .option(
+                valueName: valueName,
+                repeatable: repeatable,
+                implicitValue: implicitValue
+            ),
             convert: transform
         )
     }

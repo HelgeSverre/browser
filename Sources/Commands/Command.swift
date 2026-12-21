@@ -35,8 +35,10 @@ public struct Command: Sendable {
 
     /// Parse tokens excluding the executable name. A standalone '--' ends option parsing.
     /// Use '--name=value' or '-nvalue' when a value would itself be recognized as an option.
-    public func parse(_ arguments: [String]) throws(CommandError) -> ParsedArguments {
-        var parser = Parser(command: self, arguments: arguments)
+    /// When `lenient` is true, unknown options, malformed values, and missing or extra
+    /// arguments are ignored instead of throwing `CommandError`. Invalid declarations still throw.
+    public func parse(_ arguments: [String], lenient: Bool = false) throws(CommandError) -> ParsedArguments {
+        var parser = Parser(command: self, arguments: arguments, lenient: lenient)
         try parser.parse(self)
         return parser.result
     }
@@ -68,8 +70,10 @@ public struct Command: Sendable {
         let optionRows = options.map { option in
             var label = option.spellings.joined(separator: ", ")
             switch option.kind {
-            case .option(let valueName, let repeatable):
-                label += " <\(valueName)>" + (repeatable ? "..." : "")
+            case .option(let valueName, let repeatable, let implicitValue):
+                label +=
+                    (implicitValue != nil ? "[=<\(valueName)>]" : " <\(valueName)>")
+                    + (repeatable ? "..." : "")
             case .values(let names): label += names.map { " <\($0)>" }.joined()
             default: break
             }

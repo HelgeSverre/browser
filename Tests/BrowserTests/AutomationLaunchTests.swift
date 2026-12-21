@@ -108,6 +108,36 @@ struct AutomationLaunchTests {
         )
     }
 
+    @Test func parsesProfileAppearanceEndOfOptionsAndMacOSLaunchTokens() {
+        let parsed = AutomationLaunchOptions.parse([
+            "Browser",
+            "-psn_0_123",
+            "-hardwareAccelerated",
+            "--profile", "/work/profile",
+            "--appearance", "dark",
+            "--headless",
+            "--",
+            "https://example.org/start",
+        ])
+        #expect(parsed.profilePath == "/work/profile")
+        #expect(parsed.appearance == .dark)
+        #expect(parsed.headless == true)
+        #expect(parsed.initialAddress == "https://example.org/start")
+
+        let invalidOverrides = AutomationLaunchOptions.parse([
+            "Browser",
+            "--profile=/work/profile",
+            "--profile=",
+            "--appearance=dark",
+            "--appearance=sepia",
+            "--remote-debugging-port=9222",
+            "--remote-debugging-port=abc",
+        ])
+        #expect(invalidOverrides.profilePath == nil)
+        #expect(invalidOverrides.appearance == nil)
+        #expect(invalidOverrides.remoteDebuggingPort == nil)
+    }
+
     // MARK: - Live BrowserAutomationAdapter
 
     @MainActor

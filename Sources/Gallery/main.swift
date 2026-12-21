@@ -1,4 +1,5 @@
 import AppKit
+import Commands
 import Interface
 
 // Shows every interface component in every state, dark and light side by side.
@@ -7,16 +8,20 @@ import Interface
 //   Gallery --render <dir>  writes one PNG per board
 //   Gallery --probe <dir>   writes one JSON file of region measurements per board
 
-let arguments = CommandLine.arguments.dropFirst()
-let application = NSApplication.shared
-
-func directory(after flag: String) -> URL? {
-    guard let index = arguments.firstIndex(of: flag) else { return nil }
-    guard arguments.indices.contains(index + 1) else {
-        FileHandle.standardError.write(Data("\(flag) needs a directory\n".utf8))
-        exit(2)
+let options: GalleryOptions
+do {
+    guard let parsed = try GalleryOptions.parse(Array(CommandLine.arguments.dropFirst())) else {
+        print(GalleryOptions.command.help)
+        exit(0)
     }
-    let url = URL(fileURLWithPath: arguments[index + 1], isDirectory: true)
+    options = parsed
+} catch {
+    FileHandle.standardError.write(Data(error.diagnostic.utf8))
+    exit(2)
+}
+
+func prepareDirectory(_ path: String) -> URL {
+    let url = URL(fileURLWithPath: path, isDirectory: true)
     do {
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     } catch {
@@ -28,8 +33,9 @@ func directory(after flag: String) -> URL? {
     return url
 }
 
-let renderDirectory = directory(after: "--render")
-let probeDirectory = directory(after: "--probe")
+let renderDirectory = options.renderDirectory.map(prepareDirectory)
+let probeDirectory = options.probeDirectory.map(prepareDirectory)
+let application = NSApplication.shared
 
 if renderDirectory != nil || probeDirectory != nil {
     var failures = 0
@@ -76,14 +82,14 @@ final class GalleryWindow: NSObject, NSApplicationDelegate {
     )
     private let chrome = ThemeRoot()
     private let scroll = NSScrollView()
-    private var board: Board = {
-        let name = arguments.firstIndex(of: "--board").flatMap { index in
-            arguments.indices.contains(index + 1) ? arguments[index + 1] : nil
-        }
-        return Board.all.first { $0.name == name } ?? Board.all[0]
-    }()
+    private var board: Board
     private var accent = Hue.blue
     private var boardButtons: [Button] = []
+
+    init(board: Board) {
+        self.board = board
+        super.init()
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let content = NSView(frame: window.contentLayoutRect)
@@ -145,7 +151,8 @@ final class GalleryWindow: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }
 
-let delegate = GalleryWindow()
+let initialBoard = Board.all.first { $0.name == options.board } ?? Board.all[0]
+let delegate = GalleryWindow(board: initialBoard)
 application.setActivationPolicy(.regular)
 application.delegate = delegate
 application.run()

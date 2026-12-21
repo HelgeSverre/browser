@@ -11,7 +11,7 @@ enum SpecGen {
             }
             options = parsed
         } catch {
-            diagnose("SpecGen: \(error)\n\(error.command.usage)\nTry 'SpecGen --help' for options.\n")
+            diagnose(error.diagnostic)
             return 1
         }
         do {

@@ -124,29 +124,51 @@ func compare(_ page: Page, id: String, width: Int, environment: String, refresh:
 }
 
 @main struct Atlas {
+    private static let refreshFlag = Flag("refresh", help: "Recapture Chrome reference outputs.")
+    private static let baselineOption = Option<String>(
+        "baseline",
+        valueName: "file",
+        help: "Compare differences against a previous results.json report."
+    )
+    private static let pagesArgument = RemainingArguments(
+        "pages",
+        help: "Page IDs to check (for example F01 G04). Defaults to all pages."
+    )
+    private static let command = Command(
+        "layout-atlas",
+        summary: "Compare Browser layout and paint output against Chrome on Layout Atlas pages.",
+        parameters: [refreshFlag, baselineOption, pagesArgument]
+    )
+
     static func main() {
-        do { try check() } catch {
+        do { try check() } catch let error as CommandError {
+            FileHandle.standardError.write(Data(error.diagnostic.utf8))
+            exit(2)
+        } catch {
             FileHandle.standardError.write(Data("Atlas: \(error)\n".utf8))
             exit(1)
         }
     }
 
     static func check() throws {
-        var args = Array(CommandLine.arguments.dropFirst())
-        let refresh = args.contains("--refresh")
-        args.removeAll { $0 == "--refresh" }
+        let parsed = try command.parse(Array(CommandLine.arguments.dropFirst()))
+        if parsed.helpRequested {
+            print(command.help)
+            return
+        }
+        let refresh = parsed[refreshFlag]
+        let args = parsed[pagesArgument]
         var baseline: Report?
-        if let i = args.firstIndex(of: "--baseline"), i + 1 < args.count {
+        if let baselinePath = parsed[baselineOption] {
             baseline = try JSONDecoder().decode(
                 Report.self,
-                from: Data(contentsOf: URL(fileURLWithPath: args[i + 1]))
+                from: Data(contentsOf: URL(fileURLWithPath: baselinePath))
             )
             guard baseline?.fingerprintVersion == Report.currentFingerprintVersion,
                 baseline?.stripHeight == stripHeight
             else {
                 throw AtlasError("Incompatible baseline format. Rerun the unchanged engine with this Atlas.")
             }
-            args.removeSubrange(i...i + 1)
         }
         let chrome =
             Bundle(path: "/Applications/Google Chrome.app")?.infoDictionary?["CFBundleShortVersionString"]

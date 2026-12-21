@@ -64,7 +64,8 @@ enum InventoryCLI {
             )
             try report.write(to: result)
         } catch let error as CommandError {
-            fail("\(error)\n\(error.command.usage)", code: 2)
+            FileHandle.standardError.write(Data(error.diagnostic.utf8))
+            exit(2)
         } catch {
             fail((error as? LocalizedError)?.errorDescription ?? String(describing: error))
         }

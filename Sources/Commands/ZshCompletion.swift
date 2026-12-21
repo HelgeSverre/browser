@@ -12,8 +12,8 @@ extension Command {
                 let label = "[\(field(option.help))]"
                 let once = "(\(option.spellings.joined(separator: " ")))"
                 switch option.kind {
-                case .option(let valueName, let repeatable):
-                    let join = spelling.hasPrefix("--") ? "=" : "+"
+                case .option(let valueName, let repeatable, let implicitValue):
+                    let join = spelling.hasPrefix("--") ? (implicitValue == nil ? "=" : "=-") : "+"
                     return "\(repeatable ? "*" : once)\(spelling)\(join)\(label):\(field(valueName)):"
                 case .values(let names):
                     return once + spelling + label + names.map { ":\(field($0)):_files" }.joined()
