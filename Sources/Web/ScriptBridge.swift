@@ -28,6 +28,18 @@ final class ScriptBridge {
     let authorSheets: DocumentStyleSheets
     let timers: ScriptTimers
     let audio: DocumentAudio
+    let mediaPresentation: ScriptMediaPresentation
+    let mediaCapturePermissions = ScriptMediaRequests<Bool>()
+    let activeInputLeases = NSHashTable<ScriptMediaCaptureLease>.weakObjects()
+    let mediaEndRequests = ScriptMediaRequests<Void>()
+    let displayCaptureRequests = ScriptMediaRequests<Result<ScriptDisplayCaptureResult, any Error>>()
+    let audioOutputRequests = ScriptMediaRequests<Result<ScriptAudioOutputDevice, any Error>>()
+    lazy var mediaRequests: [any ScriptMediaRequestQueue] = [
+        mediaCapturePermissions, displayCaptureRequests, audioOutputRequests, mediaEndRequests,
+    ]
+    /// Set by the browser shell after it has recorded a per-origin media grant.
+    /// It remains nil for every document until that explicit decision is made.
+    var mediaCapture: (any ScriptMediaCaptureProvider)?
     let video = DocumentVideo()
     let mediaSources = ScriptMediaSource()
     let fullscreen: DocumentFullscreen
@@ -137,6 +149,7 @@ final class ScriptBridge {
     }
     private var currentScript: Node?
     let events: EventInterfaces
+    let rtcConnections: ScriptRTCConnections
     let animations: ScriptAnimations
     weak var timeline: DocumentTimeline?
     var eventListeners: ScriptEventListeners { events.listeners }
@@ -242,6 +255,7 @@ final class ScriptBridge {
         currentMediaPreferences = mediaPreferences ?? policy.mediaPreferences
         self.windowTarget = windowTarget
         timers = ScriptTimers(now: now)
+        mediaPresentation = ScriptMediaPresentation(now: now)
         let origin = timeOrigin ?? now()
         let clock = PerformanceClock(now: now, origin: origin)
         animationFrames = ScriptAnimationFrames(clock: clock)
@@ -271,6 +285,7 @@ final class ScriptBridge {
         if windowDocument == nil { self.windowDocument.window.activate(self.windowDocument) }
 
         events = EventInterfaces(context: context, clock: clock)
+        rtcConnections = ScriptRTCConnections(events: events, now: now)
         self.timeline = timeline
         animations = ScriptAnimations(
             context: context,
@@ -347,6 +362,7 @@ final class ScriptBridge {
         mediaSources.install(in: self)
         ScriptBeacon.install(on: shared.navigator, in: self)
         if policy.isSecureContext {
+            ScriptMedia.install(on: shared.navigator, in: self, domException: shared.domException)
             ScriptCookieStore.install(in: self)
             let clipboardObject = ScriptClipboard.install(in: self)
             let navigatorObject = shared.navigator.object
@@ -403,7 +419,14 @@ final class ScriptBridge {
         installComputedStyle()
         animationFrames.install(in: context)
         idleCallbacks.install(in: context)
-        ScriptWebRTC.install(in: context, events: events, timers: timers)
+        ScriptWebRTC.install(
+            in: context,
+            events: events,
+            timers: timers,
+            bridge: self,
+            connections: rtcConnections,
+            blobPrototype: fetches.bodyPrototypes!.blob
+        )
         installMessaging()
         fetches.install(in: context, isWindow: true) { [weak self] in
             (self?.location.url ?? url, { [weak self] in self?.documentBaseURL }, self?.policy ?? policy)
@@ -543,6 +566,11 @@ final class ScriptBridge {
         if let ready = intersectionObservers.deadline { deadline = min(deadline ?? ready, ready) }
         if let ready = resizeObservers.deadline { deadline = min(deadline ?? ready, ready) }
         if let reply = fetches.nextDeadline { deadline = min(deadline ?? reply, reply) }
+        if let reply = rtcConnections.nextDeadline { deadline = min(deadline ?? reply, reply) }
+        for queue in mediaRequests {
+            if let reply = queue.nextDeadline { deadline = min(deadline ?? reply, reply) }
+        }
+        if let frame = mediaPresentation.nextDeadline { deadline = min(deadline ?? frame, frame) }
         if let event = audio.nextDeadline { deadline = min(deadline ?? event, event) }
         if includingVideo {
             if let event = video.nextDeadline { deadline = min(deadline ?? event, event) }
@@ -647,6 +675,12 @@ final class ScriptBridge {
             try deliverClipboardChange?(notice)
             return
         }
+        for queue in mediaRequests {
+            if let ready = queue.nextDeadline, ready == next {
+                queue.deliver(before: ready)
+                return
+            }
+        }
         if let ready = animDeadline, ready <= now, next.map({ ready <= $0 }) ?? true {
             try animations.deliverDue()
             return
@@ -661,10 +695,21 @@ final class ScriptBridge {
             try imageRequests.deliver(in: context)
             return
         }
+        if let ready = mediaPresentation.nextDeadline, ready <= now, ready <= (next ?? ready) {
+            let update = try mediaPresentation.deliver(before: ready, in: self)
+            if update.didPresent {
+                if update.sizeChanged { needsLayout = true } else { needsPaint = true }
+            }
+            return
+        }
         // Alternate when both queues are ready so a stream of messages
         // cannot starve timers or native tasks, and vice versa.
         let replyDue = fetches.nextDeadline.map { $0 <= now } == true
         if !preferDueTask || (!timers.isDue && !replyDue) {
+            if try rtcConnections.deliver(before: next, in: context) {
+                preferDueTask = true
+                return
+            }
             if windowDocument.inbox.nextDeadline != nil {
                 preferDueTask = true
                 try deliverMessage()
@@ -791,13 +836,17 @@ final class ScriptBridge {
         do {
             if needsLayout { try audio.reconcile(in: context) }
             try video.reconcile(in: self)
+            try mediaPresentation.reconcile(in: self)
             while true {
                 let result = try context.withExceptionCapture { take in
                     try context.performMicrotaskCheckpoint { error in
                         if let value = take() { reportThrownValue(value) } else { reportException(error) }
                     }
                 }
-                if needsLayout { try video.reconcile(in: self) }
+                if needsLayout {
+                    try video.reconcile(in: self)
+                    try mediaPresentation.reconcile(in: self)
+                }
                 guard result.pendingJobs == 0, !pendingRejections.isEmpty else { break }
                 notifyAboutRejectedPromises()
             }
@@ -841,6 +890,9 @@ final class ScriptBridge {
         clipboardChanges.removeAll { _ in true }
         deliverClipboardChange = nil
         fetches.cancelAll()
+        rtcConnections.discard()
+        for queue in mediaRequests { queue.cancelAll() }
+        mediaPresentation.close()
         workers?.close()
         workers = nil
         pendingLoad = nil
@@ -1090,6 +1142,7 @@ final class ScriptBridge {
             installStyleSheet(on: object, node: node)
         }
         if node.namespace == .html, node.tag == "audio" { installAudio(on: object, node: node) }
+        if node.namespace == .html, node.tag == "video" { installVideo(on: object, node: node) }
         if htmlInterface == .webHTMLVideoElement { _ = video.element(for: node) }
         if htmlInterface == .webHTMLIFrameElement {
             for attribute in ["srcdoc", "sandbox"] {

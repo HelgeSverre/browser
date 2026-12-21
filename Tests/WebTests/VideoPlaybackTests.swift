@@ -8,6 +8,32 @@ import Testing
 @testable import Web
 
 @Suite struct VideoPlaybackTests {
+    @Test func videoOutputRouteCarriesIntoNewPlaybackAndResetsToDefault() async throws {
+        let page = Page(
+            html: "<video src='clip.mp4'></video>",
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let bridge = try #require(page.scripts)
+        let output = RecordingVideo()
+        bridge.video.makeOutput = { _, _, _, callback in
+            output.notify = callback
+            return output
+        }
+        let node = try #require(page.document.descendants.first { $0.tag == "video" })
+        let element = bridge.video.element(for: node)
+        try bridge.video.setOutputRoutingID("output-route", for: element)
+        try bridge.video.load(element, in: bridge)
+        try await drain(page, session)
+        #expect(output.outputDeviceID == "output-route")
+
+        try bridge.video.setOutputRoutingID(nil, for: element)
+        #expect(output.outputDeviceID == nil)
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func playbackWaitsForOutputAndKeepsElementAndTabMuteSeparate() async throws {
         let page = Page(
             html: """
@@ -260,6 +286,7 @@ private final class RecordingVideo: VideoPlayback {
     var muted = false
     var volume = 1.0
     var playbackRate = 1.0
+    var outputDeviceID: String?
     var buffered: [ClosedRange<Double>] = []
     private let nativePlaying = Flag()
     var playing: Bool { nativePlaying.value.withLock { $0 } }
@@ -270,6 +297,7 @@ private final class RecordingVideo: VideoPlayback {
     }
     var frameSource: @Sendable () -> CGImage? { { VideoPlaybackTests.frame } }
     func copyFrame() -> CGImage? { VideoPlaybackTests.frame }
+    func setOutputDevice(_ routingID: String?) throws { outputDeviceID = routingID }
 
     func play() -> Bool {
         nativePlaying.value.withLock { $0 = true }

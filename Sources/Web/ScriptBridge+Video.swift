@@ -259,7 +259,10 @@ extension ScriptBridge {
             "currentTime",
             get: { [weak self] receiver in
                 guard let self else { return .undefined }
-                let currentTime = try videoElementIfVideo(receiver).map(\.currentTime) ?? 0
+                let currentTime =
+                    try videoElementIfVideo(receiver).flatMap {
+                        mediaPresentation.currentTime(for: $0.node) ?? $0.currentTime
+                    } ?? 0
                 return .number(currentTime)
             },
             set: { [weak self] receiver, value in
@@ -283,12 +286,15 @@ extension ScriptBridge {
             guard let element = try videoElementIfVideo(receiver) else {
                 return try audio.play(audio.element(for: mediaNode(receiver)), in: self)
             }
+            if let promise = try mediaPresentation.play(node: element.node, in: self) { return promise }
             return try video.play(element, in: self)
         }
         prototype.method("pause", length: 0) { [weak self] receiver, _ in
             guard let self else { return .undefined }
             if let element = try videoElementIfVideo(receiver) {
-                try video.pause(element, in: self)
+                if !(try mediaPresentation.pause(node: element.node, in: self)) {
+                    try video.pause(element, in: self)
+                }
             } else {
                 try audio.pause(audio.element(for: mediaNode(receiver)), in: self)
             }
@@ -308,6 +314,7 @@ extension ScriptBridge {
             _ = try mediaNode(receiver)
             return .string(VideoElement.canPlayType(try context.string(arguments.first ?? .undefined)))
         }
+        ScriptAudioOutput.installMediaElement(on: prototype, in: self)
     }
 
     func installVideoPrototype(_ prototype: JSHostInterface) {

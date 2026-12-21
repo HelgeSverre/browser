@@ -76,6 +76,8 @@ final class DocumentVideo {
         var started = false
         var canAutoplay = true
         var showingPoster = true
+        /// Shell-only Core Audio route retained across a source replacement.
+        var outputRoutingID: String?
 
         init(_ node: Node) { element = VideoElement(node) }
 
@@ -174,13 +176,21 @@ final class DocumentVideo {
         }
     }
 
+    /// Routes a URL-backed media element. The caller has already validated
+    /// the opaque web ID against the document's output grants.
+    func setOutputRoutingID(_ routingID: String?, for element: VideoElement) throws {
+        let track = track(for: element)
+        try element.player?.setOutputDevice(routingID)
+        track.outputRoutingID = routingID
+    }
+
     private func post(_ task: Task, for track: Track, in bridge: ScriptBridge) {
         let message = (ObjectIdentifier(track.element.node), track.generation, task)
         inbox.post(message, at: bridge.timers.now())
     }
 
     func applyVolume(_ element: VideoElement, in bridge: ScriptBridge) throws {
-        if !element.paused, !allowedToPlay(element, in: bridge) {
+        if !element.paused, !allowsPlayback(of: element, in: bridge) {
             try pause(element, in: bridge)
         }
         element.player?.muted = bridge.audio.muted || element.muted
@@ -194,7 +204,10 @@ final class DocumentVideo {
         post(.dispatch("ratechange"), for: track(for: element), in: bridge)
     }
 
-    private func allowedToPlay(_ element: VideoElement, in bridge: ScriptBridge) -> Bool {
+    /// The same user-activation policy applies to URL-backed and live
+    /// `MediaStream` playback. Keeping it here prevents the two sources from
+    /// drifting in their treatment of muted autoplay and embedding policy.
+    func allowsPlayback(of element: VideoElement, in bridge: ScriptBridge) -> Bool {
         if element.muted || element.volume == 0 || bridge.audio.activated
             || bridge.windowDocument.activation.hasBeenActive
         {
@@ -208,9 +221,17 @@ final class DocumentVideo {
         return bridge.policy.network?.clientHints.policy?.allowsFeature("autoplay") == true
     }
 
+    /// A stream with no audio is not subject to the audible-autoplay gate, but
+    /// an embedded document still needs explicit autoplay delegation.
+    func allowsSilentAutoplay(in bridge: ScriptBridge) -> Bool {
+        guard bridge.frames?.page?.embeddingFrame?.parent != nil else { return true }
+        return bridge.policy.network?.clientHints.policy?.allowsFeature("autoplay") == true
+    }
+
     func reconcile(in bridge: ScriptBridge) throws {
         for track in tracks.values {
             let element = track.element
+            guard !bridge.mediaPresentation.isBound(to: element.node) else { continue }
             let connected = element.node.root(composed: true) === bridge.document
             if track.connected && !connected { try pause(element, in: bridge) }
             track.connected = connected
@@ -218,7 +239,7 @@ final class DocumentVideo {
                 try load(element, in: bridge)
             }
             if track.canAutoplay && connected && element.node["autoplay"] != nil
-                && allowedToPlay(element, in: bridge)
+                && allowsPlayback(of: element, in: bridge)
             {
                 try start(track, in: bridge)
             }
@@ -265,6 +286,11 @@ final class DocumentVideo {
             post(.dispatch("emptied"), for: track, in: bridge)
             bridge.needsLayout = true
         }
+        if bridge.mediaPresentation.isBound(to: element.node) {
+            element.networkState = 1
+            element.duration = .infinity
+            return
+        }
         guard element.node["src"] != nil || element.node.children.contains(where: { $0.tag == "source" })
         else { return }
         let base = bridge.documentBaseURL.flatMap { URL(string: $0.href) } ?? bridge.location.url
@@ -290,7 +316,7 @@ final class DocumentVideo {
         let promise = try bridge.context.makePromise()
         let track = track(for: element)
         if track.key != element.sourceKey { try load(element, in: bridge) }
-        if !allowedToPlay(element, in: bridge) {
+        if !allowsPlayback(of: element, in: bridge) {
             try bridge.context.reject(
                 promise,
                 because: JSHostException("NotAllowedError", "User input required")
@@ -388,6 +414,7 @@ final class DocumentVideo {
                     player = try makeOutput(url, session, bridge.policy.videoPolicy, notify)
                 }
                 element.player = player
+                try player.setOutputDevice(track.outputRoutingID)
                 track.surface = VideoSurface(player)
                 player.muted = bridge.audio.muted || element.muted
                 player.volume = element.volume

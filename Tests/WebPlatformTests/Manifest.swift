@@ -18,6 +18,9 @@ struct Manifest: Decodable, Sendable {
     struct Test: Sendable, CustomStringConvertible {
         let path: String
         let reference: String?
+        /// A pinned upstream case that the current local WPT server cannot
+        /// execute because its required origin or service is unavailable.
+        let skipReason: String?
         var description: String { path }
     }
 
@@ -60,13 +63,26 @@ struct Manifest: Decodable, Sendable {
                         guard files.updateValue(page, forKey: url) == nil else {
                             throw InvalidManifest("Duplicate variant \(url)")
                         }
-                        tests.append(Test(path: url, reference: nil))
+                        tests.append(Test(path: url, reference: nil, skipReason: nil))
                     }
                     continue
                 }
                 guard (kind == .reftest) == (entry.reference != nil) else { throw InvalidManifest(path) }
-                tests.append(Test(path: path, reference: entry.reference))
+                tests.append(Test(path: path, reference: entry.reference, skipReason: nil))
             }
+        }
+        let selection = try Selection.load(from: Self.root)
+        for selected in selection.tests {
+            guard selected.kind == .testharness else {
+                throw InvalidManifest("Unsupported selected WPT test \(selected.path)")
+            }
+            let data = try Data(contentsOf: Self.root.appending(path: "tests" + selected.path))
+            let blob = Data("blob \(data.count)\0".utf8) + data
+            let identifier = Insecure.SHA1.hash(data: blob).map { String(format: "%02x", $0) }.joined()
+            guard identifier == selected.hash, files.updateValue(data, forKey: selected.path) == nil else {
+                throw InvalidManifest("Modified, duplicated, or unpinned selected WPT input \(selected.path)")
+            }
+            tests.append(Test(path: selected.path, reference: nil, skipReason: selected.skipReason))
         }
         guard !tests.isEmpty else { throw InvalidManifest("Empty test selection") }
         for reference in tests.compactMap(\.reference) where files[reference] == nil {
@@ -78,6 +94,39 @@ struct Manifest: Decodable, Sendable {
             guard !tests.isEmpty else { throw InvalidManifest("No WPT paths contain \(filter)") }
         }
         self.tests = tests.sorted { $0.path < $1.path }
+    }
+
+    /// A compact selection stays separate from upstream's full manifest. It is
+    /// generated from the same pinned revision and records the upstream Git
+    /// blob identifier for every promoted case.
+    private struct Selection: Decodable {
+        enum Kind: String, Decodable { case testharness }
+
+        struct Test: Decodable {
+            let path: String
+            let hash: String
+            let kind: Kind
+            let skipReason: String?
+
+            private enum CodingKeys: String, CodingKey {
+                case path, hash, kind
+                case skipReason = "skip_reason"
+            }
+        }
+
+        let revision: String
+        let tests: [Test]
+
+        static func load(from root: URL) throws -> Self {
+            let selection = try JSONDecoder().decode(
+                Self.self,
+                from: Data(contentsOf: root.appending(path: "webrtc-selection.json"))
+            )
+            guard selection.revision == "67800dc28b488f37022d30fcc34dec51121f2398" else {
+                throw InvalidManifest("Selected WPT revision does not match the pinned corpus")
+            }
+            return selection
+        }
     }
 
     struct InvalidManifest: Error, CustomStringConvertible {

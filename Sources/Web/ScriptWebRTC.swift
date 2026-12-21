@@ -1,6 +1,7 @@
 import DOM
 import Foundation
 import JavaScript
+import WebRTC
 
 final class ScriptRTCSessionDescription {
     let type: String
@@ -23,6 +24,7 @@ struct ParsedICECandidate {
     let relatedAddress: String?
     let relatedPort: Int?
     let tcpType: String?
+    let usernameFragment: String?
 
     /// RFC 8839 §5.1 (`candidate-attribute`) and RFC 6544 §4.5 (`tcp-type-ext`).
     static func parse(_ input: String) -> ParsedICECandidate? {
@@ -91,10 +93,16 @@ struct ParsedICECandidate {
 
         let remaining = tokens.count - index
         guard remaining.isMultiple(of: 2) else { return nil }
+        var usernameFragment: String?
         while index < tokens.count {
             guard tokens[index].allSatisfy(isTokenChar),
                 tokens[index + 1].allSatisfy(isByteStringChar)
             else { return nil }
+            if tokens[index].lowercased() == "ufrag" {
+                let value = tokens[index + 1]
+                guard isICEUsernameFragment(value) else { return nil }
+                usernameFragment = String(value)
+            }
             index += 2
         }
 
@@ -108,7 +116,8 @@ struct ParsedICECandidate {
             type: candType,
             relatedAddress: relatedAddress,
             relatedPort: relatedPort,
-            tcpType: tcpType
+            tcpType: tcpType,
+            usernameFragment: usernameFragment
         )
     }
 
@@ -116,6 +125,10 @@ struct ParsedICECandidate {
         guard let ascii = character.asciiValue else { return false }
         return (0x30...0x39).contains(ascii) || (0x41...0x5A).contains(ascii)
             || (0x61...0x7A).contains(ascii) || ascii == 0x2B || ascii == 0x2F
+    }
+
+    private static func isICEUsernameFragment(_ token: Substring) -> Bool {
+        (4...256).contains(token.utf8.count) && token.allSatisfy(isICEChar)
     }
 
     private static func isTokenChar(_ character: Character) -> Bool {
@@ -151,7 +164,7 @@ struct ParsedICECandidate {
     }
 }
 
-private final class ScriptRTCIceCandidate {
+final class ScriptRTCIceCandidate {
     let candidate: String
     let sdpMid: String?
     let sdpMLineIndex: Int?
@@ -171,10 +184,11 @@ private final class ScriptRTCIceCandidate {
         self.candidate = candidate
         self.sdpMid = sdpMid
         self.sdpMLineIndex = sdpMLineIndex
-        self.usernameFragment = usernameFragment
         self.relayProtocol = relayProtocol
         self.url = url
-        self.parsed = candidate.isEmpty ? nil : ParsedICECandidate.parse(candidate)
+        let parsed = candidate.isEmpty ? nil : ParsedICECandidate.parse(candidate)
+        self.parsed = parsed
+        self.usernameFragment = usernameFragment
     }
 }
 
@@ -265,6 +279,18 @@ enum ScriptWebRTC {
         guard let dictionary else { return fallback }
         switch try context.property(key, of: dictionary) {
         case .undefined: return fallback
+        case let value: return value.isTruthy
+        }
+    }
+
+    private static func optionalBooleanMember(
+        _ key: String,
+        in dictionary: JSValue?,
+        context: JSContext
+    ) throws -> Bool? {
+        guard let dictionary else { return nil }
+        switch try context.property(key, of: dictionary) {
+        case .undefined: return nil
         case let value: return value.isTruthy
         }
     }
@@ -593,13 +619,36 @@ enum ScriptWebRTC {
         return inner.value
     }
 
-    static func install(in context: JSContext, events: EventInterfaces, timers: ScriptTimers) {
+    static func install(
+        in context: JSContext,
+        events: EventInterfaces,
+        timers: ScriptTimers,
+        bridge: ScriptBridge? = nil,
+        connections: ScriptRTCConnections,
+        blobPrototype: JSObject
+    ) {
         let sessionPrototype = installSessionDescription(in: context)
-        installIceCandidate(in: context)
+        let iceCandidatePrototype = installIceCandidate(in: context)
         let iceEvent = installIceEvent(in: context, events: events)
-        installIceErrorEvent(in: context, events: events)
+        let iceErrorEvent = installIceErrorEvent(in: context, events: events)
         let dataChannelPrototype = installDataChannel(in: context, events: events)
-        installDataChannelEvent(in: context, events: events)
+        let transportPrototypes = ScriptRTCTransportBindings.install(in: context, events: events)
+        let sctpTransportPrototype = installSCTPTransport(in: context, events: events)
+        let dataChannelEvent = installDataChannelEvent(in: context, events: events)
+        let trackEvent = installTrackEvent(in: context, events: events)
+        let rtpPrototypes = ScriptRTCRtpBindings.install(
+            in: context,
+            validateTrack: { value in
+                let (object, track) = try ScriptMediaTrack.require(value)
+                return (object, track.kind.rawValue)
+            },
+            validateStream: { try ScriptMediaStream.require($0).0 },
+            makeRemoteTrack: { kind in
+                guard let kind = ScriptMediaTrack.Kind(rawValue: kind) else { return nil }
+                if let bridge { return try ScriptMedia.makeRemoteTrack(kind: kind, in: bridge) }
+                return try ScriptMedia.makeRemoteTrack(kind: kind, in: context, events: events)
+            }
+        )
         let statsReportPrototype = installStatsReport(in: context)
         let certificatePrototype = installCertificate(in: context)
         installPeerConnection(
@@ -608,11 +657,33 @@ enum ScriptWebRTC {
             timers: timers,
             sessionPrototype: sessionPrototype,
             dataChannelPrototype: dataChannelPrototype,
-            iceEventPrototype: iceEvent.prototype,
-            iceCandidateSlot: iceEvent.candidateSlot,
-            iceURLSlot: iceEvent.urlSlot,
+            sctpTransportPrototype: sctpTransportPrototype,
+            transportPrototypes: transportPrototypes,
             statsReportPrototype: statsReportPrototype,
-            certificatePrototype: certificatePrototype
+            certificatePrototype: certificatePrototype,
+            bridge: bridge,
+            connections: connections,
+            rtpPrototypes: rtpPrototypes,
+            trackEvent: trackEvent
+        )
+        connections.configure(
+            .init(
+                dataChannelPrototype: dataChannelPrototype,
+                dataChannelEventPrototype: dataChannelEvent.prototype,
+                iceCandidatePrototype: iceCandidatePrototype,
+                iceEventPrototype: iceEvent.prototype,
+                iceErrorEventPrototype: iceErrorEvent.prototype,
+                statsReportPrototype: statsReportPrototype,
+                blobPrototype: blobPrototype,
+                iceCandidateSlot: iceEvent.candidateSlot,
+                dataChannelEventSlot: dataChannelEvent.channelSlot,
+                iceURLSlot: iceEvent.urlSlot,
+                iceErrorAddressSlot: iceErrorEvent.addressSlot,
+                iceErrorPortSlot: iceErrorEvent.portSlot,
+                iceErrorURLSlot: iceErrorEvent.urlSlot,
+                iceErrorCodeSlot: iceErrorEvent.errorCodeSlot,
+                iceErrorTextSlot: iceErrorEvent.errorTextSlot
+            )
         )
     }
 
@@ -656,7 +727,7 @@ enum ScriptWebRTC {
         return sessionInterface.prototype
     }
 
-    private static func installIceCandidate(in context: JSContext) {
+    private static func installIceCandidate(in context: JSContext) -> JSObject {
         let candidateInterface = context.installHostInterface("RTCIceCandidate", length: 0) {
             [weak context] object, arguments in
             guard let context else { throw JSError.host("Context closed") }
@@ -753,6 +824,7 @@ enum ScriptWebRTC {
             object["usernameFragment"] = candidate.usernameFragment.map(JSValue.string) ?? .null
             return .object(object)
         }
+        return candidateInterface.prototype
     }
 
     private static func installIceEvent(
@@ -800,7 +872,17 @@ enum ScriptWebRTC {
         return (iceEventInterface.prototype, candidateSlot, urlSlot)
     }
 
-    private static func installIceErrorEvent(in context: JSContext, events: EventInterfaces) {
+    private static func installIceErrorEvent(
+        in context: JSContext,
+        events: EventInterfaces
+    ) -> (
+        prototype: JSObject,
+        addressSlot: JSHostSlot,
+        portSlot: JSHostSlot,
+        urlSlot: JSHostSlot,
+        errorCodeSlot: JSHostSlot,
+        errorTextSlot: JSHostSlot
+    ) {
         let addressSlot = JSHostSlot("iceErrorAddress")
         let portSlot = JSHostSlot("iceErrorPort")
         let urlSlot = JSHostSlot("iceErrorURL")
@@ -846,6 +928,14 @@ enum ScriptWebRTC {
                 return value
             }
         }
+        return (
+            interface.prototype,
+            addressSlot,
+            portSlot,
+            urlSlot,
+            errorCodeSlot,
+            errorTextSlot
+        )
     }
 
     private static func installDataChannel(in context: JSContext, events: EventInterfaces) -> JSObject {
@@ -924,16 +1014,9 @@ enum ScriptWebRTC {
                     }
                 )
             }
-            interface.method("close", length: 0) { [weak events] receiver, _ in
-                let (object, channel): (JSObject, ScriptRTCDataChannel) = try requireObject(
-                    receiver,
-                    expected: "RTCDataChannel"
-                )
-                if let events {
-                    channel.closeFromScript(on: object, events: events)
-                } else {
-                    channel.closeFromPeerConnection()
-                }
+            interface.method("close", length: 0) { receiver, _ in
+                let channel: ScriptRTCDataChannel = try require(receiver, expected: "RTCDataChannel")
+                channel.closeFromScript()
                 return .undefined
             }
             interface.method("send", length: 1) { [weak context] receiver, arguments in
@@ -945,7 +1028,112 @@ enum ScriptWebRTC {
         }
     }
 
-    private static func installDataChannelEvent(in context: JSContext, events: EventInterfaces) {
+    private static func installSCTPTransport(in context: JSContext, events: EventInterfaces) -> JSObject {
+        context.installHostInterface("RTCSctpTransport", inheriting: events.targetPrototype) { interface in
+            interface.getter("transport") {
+                let transport: ScriptRTCSCTPTransport = try require($0, expected: "RTCSctpTransport")
+                return transport.dtlsTransportObject.map { .object($0) } ?? .null
+            }
+            interface.getter("state") {
+                let transport: ScriptRTCSCTPTransport = try require($0, expected: "RTCSctpTransport")
+                return .string(transport.state.rawValue)
+            }
+            interface.getter("maxMessageSize") {
+                let transport: ScriptRTCSCTPTransport = try require($0, expected: "RTCSctpTransport")
+                return .number(transport.maxMessageSize)
+            }
+            interface.getter("maxChannels") {
+                let transport: ScriptRTCSCTPTransport = try require($0, expected: "RTCSctpTransport")
+                return transport.maxChannels.map { .number(Double($0)) } ?? .null
+            }
+            interface.accessor(
+                "onstatechange",
+                get: { receiver in
+                    let transport: ScriptRTCSCTPTransport = try require(
+                        receiver,
+                        expected: "RTCSctpTransport"
+                    )
+                    return transport.listeners.handler("statechange", on: transport.target)
+                },
+                set: { receiver, value in
+                    let transport: ScriptRTCSCTPTransport = try require(
+                        receiver,
+                        expected: "RTCSctpTransport"
+                    )
+                    transport.listeners.setHandler("statechange", on: transport.target, to: value)
+                }
+            )
+        }
+    }
+
+    private static func installTrackEvent(
+        in context: JSContext,
+        events: EventInterfaces
+    ) -> ScriptRTCTrackEventArtifacts {
+        let receiverSlot = JSHostSlot("rtcTrackEventReceiver")
+        let trackSlot = JSHostSlot("rtcTrackEventTrack")
+        let streamsSlot = JSHostSlot("rtcTrackEventStreams")
+        let transceiverSlot = JSHostSlot("rtcTrackEventTransceiver")
+        let interface = context.installHostInterface(
+            "RTCTrackEvent",
+            length: 2,
+            inheriting: events.eventPrototype
+        ) { [weak context, weak events] object, arguments in
+            guard let context, let events else { throw JSError.host("Context closed") }
+            guard arguments.count >= 2 else {
+                throw JSError.type("RTCTrackEvent requires type and eventInitDict")
+            }
+            let options = try events.initializeConstructedEvent(object, arguments: arguments)
+            guard let dictionary = try dictionary(options, name: "RTCTrackEventInit") else {
+                throw JSError.type("RTCTrackEventInit is required")
+            }
+            let receiver = try context.property("receiver", of: dictionary)
+            let track = try context.property("track", of: dictionary)
+            let transceiver = try context.property("transceiver", of: dictionary)
+            _ = try require(receiver, expected: "RTCRtpReceiver") as ScriptRTCRtpReceiver
+            _ = try require(track, expected: "MediaStreamTrack") as ScriptMediaTrack
+            _ = try require(transceiver, expected: "RTCRtpTransceiver") as ScriptRTCRtpTransceiver
+            let streams = try context.property("streams", of: dictionary)
+            let streamValues: [JSValue]
+            if case .undefined = streams {
+                streamValues = []
+            } else {
+                streamValues = try context.iterate(streams)
+                for stream in streamValues {
+                    _ = try require(stream, expected: "MediaStream") as ScriptMediaStream
+                }
+            }
+            receiverSlot[object] = receiver
+            trackSlot[object] = track
+            streamsSlot[object] = try context.makeArray(streamValues)
+            transceiverSlot[object] = transceiver
+        }
+        for (name, slot) in [
+            ("receiver", receiverSlot),
+            ("track", trackSlot),
+            ("streams", streamsSlot),
+            ("transceiver", transceiverSlot),
+        ] {
+            interface.getter(name) { receiver in
+                guard case .object(let object) = receiver, let value = slot[object] else {
+                    throw JSError.type("Expected an RTCTrackEvent")
+                }
+                return value
+            }
+        }
+        return .init(
+            prototype: interface.prototype,
+            receiverSlot: receiverSlot,
+            trackSlot: trackSlot,
+            streamsSlot: streamsSlot,
+            transceiverSlot: transceiverSlot
+        )
+    }
+
+    private static func installDataChannelEvent(
+        in context: JSContext,
+        events: EventInterfaces
+    ) -> (prototype: JSObject, channelSlot: JSHostSlot) {
         let channelSlot = JSHostSlot("rtcDataChannel")
         let interface = context.installHostInterface(
             "RTCDataChannelEvent",
@@ -970,6 +1158,7 @@ enum ScriptWebRTC {
             }
             return value
         }
+        return (interface.prototype, channelSlot)
     }
 
     private static func installStatsReport(in context: JSContext) -> JSObject {
@@ -1029,27 +1218,39 @@ enum ScriptWebRTC {
         timers: ScriptTimers,
         sessionPrototype: JSObject,
         dataChannelPrototype: JSObject,
-        iceEventPrototype: JSObject,
-        iceCandidateSlot: JSHostSlot,
-        iceURLSlot: JSHostSlot,
+        sctpTransportPrototype: JSObject,
+        transportPrototypes: ScriptRTCTransportPrototypes,
         statsReportPrototype: JSObject,
-        certificatePrototype: JSObject
+        certificatePrototype: JSObject,
+        bridge: ScriptBridge?,
+        connections: ScriptRTCConnections,
+        rtpPrototypes: ScriptRTCRtpBindings.Prototypes,
+        trackEvent: ScriptRTCTrackEventArtifacts
     ) {
         let interface = context.installHostInterface(
             "RTCPeerConnection",
             length: 0,
             inheriting: events.targetPrototype
-        ) { [weak context, weak events, weak timers] object, arguments in
-            guard let context, let events, let timers else { throw JSError.host("Context closed") }
+        ) { [weak context, weak events, weak timers, weak bridge, weak connections] object, arguments in
+            guard let context, let events, let timers, let connections else {
+                throw JSError.host("Context closed")
+            }
             let parsed = try parseConfiguration(arguments.first ?? .undefined, in: context)
-            let connection = ScriptRTCPeerConnection(
+            let connection = try ScriptRTCPeerConnection(
                 configuration: parsed.configuration,
                 certificates: parsed.certificates,
                 events: events,
-                timers: timers
+                timers: timers,
+                bridge: bridge,
+                connections: connections,
+                rtpPrototypes: rtpPrototypes,
+                trackEvent: trackEvent,
+                sctpTransportPrototype: sctpTransportPrototype,
+                transportPrototypes: transportPrototypes
             )
             connection.wrapperObject = object
             object.hostState = connection
+            connections.register(connection, on: object)
         }
 
         // Static RTCPeerConnection.generateCertificate(keygenAlgorithm)
@@ -1083,23 +1284,23 @@ enum ScriptWebRTC {
                                 guard duration.isFinite, duration >= 0 else {
                                     throw JSError.type("Invalid certificate expires value")
                                 }
-                                requestedExpiresMs = min(duration, 365 * 86_400_000.0)
+                                requestedExpiresMs = duration
                             }
                         } else {
                             throw JSError.type("Invalid keygenAlgorithm")
                         }
-                        guard algorithmName == "ECDSA" || algorithmName == "RSASSA-PKCS1-V1_5" else {
+                        // The native identity implementation currently creates
+                        // only P-256 ECDSA certificates. Do not claim an RSA
+                        // algorithm while returning a different key type.
+                        guard algorithmName == "ECDSA" else {
                             throw JSHostException(
                                 "NotSupportedError",
                                 "Unsupported certificate keygenAlgorithm"
                             )
                         }
-                        let expiresAt = Date().timeIntervalSince1970 * 1000.0 + requestedExpiresMs
+                        let identity = try RTCDTLSIdentity.makeEphemeral(validFor: requestedExpiresMs / 1000)
                         let certObject = context.makeHostObject(prototype: certificatePrototype)
-                        certObject.hostState = ScriptRTCCertificate(
-                            expires: expiresAt,
-                            fingerprintValue: ScriptRTCSDP.randomFingerprint()
-                        )
+                        certObject.hostState = ScriptRTCCertificate(identity: identity)
                         try context.resolve(promise, with: .object(certObject))
                     }
                 }
@@ -1152,6 +1353,10 @@ enum ScriptWebRTC {
         interface.getter("canTrickleIceCandidates") {
             let connection: ScriptRTCPeerConnection = try require($0, expected: "RTCPeerConnection")
             return connection.canTrickleIceCandidates.map(JSValue.boolean) ?? .null
+        }
+        interface.getter("sctp") {
+            let connection: ScriptRTCPeerConnection = try require($0, expected: "RTCPeerConnection")
+            return connection.sctpTransport.map { .object($0.object) } ?? .null
         }
 
         // Event handler IDL attributes
@@ -1261,22 +1466,22 @@ enum ScriptWebRTC {
                     context: context,
                     default: false
                 )
-                let audio = try booleanMember(
+                let audio = try optionalBooleanMember(
                     "offerToReceiveAudio",
                     in: options,
-                    context: context,
-                    default: false
+                    context: context
                 )
-                let video = try booleanMember(
+                let video = try optionalBooleanMember(
                     "offerToReceiveVideo",
                     in: options,
-                    context: context,
-                    default: false
+                    context: context
                 )
                 let sdp = try connection.createOffer(
                     iceRestart: iceRestart,
                     offerToReceiveAudio: audio,
-                    offerToReceiveVideo: video
+                    offerToReceiveVideo: video,
+                    context: context,
+                    events: events
                 )
                 let result = try context.makeObject()
                 result["type"] = .string("offer")
@@ -1311,8 +1516,8 @@ enum ScriptWebRTC {
 
         // setLocalDescription(description?) and legacy (description, successCb, failureCb)
         interface.method("setLocalDescription", length: 0) {
-            [weak context, weak events, weak sessionPrototype, weak iceEventPrototype] receiver, arguments in
-            guard let context, let events, let sessionPrototype, let iceEventPrototype else {
+            [weak context, weak events, weak sessionPrototype] receiver, arguments in
+            guard let context, let events, let sessionPrototype else {
                 throw JSError.host("Context closed")
             }
             return try promiseOrLegacyResult(
@@ -1350,9 +1555,6 @@ enum ScriptWebRTC {
                     sdp: explicitSDP,
                     on: peerObject,
                     sessionDescriptionPrototype: sessionPrototype,
-                    iceEventPrototype: iceEventPrototype,
-                    iceCandidateSlot: iceCandidateSlot,
-                    iceURLSlot: iceURLSlot,
                     context: context,
                     events: events
                 )
@@ -1419,10 +1621,16 @@ enum ScriptWebRTC {
                 )
                 let sdpMid = try optionalStringMember("sdpMid", in: input, context: context)
                 let sdpMLineIndex = try optionalUnsignedShort("sdpMLineIndex", in: input, context: context)
+                let usernameFragment = try optionalStringMember(
+                    "usernameFragment",
+                    in: input,
+                    context: context
+                )
                 try connection.addIceCandidate(
                     candidateString: candidateString,
                     sdpMid: sdpMid,
-                    sdpMLineIndex: sdpMLineIndex
+                    sdpMLineIndex: sdpMLineIndex,
+                    usernameFragment: usernameFragment
                 )
                 return .undefined
             }
@@ -1449,7 +1657,7 @@ enum ScriptWebRTC {
             [weak context, weak statsReportPrototype] receiver, arguments in
             try promiseResult(in: context) { context, promise in
                 guard let statsReportPrototype else { throw JSError.host("Context closed") }
-                _ = try require(receiver, expected: "RTCPeerConnection") as ScriptRTCPeerConnection
+                let connection: ScriptRTCPeerConnection = try require(receiver, expected: "RTCPeerConnection")
                 if let selector = arguments.first {
                     switch selector {
                     case .undefined, .null: break
@@ -1457,16 +1665,140 @@ enum ScriptWebRTC {
                     }
                 }
                 let reportObject = context.makeHostObject(prototype: statsReportPrototype)
-                reportObject.hostState = ScriptRTCStatsReport()
+                reportObject.hostState = try connection.statsReport(in: context)
                 try context.resolve(promise, with: .object(reportObject))
             }
         }
-        for emptyListMethod in ["getSenders", "getReceivers", "getTransceivers"] {
-            interface.method(emptyListMethod, length: 0) { [weak context] receiver, _ in
-                guard let context else { throw JSError.host("Context closed") }
-                _ = try require(receiver, expected: "RTCPeerConnection") as ScriptRTCPeerConnection
-                return try context.makeArray([])
+        interface.method("getSenders", length: 0) { [weak context] receiver, _ in
+            guard let context else { throw JSError.host("Context closed") }
+            let connection: ScriptRTCPeerConnection = try require(receiver, expected: "RTCPeerConnection")
+            return try context.makeArray(
+                connection.rtpState.senders().compactMap { $0.wrapperObject }.map(JSValue.object)
+            )
+        }
+        interface.method("getReceivers", length: 0) { [weak context] receiver, _ in
+            guard let context else { throw JSError.host("Context closed") }
+            let connection: ScriptRTCPeerConnection = try require(receiver, expected: "RTCPeerConnection")
+            return try context.makeArray(
+                connection.rtpState.receivers().compactMap { $0.wrapperObject }.map(JSValue.object)
+            )
+        }
+        interface.method("getTransceivers", length: 0) { [weak context] receiver, _ in
+            guard let context else { throw JSError.host("Context closed") }
+            let connection: ScriptRTCPeerConnection = try require(receiver, expected: "RTCPeerConnection")
+            return try context.makeArray(
+                connection.rtpState.transceivers.compactMap { $0.wrapperObject }.map(JSValue.object)
+            )
+        }
+        interface.method("addTrack", length: 1) { [weak context, weak events] receiver, arguments in
+            guard let context, let events else { throw JSError.host("Context closed") }
+            let (peerObject, connection): (JSObject, ScriptRTCPeerConnection) = try requireObject(
+                receiver,
+                expected: "RTCPeerConnection"
+            )
+            guard let trackValue = arguments.first else { throw JSError.type("MediaStreamTrack is required") }
+            let (track, mediaTrack) = try ScriptMediaTrack.require(trackValue)
+            let streams = try arguments.dropFirst().map { try ScriptMediaStream.require($0).0 }
+            if connection.rtpState.sender(for: track) != nil {
+                throw JSHostException(
+                    "InvalidAccessError",
+                    "Track is already associated with this peer connection"
+                )
             }
+            let transceiver = try ScriptRTCRtpBindings.makeTransceiver(
+                kind: mediaTrack.kind.rawValue,
+                localTrack: track,
+                streams: streams,
+                direction: "sendrecv",
+                encodings: [],
+                peer: connection.rtpState,
+                prototypes: rtpPrototypes,
+                context: context,
+                makeRemoteTrack: { kind in
+                    guard let kind = ScriptMediaTrack.Kind(rawValue: kind) else { return nil }
+                    if let bridge { return try ScriptMedia.makeRemoteTrack(kind: kind, in: bridge) }
+                    return try ScriptMedia.makeRemoteTrack(kind: kind, in: context, events: events)
+                }
+            )
+            guard let state = transceiver.hostState as? ScriptRTCRtpTransceiver,
+                let sender = state.sender.wrapperObject
+            else { throw JSError.host("RTCRtpSender was released") }
+            connection.requestNegotiation(on: peerObject, events: events)
+            return .object(sender)
+        }
+        interface.method("removeTrack", length: 1) { [weak events] receiver, arguments in
+            let (peerObject, connection): (JSObject, ScriptRTCPeerConnection) = try requireObject(
+                receiver,
+                expected: "RTCPeerConnection"
+            )
+            guard let input = arguments.first,
+                case .object(let object) = input,
+                let sender = object.hostState as? ScriptRTCRtpSender
+            else { throw JSError.type("Expected an RTCRtpSender") }
+            guard !connection.isClosed else {
+                throw JSHostException("InvalidStateError", "RTCPeerConnection is closed")
+            }
+            connection.rtpState.removeSender(sender)
+            if let events { connection.requestNegotiation(on: peerObject, events: events) }
+            return .undefined
+        }
+        interface.method("addTransceiver", length: 1) { [weak context, weak events] receiver, arguments in
+            guard let context, let events else { throw JSError.host("Context closed") }
+            let (peerObject, connection): (JSObject, ScriptRTCPeerConnection) = try requireObject(
+                receiver,
+                expected: "RTCPeerConnection"
+            )
+            guard let first = arguments.first else { throw JSError.type("Media kind or track is required") }
+            let kind: String
+            let track: JSObject?
+            if case .string = first {
+                kind = try context.string(first)
+                track = nil
+            } else {
+                let result = try ScriptMediaTrack.require(first)
+                kind = result.1.kind.rawValue
+                track = result.0
+            }
+            guard kind == "audio" || kind == "video" else { throw JSError.type("Invalid media kind") }
+            let options = try dictionary(
+                arguments.dropFirst().first ?? .undefined,
+                name: "RTCRtpTransceiverInit"
+            )
+            let direction = try stringMember("direction", in: options, context: context, default: "sendrecv")
+            guard ScriptRTCRtpTransceiver.directions.contains(direction) else {
+                throw JSError.type("Invalid RTCRtpTransceiverDirection")
+            }
+            let streamValue = try options.map { try context.property("streams", of: $0) } ?? .undefined
+            var streams: [JSObject] = []
+            if case .undefined = streamValue {
+                // The default is an empty stream list.
+            } else {
+                guard
+                    try context.forEachIterable(
+                        streamValue,
+                        { streams.append(try ScriptMediaStream.require($0).0) }
+                    )
+                else {
+                    throw JSError.type("RTCRtpTransceiverInit.streams must be iterable")
+                }
+            }
+            let object = try ScriptRTCRtpBindings.makeTransceiver(
+                kind: kind,
+                localTrack: track,
+                streams: streams,
+                direction: direction,
+                encodings: [],
+                peer: connection.rtpState,
+                prototypes: rtpPrototypes,
+                context: context,
+                makeRemoteTrack: { kind in
+                    guard let kind = ScriptMediaTrack.Kind(rawValue: kind) else { return nil }
+                    if let bridge { return try ScriptMedia.makeRemoteTrack(kind: kind, in: bridge) }
+                    return try ScriptMedia.makeRemoteTrack(kind: kind, in: context, events: events)
+                }
+            )
+            connection.requestNegotiation(on: peerObject, events: events)
+            return .object(object)
         }
         interface.method("restartIce", length: 0) { [weak events] receiver, _ in
             let (peerObject, connection): (JSObject, ScriptRTCPeerConnection) = try requireObject(

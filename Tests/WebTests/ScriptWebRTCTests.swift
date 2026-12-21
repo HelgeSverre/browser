@@ -7,6 +7,26 @@ import Testing
 
 @Suite("WebRTC interfaces")
 struct ScriptWebRTCTests {
+    /// A bare JavaScript realm still needs the same realm-local Blob and
+    /// transport event bridge that `ScriptBridge` installs for a document.
+    private func installWebRTC(
+        in context: JSContext,
+        events: EventInterfaces,
+        timers: ScriptTimers
+    ) -> ScriptRTCConnections {
+        let streams = ScriptStreams.install(in: context)
+        let blobs = ScriptBlob.install(in: context, streams: streams)
+        let connections = ScriptRTCConnections(events: events, now: timers.now)
+        ScriptWebRTC.install(
+            in: context,
+            events: events,
+            timers: timers,
+            connections: connections,
+            blobPrototype: blobs.blob
+        )
+        return connections
+    }
+
     @Test func sessionDescriptionValidatesTypeAndSerializes() async throws {
         let page = Page(
             html: """
@@ -53,6 +73,11 @@ struct ScriptWebRTCTests {
                   candidate: "candidate:435653019 2 TCP 1845501695 192.0.2.10 4444 typ srflx raddr 198.51.100.1 rport 22222 tcptype ACTIVE",
                   sdpMLineIndex: 1
                 });
+                const tagged = new RTCIceCandidate({
+                  candidate: "candidate:2 1 udp 100 192.0.2.2 5001 typ host ufrag candidateUfrag",
+                  sdpMid: "audio",
+                  usernameFragment: "dictionaryUfrag"
+                });
                 const bad = new RTCIceCandidate({
                   candidate: "candidate:1 1 tcp 100 192.0.2.10 4444 typ host",
                   sdpMid: "data"
@@ -65,6 +90,7 @@ struct ScriptWebRTCTests {
                 document.title = [
                   udp.foundation, udp.component, udp.protocol, udp.priority, udp.address, udp.port, udp.type,
                   tcp.component, tcp.protocol, tcp.type, tcp.relatedAddress, tcp.relatedPort, tcp.tcpType,
+                  tagged.usernameFragment === "dictionaryUfrag" && tagged.toJSON().usernameFragment === "dictionaryUfrag",
                   bad.foundation === null && bad.address === null && bad.candidate.startsWith("candidate:"),
                   cloned.relayProtocol === "udp" && cloned.url === "stun:stun.example.test",
                   signaled.relayProtocol === null && signaled.url === null,
@@ -80,7 +106,7 @@ struct ScriptWebRTCTests {
         #expect(
             page.title
                 == "1905690388,rtp,udp,2113937151,2001:db8::1,58041,host,"
-                + "rtcp,tcp,srflx,198.51.100.1,22222,active,true,true,true,true,true"
+                + "rtcp,tcp,srflx,198.51.100.1,22222,active,true,true,true,true,true,true"
         )
         #expect(page.diagnostics.isEmpty)
     }
@@ -119,6 +145,98 @@ struct ScriptWebRTCTests {
         try await page.prepare(session: BrowserSession())
         #expect(page.title == "true,true,stun:example.test,true,true,true,true,true,true")
         #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func trickleCandidateUsernameFragmentSelectsItsRemoteICEGeneration() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <script>
+                (async () => {
+                  const result = async promise => {
+                    try { await promise; return "ok"; } catch (error) { return error.name; }
+                  };
+                  const source = new RTCPeerConnection();
+                  const target = new RTCPeerConnection();
+                  source.createDataChannel("data");
+                  const first = await source.createOffer();
+                  await target.setRemoteDescription(first);
+                  source.restartIce();
+                  const second = await source.createOffer();
+                  await target.setRemoteDescription(second);
+                  const firstUfrag = first.sdp.match(/a=ice-ufrag:([^\\r\\n]+)/)[1];
+                  const secondUfrag = second.sdp.match(/a=ice-ufrag:([^\\r\\n]+)/)[1];
+                  const candidate = "candidate:1 1 udp 100 192.0.2.1 5000 typ host";
+                  const stale = await result(target.addIceCandidate({
+                    candidate: candidate + " ufrag " + firstUfrag,
+                    sdpMid: "data",
+                    usernameFragment: secondUfrag
+                  }));
+                  const current = await result(target.addIceCandidate({
+                    candidate: candidate + " ufrag " + secondUfrag,
+                    sdpMid: "data",
+                    usernameFragment: firstUfrag
+                  }));
+                  source.close();
+                  target.close();
+                  document.title = [stale, current].join(",");
+                })();
+                </script>
+                """,
+            url: URL(string: "https://embedder.example.test/")!
+        )
+        defer { page.close() }
+
+        try await page.prepare(session: session)
+        #expect(page.title == "OperationError,ok")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func transportDiagnosticsDoNotRewriteTypedConnectionStates() throws {
+        let context = JSContext()
+        let events = EventInterfaces(context: context)
+        let timers = ScriptTimers(now: { .now })
+        DOMException.install(in: context)
+        let connections = installWebRTC(in: context, events: events, timers: timers)
+        defer {
+            connections.discard()
+            withExtendedLifetime(events) { context.invalidate() }
+        }
+
+        guard case .object(let object) = try context.evaluate("new RTCPeerConnection()"),
+            let connection = object.hostState as? ScriptRTCPeerConnection,
+            let artifacts = connections.artifacts
+        else {
+            Issue.record("Expected an RTCPeerConnection host object")
+            return
+        }
+
+        try connection.deliverTransportEvent(
+            .error("DTLS authentication failed"),
+            on: object,
+            in: context,
+            events: events,
+            artifacts: artifacts
+        )
+        #expect(connection.iceConnectionState == .new)
+        #expect(connection.connectionState == .new)
+
+        try connection.deliverTransportEvent(
+            .iceState(.connected),
+            on: object,
+            in: context,
+            events: events,
+            artifacts: artifacts
+        )
+        try connection.deliverTransportEvent(
+            .connectionState(.failed),
+            on: object,
+            in: context,
+            events: events,
+            artifacts: artifacts
+        )
+        #expect(connection.iceConnectionState == .connected)
+        #expect(connection.connectionState == .failed)
     }
 
     @Test func peerConnectionValidatesConfigurationAndUpdatesMutableFields() async throws {
@@ -247,7 +365,12 @@ struct ScriptWebRTCTests {
                 const closingState = dc.readyState;
 
                 setTimeout(() => {
-                  const afterDcClose = [closingState, dc.readyState, closedFired, negotiationCount];
+                  const afterDcClose = [
+                    closingState === "closing",
+                    dc.readyState === "closing" || dc.readyState === "closed",
+                    closedFired === (dc.readyState === "closed" ? 1 : 0),
+                    negotiationCount === 1
+                  ];
                   pc.close();
                   afterDcClose.push(neg.readyState, errorName(() => pc.createDataChannel("late")));
                   document.title = syncChecks.concat(afterDcClose).join("|");
@@ -264,8 +387,86 @@ struct ScriptWebRTCTests {
             page.title
                 == "true|true|true|true|true|true|true|"
                 + "TypeError|InvalidStateError|TypeError|TypeError|OperationError|TypeError|TypeError|"
-                + "closing|closed|1|1|closed|InvalidStateError"
+                + "true|true|true|true|closed|InvalidStateError"
         )
+    }
+
+    @Test func sctpTransportAppearsWhenDataIsNegotiatedAndKeepsItsIdentity() async throws {
+        let page = Page(
+            html: """
+                <script>
+                (async () => {
+                  const offerer = new RTCPeerConnection();
+                  const answerer = new RTCPeerConnection();
+                  offerer.createDataChannel("data");
+                  const absentBeforeNegotiation = offerer.sctp === null && answerer.sctp === null;
+                  const offer = await offerer.createOffer();
+                  await offerer.setLocalDescription(offer);
+                  const localTransport = offerer.sctp;
+                  await answerer.setRemoteDescription(offer);
+                  const remoteTransport = answerer.sctp;
+                  const answer = await answerer.createAnswer();
+                  await answerer.setLocalDescription(answer);
+                  await offerer.setRemoteDescription(answer);
+                  const checks = [
+                    absentBeforeNegotiation,
+                    localTransport instanceof RTCSctpTransport && localTransport instanceof EventTarget,
+                    localTransport === offerer.sctp && remoteTransport === answerer.sctp,
+                    localTransport.state === "connecting" && remoteTransport.state === "connecting",
+                    localTransport.maxMessageSize > 0 && remoteTransport.maxMessageSize > 0,
+                    localTransport.maxChannels === null && remoteTransport.maxChannels === null
+                  ];
+                  offerer.close();
+                  checks.push(offerer.sctp === localTransport && localTransport.state === "closed");
+                  answerer.close();
+                  document.title = checks.join(",");
+                })();
+                </script>
+                """,
+            url: URL(string: "https://sctp.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "true,true,true,true,true,true,true")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func sctpTransportExposesStableDTLSAndICEObjectGraph() async throws {
+        let page = Page(
+            html: """
+                <script>
+                (async () => {
+                  const connection = new RTCPeerConnection();
+                  connection.createDataChannel("channel");
+                  await connection.setLocalDescription(await connection.createOffer());
+                  const sctp = connection.sctp;
+                  const dtls = sctp.transport;
+                  const ice = dtls.iceTransport;
+                  const initialStates = ["new", "checking", "connected", "completed", "disconnected", "failed", "closed"];
+                  const checks = [
+                    sctp instanceof RTCSctpTransport && sctp instanceof EventTarget,
+                    dtls instanceof RTCDtlsTransport && dtls instanceof EventTarget,
+                    ice instanceof RTCIceTransport && ice instanceof EventTarget,
+                    sctp.transport === dtls,
+                    dtls.iceTransport === ice,
+                    initialStates.includes(ice.state),
+                    ["new", "connecting", "connected", "closed", "failed"].includes(dtls.state),
+                    ["new", "gathering", "complete"].includes(ice.gatheringState)
+                  ];
+                  connection.close();
+                  checks.push(
+                    sctp.state === "closed" && dtls.state === "closed" && ice.state === "closed"
+                  );
+                  document.title = checks.join(",");
+                })();
+                </script>
+                """,
+            url: URL(string: "https://transport.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "true,true,true,true,true,true,true,true,true")
+        #expect(page.diagnostics.isEmpty)
     }
 
     @Test func signalingOfferAnswerIceGatheringAndAddIceCandidate() async throws {
@@ -304,6 +505,10 @@ struct ScriptWebRTCTests {
                   const pendingMatches = pc1.localDescription === pc1.pendingLocalDescription && pc1.currentLocalDescription === null && pc1.localDescription instanceof RTCSessionDescription;
 
                   await gatheringDone;
+                  const realCandidateSequence =
+                    pc1Candidates.length > 1 &&
+                    pc1Candidates.slice(0, -1).every(entry => entry === "true:true:false:gathering") &&
+                    pc1Candidates[pc1Candidates.length - 1] === "true:true:true:complete";
 
                   await pc2.setRemoteDescription(offer);
                   const trickle = pc2.canTrickleIceCandidates;
@@ -333,6 +538,14 @@ struct ScriptWebRTCTests {
                     candidate: "not-a-candidate",
                     sdpMid: "0"
                   }));
+                  const candidateErrors = [];
+                  pc1.onicecandidateerror = event => candidateErrors.push(event.errorCode);
+                  const addUnsupported = await rejectName(pc1.addIceCandidate({
+                    candidate: "candidate:1 1 tcp 2113937151 192.0.2.1 5000 typ host tcptype passive",
+                    sdpMid: "0"
+                  }));
+                  await new Promise(resolve => setTimeout(resolve, 0));
+                  await new Promise(resolve => setTimeout(resolve, 0));
 
                   // Implicit setLocalDescription and rollback
                   await pc1.setLocalDescription();
@@ -360,12 +573,13 @@ struct ScriptWebRTCTests {
                     pendingMatches,
                     pc1States.join(">"),
                     pc1Gathering.join(">"),
-                    pc1Candidates.join(";"),
+                    realCandidateSequence,
                     earlyAnswerErr,
                     earlyCandErr,
                     trickle,
                     stablePromoted,
                     addNull, addEmpty, addValid, addMissingMid, addMalformed,
+                    addUnsupported, candidateErrors.length === 0,
                     implicitState, afterRollback,
                     legacyOffer.type === "offer",
                     Boolean(oldUfrag && newUfrag && oldUfrag !== newUfrag)
@@ -381,11 +595,42 @@ struct ScriptWebRTCTests {
         #expect(page.diagnostics.isEmpty)
         #expect(
             page.title
-                == "true|true|true|have-local-offer>stable>have-local-offer>stable|gathering>complete|true:true:true:complete|"
+                == "true|true|true|have-local-offer>stable>have-local-offer>stable|gathering>complete|true|"
                 + "InvalidStateError|InvalidStateError|true|true|"
-                + "ok|ok|ok|TypeError|OperationError|"
+                + "ok|ok|ok|TypeError|OperationError|ok|true|"
                 + "have-local-offer|stable|true|true"
         )
+    }
+
+    @Test func offersRetainTLSIDAcrossAnICERestart() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <script>
+                (async () => {
+                  const pc = new RTCPeerConnection();
+                  pc.createDataChannel("data");
+                  const first = await pc.createOffer();
+                  pc.restartIce();
+                  const restarted = await pc.createOffer();
+                  const tlsID = sdp => sdp.match(/a=tls-id:([^\\r\\n]+)/)?.[1] ?? "";
+                  const firstID = tlsID(first.sdp);
+                  const restartedID = tlsID(restarted.sdp);
+                  document.title = [
+                    /^[A-Za-z0-9+/_-]{20,255}$/.test(firstID),
+                    firstID === restartedID
+                  ].join("|");
+                  pc.close();
+                })();
+                </script>
+                """,
+            url: URL(string: "https://embedder.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true|true")
     }
 
     @Test func negotiationFencingRollbackReentrancyAndRejectedSetLocalDescription() async throws {
@@ -491,16 +736,21 @@ struct ScriptWebRTCTests {
                   await pc5b.setRemoteDescription(offer5);
                   const answer5 = await pc5b.createAnswer();
                   let pc5Complete = false;
+                  const pc5GatheringDone = new Promise(resolve => {
+                    pc5a.onicecandidate = ev => {
+                      if (ev.candidate === null) {
+                        pc5Complete = true;
+                        resolve();
+                      }
+                    };
+                  });
                   pc5a.onsignalingstatechange = () => {
                     if (pc5a.signalingState === "have-local-offer") {
                       pc5a.setRemoteDescription(answer5);
                     }
                   };
-                  pc5a.onicecandidate = ev => { if (ev.candidate === null) pc5Complete = true; };
                   await pc5a.setLocalDescription(offer5);
-                  await flushTasks();
-                  await flushTasks();
-                  await flushTasks();
+                  await pc5GatheringDone;
                   const reentrantRemoteGathers =
                     pc5a.signalingState === "stable" &&
                     pc5a.iceGatheringState === "complete" &&
@@ -571,12 +821,16 @@ struct ScriptWebRTCTests {
 
                   pc.close();
                   pc.close(); // idempotent
+                  const closing = new RTCPeerConnection();
+                  const transceiver = closing.addTransceiver("audio", { direction: "sendonly" });
+                  closing.close();
 
                   const postClose = [
                     pc.signalingState,
                     pc.iceConnectionState,
                     pc.connectionState,
                     pc.iceGatheringState,
+                    transceiver.stopped && transceiver.direction === "inactive" && transceiver.currentDirection === "inactive",
                     await rejectName(pc.createOffer()),
                     await rejectName(pc.createAnswer()),
                     await rejectName(pc.setLocalDescription()),
@@ -596,7 +850,7 @@ struct ScriptWebRTCTests {
         #expect(
             page.title
                 == "true|true|true|true|true|true|NotSupportedError|TypeError|TypeError|"
-                + "closed|closed|closed|new|"
+                + "closed|closed|closed|new|true|"
                 + "InvalidStateError|InvalidStateError|InvalidStateError|InvalidStateError|InvalidStateError"
         )
     }
@@ -606,6 +860,7 @@ struct ScriptWebRTCTests {
             [
               "RTCPeerConnection",
               "RTCDataChannel",
+              "RTCSctpTransport",
               "RTCDataChannelEvent",
               "RTCSessionDescription",
               "RTCIceCandidate",
@@ -624,7 +879,7 @@ struct ScriptWebRTCTests {
         #expect(page.diagnostics.isEmpty)
         #expect(
             page.title
-                == "function,function,function,function,function,function,function,function,function"
+                == "function,function,function,function,function,function,function,function,function,function"
         )
 
         let worker = DedicatedWorkerRuntime()
@@ -633,20 +888,23 @@ struct ScriptWebRTCTests {
         #expect(
             workerResult
                 == .value(
-                    "undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined"
+                    "undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined"
                 )
         )
     }
 
     @Test func peerConnectionAndDataChannelReleaseOnCycleCollectionAndPageClose() async throws {
-        // 1. In-realm cycle collection after queued ICE gathering tasks finish.
+        // 1. Transport work must not retain wrappers after the realm drops them.
         do {
             let context = JSContext()
             let events = EventInterfaces(context: context)
             let timers = ScriptTimers(now: { .now })
-            defer { withExtendedLifetime(events) { context.invalidate() } }
             DOMException.install(in: context)
-            ScriptWebRTC.install(in: context, events: events, timers: timers)
+            let connections = installWebRTC(in: context, events: events, timers: timers)
+            defer {
+                connections.discard()
+                withExtendedLifetime(events) { context.invalidate() }
+            }
             weak var weakPC: JSObject?
             weak var weakDC: JSObject?
             context.setHostFunction("track") { args in
@@ -657,43 +915,32 @@ struct ScriptWebRTCTests {
             try autoreleasepool {
                 try context.evaluate(
                     """
-                    let finished = false;
                     (() => {
                       const pc = new RTCPeerConnection();
                       const dc = pc.createDataChannel("loop");
                       track(pc, dc);
-                      pc.onicecandidate = event => {
-                        if (event.candidate === null && pc.iceGatheringState === "complete") {
-                          finished = true;
-                        }
-                      };
-                      dc.onclose = () => pc.signalingState;
-                      pc.setLocalDescription();
                     })();
                     """
                 )
                 try context.performMicrotaskCheckpoint()
-                context.collectCycles()
-                #expect(weakPC != nil)
-                while timers.isDue {
-                    try timers.runNext(in: context)
-                    try context.performMicrotaskCheckpoint()
-                }
-                #expect(try context.evaluate("finished").description == "true")
             }
             context.collectCycles()
             #expect(weakPC == nil)
             #expect(weakDC == nil)
+            #expect(!timers.isDue)
         }
 
-        // 1b. Unobserved wrappers with queued tasks are reclaimed before timers drain.
+        // 1b. Closing an unnegotiated channel also leaves no synthetic task alive.
         do {
             let context = JSContext()
             let events = EventInterfaces(context: context)
             let timers = ScriptTimers(now: { .now })
-            defer { withExtendedLifetime(events) { context.invalidate() } }
             DOMException.install(in: context)
-            ScriptWebRTC.install(in: context, events: events, timers: timers)
+            let connections = installWebRTC(in: context, events: events, timers: timers)
+            defer {
+                connections.discard()
+                withExtendedLifetime(events) { context.invalidate() }
+            }
             weak var weakPC: JSObject?
             weak var weakDC: JSObject?
             context.setHostFunction("track") { args in

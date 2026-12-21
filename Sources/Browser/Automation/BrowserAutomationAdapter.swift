@@ -228,6 +228,7 @@ private struct LiveViewportSnapshot: Sendable {
     let targetId: String
     let tab: BrowserTab
     let content: Content
+    let mediaCapture: any ScriptMediaCaptureProvider
     let viewportSize: CGSize
     let scale: Double
     let scrollOffset: Double
@@ -1229,6 +1230,7 @@ actor BrowserAutomationAdapter: AutomationBackend {
             targetId: tab.id.raw.uuidString,
             tab: tab,
             content: tab.viewport.content,
+            mediaCapture: tab.automationMediaCapture,
             viewportSize: viewportSize,
             scale: scale,
             scrollOffset: tab.viewport.currentScrollOffset,
@@ -1330,6 +1332,7 @@ extension Content {
             preferences: automationState?.emulatedPreferences ?? snapshot.preferences,
             visibility: visibility,
             networkLog: networkLog,
+            mediaCapture: snapshot.mediaCapture,
             waitingFor: .interactive,
             automation: makeAutomationOptions(
                 targetId: snapshot.targetId,
@@ -1408,6 +1411,7 @@ extension Content {
             preferences: state.emulatedPreferences ?? snapshot.preferences,
             visibility: visibility,
             networkLog: networkLog,
+            mediaCapture: snapshot.mediaCapture,
             waitingFor: completion,
             automation: options,
             isolation: self
