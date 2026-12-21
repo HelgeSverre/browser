@@ -36,11 +36,11 @@ package struct UserAgentIdentity: Sendable {
     package let headers: [ClientHint: String]
 
     init(appVersion: String?) {
-        // Standalone tools keep the unversioned legacy user agent. Embedding
-        // VERSION also keeps the hints available when a tool is relocated.
-        let product = appVersion.map { "\(Self.brand)/\($0)" } ?? Self.brand
-        userAgent = "\(product) (\(platform))"
-        uaFullVersion = appVersion ?? Self.embeddedVersion
+        // VERSION identifies the browser in both app bundles and standalone tools.
+        // It also keeps the legacy header and UA Client Hints mutually consistent.
+        let version = appVersion ?? Self.embeddedVersion
+        userAgent = "\(Self.brand)/\(version) (\(platform))"
+        uaFullVersion = version
         let os = ProcessInfo.processInfo.operatingSystemVersion
         platformVersion = "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)"
         (brands, fullVersionList) = Self.brandLists(version: uaFullVersion)

@@ -5,11 +5,11 @@ import Testing
 
 @Suite("User agent identity")
 struct UserAgentIdentityTests {
-    @Test func unbundledToolsUseTheProductVersionOnlyForHints() {
+    @Test func unbundledToolsExposeTheProductVersionConsistently() {
         let identity = UserAgentIdentity.current
         let version = String(decoding: PackageResources.VERSION, as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        #expect(identity.userAgent == "Browser (macOS)")
+        #expect(identity.userAgent == "Browser/\(version) (macOS)")
         #expect(identity.uaFullVersion == version)
         #expect(identity.headers[.uaFullVersion] == "\"\(version)\"")
         let os = ProcessInfo.processInfo.operatingSystemVersion

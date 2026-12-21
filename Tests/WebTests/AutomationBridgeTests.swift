@@ -407,6 +407,7 @@ struct AutomationBridgeTests {
                     });
                     return {
                         ua: navigator.userAgent,
+                        appVersion: navigator.appVersion,
                         platform: navigator.platform,
                         lang: navigator.language,
                         online: navigator.onLine,
@@ -428,6 +429,7 @@ struct AutomationBridgeTests {
             return
         }
         #expect(map["ua"] == .string("CustomBot/2.0"))
+        #expect(map["appVersion"] == .string(""))
         #expect(map["platform"] == .string("TestOS"))
         #expect(map["lang"] == .string("nb-NO"))
         #expect(map["online"] == .bool(false))
@@ -437,6 +439,32 @@ struct AutomationBridgeTests {
         #expect(map["isScreen"] == .bool(false))
         #expect(map["lat"] == .double(60.39))
         #expect(map["lon"] == .double(5.32))
+
+        page.automationSetUserAgent(
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Example/1.2.3",
+            acceptLanguage: nil,
+            platform: nil
+        )
+        let appVersion = try await page.automationEvaluate(
+            expression: "navigator.appVersion",
+            awaitPromise: false,
+            returnByValue: true,
+            session: session
+        )
+        #expect(appVersion.result.value == .string("5.0 (Macintosh)"))
+
+        page.automationSetUserAgent(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Example/1.2.3",
+            acceptLanguage: nil,
+            platform: nil
+        )
+        let windowsAppVersion = try await page.automationEvaluate(
+            expression: "navigator.appVersion",
+            awaitPromise: false,
+            returnByValue: true,
+            session: session
+        )
+        #expect(windowsAppVersion.result.value == .string("5.0 (Windows)"))
     }
 
     @Test func browserSessionCookiesOfflineBlockedURLsAndExtraHeaders() async throws {

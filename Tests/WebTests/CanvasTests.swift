@@ -340,6 +340,87 @@ import Web
         #expect(decoded.width == 20 && decoded.height == 20)
     }
 
+    @Test func gradientStylesRetainLiveStopsAndUseThePaintTransform() async throws {
+        let page = Page(
+            html: """
+                <canvas width=16 height=8></canvas>
+                <script>
+                  const ctx = document.querySelector("canvas").getContext("2d");
+                  const pixel = (x, y) => Array.from(ctx.getImageData(x, y, 1, 1).data).join(",");
+                  const g = ctx.createLinearGradient(0, 0, "8", 0);
+                  g.addColorStop(1, "blue");
+                  g.addColorStop(0, "red");
+                  ctx.fillStyle = g;
+                  ctx.fillRect(0, 0, 8, 2);
+                  ctx.save();
+                  ctx.fillStyle = "black";
+                  ctx.restore();
+                  g.addColorStop(0.5, "red");
+                  g.addColorStop(0.5, "blue");
+                  ctx.fillRect(0, 2, 8, 2);
+
+                  // A sheared gradient has a different boundary on each row.
+                  ctx.setTransform(1, 0, 1, 1, 0, 0);
+                  ctx.strokeStyle = g;
+                  ctx.lineWidth = 2;
+                  ctx.beginPath();
+                  ctx.moveTo(0, 6);
+                  ctx.lineTo(8, 6);
+                  ctx.stroke();
+
+                  const flat = ctx.createLinearGradient(1, 1, 1, 1);
+                  flat.addColorStop(0, "lime");
+                  ctx.resetTransform();
+                  ctx.fillStyle = flat;
+                  ctx.fillRect(0, 2, 8, 2);
+                  const solid = ctx.createLinearGradient(0, 0, 1, 0);
+                  solid.addColorStop(0.5, "lime");
+                  ctx.fillStyle = solid;
+                  ctx.fillRect(8, 0, 4, 2);
+
+                  const checks = {
+                    identity: g instanceof CanvasGradient && ctx.strokeStyle === g,
+                    original: ctx.getImageData(4, 0, 1, 1).data[0] > 0,
+                    saved: pixel(3, 2) === "255,0,0,255" && pixel(4, 2) === "0,0,255,255",
+                    shear: pixel(8, 5) === "255,0,0,255" && pixel(11, 6) === "0,0,255,255",
+                    srgb: pixel(10, 0) === "0,255,0,255"
+                  };
+                  document.title = Object.keys(checks).filter(key => !checks[key]).join(",") || "pass";
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "pass")
+    }
+
+    @Test func gradientArgumentConversionsPrecedeStopValidation() async throws {
+        let page = Page(
+            html: """
+                <canvas></canvas>
+                <script>
+                  const ctx = document.querySelector("canvas").getContext("2d");
+                  const g = ctx.createLinearGradient(0, 0, 5, 0);
+                  const errors = [];
+                  function check(action) {
+                    try { action(); } catch (error) { errors.push(error.name); }
+                  }
+                  check(() => ctx.createLinearGradient(1, 0, 1, Infinity));
+                  check(() => g.addColorStop(NaN, "red"));
+                  check(() => g.addColorStop(-1, "red"));
+                  check(() => g.addColorStop(0, "not-a-color"));
+                  check(() => g.addColorStop(2, { toString() { throw new RangeError(); } }));
+                  document.title = errors.join(",");
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "TypeError,TypeError,IndexSizeError,SyntaxError,RangeError")
+    }
+
     @Test func patternsAndLineDashesRenderAndRespectStateStack() async throws {
         let page = Page(
             html: """
