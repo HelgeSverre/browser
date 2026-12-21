@@ -8,6 +8,7 @@ private final class DOMParser {}
 
 extension ScriptBridge {
     func installDOMParser() {
+        installXMLSerializer()
         fetches.parseDocument = { [weak self] bytes, mimeType, url in
             self?.parseResponseDocument(bytes, mimeType: mimeType, address: url.absoluteString) ?? .null
         }
@@ -96,10 +97,11 @@ extension ScriptBridge {
             guard let self, case .object(let window) = try view() else { return .null }
             return try context.property("location", of: .object(window))
         }
-        for (name, value) in [
-            ("URL", address), ("documentURI", address), ("readyState", "complete"),
-        ] {
+        for (name, value) in [("URL", address), ("documentURI", address)] {
             object.defineAccessor(name) { .string(value) }
+        }
+        object.defineAccessor("readyState") { [weak framePage] in
+            .string(framePage?.scripts?.readyState.rawValue ?? "complete")
         }
     }
 
@@ -249,8 +251,7 @@ extension ScriptBridge {
         for name in ["characterSet", "charset", "inputEncoding"] {
             prototype.getter(name) { [weak self] receiver in
                 guard let self else { return .undefined }
-                _ = try wrappedParent(receiver, as: .document)
-                return .string("UTF-8")
+                return .string(try wrappedParent(receiver, as: .document).documentCharset ?? "UTF-8")
             }
         }
         prototype.getter("contentType") { [weak self] receiver in
@@ -382,7 +383,11 @@ extension ScriptBridge {
         }
         func address(_ node: Node, in bridge: ScriptBridge) -> URLRecord? {
             guard let href = node["href"] else { return nil }
-            return URLRecord.parse(href, base: bridge.baseURL(for: node.ownerDocument))
+            return URLRecord.parse(
+                href,
+                base: bridge.baseURL(for: node.ownerDocument),
+                encoding: .document(node.ownerDocument)
+            )
         }
         prototype.getter("origin") { [weak self] receiver in
             guard let self else { return .undefined }
@@ -402,7 +407,9 @@ extension ScriptBridge {
                     let node = try anchor(receiver, in: self)
                     var href = try context.string(value)
                     if key != .href {
-                        guard var url = address(node, in: self), url.set(key, href) else { return }
+                        guard var url = address(node, in: self),
+                            url.set(key, href, encoding: .document(node.ownerDocument))
+                        else { return }
                         href = url.href
                     }
                     node.setAttribute("href", value: href)
@@ -414,7 +421,11 @@ extension ScriptBridge {
 
     func reflectedURL(_ raw: String?, of node: Node) -> JSValue {
         guard let raw else { return .string("") }
-        let url = URLRecord.parse(raw, base: baseURL(for: node.ownerDocument))
+        let url = URLRecord.parse(
+            raw,
+            base: baseURL(for: node.ownerDocument),
+            encoding: .document(node.ownerDocument)
+        )
         return .string(url?.href ?? raw)
     }
 

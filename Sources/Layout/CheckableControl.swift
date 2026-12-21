@@ -36,8 +36,12 @@ extension Box {
             }
             return
         }
-        commands.append(.fill(rect, paper, radius: corner))
-        commands.append(.stroke(rect, ink, width: min(1, radius), radius: corner))
+        // Keep the backing under the rim, but pull it away from the
+        // antialiased outer edge as in Chromium's PaintCheckboxRadioCommon.
+        let border = min(1, radius)
+        let inset = type == .radio ? border / 5 : 0
+        commands.append(.fill(rect.insetBy(dx: inset, dy: inset), paper, radius: corner))
+        commands.append(.stroke(rect, ink, width: border, radius: corner))
         if marked {
             let dot = rect.insetBy(dx: radius / 2, dy: radius / 2)
             commands.append(.fill(dot, ink, radius: radius / 2))

@@ -463,6 +463,51 @@ import Web
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test func unusedDataAttributePreservesSynchronousGeometry() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: "<style>div { width: 17px } [data-width] { width: 23px }</style><div></div>",
+            url: origin
+        )
+        try await page.prepare(
+            session: session,
+            viewport: .init(size: CGSize(width: 100, height: 100))
+        )
+
+        defer { page.close() }
+        let unaffected = try #require(
+            try await page.evaluateConsole(
+                """
+                const target = document.querySelector('div');
+                const before = target.getBoundingClientRect().width;
+                target.dataset.requestState = 'ready';
+                const after = target.getBoundingClientRect().width;
+                document.title = before + '/' + after;
+                """,
+                in: page.console,
+                session: session
+            )
+        )
+
+        var retained: LayoutEngine?
+        #expect(!unaffected.applyLayout(to: &retained))
+        #expect(page.title == "17/17")
+
+        let affecting = try #require(
+            try await page.evaluateConsole(
+                """
+                target.dataset.width = 'wide';
+                document.title += '/' + target.getBoundingClientRect().width;
+                """,
+                in: page.console,
+                session: session
+            )
+        )
+        #expect(affecting.applyLayout(to: &retained))
+        #expect(page.title == "17/17/23")
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func unchangedStylePropertiesPreserveAttributeTextAndLayout() async throws {
         let session = BrowserSession()
         let page = Page(

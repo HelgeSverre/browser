@@ -59,6 +59,7 @@ jobs:
           swift Tools/Bundle.swift "$CONFIGURATION"
           codesign --verify --deep --strict dist/Browser.app
           test "$(plutil -extract CFBundleIdentifier raw dist/Browser.app/Contents/Info.plist)" = no.helgesverre.browser
+          test "$(plutil -extract NSAppTransportSecurity.NSAllowsArbitraryLoads raw dist/Browser.app/Contents/Info.plist)" = true
       - name: Run the pinned Test262 corpus
         if: steps.corpus.outputs.unchanged != 'true'
         run: swift test -c "$CONFIGURATION" --skip-build --filter Test262ConformanceTests

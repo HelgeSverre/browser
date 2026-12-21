@@ -55,6 +55,9 @@ package struct DocumentInput: Sendable {
     package var presentedScroll: Double?
     /// The native input manager supplies the default edit after uncanceled keydown.
     package var nativeTextTarget: ObjectIdentifier?
+    /// The window handles native Tab traversal itself. Other input hosts
+    /// can ask the document to perform it as the default keydown action.
+    var tabTraversal: FocusTraversal?
     package var suppressesClick = false
     package var selectionStartTarget: ObjectIdentifier?
 

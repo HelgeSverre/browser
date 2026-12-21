@@ -68,7 +68,10 @@ struct VP8Depacketizer: Sendable {
     /// Expected RTP sequence number even between completed frames. A gap
     /// outside an in-progress assembly can still lose a reference frame.
     private var expectedSequence: UInt16?
-    private(set) var needsKeyFrame = true
+    /// A complete intra picture is still in flight when `assembly` holds a
+    /// key frame. Do not issue a redundant PLI for that valid startup path.
+    var needsKeyFrame: Bool { awaitingKeyFrame && assembly?.isKeyFrame != true }
+    private var awaitingKeyFrame = true
 
     mutating func receive(_ packet: RTPPacket) throws -> [RTPFrame] {
         if let expectedSequence, packet.sequenceNumber != expectedSequence {
@@ -102,21 +105,21 @@ struct VP8Depacketizer: Sendable {
             assembly?.payload.append(contentsOf: data)
         } else {
             guard startsFrame, let first = data.first else {
-                needsKeyFrame = true
+                awaitingKeyFrame = true
                 return []
             }
             let isKeyFrame = first & 1 == 0
-            guard !needsKeyFrame || isKeyFrame else { return [] }
+            guard !awaitingKeyFrame || isKeyFrame else { return [] }
             assembly = Assembly(timestamp: packet.timestamp, isKeyFrame: isKeyFrame, payload: Data(data))
         }
         guard packet.marker, let assembly else { return [] }
         self.assembly = nil
-        if assembly.isKeyFrame { needsKeyFrame = false }
+        if assembly.isKeyFrame { awaitingKeyFrame = false }
         return [RTPFrame(timestamp: assembly.timestamp, payload: assembly.payload, marker: true)]
     }
 
     private mutating func discardPartialFrame() {
         assembly = nil
-        needsKeyFrame = true
+        awaitingKeyFrame = true
     }
 }

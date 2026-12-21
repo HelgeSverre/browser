@@ -12,7 +12,14 @@ public struct RTPMediaStream: Sendable {
 
     private var packetizer: RTPPacketizer
     private var depacketizer: RTPDepacketizer
-    private var requestedKeyFrame = false
+    private var hasReceivedIncomingPacket = false
+    private var nextPictureLossIndicationAt: UInt64?
+
+    /// This transport has no regular RTCP scheduler yet. Retry an unresolved
+    /// PLI demand at this modest cadence rather than once per RTP packet:
+    /// a PLI can make the sender produce a costly intra frame. The peer
+    /// session's transport timer owns the actual wakeups.
+    private static let pictureLossIndicationRetryIntervalMilliseconds: UInt64 = 1_000
 
     public enum State: Sendable, Equatable { case new, active, stopped }
 
@@ -67,22 +74,38 @@ public struct RTPMediaStream: Sendable {
             guard let incoming = section.codecs.first(where: { $0.payloadType == packet.payloadType })
             else { return [] }
             depacketizer = RTPDepacketizer(codec: incoming)
-            requestedKeyFrame = false
+            nextPictureLossIndicationAt = nil
         }
         receiveStatistics.receive(packet, arrivalTimestamp: arrivalTimestamp)
+        hasReceivedIncomingPacket = true
         var frames = try depacketizer.receive(packet)
-        if !depacketizer.needsKeyFrame { requestedKeyFrame = false }
+        if !depacketizer.needsKeyFrame { nextPictureLossIndicationAt = nil }
         for index in frames.indices { frames[index].receivedCodec = depacketizer.codec }
         return frames
     }
 
-    /// Ask once per loss episode, including joining in the middle of a stream.
-    mutating func pictureLossIndication() -> RTCPPacket? {
+    /// Requests an intra frame while decoded state is unavailable.
+    ///
+    /// `time` is the peer transport's monotonic millisecond clock. A request
+    /// remains pending until a complete key frame arrives, so a lost RTCP
+    /// datagram is retried without flooding the sender for every media packet.
+    mutating func pictureLossIndication(at time: UInt64) -> RTCPPacket? {
         guard depacketizer.codec.supportsPictureLossIndication, depacketizer.needsKeyFrame,
-            !requestedKeyFrame, let source = section.remoteSSRC
+            hasReceivedIncomingPacket, state == .active, let source = section.remoteSSRC
         else { return nil }
-        requestedKeyFrame = true
+        guard nextPictureLossIndicationAt.map({ time >= $0 }) ?? true else { return nil }
+        nextPictureLossIndicationAt = time &+ Self.pictureLossIndicationRetryIntervalMilliseconds
         return .pictureLossIndication(senderSSRC: section.localSSRC, mediaSSRC: source)
+    }
+
+    /// The next transport-clock instant at which an unresolved PLI demand
+    /// should be retried. `nil` means the stream is healthy or cannot
+    /// negotiate PLI feedback.
+    var pictureLossIndicationDeadline: UInt64? {
+        guard depacketizer.codec.supportsPictureLossIndication, depacketizer.needsKeyFrame,
+            hasReceivedIncomingPacket, state == .active, section.remoteSSRC != nil
+        else { return nil }
+        return nextPictureLossIndicationAt
     }
 
     public func statistics() -> RTPSessionStatistics {

@@ -1,6 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 import Layout
+import Web
 
 /// A single scroll range for the input handlers and the post-layout viewport.
 struct ScrollRange {
@@ -26,7 +27,7 @@ struct ScrollRange {
 
 /// Only the document responder uses these commands. Text fields retain AppKit editing.
 enum KeyboardNavigation {
-    enum FocusDirection { case forward, backward }
+    typealias FocusDirection = FocusTraversal
     enum ScrollCommand { case lineUp, lineDown, pageUp, pageDown, home, end }
 
     enum Command: Equatable {
@@ -66,28 +67,6 @@ enum KeyboardNavigation {
         case kVK_DownArrow: return .scroll(.lineDown)
         default: return nil
         }
-    }
-
-    static func nextTarget(
-        after current: ObjectIdentifier?,
-        in targets: [FocusTarget],
-        direction: FocusDirection,
-        tree: [FocusTarget] = []
-    ) -> FocusTarget? {
-        guard let current, let index = targets.firstIndex(where: { $0.id == current }) else {
-            // A script or pointer can focus a negative tabindex. Resume in
-            // tree order from that point without making it a Tab stop.
-            if let current, let start = tree.firstIndex(where: { $0.id == current }) {
-                let eligible = Set(targets.map(\.id))
-                if direction == .forward {
-                    return tree[(start + 1)...].first { eligible.contains($0.id) }
-                }
-                return tree[..<start].last { eligible.contains($0.id) }
-            }
-            return direction == .forward ? targets.first : targets.last
-        }
-        let next = index + (direction == .forward ? 1 : -1)
-        return targets.indices.contains(next) ? targets[next] : nil
     }
 
     /// CSSOM View nearest-edge alignment leaves a target spanning the viewport in place.

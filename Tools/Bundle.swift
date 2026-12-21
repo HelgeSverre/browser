@@ -11,8 +11,11 @@ let bundle = root.appending(path: "dist/Browser.app")
 func verifyOwnership(_ url: URL) throws {
     guard files.fileExists(atPath: url.path) else { return }
     let plist = try Data(contentsOf: url.appending(path: "Contents/Info.plist"))
-    let values = try PropertyListDecoder().decode([String: String].self, from: plist)
-    guard values["CFBundleIdentifier"] == identifier,
+    struct BundleIdentity: Decodable {
+        let CFBundleIdentifier: String
+    }
+    let identity = try PropertyListDecoder().decode(BundleIdentity.self, from: plist)
+    guard identity.CFBundleIdentifier == identifier,
         try url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true
     else {
         throw CocoaError(.fileWriteFileExists, userInfo: [NSFilePathErrorKey: url.path])
@@ -41,7 +44,7 @@ func build(_ configuration: String) throws {
         to: staged.appending(path: "Contents/MacOS/Browser")
     )
 
-    let plist = [
+    let plist: [String: Any] = [
         "CFBundleIdentifier": identifier,
         "CFBundleName": "Browser",
         "CFBundleExecutable": "Browser",
@@ -52,6 +55,8 @@ func build(_ configuration: String) throws {
         "CFBundleShortVersionString": version,
         "LSMinimumSystemVersion": "15.0",
         "NSPrincipalClass": "NSApplication",
+        // Explicit HTTP navigations and their resources use URLSession in our own engine.
+        "NSAppTransportSecurity": ["NSAllowsArbitraryLoads": true],
         "CFBundleIconFile": "AppIcon",
         "NSCameraUsageDescription": "Allow camera access for websites you explicitly approve.",
         "NSMicrophoneUsageDescription": "Allow microphone access for websites you explicitly approve.",
@@ -71,9 +76,8 @@ func build(_ configuration: String) throws {
         at: root.appending(path: ".build/webrtc-openssl/openssl-4.1.1/LICENSE.txt"),
         to: staged.appending(path: "Contents/Resources/OpenSSL-LICENSE.txt")
     )
-    let encoder = PropertyListEncoder()
-    encoder.outputFormat = .xml
-    try encoder.encode(plist).write(to: staged.appending(path: "Contents/Info.plist"))
+    let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+    try data.write(to: staged.appending(path: "Contents/Info.plist"))
     let sign = Process()
     sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
     sign.arguments = ["--force", "--sign", "-", staged.path]

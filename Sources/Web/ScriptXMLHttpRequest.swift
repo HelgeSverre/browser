@@ -36,7 +36,8 @@ final class ScriptXMLHttpRequest: ScriptEventTarget {
     }
     private var generation = 0
     private var head: Response?
-    private var decoder = TextEncodingInstaller.DecoderState(fatal: false, ignoreBOM: false)
+    private var decoder: TextEncodingInstaller.DecoderState?
+    private var overrideCharset: String?
     private var text = ""
     private var bytes = Data()
     private var cachedResponse: JSValue?
@@ -219,7 +220,9 @@ final class ScriptXMLHttpRequest: ScriptEventTarget {
                 throw JSHostException("InvalidStateError", "Cannot override MIME type while loading or done")
             }
             let raw = try context.string(first)
-            if let essence = MediaType.extract(from: [raw])?.essence {
+            let type = Response.mediaType([raw])
+            xhr.overrideCharset = type.charset
+            if let essence = type.essence {
                 xhr.overrideMIME = essence
             } else {
                 xhr.overrideMIME = "application/octet-stream"
@@ -391,7 +394,7 @@ final class ScriptXMLHttpRequest: ScriptEventTarget {
 
     private func clearResponse() {
         head = nil
-        decoder = TextEncodingInstaller.DecoderState(fatal: false, ignoreBOM: false)
+        decoder = nil
         text = ""
         bytes = Data()
         cachedResponse = nil
@@ -436,6 +439,30 @@ final class ScriptXMLHttpRequest: ScriptEventTarget {
         }
     }
 
+    private func decodeText(_ chunk: Data, stream: Bool) throws {
+        if let decoder {
+            text += try TextEncodingInstaller.decode(Array(chunk), state: decoder, stream: stream)
+            return
+        }
+        bytes.append(chunk)
+        // A split BOM takes priority over both the override and the HTTP charset.
+        if stream
+            && ((bytes.count == 1 && (bytes.first == 0xFF || bytes.first == 0xFE))
+                || (bytes.count < 3 && [UInt8]([0xEF, 0xBB, 0xBF]).starts(with: bytes)))
+        {
+            return
+        }
+        let encoding =
+            WebTextEncoding.bom(bytes) ?? (overrideCharset ?? head?.charset).flatMap(
+                WebTextEncoding.init(label:)
+            ) ?? .utf8
+        let state = TextEncodingInstaller.DecoderState(encoding: encoding, fatal: false, ignoreBOM: false)
+        decoder = state
+        let input = Array(bytes)
+        bytes = Data()
+        text += try TextEncodingInstaller.decode(input, state: state, stream: stream)
+    }
+
     private func receive(_ update: ScriptFetches.Update, generation current: Int) throws {
         guard generation == current, sending, let fetches else { return }
         switch update {
@@ -452,7 +479,7 @@ final class ScriptXMLHttpRequest: ScriptEventTarget {
             guard let head, !Response.isNullBodyStatus(head.status) else { return }
             loaded += bytes.count
             if responseType.isText {
-                text += try TextEncodingInstaller.decode(Array(bytes), state: decoder, stream: true)
+                try decodeText(bytes, stream: true)
             } else {
                 self.bytes.append(bytes)
             }
@@ -463,7 +490,7 @@ final class ScriptXMLHttpRequest: ScriptEventTarget {
             if generation == current, sending { try fire("progress") }
         case .complete:
             if responseType.isText {
-                text += try TextEncodingInstaller.decode([], state: decoder, stream: false)
+                try decodeText(Data(), stream: false)
             }
             try fire("progress")
             if generation == current, sending { try finish("load") }

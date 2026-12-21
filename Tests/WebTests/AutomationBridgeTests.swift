@@ -223,6 +223,42 @@ struct AutomationBridgeTests {
         #expect(requests[2].defaultPrompt == "fallback")
     }
 
+    @Test func tabMovesFocusOnlyAfterAnUncanceledKeyDown() async throws {
+        let session = BrowserSession()
+        let page = try await makePreparedPage(
+            html: """
+                <button id="outside">Before</button>
+                <div id="panel" tabindex="-1">
+                  <button disabled>Disabled</button><button hidden>Hidden</button>
+                  <button id="first">First</button><button id="last">Last</button>
+                </div>
+                <script>
+                  document.getElementById("panel").focus();
+                  document.addEventListener("keydown", e => e.preventDefault(), { once: true });
+                  document.addEventListener("keyup", e => document.title += e.target.id + "/");
+                </script>
+                """,
+            session: session
+        )
+        defer { page.close() }
+        for reverse in [false, false, false, true] {
+            var modifiers = DOMEventModifiers()
+            modifiers.shiftKey = reverse
+            for kind in [AutomationKeyKind.rawKeyDown, .keyUp] {
+                _ = try await page.automationDispatchKey(
+                    kind: kind,
+                    key: "Tab",
+                    code: "Tab",
+                    text: "",
+                    modifiers: modifiers,
+                    session: session
+                )
+            }
+        }
+        #expect(page.title == "panel/first/last/first/")
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func programmaticFileInputAndSyntheticInputEvents() async throws {
         let session = BrowserSession()
         let html = """

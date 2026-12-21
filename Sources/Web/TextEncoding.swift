@@ -3,6 +3,7 @@ import JavaScript
 
 /// Decoding for captured response text and the JavaScript `TextDecoder` API.
 package enum WebTextEncoding: Sendable, Hashable {
+    case multibyte(MultibyteEncoding)
     case utf8
     case utf16LE
     case utf16BE
@@ -11,17 +12,11 @@ package enum WebTextEncoding: Sendable, Hashable {
     /// Canonical ASCII-lowercased encoding name per WHATWG Encoding §4.2.
     package var name: String {
         switch self {
+        case .multibyte(let encoding): encoding.rawValue
         case .utf8: "utf-8"
         case .utf16LE: "utf-16le"
         case .utf16BE: "utf-16be"
         case .singleByte(let encoding): encoding.name
-        }
-    }
-
-    var supportsTextDecoder: Bool {
-        switch self {
-        case .utf8, .singleByte: true
-        case .utf16LE, .utf16BE: false
         }
     }
 
@@ -35,6 +30,10 @@ package enum WebTextEncoding: Sendable, Hashable {
         case "utf-16le", "utf-16", "csunicode", "iso-10646-ucs-2", "ucs-2", "unicode", "unicodefeff":
             self = .utf16LE
         default:
+            if let encoding = EncodingIndex.labels[normalized] {
+                self = .multibyte(encoding)
+                return
+            }
             guard let singleByte = SingleByteEncoding(normalizedLabel: normalized) else { return nil }
             self = .singleByte(singleByte)
         }
@@ -57,17 +56,23 @@ package enum WebTextEncoding: Sendable, Hashable {
 
     /// A leading byte order mark overrides the supplied label. Incomplete
     /// sequences at the end of a captured prefix use replacement characters.
+    static func bom(_ data: Data) -> Self? {
+        if data.starts(with: [0xEF, 0xBB, 0xBF]) { return .utf8 }
+        if data.starts(with: [0xFF, 0xFE]) { return .utf16LE }
+        if data.starts(with: [0xFE, 0xFF]) { return .utf16BE }
+        return nil
+    }
+
     package static func decode(_ bytes: Data, charset: String?) -> String {
-        if bytes.starts(with: [0xEF, 0xBB, 0xBF]) {
-            return String(decoding: bytes.dropFirst(3), as: UTF8.self)
-        }
-        if bytes.starts(with: [0xFF, 0xFE]) { return utf16LE.decode(bytes.dropFirst(2)) }
-        if bytes.starts(with: [0xFE, 0xFF]) { return utf16BE.decode(bytes.dropFirst(2)) }
+        if let encoding = bom(bytes) { return encoding.decode(bytes.dropFirst(encoding == .utf8 ? 3 : 2)) }
         return (charset.flatMap(Self.init(label:)) ?? .utf8).decode(bytes)
     }
 
-    private func decode(_ bytes: Data) -> String {
+    func decode(_ bytes: Data) -> String {
         switch self {
+        case .multibyte(let encoding):
+            var decoder = MultibyteEncoding.Decoder()
+            return decoder.decode(Array(bytes), as: encoding, stream: false) { "\u{FFFD}" }
         case .utf8:
             return String(decoding: bytes, as: UTF8.self)
         case .utf16LE, .utf16BE:
@@ -101,6 +106,7 @@ final class TextEncodingInstaller {
         let ignoreBOM: Bool
         var pending: [UInt8] = []
         var utf16LeadSurrogate: UInt16?
+        var multibyte = MultibyteEncoding.Decoder()
         var sawBOM = false
 
         init(encoding: WebTextEncoding = .utf8, fatal: Bool, ignoreBOM: Bool) {
@@ -112,6 +118,7 @@ final class TextEncodingInstaller {
         func reset() {
             pending = []
             utf16LeadSurrogate = nil
+            multibyte = MultibyteEncoding.Decoder()
             sawBOM = false
         }
     }
@@ -187,7 +194,7 @@ final class TextEncodingInstaller {
                 in: context,
                 defaultingTo: "utf-8"
             )
-            guard let encoding = WebTextEncoding(label: label), encoding.supportsTextDecoder else {
+            guard let encoding = WebTextEncoding(label: label) else {
                 throw JSError.range("The encoding label is not supported")
             }
             let options = Self.argument(at: 1, in: arguments)
@@ -282,6 +289,11 @@ final class TextEncodingInstaller {
 
     static func decode(_ input: [UInt8], state: DecoderState, stream: Bool) throws -> String {
         switch state.encoding {
+        case .multibyte(let encoding):
+            return try state.multibyte.decode(input, as: encoding, stream: stream) {
+                if state.fatal { throw JSError.type("The encoded data was not valid \(encoding.rawValue)") }
+                return "\u{FFFD}"
+            }
         case .singleByte(let encoding):
             if state.fatal {
                 return try encoding.decode(input) { () throws(JSError) -> Unicode.Scalar in

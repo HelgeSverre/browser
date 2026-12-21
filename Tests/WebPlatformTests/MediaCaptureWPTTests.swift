@@ -1,6 +1,7 @@
 import Foundation
 import Networking
 import Testing
+import WPTSupport
 import Web
 
 /// Set BROWSER_MEDIA_WPT_ROOT to an upstream checkout with mediacapture-streams/
