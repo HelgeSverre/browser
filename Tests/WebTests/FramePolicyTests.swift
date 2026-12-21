@@ -539,6 +539,10 @@ struct FramePolicyTests {
                   const initial = Object.getOwnPropertyDescriptor(window, 'origin');
                   if (typeof initial.get !== 'function' || typeof initial.set !== 'function') result = 'no accessor';
                   const replacement = {};
+                  if (self !== window || frames !== window) result = 'wrong window alias';
+                  window.frames = [];
+                  window.self = replacement;
+                  if (!Array.isArray(frames) || self !== replacement || window === self) result = 'alias not replaced';
                   window.origin = replacement;
                   const own = Object.getOwnPropertyDescriptor(window, 'origin');
                   if (origin !== replacement || !own.writable || !own.enumerable || !own.configurable)
@@ -1077,6 +1081,64 @@ struct FramePolicyTests {
         #expect(page.title == "false,true,true,true,true")
     }
 
+    @Test func topLevelNavigationHonorsTheResponseType() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let origin = embedder.deletingLastPathComponent()
+        let xml = try await Page.load(
+            origin.appendingPathComponent("page.xhtml"),
+            session: session,
+            waitingFor: .windowLoad()
+        )
+        defer { xml.close() }
+        #expect(xml.title == "application/xhtml+xml")
+
+        let text = try await Page.load(
+            origin.appendingPathComponent("note.txt"),
+            session: session,
+            waitingFor: .windowLoad()
+        )
+        defer { text.close() }
+        let pre = try #require(text.document.descendants.first { $0.tag == "pre" })
+        #expect(pre.textContent.contains("<script>"))
+        #expect(!text.document.descendants.contains { $0.tag == "script" })
+
+        let legacy = try await Page.load(
+            origin.appendingPathComponent("legacy.txt"),
+            session: session,
+            waitingFor: .windowLoad()
+        )
+        defer { legacy.close() }
+        let legacyPre = try #require(legacy.document.descendants.first { $0.tag == "pre" })
+        #expect(legacyPre.textContent == "あ")
+    }
+
+    @Test func xhrDecodesTheResponseCharset() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <script>
+                const request = new XMLHttpRequest();
+                request.open("GET", "legacy.txt");
+                request.onload = () => document.title = request.responseText;
+                request.send();
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while page.title != "あ", page.diagnostics.isEmpty, ContinuousClock.now < deadline {
+            if try await page.runDueTask(session: session) == nil {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "あ")
+    }
+
     @Test func onlyWellFormedXHTMLScriptsCanCallTheParent() async throws {
         FramePolicyProtocol.reset()
         let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
@@ -1602,12 +1664,16 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
             )
         case ("embedder.example.test", "/note.txt"):
             response = makeResponse(url, 200, ["Content-Type": "text/plain; charset=utf-8"])
+        case ("embedder.example.test", "/legacy.txt"):
+            response = makeResponse(url, 200, ["Content-Type": "text/plain; charset=shift_jis"])
         case ("embedder.example.test", "/script.js"):
             response = makeResponse(url, 200, ["Content-Type": "text/javascript"])
         case ("embedder.example.test", "/tile.gif"):
             response = makeResponse(url, url.query == nil ? 200 : 404, ["Content-Type": "image/gif"])
         case ("embedder.example.test", "/markup.xml"):
             response = makeResponse(url, 200, ["Content-Type": "text/xml"])
+        case ("embedder.example.test", "/page.xhtml"):
+            response = makeResponse(url, 200, ["Content-Type": "application/xhtml+xml"])
         case ("embedder.example.test", "/pixel.png"):
             response = makeResponse(url, 200, ["Content-Type": "image/png"])
         case ("embedder.example.test", "/vector.svg"):
@@ -1731,8 +1797,13 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
                 "/note.txt": markup, "/script.js": markup, "/pixel.png": markup,
                 "/vector.svg": svg, "/data.xml": "<root><item/></root>",
                 "/custom.xml": "<root><item/></root>",
+                "/page.xhtml": """
+                <html xmlns="http://www.w3.org/1999/xhtml"><head><title>pending</title>
+                <script><![CDATA[document.title = document.contentType;]]></script></head><body/></html>
+                """,
             ]
             var body = Data((bodies[url.path] ?? "").utf8)
+            if url.path == "/legacy.txt" { body = Data([0x82, 0xA0]) }
             if url.path == "/tile.gif" {
                 body = Data(base64Encoded: "R0lGODlhAgABAIAAAAAAAP///ywAAAAAAgABAAACAkwKADs=")!
             }

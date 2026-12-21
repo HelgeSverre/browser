@@ -70,7 +70,14 @@ struct URLRecord {
         return URL(string: record.href)
     }
 
-    static func parse(_ input: String, base: URLRecord? = nil) -> URLRecord? {
+    private func queryBytes(_ input: String, encoding: WebTextEncoding) -> String {
+        let useLegacy = special && scheme != "ws" && scheme != "wss"
+        return queryCoding.encode(input, using: useLegacy ? encoding.output : .utf8)
+    }
+
+    static func parse(_ input: String, base: URLRecord? = nil, encoding: WebTextEncoding = .utf8)
+        -> URLRecord?
+    {
         let controls = CharacterSet(charactersIn: "\u{0}"..." ")
         var address = clean(input.trimmingCharacters(in: controls))
         let fragment = split(&address, at: "#").map(URLCoding.fragment.encode)
@@ -78,7 +85,7 @@ struct URLRecord {
         if address.isEmpty {
             guard var result = base, !result.opaque || (fragment != nil && query == nil) else { return nil }
             result.fragment = fragment
-            if let query { result.query = result.queryCoding.encode(query) }
+            if let query { result.query = result.queryBytes(query, encoding: encoding) }
             return result
         }
         let explicit = URLComponents(string: address)?.scheme?.lowercased()
@@ -118,7 +125,7 @@ struct URLRecord {
         } else {
             result.path = result.normalizedPath(result.path)
         }
-        result.query = query.map(result.queryCoding.encode)
+        result.query = query.map { result.queryBytes($0, encoding: encoding) }
         return result
     }
 
@@ -172,7 +179,7 @@ struct URLRecord {
         }
     }
 
-    mutating func set(_ key: Component, _ input: String) -> Bool {
+    mutating func set(_ key: Component, _ input: String, encoding: WebTextEncoding = .utf8) -> Bool {
         let text = Self.clean(input)
         switch key {
         case .href:
@@ -216,7 +223,8 @@ struct URLRecord {
             if !opaque { path = normalizedPath(URLCoding.path.encode(text)) }
         case .search:
             query =
-                input.isEmpty ? nil : queryCoding.encode(String(text.dropFirst(text.hasPrefix("?") ? 1 : 0)))
+                input.isEmpty
+                ? nil : queryBytes(String(text.dropFirst(text.hasPrefix("?") ? 1 : 0)), encoding: encoding)
         case .hash:
             fragment =
                 input.isEmpty

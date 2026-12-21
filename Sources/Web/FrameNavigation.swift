@@ -144,25 +144,26 @@ final class FrameNavigation {
                 }
                 let allowScripts = scripting && policy.sandbox.allowsScripts
 
-                // A text, image or XML response never reaches the HTML parser.
-                let committed = NavigatedDocument.nonHTML(for: response)
-                if isObject, committed == nil, let type = response.mimeType, type.lowercased() != "text/html"
+                let content = NavigatedDocument.content(for: response)
+                if isObject, content.document == nil, let type = response.mimeType,
+                    type.lowercased() != "text/html"
                 {
                     throw URLError(.cannotDecodeContentData)
                 }
                 var childContext = context
                 childContext.delivery = delivery
                 let child = Page(
-                    html: committed == nil ? String(decoding: response.data, as: UTF8.self) : "",
+                    html: content.html,
                     url: response.url,
                     scripting: allowScripts,
                     navigationContext: response.navigationContext,
                     inlineFrameContext: childContext,
                     visibility: visibility,
                     inheritedBaseURL: baseURL,
-                    document: committed
+                    document: content.document
                 )
                 child.mediaCapture = mediaCapture
+                if let charset = content.charset { child.document.documentCharset = charset }
                 let hints = policy.network?.clientHints ?? .navigation
                 let hintContainer = hints.policy?.container(
                     allow: allow,

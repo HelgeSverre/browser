@@ -984,16 +984,19 @@ public final class Page {
         )
         var root = InlineFrameContext.root
         root.window = context?.window(for: response)
+        let content = NavigatedDocument.content(for: response)
         let page = Page(
-            html: String(decoding: response.data, as: UTF8.self),
+            html: content.html,
             url: response.url,
             scripting: scripting,
             navigationContext: response.navigationContext,
             inlineFrameContext: root,
             visibility: visibility,
-            clipboard: clipboard
+            clipboard: clipboard,
+            document: content.document
         )
         page.mediaCapture = mediaCapture
+        if let charset = content.charset { page.document.documentCharset = charset }
         var provisional = history
         provisional.commit(response.url, replacing: entry, restoring: restoring)
         page.location.history = provisional

@@ -34,7 +34,7 @@ public struct Response: Sendable {
     public let url: URL
     public let status: Int
     public let mimeType: String?
-    let charset: String?
+    package let charset: String?
     /// Fetch's internal response policy applies even when CORS does not expose the header to script.
     package let referrerPolicy: ReferrerPolicy?
     public let navigationContext: NavigationContext

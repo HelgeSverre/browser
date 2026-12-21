@@ -1,11 +1,77 @@
 import Foundation
 import JavaScript
+import Networking
 import Testing
 
 @testable import Web
 
 @Suite("TextEncoding")
 struct TextEncodingTests {
+
+    @Test func malformedSequencesPreserveASCIIDelimitersAndRecover() throws {
+        let result = try evaluateString(
+            """
+            (() => {
+                const loose = new TextDecoder("shift_jis");
+                const strict = new TextDecoder("gbk", {fatal:true});
+                let error;
+                try { strict.decode(new Uint8Array([0x81])); } catch (e) { error=e.name; }
+                return [
+                    loose.decode(new Uint8Array([0x82,0x22,0x00,0x82])),
+                    error, strict.decode(new Uint8Array([0x41])),
+                    new TextDecoder("gb18030").decode(new Uint8Array([0x81,0x30,0x81,0x20]))
+                ].join("|");
+            })()
+            """
+        )
+        #expect(result == "�\"\0�|TypeError|A|�0� ")
+    }
+
+    @Test func documentEncodingSelectionAndQueryFallback() throws {
+        let url = URL(string: "https://example.org/")!
+        let prefix = Data(
+            "<!-- <meta charset=gbk> --><meta http-equiv=Content-Type content='text/html; charset=sjis'>".utf8
+        )
+        func decode(_ bytes: Data, _ label: String? = nil) -> (text: String, encoding: WebTextEncoding) {
+            WebTextEncoding.html(
+                Response(
+                    data: bytes,
+                    url: url,
+                    status: 200,
+                    mimeType: "text/html",
+                    headers: label.map { ["content-type": ["text/html;charset=\($0)"]] } ?? [:]
+                )
+            )
+        }
+        let declared = decode(prefix + [0x82, 0xA0])
+        #expect(declared.text.hasSuffix("あ"))
+        #expect(decode(prefix + [0xB0, 0xA1], "euc-kr").text.hasSuffix("가"))
+        #expect(decode(Data([0xEF, 0xBB, 0xBF, 0x41]), "big5").text == "A")
+        let target = URLRecord.parse("https://example.org/あ?あ🥥#あ", encoding: declared.encoding)
+        #expect(target?.href == "https://example.org/%E3%81%82?%82%A0%26%23129381%3B#%E3%81%82")
+        #expect(URLRecord.parse("ws://example.org/?あ", encoding: declared.encoding)?.query == "%E3%81%82")
+    }
+
+    @Test(arguments: [
+        ("sjis", "130,160", "あ"), ("euc-jp", "164,162", "あ"),
+        ("ks_c_5601-1987", "176,161", "가"), ("big5", "164,64", "一"),
+        ("gbk", "214,208", "中"), ("gb18030", "144,48,129,48", "𐀀"),
+        ("iso-2022-jp", "27,36,66,36,34,27,40,66", "あ"), ("utf-16", "65,0", "A"),
+    ])
+    func decodesIncrementalSequences(label: String, bytes: String, expected: String) throws {
+        let result = try evaluateString(
+            """
+            (() => {
+                const d = new TextDecoder(label(), {fatal:true});
+                let text = "";
+                for (const b of [\(bytes)]) text += d.decode(new Uint8Array([b]), {stream:true});
+                return text + d.decode();
+            })()
+            """,
+            label: label
+        )
+        #expect(result == expected)
+    }
     private func evaluateString(_ script: String, label: String? = nil) throws -> String {
         let context = JSContext()
         let installer = TextEncodingInstaller(context: context)
@@ -84,9 +150,7 @@ struct TextEncodingTests {
             "   ",
             "unknown-encoding",
             "replacement",
-            "utf-16",
-            "utf-16le",
-            "utf-16be",
+            "iso-2022-kr",
             "\u{000B}latin1",
             "latin1\u{00A0}",
             "\u{212A}oi8-r",
