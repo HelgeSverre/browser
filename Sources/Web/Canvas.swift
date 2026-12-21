@@ -164,6 +164,17 @@ private struct CanvasDrawingState {
     var imageSmoothingEnabled = true
     var text = CanvasTextState()
 
+    var stroke: CanvasStroke {
+        CanvasStroke(
+            lineWidth: lineWidth,
+            lineCap: cgLineCap,
+            lineJoin: cgLineJoin,
+            miterLimit: miterLimit,
+            lineDash: lineDash,
+            lineDashOffset: lineDashOffset
+        )
+    }
+
     var cgLineCap: CGLineCap {
         switch lineCap {
         case "round": .round
@@ -343,7 +354,7 @@ protocol CanvasBackingContext: AnyObject {
 
 /// A dimension assignment resets the backing store synchronously, including
 /// assignments of the current value and changes made with setAttribute.
-private final class CanvasContext: CanvasBackingContext, DOMMutationObserver {
+private final class CanvasContext: CanvasBackingContext, DOMMutationObserver, CanvasPathOwner {
     weak var node: Node?
     private weak var registration: DOMMutationRegistration?
     var bitmap: CanvasBitmap?
@@ -351,6 +362,7 @@ private final class CanvasContext: CanvasBackingContext, DOMMutationObserver {
     var state = CanvasDrawingState()
     var stack: [CanvasDrawingState] = []
     var path = CGMutablePath()
+    var pathTransform: CGAffineTransform { state.transform }
 
     init(node: Node) {
         self.node = node
@@ -424,12 +436,7 @@ private final class CanvasContext: CanvasBackingContext, DOMMutationObserver {
             path,
             transform: state.transform,
             paint: state.strokeStyle.paint,
-            lineWidth: state.lineWidth,
-            lineCap: state.cgLineCap,
-            lineJoin: state.cgLineJoin,
-            miterLimit: state.miterLimit,
-            lineDash: state.lineDash,
-            lineDashOffset: state.lineDashOffset,
+            stroke: state.stroke,
             alpha: state.globalAlpha,
             blendMode: state.cgBlendMode,
             clips: state.clips
@@ -457,41 +464,18 @@ final class CanvasBindings {
 
     init(_ bridge: ScriptBridge) {
         self.bridge = bridge
+        CanvasPath2D.install(in: bridge.context)
         imagePrototype = ImageData.install(in: bridge.context)
         webgl = WebGLBindings(bridge)
         patternPrototype = bridge.context.installHostInterface("CanvasPattern") { pattern in
             pattern.method("setTransform", length: 0) { [weak bridge] receiver, arguments in
                 guard let bridge else { return .undefined }
                 let state = try CanvasPatternState.from(receiver)
-                guard let first = arguments.first, case .object(let obj) = first else {
-                    if let first = arguments.first, case .undefined = first {
-                        state.transform = .identity
-                        return .undefined
-                    }
-                    if arguments.isEmpty {
-                        state.transform = .identity
-                        return .undefined
-                    }
-                    throw JSError.type("Expected a DOMMatrix2DInit")
-                }
-                func read(_ primary: String, _ fallback: String?, defaultValue: Double) throws -> Double {
-                    let v1 = try bridge.context.property(primary, of: .object(obj))
-                    if case .undefined = v1, let fallback {
-                        let v2 = try bridge.context.property(fallback, of: .object(obj))
-                        if case .undefined = v2 { return defaultValue }
-                        return try bridge.context.number(v2)
-                    }
-                    if case .undefined = v1 { return defaultValue }
-                    return try bridge.context.number(v1)
-                }
-                let a = try read("a", "m11", defaultValue: 1)
-                let b = try read("b", "m12", defaultValue: 0)
-                let c = try read("c", "m21", defaultValue: 0)
-                let d = try read("d", "m22", defaultValue: 1)
-                let e = try read("e", "m41", defaultValue: 0)
-                let f = try read("f", "m42", defaultValue: 0)
-                if [a, b, c, d, e, f].allSatisfy(\.isFinite) {
-                    state.transform = CGAffineTransform(a: a, b: b, c: c, d: d, tx: e, ty: f)
+                if let transform = try DOMMatrixValue.affineTransform(
+                    arguments.first ?? .undefined,
+                    in: bridge.context
+                ) {
+                    state.transform = transform
                 }
                 return .undefined
             }
@@ -836,40 +820,14 @@ final class CanvasBindings {
         context.method("setTransform", length: 0) { [weak bridge] receiver, arguments in
             guard let bridge else { return .undefined }
             let target = try CanvasContext.from(receiver)
-            if arguments.isEmpty {
-                target.state.transform = .identity
-                return .undefined
-            }
-            if arguments.count == 1 {
-                let input = arguments[0]
-                switch input {
-                case .undefined, .null:
-                    target.state.transform = .identity
-                    return .undefined
-                case .object:
-                    func component(_ primary: String, _ fallback: String, default value: Double) throws
-                        -> Double
-                    {
-                        let p = try bridge.context.property(primary, of: input)
-                        if case .undefined = p {
-                            let f = try bridge.context.property(fallback, of: input)
-                            if case .undefined = f { return value }
-                            return try bridge.context.number(f)
-                        }
-                        return try bridge.context.number(p)
-                    }
-                    let a = try component("a", "m11", default: 1)
-                    let b = try component("b", "m12", default: 0)
-                    let c = try component("c", "m21", default: 0)
-                    let d = try component("d", "m22", default: 1)
-                    let e = try component("e", "m41", default: 0)
-                    let f = try component("f", "m42", default: 0)
-                    guard [a, b, c, d, e, f].allSatisfy(\.isFinite) else { return .undefined }
-                    target.state.transform = CGAffineTransform(a: a, b: b, c: c, d: d, tx: e, ty: f)
-                    return .undefined
-                default:
-                    throw JSError.type("Expected a DOMMatrix2DInit dictionary")
+            if arguments.count <= 1 {
+                if let transform = try DOMMatrixValue.affineTransform(
+                    arguments.first ?? .undefined,
+                    in: bridge.context
+                ) {
+                    target.state.transform = transform
                 }
+                return .undefined
             }
             guard arguments.count >= 6 else {
                 throw JSError.type("setTransform requires 6 matrix components")
@@ -886,6 +844,11 @@ final class CanvasBindings {
             )
             return .undefined
         }
+        context.method("getTransform", length: 0) { [weak bridge] receiver, _ in
+            guard let bridge else { return .undefined }
+            let transform = try CanvasContext.from(receiver).state.transform
+            return try DOMMatrix.snapshot(transform, in: bridge.context, prototype: bridge.matrixPrototype)
+        }
         context.method("resetTransform", length: 0) { receiver, _ in
             try CanvasContext.from(receiver).state.transform = .identity
             return .undefined
@@ -900,60 +863,6 @@ final class CanvasBindings {
         case "nonzero": return false
         case "evenodd": return true
         default: throw JSError.type("Invalid CanvasFillRule: \(rule)")
-        }
-    }
-
-    private static func rectPath(_ rect: CGRect, transform: CGAffineTransform) -> CGPath {
-        let path = CGMutablePath()
-        let p0 = CGPoint(x: rect.origin.x, y: rect.origin.y).applying(transform)
-        let p1 = CGPoint(x: rect.origin.x + rect.size.width, y: rect.origin.y).applying(transform)
-        let p2 = CGPoint(x: rect.origin.x + rect.size.width, y: rect.origin.y + rect.size.height)
-            .applying(transform)
-        let p3 = CGPoint(x: rect.origin.x, y: rect.origin.y + rect.size.height).applying(transform)
-        path.move(to: p0)
-        path.addLine(to: p1)
-        path.addLine(to: p2)
-        path.addLine(to: p3)
-        path.closeSubpath()
-        return path
-    }
-
-    /// Appends an HTML Canvas ellipse. Canvas angles increase clockwise because
-    /// the canvas coordinate system has a downward-pointing y axis.
-    private static func appendEllipse(
-        to path: CGMutablePath,
-        center: CGPoint,
-        radiusX: Double,
-        radiusY: Double,
-        rotation: Double,
-        startAngle: Double,
-        endAngle: Double,
-        counterclockwise: Bool,
-        transform: CGAffineTransform
-    ) {
-        let turn = 2 * Double.pi
-        let direction = counterclockwise ? -1.0 : 1.0
-        let distance = (endAngle - startAngle) * direction
-        let start = atan2(sin(startAngle), cos(startAngle))
-        let sweep: Double
-        if distance >= turn || distance == -turn {
-            sweep = direction * turn
-        } else if distance >= 0 {
-            sweep = direction * distance
-        } else {
-            // Reduce endpoints separately: finite inputs can overflow when subtracted.
-            let end = atan2(sin(endAngle), cos(endAngle))
-            let delta = (end - start).truncatingRemainder(dividingBy: turn)
-            sweep = delta * direction < 0 ? delta + direction * turn : delta
-        }
-
-        let ellipse = transform.translatedBy(x: center.x, y: center.y)
-            .rotated(by: rotation).scaledBy(x: radiusX, y: radiusY)
-        if sweep == 0 {
-            let point = CGPoint(x: cos(start), y: sin(start)).applying(ellipse)
-            if path.isEmpty { path.move(to: point) } else { path.addLine(to: point) }
-        } else {
-            path.addRelativeArc(center: .zero, radius: 1, startAngle: start, delta: sweep, transform: ellipse)
         }
     }
 
@@ -1007,7 +916,7 @@ final class CanvasBindings {
                 return .undefined
             }
             let rect = CGRect(x: values[0], y: values[1], width: values[2], height: values[3])
-            let path = Self.rectPath(rect, transform: target.state.transform)
+            let path = canvasRectPath(rect, transform: target.state.transform)
             if target.fill(path) { bridge.needsLayout = true }
             return .undefined
         }
@@ -1021,7 +930,7 @@ final class CanvasBindings {
                 return .undefined
             }
             let rect = CGRect(x: values[0], y: values[1], width: values[2], height: values[3])
-            let path = Self.rectPath(rect, transform: target.state.transform)
+            let path = canvasRectPath(rect, transform: target.state.transform)
             if target.stroke(path) { bridge.needsLayout = true }
             return .undefined
         }
@@ -1029,158 +938,76 @@ final class CanvasBindings {
             try CanvasContext.from(receiver).path = CGMutablePath()
             return .undefined
         }
-        context.method("closePath", length: 0) { receiver, _ in
-            let target = try CanvasContext.from(receiver)
-            if !target.path.isEmpty { target.path.closeSubpath() }
-            return .undefined
-        }
-        context.method("moveTo", length: 2) { [weak bridge] receiver, arguments in
-            guard let bridge else { return .undefined }
-            let target = try CanvasContext.from(receiver)
-            guard arguments.count >= 2 else { throw JSError.type("moveTo requires x and y") }
-            let x = try bridge.context.number(arguments[0])
-            let y = try bridge.context.number(arguments[1])
-            guard x.isFinite, y.isFinite else { return .undefined }
-            target.path.move(to: CGPoint(x: x, y: y), transform: target.state.transform)
-            return .undefined
-        }
-        context.method("lineTo", length: 2) { [weak bridge] receiver, arguments in
-            guard let bridge else { return .undefined }
-            let target = try CanvasContext.from(receiver)
-            guard arguments.count >= 2 else { throw JSError.type("lineTo requires x and y") }
-            let x = try bridge.context.number(arguments[0])
-            let y = try bridge.context.number(arguments[1])
-            guard x.isFinite, y.isFinite else { return .undefined }
-            let point = CGPoint(x: x, y: y)
-            if target.path.isEmpty {
-                target.path.move(to: point, transform: target.state.transform)
-            } else {
-                target.path.addLine(to: point, transform: target.state.transform)
-            }
-            return .undefined
-        }
-        context.method("quadraticCurveTo", length: 4) { [weak bridge] receiver, arguments in
-            guard let bridge else { return .undefined }
-            let target = try CanvasContext.from(receiver)
-            guard arguments.count >= 4 else { throw JSError.type("quadraticCurveTo requires 4 coordinates") }
-            let v = try arguments.prefix(4).map { try bridge.context.number($0) }
-            guard v.allSatisfy(\.isFinite) else { return .undefined }
-            if target.path.isEmpty {
-                target.path.move(to: CGPoint(x: v[0], y: v[1]), transform: target.state.transform)
-            }
-            target.path.addQuadCurve(
-                to: CGPoint(x: v[2], y: v[3]),
-                control: CGPoint(x: v[0], y: v[1]),
-                transform: target.state.transform
-            )
-            return .undefined
-        }
-        context.method("bezierCurveTo", length: 6) { [weak bridge] receiver, arguments in
-            guard let bridge else { return .undefined }
-            let target = try CanvasContext.from(receiver)
-            guard arguments.count >= 6 else { throw JSError.type("bezierCurveTo requires 6 coordinates") }
-            let v = try arguments.prefix(6).map { try bridge.context.number($0) }
-            guard v.allSatisfy(\.isFinite) else { return .undefined }
-            if target.path.isEmpty {
-                target.path.move(to: CGPoint(x: v[0], y: v[1]), transform: target.state.transform)
-            }
-            target.path.addCurve(
-                to: CGPoint(x: v[4], y: v[5]),
-                control1: CGPoint(x: v[0], y: v[1]),
-                control2: CGPoint(x: v[2], y: v[3]),
-                transform: target.state.transform
-            )
-            return .undefined
-        }
-        context.method("rect", length: 4) { [weak bridge] receiver, arguments in
-            guard let bridge else { return .undefined }
-            let target = try CanvasContext.from(receiver)
-            guard arguments.count >= 4 else { throw JSError.type("rect requires x, y, width, height") }
-            let v = try arguments.prefix(4).map { try bridge.context.number($0) }
-            guard v.allSatisfy(\.isFinite) else { return .undefined }
-            let rect = CGRect(x: v[0], y: v[1], width: v[2], height: v[3])
-            target.path.addPath(Self.rectPath(rect, transform: target.state.transform))
-            return .undefined
-        }
-        context.method("arc", length: 5) { [weak bridge] receiver, arguments in
-            guard let bridge else { return .undefined }
-            let target = try CanvasContext.from(receiver)
-            guard arguments.count >= 5 else {
-                throw JSError.type("arc requires x, y, radius, startAngle, endAngle")
-            }
-            let x = try bridge.context.number(arguments[0])
-            let y = try bridge.context.number(arguments[1])
-            let radius = try bridge.context.number(arguments[2])
-            let startAngle = try bridge.context.number(arguments[3])
-            let endAngle = try bridge.context.number(arguments[4])
-            let counterclockwise = arguments.dropFirst(5).first?.isTruthy ?? false
-            guard x.isFinite, y.isFinite, radius.isFinite, startAngle.isFinite, endAngle.isFinite else {
-                return .undefined
-            }
-            guard radius >= 0 else {
-                throw JSHostException("IndexSizeError", "Canvas arc radius must be non-negative")
-            }
-            Self.appendEllipse(
-                to: target.path,
-                center: CGPoint(x: x, y: y),
-                radiusX: radius,
-                radiusY: radius,
-                rotation: 0,
-                startAngle: startAngle,
-                endAngle: endAngle,
-                counterclockwise: counterclockwise,
-                transform: target.state.transform
-            )
-            return .undefined
-        }
-        context.method("ellipse", length: 7) { [weak bridge] receiver, arguments in
-            guard let bridge else { return .undefined }
-            let target = try CanvasContext.from(receiver)
-            guard arguments.count >= 7 else {
-                throw JSError.type(
-                    "ellipse requires x, y, radiusX, radiusY, rotation, startAngle and endAngle"
-                )
-            }
-            let values = try arguments.prefix(7).map { try bridge.context.number($0) }
-            let counterclockwise = arguments.dropFirst(7).first?.isTruthy ?? false
-            guard values.allSatisfy(\.isFinite) else { return .undefined }
-            guard values[2] >= 0, values[3] >= 0 else {
-                throw JSHostException("IndexSizeError", "Canvas ellipse radii must be non-negative")
-            }
-            Self.appendEllipse(
-                to: target.path,
-                center: CGPoint(x: values[0], y: values[1]),
-                radiusX: values[2],
-                radiusY: values[3],
-                rotation: values[4],
-                startAngle: values[5],
-                endAngle: values[6],
-                counterclockwise: counterclockwise,
-                transform: target.state.transform
-            )
-            return .undefined
-        }
+        installCanvasPath(on: context, in: bridge.context, receiver: CanvasContext.from)
         context.method("fill", length: 0) { [weak bridge] receiver, arguments in
             guard let bridge else { return .undefined }
             let target = try CanvasContext.from(receiver)
-            let evenOdd = try Self.parseFillRule(arguments.first, in: bridge.context)
-            if target.fill(target.path, evenOdd: evenOdd) { bridge.needsLayout = true }
+            let input = try PathArgument(arguments, coordinates: 0, hasFillRule: true)
+            let evenOdd = try parseFillRule(input.rest.first, in: bridge.context)
+            if target.fill(input.resolve(in: target), evenOdd: evenOdd) { bridge.needsLayout = true }
             return .undefined
         }
-        context.method("stroke", length: 0) { [weak bridge] receiver, _ in
+        context.method("stroke", length: 0) { [weak bridge] receiver, arguments in
             guard let bridge else { return .undefined }
             let target = try CanvasContext.from(receiver)
-            if target.stroke(target.path) { bridge.needsLayout = true }
+            let input = try PathArgument(arguments, coordinates: 0, hasFillRule: false)
+            if target.stroke(input.resolve(in: target)) { bridge.needsLayout = true }
             return .undefined
         }
         context.method("clip", length: 0) { [weak bridge] receiver, arguments in
             guard let bridge else { return .undefined }
             let target = try CanvasContext.from(receiver)
-            let evenOdd = try Self.parseFillRule(arguments.first, in: bridge.context)
-            if let copy = target.path.copy() {
+            let input = try PathArgument(arguments, coordinates: 0, hasFillRule: true)
+            let evenOdd = try parseFillRule(input.rest.first, in: bridge.context)
+            if let copy = input.resolve(in: target).copy() {
                 target.state.clips.append(CanvasClipPath(path: copy, evenOdd: evenOdd))
             }
             return .undefined
+        }
+        for (name, stroke) in [("isPointInPath", false), ("isPointInStroke", true)] {
+            context.method(name, length: 2) { [weak bridge] receiver, arguments in
+                guard let bridge else { return .undefined }
+                let target = try CanvasContext.from(receiver)
+                let input = try PathArgument(arguments, coordinates: 2, hasFillRule: !stroke)
+                let x = try bridge.context.number(input.rest[input.rest.startIndex])
+                let y = try bridge.context.number(input.rest[input.rest.startIndex + 1])
+                let evenOdd = try !stroke && parseFillRule(input.rest.dropFirst(2).first, in: bridge.context)
+                let transform = target.state.transform
+                guard x.isFinite, y.isFinite, transform.a * transform.d != transform.b * transform.c else {
+                    return .boolean(false)
+                }
+                var path = input.resolve(in: target)
+                if stroke { path = target.state.stroke.outline(of: path, transform: transform) }
+                guard !path.boundingBoxOfPath.isEmpty else { return .boolean(false) }
+                return .boolean(path.contains(CGPoint(x: x, y: y), using: evenOdd ? .evenOdd : .winding))
+            }
+        }
+    }
+
+    /// The overloads differ only by a leading Path2D. Delay taking the
+    /// transformed path until all observable argument conversions finish.
+    private struct PathArgument {
+        let source: CanvasPath2D?
+        let rest: ArraySlice<JSValue>
+
+        init(_ arguments: [JSValue], coordinates: Int, hasFillRule: Bool) throws {
+            guard arguments.count >= coordinates else { throw JSError.type("Expected x and y coordinates") }
+            if arguments.count > coordinates, let first = arguments.first,
+                arguments.count > coordinates + (hasFillRule ? 1 : 0) || CanvasPath2D.unwrap(first) != nil
+            {
+                source = try CanvasPath2D.require(first)
+                rest = arguments.dropFirst()
+            } else {
+                source = nil
+                rest = arguments[...]
+            }
+        }
+
+        func resolve(in target: CanvasContext) -> CGPath {
+            guard let source else { return target.path }
+            var transform = target.state.transform
+            if transform.isIdentity { return source.path }
+            return source.path.copy(using: &transform) ?? CGMutablePath()
         }
     }
 

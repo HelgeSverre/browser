@@ -139,8 +139,6 @@ struct BinaryReader {
     }
 
     mutating func readFunctionType(limits: WebAssemblyDecodingLimits) throws -> WebAssemblyFunctionType {
-        let form = try readByte(or: .truncatedSectionContents)
-        guard form == 0x60 else { throw WebAssemblyBinaryError.unsupportedCompositeType(form) }
         let parameters = try readVector(limits: limits) { try $0.readValueType() }
         let results = try readVector(limits: limits) { try $0.readValueType() }
         return WebAssemblyFunctionType(parameters: parameters, results: results)

@@ -7,6 +7,7 @@ import WebAssemblyBindings
 enum WebGlobals {
     struct SharedSubsystems {
         let domException: JSHostExceptionType?
+        let matrixPrototype: JSObject
         let textEncoding: TextEncodingInstaller
         let webAssembly: WebAssemblyHost
         let performance: PerformanceTimeline
@@ -32,7 +33,7 @@ enum WebGlobals {
         let domException = DOMException.install(in: context)
         let point = DOMPoint.install(in: context, isWindow: isWindow)
         DOMQuad.install(in: context, pointPrototype: point, rectanglePrototype: rectanglePrototype)
-        DOMMatrix.install(in: context, isWindow: isWindow, pointPrototype: point)
+        let matrixPrototype = DOMMatrix.install(in: context, isWindow: isWindow, pointPrototype: point)
         let textEncoding = TextEncodingInstaller(context: context)
         let webAssembly = WebAssemblyHost(
             context: context,
@@ -82,6 +83,7 @@ enum WebGlobals {
         timers.install(in: context)
         return SharedSubsystems(
             domException: domException,
+            matrixPrototype: matrixPrototype,
             textEncoding: textEncoding,
             webAssembly: webAssembly,
             performance: performance,

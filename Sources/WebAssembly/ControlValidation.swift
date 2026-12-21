@@ -1,4 +1,4 @@
-// Core validation algorithm, specialized to defaultable locals and nullable references.
+// Core validation algorithm with definite initialization for non-defaultable locals.
 // https://webassembly.github.io/spec/core/appendix/algorithm.html
 struct InstructionValidator {
     typealias Value = WebAssemblyValueType
@@ -13,6 +13,7 @@ struct InstructionValidator {
         let opening: Int
         let height: Int
         var unreachable = false
+        var initialized: [UInt32] = []
 
         var label: [Value] { kind == .loop ? signature.parameters : signature.results }
     }
@@ -24,6 +25,7 @@ struct InstructionValidator {
     var instructions: [Instruction] = []
     var localSlots: [UInt32: UInt32] = [:]
     var referencedLocals: [Value] = []
+    var initialized: Set<UInt32> = []
     var controls: [Frame] = []
     // nil represents the unknown value type in stack-polymorphic code.
     var operands: [Value?] = []
@@ -51,7 +53,9 @@ struct InstructionValidator {
     }
 
     mutating func pop(_ expected: Value) throws {
-        if let actual = try pop(), actual != expected { throw Failure.typeMismatch }
+        if let actual = try pop(), !context.definitions.accepts(expected, actual) {
+            throw Failure.typeMismatch
+        }
     }
 
     mutating func push(_ value: Value?) throws {
@@ -99,7 +103,7 @@ struct InstructionValidator {
         if first == 0x40 { return .init(parameters: [], results: []) }
         if first & 0xc0 == 0x40 {
             let value = try reader.readValueType(firstByte: first)
-            try value.checkSupported(typeCount: context.types.count)
+            try value.checkTypeIndex(count: context.types.count)
             return .init(parameters: [], results: [value])
         }
         let index = try reader.readSignedLEB33(firstByte: first)
@@ -113,6 +117,7 @@ struct InstructionValidator {
         let type = frame.signature
         try consume(type.results)
         guard operands.count == frame.height else { throw Failure.extraOperands }
+        for local in frame.initialized { initialized.remove(local) }
         controls.removeLast()
 
         let p = UInt32(type.parameters.count)
@@ -133,14 +138,15 @@ struct InstructionValidator {
                 return .nop
             }
             // The absent arm is an empty instruction sequence.
-            guard type.parameters == type.results else { throw Failure.missingElse }
+            guard type.results.elementsEqual(type.parameters, by: { context.definitions.accepts($0, $1) })
+            else { throw Failure.missingElse }
         case .else: instructions[frame.opening] = .else(end: delimiter)
         }
         try produce(type.results)
         return .end
     }
 
-    private func label(_ depth: UInt32) throws -> [Value] {
+    func label(_ depth: UInt32) throws -> [Value] {
         guard depth < controls.count else { throw Failure.invalidLabel(depth) }
         return controls[controls.count - 1 - Int(depth)].label
     }
@@ -171,7 +177,7 @@ struct InstructionValidator {
             try charge(target.count)
             for offset in 0..<min(available, target.count) {
                 if let actual = operands[operands.count - 1 - offset],
-                    actual != target[target.count - 1 - offset]
+                    !context.definitions.accepts(target[target.count - 1 - offset], actual)
                 {
                     throw Failure.typeMismatch
                 }

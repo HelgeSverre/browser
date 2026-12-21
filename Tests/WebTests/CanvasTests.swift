@@ -336,6 +336,107 @@ import Web
         #expect(page.title == "true|true|true|true|true|IndexSizeError,IndexSizeError")
     }
 
+    @Test func reusablePathsCopyAndTransformAtPaintTime() async throws {
+        let page = Page(
+            html: """
+                <canvas width="48" height="18"></canvas>
+                <script>
+                  const p = new Path2D("M1 1h6v6h-6Z");
+                  const copy = new Path2D(p);
+                  p.rect(10, 1, 5, 5);
+                  copy.addPath(copy, {m41: 9});
+                  const c = document.querySelector("canvas").getContext("2d");
+                  c.rect(1, 10, 4, 4);
+                  c.translate(20, 0);
+                  c.fill(copy);
+                  const pixel = (x, y) => c.getImageData(x, y, 1, 1).data[3];
+                  const result = [pixel(23, 3), pixel(32, 3), pixel(41, 3),
+                                  c.isPointInPath(3, 12), c.isPointInPath(p, 22, 3)];
+                  c.clip(copy);
+                  copy.rect(18, 1, 5, 5);
+                  c.resetTransform();
+                  c.clearRect(0, 0, 48, 18);
+                  c.fillRect(0, 0, 48, 18);
+                  result.push(pixel(31, 4), pixel(40, 4), c.isPointInPath(p, 12, 3),
+                              c.isPointInPath(copy, 19, 3), c.isPointInPath(p, 19, 3));
+                  document.title = result.join("|");
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "255|255|0|true|true|255|0|true|true|false")
+    }
+
+    @Test func pathQueriesUseCanvasCoordinatesAndDrawingRules() async throws {
+        let page = Page(
+            html: """
+                <canvas></canvas>
+                <script>
+                  const c = document.querySelector("canvas").getContext("2d");
+                  const p = new Path2D();
+                  p.rect(0, 0, 12, 12);
+                  p.rect(2, 2, 6, 6);
+                  const result = [c.isPointInPath(p, 5, 5), c.isPointInPath(p, 5, 5, "evenodd"),
+                                  c.isPointInPath(p, 12, 6), c.isPointInPath(p, NaN, 0)];
+                  const line = new Path2D();
+                  line.moveTo(0, 5);
+                  line.lineTo(18, 5);
+                  c.scale(2, 3);
+                  const matrix = c.getTransform();
+                  matrix.a = 7;
+                  result.push(matrix instanceof DOMMatrix, matrix.a, c.getTransform().a);
+                  c.setLineDash([3, 2]);
+                  c.lineWidth = 2;
+                  result.push(c.isPointInStroke(line, 3, 17), c.isPointInStroke(line, 8, 15),
+                              c.isPointInStroke(line, 3, 19));
+                  c.stroke(line);
+                  result.push(c.getImageData(3, 15, 1, 1).data[3], c.getImageData(8, 15, 1, 1).data[3]);
+                  document.title = result.join("|");
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true|false|true|false|true|7|2|true|false|false|255|0")
+    }
+
+    @Test func pathArgumentsValidateBrandsAndMatrixAliases() async throws {
+        let page = Page(
+            html: """
+                <canvas></canvas>
+                <script>
+                  const ctx = document.querySelector("canvas").getContext("2d");
+                  const p = new Path2D();
+                  p.rect(0, 0, 4, 4);
+                  const out = new Path2D();
+                  const errors = [];
+                  function check(f) { try { f(); } catch (e) { errors.push(e.name); } }
+                  check(() => Path2D());
+                  check(() => p.addPath({}));
+                  check(() => p.addPath(p, {a: 2, m11: 4}));
+                  check(() => Path2D.prototype.rect.call(ctx, 0, 0, 1, 1));
+                  check(() => ctx.stroke({}));
+                  check(() => p.arcTo(1, 2, 4, 6, -1));
+                  check(() => p.roundRect(0, 0, 9, 9, []));
+                  out.addPath(p, {e: 5, f: Infinity});
+                  out.addPath(p, {a: 2, m11: 2, get is2D() { throw new Error(); }});
+                  errors.push(ctx.isPointInPath(out, 6, 2), ctx.isPointInPath(out, 8.5, 2));
+                  document.title = errors.join(",");
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "TypeError,TypeError,TypeError,TypeError,TypeError,IndexSizeError,RangeError,true,false"
+        )
+    }
+
     @Test func canvasTextUsesFontAndTextStateForFillAndStroke() async throws {
         let page = Page(
             html: """

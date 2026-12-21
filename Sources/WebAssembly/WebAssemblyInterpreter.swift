@@ -58,9 +58,34 @@ struct WebAssemblyInterpreter {
                 let second = stack.removeLast()
                 if condition == 0 { stack[stack.count - 1] = second }
             case .refIsNull:
-                switch stack.removeLast() {
-                case .external(nil), .function(nil): stack.append(.i32(1))
-                default: stack.append(.i32(0))
+                let null = stack.removeLast().isNull
+                stack.append(.i32(null ? 1 : 0))
+            case .nonNull: if stack.last!.isNull { throw WebAssemblyTrap.nullReference }
+            case .referenceEqual:
+                let b = stack.removeLast()
+                let a = stack.removeLast()
+                stack.append(.i32(a == b || (a.isNull && b.isNull) ? 1 : 0))
+            case .branchNull(let depth, let whenNull):
+                let null = stack.last!.isNull
+                if null { stack.removeLast() }
+                if null == whenNull && !branch(depth, frame: &frame) { return leave(frame) }
+            case .callReference(let tail):
+                guard case .function(let function?) = stack.removeLast() else {
+                    throw WebAssemblyTrap.nullReference
+                }
+                return try call(function, from: frame, tail: tail)
+            case .gc(let op):
+                if op.opcode == 24 || op.opcode == 25 {
+                    let value = stack.last!
+                    let matches =
+                        value.isNull
+                        ? op.target.defaultable
+                        : value.matches(op.target, in: frame.instance.module.declarations.definitions)
+                    if matches == (op.opcode == 24) && !branch(op.auxiliary, frame: &frame) {
+                        return leave(frame)
+                    }
+                } else {
+                    try stack.gc(op, instance: frame.instance, budget: budget)
                 }
             case .constant(let expression):
                 stack.append(try frame.instance.evaluate(expression, budget: budget))
@@ -108,7 +133,9 @@ struct WebAssemblyInterpreter {
                 let target = try frame.instance.storage.indirectFunction(
                     table: table,
                     index: stack.popAddress(),
-                    type: frame.instance.module.declarations.functionTypes[Int(type)]
+                    type: frame.instance.module.declarations.functionTypes[Int(type)],
+                    expected: type,
+                    declarations: frame.instance.module.declarations
                 )
                 return try call(target, from: frame, tail: tail)
             default:
@@ -151,7 +178,11 @@ struct WebAssemblyInterpreter {
             for run in functionBody.body.locals {
                 try budget.consume(1 + Int(run.count) / 256)
             }
-            for type in functionBody.referencedLocals { stack.append(try WebAssemblyValue(zero: type)) }
+            for type in functionBody.referencedLocals {
+                stack.append(
+                    try WebAssemblyValue(zero: type, types: instance.module.declarations.definitions)
+                )
+            }
             frames.append(
                 Frame(
                     instance: instance,
@@ -200,14 +231,14 @@ struct WebAssemblyInterpreter {
 }
 
 extension WebAssemblyValue {
-    fileprivate init(zero type: WebAssemblyValueType) throws {
+    init(zero type: WebAssemblyValueType, types: [GCType]) throws {
         switch type {
         case .i32: self = .i32(0)
         case .i64: self = .i64(0)
         case .f32: self = .f32(0)
         case .f64: self = .f64(0)
         case .reference(let reference):
-            self = reference.heapType == .function ? .function(nil) : .external(nil)
+            self = .null(reference.heapType, types: types)
         case .v128: self = .v128(0)
         }
     }

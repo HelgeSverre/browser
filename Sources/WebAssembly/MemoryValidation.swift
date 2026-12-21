@@ -65,7 +65,12 @@ extension InstructionValidator {
             guard element < context.elements.count else { throw Failure.invalidElement(element) }
             if opcode == 13 { return .elementDrop(element) }
             let table = try reader.readUnsignedLEB32()
-            guard try context.table(table) == .reference(context.elements[Int(element)].type) else {
+            guard
+                try context.definitions.accepts(
+                    context.table(table),
+                    .reference(context.elements[Int(element)].type)
+                )
+            else {
                 throw Failure.typeMismatch
             }
             try bulkOperands(context.tables[Int(table)].limits.addressType)
@@ -73,7 +78,9 @@ extension InstructionValidator {
         case 14:
             let destination = try reader.readUnsignedLEB32()
             let source = try reader.readUnsignedLEB32()
-            guard try context.table(destination) == context.table(source) else { throw Failure.typeMismatch }
+            guard try context.definitions.accepts(context.table(destination), context.table(source)) else {
+                throw Failure.typeMismatch
+            }
             let dst = context.tables[Int(destination)].limits.addressType
             let src = context.tables[Int(source)].limits.addressType
             try bulkOperands(dst, middle: src, count: dst == src ? dst : .i32)
