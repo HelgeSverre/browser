@@ -1,8 +1,8 @@
-/// A 32-bit linear memory shared by reference across imports and exports.
+/// A linear memory shared by reference across imports and exports.
 public final class WebAssemblyMemoryInstance {
     public static let pageSize = 65_536
-    // A memory32 address spans 2^32 bytes, measured here in 64 KiB pages.
-    static let maximumPages = (1 << 32) / pageSize
+    static func maximumPages(wide: Bool) -> Int { wide ? 1 << 48 : (1 << 32) / pageSize }
+    package let uses64BitAddresses: Bool
     private static let zeroBlock = [UInt8](repeating: 0, count: 4096)
     public let maximum: Int?
     public var pages: Int { bytes.count / Self.pageSize }
@@ -34,22 +34,32 @@ public final class WebAssemblyMemoryInstance {
     public convenience init(
         minimum: Int,
         maximum: Int? = nil,
-        limits: WebAssemblyExecutionLimits = .init()
+        limits: WebAssemblyExecutionLimits = .init(),
+        uses64BitAddresses: Bool = false
     ) throws {
         let budget = WebAssemblyExecutionBudget(fuel: limits.fuel) { false }
-        try self.init(minimum: minimum, maximum: maximum, limits: limits, budget: budget)
+        try self.init(
+            minimum: minimum,
+            maximum: maximum,
+            limits: limits,
+            uses64BitAddresses: uses64BitAddresses,
+            budget: budget
+        )
     }
 
     init(
         minimum: Int,
         maximum: Int?,
         limits: WebAssemblyExecutionLimits,
+        uses64BitAddresses: Bool,
         budget: WebAssemblyExecutionBudget
     ) throws {
         self.maximum = maximum
+        self.uses64BitAddresses = uses64BitAddresses
+        let pageLimit = Self.maximumPages(wide: uses64BitAddresses)
         fuel = limits.fuel
-        capacity = min(limits.maximumMemoryPages, maximum ?? Self.maximumPages)
-        guard minimum >= 0, (maximum ?? 0) <= Self.maximumPages, minimum <= capacity else {
+        capacity = min(Int.max / Self.pageSize, limits.maximumMemoryPages, maximum ?? pageLimit)
+        guard minimum >= 0, (maximum ?? 0) <= pageLimit, minimum <= capacity else {
             throw WebAssemblyLinkError.resourceLimit
         }
         _ = try grow(minimum, limit: capacity, budget: budget)
@@ -69,12 +79,12 @@ public final class WebAssemblyMemoryInstance {
         try checkRange(start, count: count, size: bytes.count, trap: .memoryOutOfBounds)
     }
 
-    public func grow(_ delta: Int) throws -> Int32 {
+    public func grow(_ delta: Int) throws -> Int {
         let budget = WebAssemblyExecutionBudget(fuel: fuel) { Task.isCancelled }
         return try grow(delta, limit: capacity, budget: budget)
     }
 
-    func grow(_ delta: Int, limit: Int, budget: WebAssemblyExecutionBudget) throws -> Int32 {
+    func grow(_ delta: Int, limit: Int, budget: WebAssemblyExecutionBudget) throws -> Int {
         let oldSize = pages
         guard delta >= 0, delta <= min(limit, capacity) - oldSize else { return -1 }
         do {
@@ -87,7 +97,7 @@ public final class WebAssemblyMemoryInstance {
         }
         currentView?.memory = nil
         currentView = nil
-        return Int32(oldSize)
+        return oldSize
     }
 
     func initialize(
@@ -142,10 +152,10 @@ public final class WebAssemblyMemoryInstance {
         }
     }
 
-    func access(_ opcode: UInt8, offset: UInt32, stack: inout [WebAssemblyValue]) throws {
+    func access(_ opcode: UInt8, offset: UInt64, stack: inout [WebAssemblyValue]) throws {
         if opcode >= 0x36 {
             guard let value = stack.popLast() else { throw WebAssemblyTrap.typeMismatch }
-            let address = try stack.popAddress() + Int(offset)
+            let address = try stack.popAddress(offset: offset)
             switch (opcode, value) {
             case (0x36, .i32(let bits)): try store(bits, at: address)
             case (0x37, .i64(let bits)): try store(bits, at: address)
@@ -160,7 +170,7 @@ public final class WebAssemblyMemoryInstance {
             }
             return
         }
-        let address = try stack.popAddress() + Int(offset)
+        let address = try stack.popAddress(offset: offset)
         switch opcode {
         case 0x28: stack.append(.i32(try load(Int32.self, at: address)))
         case 0x29: stack.append(.i64(try load(Int64.self, at: address)))
@@ -196,9 +206,9 @@ public final class WebAssemblyMemoryInstance {
 }
 
 extension WebAssemblyMemoryInstance {
-    func vectorAccess(_ op: UInt8, offset: UInt32, lane: Int, stack: inout [WebAssemblyValue]) throws {
+    func vectorAccess(_ op: UInt8, offset: UInt64, lane: Int, stack: inout [WebAssemblyValue]) throws {
         let input = op == 11 || (0x54...0x5b).contains(op) ? try stack.popVector() : 0
-        let address = try stack.popAddress() + Int(offset)
+        let address = try stack.popAddress(offset: offset)
         let result: UInt128
         switch op {
         case 0: result = try load(UInt128.self, at: address)

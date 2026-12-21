@@ -17,18 +17,18 @@ extension InstructionValidator {
             try consume(controls[0].signature.results)
             unreachable()
             return .return
-        case 0x10:
+        case 0x10, 0x12:
             let function = try reader.readUnsignedLEB32()
             guard function < context.functions.count else { throw Failure.invalidFunction(function) }
-            try call(context.type(context.functions[Int(function)]))
-            return .call(function)
-        case 0x11:
+            try call(context.type(context.functions[Int(function)]), tail: opcode == 0x12)
+            return .call(function, tail: opcode == 0x12)
+        case 0x11, 0x13:
             let type = try reader.readUnsignedLEB32()
             let table = try reader.readUnsignedLEB32()
             guard try context.table(table) == .nullable(.function) else { throw Failure.typeMismatch }
-            try pop(.i32)
-            try call(context.type(type))
-            return .callIndirect(type: type, table: table)
+            try pop(context.tables[Int(table)].limits.addressType)
+            try call(context.type(type), tail: opcode == 0x13)
+            return .callIndirect(type: type, table: table, tail: opcode == 0x13)
         case 0x1a:
             _ = try pop()
             return .drop
@@ -46,16 +46,16 @@ extension InstructionValidator {
             let index = try reader.readUnsignedLEB32()
             let type = try context.table(index)
             if opcode == 0x26 { try pop(type) }
-            try pop(.i32)
+            try pop(context.tables[Int(index)].limits.addressType)
             if opcode == 0x26 { return .tableSet(index) }
             try push(type)
             return .tableGet(index)
         case 0x28...0x3e: return try memoryAccess(opcode)
         case 0x3f, 0x40:
             let index = try reader.readUnsignedLEB32()
-            try context.checkMemory(index)
-            if opcode == 0x40 { try pop(.i32) }
-            try push(.i32)
+            let address = try context.memoryAddress(index)
+            if opcode == 0x40 { try pop(address) }
+            try push(address)
             return opcode == 0x40 ? .memoryGrow(index) : .memorySize(index)
         case 0x23, 0x41...0x44, 0xd0, 0xd2:
             let value = try reader.readConstantOperand(opcode)
@@ -76,13 +76,19 @@ extension InstructionValidator {
         }
     }
 
-    private mutating func call(_ type: WebAssemblyFunctionType) throws {
+    private mutating func call(_ type: WebAssemblyFunctionType, tail: Bool) throws {
         try consume(type.parameters)
-        try produce(type.results)
+        if tail {
+            guard type.results == controls[0].signature.results else { throw Failure.typeMismatch }
+            unreachable()
+        } else {
+            try produce(type.results)
+        }
     }
 
     private mutating func pushConstant(_ value: WebAssemblyConstantExpression) throws {
         switch value {
+        case .arithmetic, .binary: throw Failure.typeMismatch
         case .i32: try push(.i32)
         case .i64: try push(.i64)
         case .f32: try push(.f32)

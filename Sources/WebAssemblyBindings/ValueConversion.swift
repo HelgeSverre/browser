@@ -6,6 +6,7 @@ enum ExternalKey: Hashable {
     case memory(ObjectIdentifier)
     case global(ObjectIdentifier)
     case table(ObjectIdentifier)
+    case tag(ObjectIdentifier)
 }
 
 private final class ExternalValue {
@@ -62,11 +63,14 @@ extension WebAssemblyHost {
                 if case .reference = type.value {
                     return .global(try WebAssemblyGlobalInstance(guestValue(value, as: type.value)))
                 }
+                if type.value == .i64, case .bigInt = value {
+                    return .global(try WebAssemblyGlobalInstance(guestValue(value, as: type.value)))
+                }
                 if case .number = value {
                     return .global(try WebAssemblyGlobalInstance(guestValue(value, as: type.value)))
                 }
             }
-        case .tag: break
+        case .tag: if let tag = binding as? WebAssemblyTag { return .tag(tag) }
         }
         throw context.hostError("LinkError", "Incompatible WebAssembly import")
     }
@@ -77,6 +81,7 @@ extension WebAssemblyHost {
         case .function(let function): key = .function(function.identity)
         case .global(let global): key = .global(global.identity)
         case .memory(let memory): key = .memory(ObjectIdentifier(memory))
+        case .tag(let tag): key = .tag(ObjectIdentifier(tag))
         case .table(let table): key = .table(table.identity)
         }
         if let existing = wrapper(for: key) { return .object(existing) }
@@ -84,6 +89,7 @@ extension WebAssemblyHost {
         switch external {
         case .memory(let memory): object = try wrap("Memory", MemoryBuffer(memory))
         case .global(let global): object = try wrap("Global", global)
+        case .tag(let tag): object = try wrap("Tag", tag)
         case .table(let table): object = try wrap("Table", table)
         case .function(let function):
             let parameters = function.type.parameters

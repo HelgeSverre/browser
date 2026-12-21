@@ -1,4 +1,27 @@
 extension Array where Element == WebAssemblyValue {
+    mutating func wideArithmetic(_ opcode: UInt32) throws {
+        let result: UInt128
+        switch opcode {
+        case 19, 20:
+            let rhs = try popWideInteger()
+            let lhs = try popWideInteger()
+            result = opcode == 19 ? lhs &+ rhs : lhs &- rhs
+        case 21:
+            let rhs = Int128(try popI64())
+            result = UInt128(bitPattern: Int128(try popI64()) * rhs)
+        case 22:
+            let rhs = UInt128(UInt64(bitPattern: try popI64()))
+            result = UInt128(UInt64(bitPattern: try popI64())) * rhs
+        default: throw WebAssemblyTrap.typeMismatch
+        }
+        append(.i64(Int64(truncatingIfNeeded: result)))
+        append(.i64(Int64(truncatingIfNeeded: result >> 64)))
+    }
+    private mutating func popWideInteger() throws -> UInt128 {
+        let high = UInt128(UInt64(bitPattern: try popI64()))
+        return (high << 64) | UInt128(UInt64(bitPattern: try popI64()))
+    }
+
     mutating func numeric(_ opcode: UInt8) throws {
         let result: WebAssemblyValue
         switch opcode {

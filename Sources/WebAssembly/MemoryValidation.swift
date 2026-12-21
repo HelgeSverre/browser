@@ -18,18 +18,18 @@ extension InstructionValidator {
         let (memory, offset) = try memoryArgument(naturalAlignment: naturalAlignment)
         let store = opcode >= 0x36
         if store { try pop(type) }
-        try pop(.i32)
+        try pop(context.memoryAddress(memory))
         if !store { try push(type) }
         return .memoryAccess(opcode: opcode, offset: offset, memory: memory)
     }
 
-    mutating func memoryArgument(naturalAlignment: UInt32) throws -> (UInt32, UInt32) {
+    mutating func memoryArgument(naturalAlignment: UInt32) throws -> (UInt32, UInt64) {
         let flags = try reader.readUnsignedLEB32()
         guard flags < 128, flags & 63 <= naturalAlignment else { throw Failure.invalidAlignment }
         let memory: UInt32 = flags & 64 == 0 ? 0 : try reader.readUnsignedLEB32()
-        try context.checkMemory(memory)
+        let address = try context.memoryAddress(memory)
         let offset = try reader.readUnsignedLEB64(or: .truncatedSectionContents)
-        guard let offset = UInt32(exactly: offset) else { throw Failure.invalidMemoryOffset }
+        guard address == .i64 || offset <= UInt32.max else { throw Failure.invalidMemoryOffset }
         return (memory, offset)
     }
 
@@ -46,15 +46,18 @@ extension InstructionValidator {
             guard data < count else { throw Failure.invalidData(data) }
             if opcode == 9 { return .dataDrop(data) }
             let memory = try reader.readUnsignedLEB32()
-            try context.checkMemory(memory)
-            try bulkOperands()
+            try bulkOperands(context.memoryAddress(memory))
             return .memoryInit(data, memory: memory)
         case 10, 11:
             let destination = try reader.readUnsignedLEB32()
-            try context.checkMemory(destination)
+            let destType = try context.memoryAddress(destination)
             let source = opcode == 10 ? try reader.readUnsignedLEB32() : destination
-            try context.checkMemory(source)
-            try bulkOperands()
+            let sourceType = try context.memoryAddress(source)
+            try bulkOperands(
+                destType,
+                middle: opcode == 10 ? sourceType : .i32,
+                count: sourceType == destType ? destType : .i32
+            )
             return opcode == 10
                 ? .memoryCopy(destination: destination, source: source) : .memoryFill(destination)
         case 12, 13:
@@ -65,34 +68,43 @@ extension InstructionValidator {
             guard try context.table(table) == .reference(context.elements[Int(element)].type) else {
                 throw Failure.typeMismatch
             }
-            try bulkOperands()
+            try bulkOperands(context.tables[Int(table)].limits.addressType)
             return .tableInit(element: element, table: table)
         case 14:
             let destination = try reader.readUnsignedLEB32()
             let source = try reader.readUnsignedLEB32()
             guard try context.table(destination) == context.table(source) else { throw Failure.typeMismatch }
-            try bulkOperands()
+            let dst = context.tables[Int(destination)].limits.addressType
+            let src = context.tables[Int(source)].limits.addressType
+            try bulkOperands(dst, middle: src, count: dst == src ? dst : .i32)
             return .tableCopy(destination: destination, source: source)
         case 15...17:
             let table = try reader.readUnsignedLEB32()
             let type = try context.table(table)
+            let address = context.tables[Int(table)].limits.addressType
             if opcode == 17 {
-                try bulkOperands(middle: type)
+                try bulkOperands(address, middle: type, count: address)
                 return .tableFill(table)
             }
             if opcode == 15 {
-                try pop(.i32)
+                try pop(address)
                 try pop(type)
             }
-            try push(.i32)
+            try push(address)
             return opcode == 15 ? .tableGrow(table) : .tableSize(table)
+        case 19...22:
+            for _ in 0..<(opcode < 21 ? 4 : 2) { try pop(.i64) }
+            try push(.i64)
+            try push(.i64)
+            return .wideArithmetic(opcode)
         default: throw Failure.unsupportedExtendedInstruction(opcode: opcode, offset: offset)
         }
     }
 
-    private mutating func bulkOperands(middle: Value = .i32) throws {
-        try pop(.i32)
+    private mutating func bulkOperands(_ destination: Value, middle: Value = .i32, count: Value = .i32) throws
+    {
+        try pop(count)
         try pop(middle)
-        try pop(.i32)
+        try pop(destination)
     }
 }

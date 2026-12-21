@@ -69,6 +69,7 @@ package final class WebAssemblyHost {
         installMemory()
         installTable()
         installGlobal()
+        installTag()
         installOperations()
         installStreaming("compileStreaming", consume: consumeResponse) { _ in .compile }
         installStreaming("instantiateStreaming", consume: consumeResponse) { .instantiate(try $0.imports) }

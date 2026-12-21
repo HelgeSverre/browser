@@ -211,12 +211,12 @@ struct BinaryReader {
 
     mutating func readLimits() throws -> WebAssemblyLimits {
         let flags = try readByte(or: .truncatedSectionContents)
-        guard flags == 0 || flags == 1 else {
+        guard flags & ~0x05 == 0 else {
             throw WebAssemblyBinaryError.invalidLimitsFlags(flags)
         }
         let minimum = try readUnsignedLEB64(or: .truncatedSectionContents)
         let maximum = flags & 1 == 1 ? try readUnsignedLEB64(or: .truncatedSectionContents) : nil
-        return WebAssemblyLimits(minimum: minimum, maximum: maximum, uses64BitAddresses: false)
+        return WebAssemblyLimits(minimum: minimum, maximum: maximum, uses64BitAddresses: flags & 4 != 0)
     }
 
     mutating func readTableType() throws -> WebAssemblyTableType {
