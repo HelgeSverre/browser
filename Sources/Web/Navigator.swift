@@ -72,7 +72,9 @@ enum Navigator: String {
 
             attribute("appCodeName") { .string("Mozilla") }
             attribute("appName") { .string("Netscape") }
-            attribute("appVersion") { .string(UserAgentIdentity.current.uaFullVersion) }
+            attribute("appVersion") {
+                .string(Self.appVersion(for: overrides?.userAgent ?? BrowserSession.userAgent))
+            }
             attribute("platform") { .string(overrides?.platform ?? BrowserSession.platform) }
             attribute("product") { .string("Gecko") }
             attribute("userAgent") { .string(overrides?.userAgent ?? BrowserSession.userAgent) }
@@ -159,6 +161,16 @@ enum Navigator: String {
             }
         }
         return installed
+    }
+
+    /// HTML defines this legacy value from the active user-agent value. Browser's
+    /// own product token does not use the historical Mozilla compatibility prefix.
+    private static func appVersion(for userAgent: String) -> String {
+        guard userAgent.hasPrefix("Mozilla/5.0 (") else { return "" }
+        let trail = String(userAgent.dropFirst("Mozilla/".count))
+        if trail.hasPrefix("5.0 (Windows") { return "5.0 (Windows)" }
+        guard let separator = trail.firstIndex(of: ";") else { return trail }
+        return String(trail[..<separator]) + ")"
     }
 
     private static func installPluginInterfaces(in context: JSContext) -> (JSObject, JSObject) {

@@ -54,7 +54,7 @@ import Web
                     typeof Plugin === "function" && typeof MimeType === "function";
                   const idChecks =
                     n.appCodeName === "Mozilla" && n.appName === "Netscape" &&
-                    typeof n.appVersion === "string" && n.appVersion.length > 0 &&
+                    n.appVersion === "" &&
                     n.product === "Gecko" && n.productSub === "20100101" &&
                     n.vendor === "" && n.vendorSub === "" &&
                     n.oscpu === "macOS" && n.taintEnabled() === false &&
