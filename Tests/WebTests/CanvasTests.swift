@@ -278,6 +278,59 @@ import Web
         #expect(parts[1] == "#000000|1|0,0,0,255")
     }
 
+    @Test func ellipseBuildsRotatedAndPartialCanvasPaths() async throws {
+        let page = Page(
+            html: """
+                <canvas width=48 height=32></canvas>
+                <script>
+                  const ctx = document.querySelector("canvas").getContext("2d");
+                  const alpha = (x, y) => ctx.getImageData(x, y, 1, 1).data[3];
+                  const errors = [];
+                  const check = action => { try { action(); } catch (error) { errors.push(error.name); } };
+
+                  ctx.fillStyle = "#007000";
+                  ctx.beginPath();
+                  ctx.ellipse(12, 12, 8, 3, Math.PI / 2, 0, Math.PI * 2);
+                  ctx.fill();
+
+                  ctx.strokeStyle = "#aa0000";
+                  ctx.lineWidth = 1;
+                  ctx.beginPath();
+                  ctx.moveTo(24, 24);
+                  ctx.ellipse(30, 24, 6, 4, 0, 0, Math.PI / 2);
+                  ctx.stroke();
+
+                  ctx.save();
+                  ctx.translate(28, 4);
+                  ctx.fillStyle = "#0000aa";
+                  ctx.beginPath();
+                  ctx.ellipse(4, 4, 3, 2, 0, 0, Math.PI * 2, true);
+                  ctx.fill();
+                  ctx.restore();
+
+                  ctx.beginPath();
+                  ctx.ellipse(1, 1, 0, 3, 0, 0, Math.PI * 2);
+                  ctx.stroke();
+                  check(() => ctx.ellipse(0, 0, -1, 1, 0, 0, 1));
+                  check(() => ctx.ellipse(0, 0, 1, -1, 0, 0, 1));
+                  check(() => ctx.ellipse(0, 0, 1, 1, 0, 0, Infinity));
+                  document.title = [
+                    alpha(12, 4) > 0,
+                    alpha(4, 12) === 0,
+                    alpha(30, 24) > 0,
+                    alpha(36, 24) > 0,
+                    alpha(32, 8) > 0,
+                    errors.join(",")
+                  ].join("|");
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true|true|true|true|true|IndexSizeError,IndexSizeError")
+    }
+
     @Test func drawImageRespectsTransformsAndToDataURLHandlesEncodingZeroAndTaint() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [CanvasImageProtocol.self]
