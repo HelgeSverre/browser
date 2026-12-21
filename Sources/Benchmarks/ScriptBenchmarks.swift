@@ -218,7 +218,30 @@ enum ScriptBenchmarks {
 
     private static func wasm() -> [Benchmark] {
         let functions = 512
-        let bytes = sumModule(functions: functions)
+        let bytes = sumModule(functions: functions, local: 0x7f, step: [0x20, 0, 0x6a])  // sum += n
+        // f32x4.add [1, 2, 3, 4]. The second workload first rotates the four
+        // lanes with i8x16.shuffle, so every four iterations add 10 to each lane.
+        let add: [UInt8] = [
+            0xfd, 12, 0, 0, 128, 63, 0, 0, 0, 64, 0, 0, 64, 64, 0, 0, 128, 64,
+            0xfd, 0xe4, 1,
+        ]
+        let rotate: [UInt8] = [
+            0x20, 1, 0xfd, 13, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+        ]
+        let firstLane: [UInt8] = [0xfd, 27, 0]  // i32x4.extract_lane, returning the exact float bits
+        func run(_ name: String, _ module: [UInt8], count: Int32, expected: Int32) -> Benchmark {
+            Benchmark(name) {
+                let instance = try WebAssemblyInstance(module: WebAssemblyModule(bytes: module).validate())
+                guard case .function(let sum) = instance.export("sum") else {
+                    throw BenchmarkError.invalidResult(name)
+                }
+                return Trial {
+                    try sum.call([.i32(count)])
+                } check: {
+                    $0 == [.i32(expected)]
+                }
+            }
+        }
         return [
             Benchmark("wasm.validate", units: bytes.count, unit: "bytes") {
                 Trial {
@@ -227,22 +250,29 @@ enum ScriptBenchmarks {
                     $0.functions.count == functions
                 }
             },
-            Benchmark("wasm.sum") {
-                let instance = try WebAssemblyInstance(module: WebAssemblyModule(bytes: bytes).validate())
-                guard case .function(let sum) = instance.export("sum") else {
-                    throw BenchmarkError.invalidResult("wasm.sum")
-                }
-                return Trial {
-                    try sum.call([.i32(10_000)])
-                } check: {
-                    $0 == [.i32(50_005_000)]
-                }
-            },
+            run("wasm.sum", bytes, count: 10_000, expected: 50_005_000),
+            run(
+                "wasm.simd.add",
+                sumModule(local: 0x7b, step: add, extract: firstLane),
+                count: 10_001,
+                expected: Int32(bitPattern: Float(10_001).bitPattern)
+            ),
+            run(
+                "wasm.simd.rotate-add",
+                sumModule(local: 0x7b, step: rotate + add, extract: firstLane),
+                count: 10_001,
+                expected: Int32(bitPattern: Float(25_001).bitPattern)
+            ),
         ]
     }
 
     /// Repeat a small (i32) -> i32 function to give validation enough work. Export the first.
-    private static func sumModule(functions: Int) -> [UInt8] {
+    private static func sumModule(
+        functions: Int = 1,
+        local: UInt8,
+        step: [UInt8],
+        extract: [UInt8] = []
+    ) -> [UInt8] {
         func size(_ n: Int) -> [UInt8] {
             if n < 128 { return [UInt8(n)] }
             return [UInt8(n & 127) | 128] + size(n >> 7)
@@ -254,12 +284,15 @@ enum ScriptBenchmarks {
         section(1, [1, 0x60, 1, 0x7f, 1, 0x7f])
         section(3, size(functions) + Array(repeating: 0, count: functions))
         section(7, [1, 3, 115, 117, 109, 0, 0])
-        let body: [UInt8] = [
-            1, 1, 0x7f, 0x03, 0x40,  // local sum, loop
-            0x20, 1, 0x20, 0, 0x6a, 0x21, 1,  // sum += n
+        var body: [UInt8] = [1, 1, local, 0x03, 0x40, 0x20, 1]  // local sum, loop, get sum
+        body += step
+        body += [
+            0x21, 1,  // set sum
             0x20, 0, 0x41, 1, 0x6b, 0x22, 0, 0x0d, 0,  // repeat while --n
-            0x0b, 0x20, 1, 0x0b,  // end loop, return sum
+            0x0b, 0x20, 1,  // end loop, get sum
         ]
+        body += extract
+        body.append(0x0b)
         var code = size(functions)
         for _ in 0..<functions { code += size(body.count) + body }
         section(10, code)
