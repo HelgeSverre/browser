@@ -63,6 +63,8 @@ final class JSRealm {
     private var finalizationRegistryCompactionThreshold = 64
     private var allocationsSinceCollection = 0
     private var collectionInterval = JSRealm.minimumCollectionInterval
+    private var collecting = false
+    private(set) var needsIdleCollection = false
 
     /// Whether enough has been allocated since the last cycle pass to justify another.
     var isDueForCollection: Bool { allocationsSinceCollection >= collectionInterval }
@@ -184,6 +186,12 @@ final class JSRealm {
     /// allocations have been made as survived this one, so the work stays proportional to them.
     @discardableResult
     func collectCycles(in interpreter: JSInterpreter, cache: (any JSHostObjectCache)?) -> JSCycleCollection {
+        guard !collecting else { return JSCycleCollection(examined: 0, reclaimed: 0) }
+        collecting = true
+        defer { collecting = false }
+        // An in-script pass preserves the host's caches and the turn's kept
+        // objects. Revisit those roots at the usual outermost boundary.
+        needsIdleCollection = interpreter.activations > 0
         flushRecent()
         objects.compact()
         scopes.compact()
