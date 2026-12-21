@@ -13,6 +13,7 @@ struct WebAssemblyInterpreter {
     }
 
     private struct FastFrame: BitwiseCopyable {
+        let instance: Unmanaged<WebAssemblyInstance>
         let compiled: Unmanaged<CompiledFunction>
         let code: UnsafePointer<CompiledInstruction>
         let base: Int
@@ -20,7 +21,6 @@ struct WebAssemblyInterpreter {
         let callerStackLimit: Int
         let resultCount: Int
         let pc: Int
-        let sameInstance: Bool
     }
 
     private struct Label: BitwiseCopyable {
@@ -34,6 +34,7 @@ struct WebAssemblyInterpreter {
         case done
         case switchInstance(Frame)
         case hostCall(Frame, WebAssemblyFunction)
+        case tailHostCall(WebAssemblyFunction)
         case cold(Frame, CompiledOpcode, CompiledInstruction)
     }
 
@@ -53,9 +54,8 @@ struct WebAssemblyInterpreter {
     private var fastFrames: UnsafeMutablePointer<FastFrame>
     private var frameCapacity: Int
     private var frameCount = 0
-    /// Retains caller instances and indirectly called functions across instance switches.
-    private var pinnedInstances: [WebAssemblyInstance] = []
-    private var pinnedFunctions: [WebAssemblyFunction] = []
+    /// Retains caller instances across cross-instance calls and tail calls until frames unwind.
+    private var pinnedInstances: [(instance: WebAssemblyInstance, minDepth: Int)] = []
 
     init(limits: WebAssemblyExecutionLimits, budget: WebAssemblyExecutionBudget) {
         self.limits = limits
@@ -79,7 +79,26 @@ struct WebAssemblyInterpreter {
         labels.deallocate()
         fastFrames.deallocate()
         pinnedInstances.removeAll(keepingCapacity: false)
-        pinnedFunctions.removeAll(keepingCapacity: false)
+    }
+
+    private mutating func pinInstance(_ instance: WebAssemblyInstance, minDepth: Int) {
+        if pinnedInstances.contains(where: { $0.instance === instance && $0.minDepth <= minDepth }) {
+            return
+        }
+        pinnedInstances.append((instance: instance, minDepth: minDepth))
+    }
+
+    private mutating func pinCallerIfPresent(_ instance: WebAssemblyInstance) {
+        for i in 0..<frameCount where fastFrames[i].instance.takeUnretainedValue() === instance {
+            pinInstance(instance, minDepth: i)
+            return
+        }
+    }
+
+    private mutating func unpinAbove(depth: Int) {
+        if !pinnedInstances.isEmpty {
+            pinnedInstances.removeAll { $0.minDepth >= depth }
+        }
     }
 
     private mutating func growStack(minimum: Int) {
@@ -229,6 +248,7 @@ struct WebAssemblyInterpreter {
     }
 
     private mutating func invokeHost(_ function: WebAssemblyFunction) throws {
+        guard frameCount < limits.maximumCallDepth else { throw WebAssemblyTrap.callDepthExceeded }
         let paramCount = function.type.parameters.count
         let resultCount = function.type.results.count
         try budget.consume(1 + paramCount / 256 + resultCount / 256)
@@ -276,7 +296,8 @@ struct WebAssemblyInterpreter {
         if fuelCost > 0 {
             if hasFuel {
                 guard fuelRemaining >= fuelCost else {
-                    budget.fuel = fuelRemaining
+                    fuelRemaining = 0
+                    budget.fuel = 0
                     throw WebAssemblyTrap.fuelExhausted
                 }
                 fuelRemaining -= fuelCost
@@ -371,6 +392,9 @@ struct WebAssemblyInterpreter {
             case .hostCall(let resume, let host):
                 try invokeHost(host)
                 current = resume
+            case .tailHostCall(let host):
+                try invokeHost(host)
+                return
             case .cold(let resume, let opcode, let instr):
                 current = try executeCold(resume, opcode: opcode, instr: instr)
             }
@@ -389,7 +413,8 @@ struct WebAssemblyInterpreter {
         blockStart = pc
         if hasFuel {
             guard fuelRemaining >= steps else {
-                budget.fuel = fuelRemaining
+                fuelRemaining = 0
+                budget.fuel = 0
                 throw WebAssemblyTrap.fuelExhausted
             }
             fuelRemaining -= steps
@@ -1379,7 +1404,8 @@ struct WebAssemblyInterpreter {
                     if frameCount == 0 { return .done }
                     frameCount -= 1
                     let caller = fastFrames[frameCount]
-                    if caller.sameInstance {
+                    let callerInstance = caller.instance.takeUnretainedValue()
+                    if callerInstance === instance {
                         compiled = caller.compiled.takeUnretainedValue()
                         code = caller.code
                         base = caller.base
@@ -1391,11 +1417,27 @@ struct WebAssemblyInterpreter {
                         checkStackLimit =
                             compiled.maxOperandDepth > stackLimit - sp
                             || compiled.maxLabelDepth > maxStackValues - labelCount
-                    } else {
-                        let callerInstance = pinnedInstances.removeLast()
-                        if !pinnedFunctions.isEmpty && pinnedFunctions.count > frameCount {
-                            _ = pinnedFunctions.removeLast()
+                        if compiled.maxOperandDepth <= stackLimit - sp {
+                            let need = sp + compiled.maxOperandDepth
+                            if need > stackCapacity {
+                                self.sp = sp
+                                growStack(minimum: need)
+                                bits = self.bits
+                                side = self.side
+                                stackCapacity = self.stackCapacity
+                            }
                         }
+                        if compiled.maxLabelDepth <= maxStackValues - labelCount {
+                            let need = labelCount + compiled.maxLabelDepth
+                            if need > labelCapacity {
+                                self.labelCount = labelCount
+                                growLabels(minimum: need)
+                                labels = self.labels
+                                labelCapacity = self.labelCapacity
+                            }
+                        }
+                    } else {
+                        unpinAbove(depth: frameCount)
                         return .switchInstance(
                             Frame(
                                 instance: callerInstance,
@@ -1426,7 +1468,8 @@ struct WebAssemblyInterpreter {
                 if frameCount == 0 { return .done }
                 frameCount -= 1
                 let caller = fastFrames[frameCount]
-                if caller.sameInstance {
+                let callerInstance = caller.instance.takeUnretainedValue()
+                if callerInstance === instance {
                     compiled = caller.compiled.takeUnretainedValue()
                     code = caller.code
                     base = caller.base
@@ -1438,8 +1481,27 @@ struct WebAssemblyInterpreter {
                     checkStackLimit =
                         compiled.maxOperandDepth > stackLimit - sp
                         || compiled.maxLabelDepth > maxStackValues - labelCount
+                    if compiled.maxOperandDepth <= stackLimit - sp {
+                        let need = sp + compiled.maxOperandDepth
+                        if need > stackCapacity {
+                            self.sp = sp
+                            growStack(minimum: need)
+                            bits = self.bits
+                            side = self.side
+                            stackCapacity = self.stackCapacity
+                        }
+                    }
+                    if compiled.maxLabelDepth <= maxStackValues - labelCount {
+                        let need = labelCount + compiled.maxLabelDepth
+                        if need > labelCapacity {
+                            self.labelCount = labelCount
+                            growLabels(minimum: need)
+                            labels = self.labels
+                            labelCapacity = self.labelCapacity
+                        }
+                    }
                 } else {
-                    let callerInstance = pinnedInstances.removeLast()
+                    unpinAbove(depth: frameCount)
                     return .switchInstance(
                         Frame(
                             instance: callerInstance,
@@ -1477,7 +1539,8 @@ struct WebAssemblyInterpreter {
                     if frameCount == 0 { return .done }
                     frameCount -= 1
                     let caller = fastFrames[frameCount]
-                    if caller.sameInstance {
+                    let callerInstance = caller.instance.takeUnretainedValue()
+                    if callerInstance === instance {
                         compiled = caller.compiled.takeUnretainedValue()
                         code = caller.code
                         base = caller.base
@@ -1489,8 +1552,27 @@ struct WebAssemblyInterpreter {
                         checkStackLimit =
                             compiled.maxOperandDepth > stackLimit - sp
                             || compiled.maxLabelDepth > maxStackValues - labelCount
+                        if compiled.maxOperandDepth <= stackLimit - sp {
+                            let need = sp + compiled.maxOperandDepth
+                            if need > stackCapacity {
+                                self.sp = sp
+                                growStack(minimum: need)
+                                bits = self.bits
+                                side = self.side
+                                stackCapacity = self.stackCapacity
+                            }
+                        }
+                        if compiled.maxLabelDepth <= maxStackValues - labelCount {
+                            let need = labelCount + compiled.maxLabelDepth
+                            if need > labelCapacity {
+                                self.labelCount = labelCount
+                                growLabels(minimum: need)
+                                labels = self.labels
+                                labelCapacity = self.labelCapacity
+                            }
+                        }
                     } else {
-                        let callerInstance = pinnedInstances.removeLast()
+                        unpinAbove(depth: frameCount)
                         return .switchInstance(
                             Frame(
                                 instance: callerInstance,
@@ -1513,7 +1595,8 @@ struct WebAssemblyInterpreter {
                     let steps = pc &- blockStart
                     if hasFuel {
                         guard fuelRemaining >= steps else {
-                            budget.fuel = fuelRemaining
+                            fuelRemaining = 0
+                            budget.fuel = 0
                             throw WebAssemblyTrap.fuelExhausted
                         }
                         fuelRemaining &-= steps
@@ -1553,7 +1636,8 @@ struct WebAssemblyInterpreter {
                         if frameCount == 0 { return .done }
                         frameCount -= 1
                         let caller = fastFrames[frameCount]
-                        if caller.sameInstance {
+                        let callerInstance = caller.instance.takeUnretainedValue()
+                        if callerInstance === instance {
                             compiled = caller.compiled.takeUnretainedValue()
                             code = caller.code
                             base = caller.base
@@ -1565,8 +1649,27 @@ struct WebAssemblyInterpreter {
                             checkStackLimit =
                                 compiled.maxOperandDepth > stackLimit - sp
                                 || compiled.maxLabelDepth > maxStackValues - labelCount
+                            if compiled.maxOperandDepth <= stackLimit - sp {
+                                let need = sp + compiled.maxOperandDepth
+                                if need > stackCapacity {
+                                    self.sp = sp
+                                    growStack(minimum: need)
+                                    bits = self.bits
+                                    side = self.side
+                                    stackCapacity = self.stackCapacity
+                                }
+                            }
+                            if compiled.maxLabelDepth <= maxStackValues - labelCount {
+                                let need = labelCount + compiled.maxLabelDepth
+                                if need > labelCapacity {
+                                    self.labelCount = labelCount
+                                    growLabels(minimum: need)
+                                    labels = self.labels
+                                    labelCapacity = self.labelCapacity
+                                }
+                            }
                         } else {
-                            let callerInstance = pinnedInstances.removeLast()
+                            unpinAbove(depth: frameCount)
                             return .switchInstance(
                                 Frame(
                                     instance: callerInstance,
@@ -1612,7 +1715,8 @@ struct WebAssemblyInterpreter {
                     if frameCount == 0 { return .done }
                     frameCount -= 1
                     let caller = fastFrames[frameCount]
-                    if caller.sameInstance {
+                    let callerInstance = caller.instance.takeUnretainedValue()
+                    if callerInstance === instance {
                         compiled = caller.compiled.takeUnretainedValue()
                         code = caller.code
                         base = caller.base
@@ -1624,8 +1728,27 @@ struct WebAssemblyInterpreter {
                         checkStackLimit =
                             compiled.maxOperandDepth > stackLimit - sp
                             || compiled.maxLabelDepth > maxStackValues - labelCount
+                        if compiled.maxOperandDepth <= stackLimit - sp {
+                            let need = sp + compiled.maxOperandDepth
+                            if need > stackCapacity {
+                                self.sp = sp
+                                growStack(minimum: need)
+                                bits = self.bits
+                                side = self.side
+                                stackCapacity = self.stackCapacity
+                            }
+                        }
+                        if compiled.maxLabelDepth <= maxStackValues - labelCount {
+                            let need = labelCount + compiled.maxLabelDepth
+                            if need > labelCapacity {
+                                self.labelCount = labelCount
+                                growLabels(minimum: need)
+                                labels = self.labels
+                                labelCapacity = self.labelCapacity
+                            }
+                        }
                     } else {
-                        let callerInstance = pinnedInstances.removeLast()
+                        unpinAbove(depth: frameCount)
                         return .switchInstance(
                             Frame(
                                 instance: callerInstance,
@@ -1657,7 +1780,8 @@ struct WebAssemblyInterpreter {
                 let steps = pc - blockStart
                 if hasFuel {
                     guard fuelRemaining >= steps else {
-                        budget.fuel = fuelRemaining
+                        fuelRemaining = 0
+                        budget.fuel = 0
                         throw WebAssemblyTrap.fuelExhausted
                     }
                     fuelRemaining -= steps
@@ -1679,7 +1803,8 @@ struct WebAssemblyInterpreter {
                     if fuelCost > 0 {
                         if hasFuel {
                             guard fuelRemaining >= fuelCost else {
-                                budget.fuel = fuelRemaining
+                                fuelRemaining = 0
+                                budget.fuel = 0
                                 throw WebAssemblyTrap.fuelExhausted
                             }
                             fuelRemaining -= fuelCost
@@ -1701,14 +1826,14 @@ struct WebAssemblyInterpreter {
                         frameCapacity = self.frameCapacity
                     }
                     fastFrames[frameCount] = FastFrame(
+                        instance: Unmanaged.passUnretained(instance),
                         compiled: Unmanaged.passUnretained(compiled),
                         code: code,
                         base: base,
                         labelBase: labelBase,
                         callerStackLimit: callerStackLimit,
                         resultCount: resultCount,
-                        pc: pc,
-                        sameInstance: true
+                        pc: pc
                     )
                     frameCount += 1
                     let newBase = sp - entry.paramCount
@@ -1759,6 +1884,7 @@ struct WebAssemblyInterpreter {
                 }
                 let resolved = instance.resolveCall(instr.a)
                 if let host = resolved.host {
+                    guard frameCount + 1 < maxCallDepth else { throw WebAssemblyTrap.callDepthExceeded }
                     return .hostCall(
                         Frame(
                             instance: instance,
@@ -1781,17 +1907,17 @@ struct WebAssemblyInterpreter {
                 guard frameCount + 1 < maxCallDepth else { throw WebAssemblyTrap.callDepthExceeded }
                 let sameInstance = resolved.instance === instance
                 fastFrames[frameCount] = FastFrame(
+                    instance: Unmanaged.passUnretained(instance),
                     compiled: Unmanaged.passUnretained(compiled),
                     code: code,
                     base: base,
                     labelBase: labelBase,
                     callerStackLimit: callerStackLimit,
                     resultCount: resultCount,
-                    pc: pc,
-                    sameInstance: sameInstance
+                    pc: pc
                 )
                 frameCount += 1
-                if !sameInstance { pinnedInstances.append(instance) }
+                if !sameInstance { pinInstance(instance, minDepth: frameCount - 1) }
                 self.sp = sp
                 self.labelCount = labelCount
                 self.frameCount = frameCount
@@ -1827,6 +1953,25 @@ struct WebAssemblyInterpreter {
                 checkStackLimit =
                     compiled.maxOperandDepth > stackLimit - sp
                     || compiled.maxLabelDepth > maxStackValues - labelCount
+                if compiled.maxOperandDepth <= stackLimit - sp {
+                    let need = sp + compiled.maxOperandDepth
+                    if need > stackCapacity {
+                        self.sp = sp
+                        growStack(minimum: need)
+                        bits = self.bits
+                        side = self.side
+                        stackCapacity = self.stackCapacity
+                    }
+                }
+                if compiled.maxLabelDepth <= maxStackValues - labelCount {
+                    let need = labelCount + compiled.maxLabelDepth
+                    if need > labelCapacity {
+                        self.labelCount = labelCount
+                        growLabels(minimum: need)
+                        labels = self.labels
+                        labelCapacity = self.labelCapacity
+                    }
+                }
 
             case CompiledOpcode.returnCall.rawValue:
                 try flushSteps(
@@ -1848,17 +1993,12 @@ struct WebAssemblyInterpreter {
                     )
                     labelCount = labelBase
                     if frameCount == 0 {
-                        self.sp = sp
-                        self.labelCount = labelCount
-                        self.frameCount = frameCount
-                        self.stackLimit = stackLimit
-                        try invokeHost(host)
-                        sp = self.sp
-                        return .done
+                        return .tailHostCall(host)
                     }
                     frameCount -= 1
                     let caller = fastFrames[frameCount]
-                    let callerInstance = caller.sameInstance ? instance : pinnedInstances.removeLast()
+                    let callerInstance = caller.instance.takeUnretainedValue()
+                    unpinAbove(depth: frameCount)
                     return .hostCall(
                         Frame(
                             instance: callerInstance,
@@ -1882,6 +2022,7 @@ struct WebAssemblyInterpreter {
                     count: calleeType.parameters.count
                 )
                 labelCount = labelBase
+                if resolved.instance !== instance { pinCallerIfPresent(instance) }
                 self.sp = sp
                 self.labelCount = labelCount
                 self.frameCount = frameCount
@@ -1916,6 +2057,25 @@ struct WebAssemblyInterpreter {
                 checkStackLimit =
                     compiled.maxOperandDepth > stackLimit - sp
                     || compiled.maxLabelDepth > maxStackValues - labelCount
+                if compiled.maxOperandDepth <= stackLimit - sp {
+                    let need = sp + compiled.maxOperandDepth
+                    if need > stackCapacity {
+                        self.sp = sp
+                        growStack(minimum: need)
+                        bits = self.bits
+                        side = self.side
+                        stackCapacity = self.stackCapacity
+                    }
+                }
+                if compiled.maxLabelDepth <= maxStackValues - labelCount {
+                    let need = labelCount + compiled.maxLabelDepth
+                    if need > labelCapacity {
+                        self.labelCount = labelCount
+                        growLabels(minimum: need)
+                        labels = self.labels
+                        labelCapacity = self.labelCapacity
+                    }
+                }
 
             case CompiledOpcode.callIndirect.rawValue, CompiledOpcode.returnCallIndirect.rawValue:
                 try flushSteps(
@@ -1953,17 +2113,12 @@ struct WebAssemblyInterpreter {
                 case .host:
                     if tail {
                         if frameCount == 0 {
-                            self.sp = sp
-                            self.labelCount = labelCount
-                            self.frameCount = frameCount
-                            self.stackLimit = stackLimit
-                            try invokeHost(target)
-                            sp = self.sp
-                            return .done
+                            return .tailHostCall(target)
                         }
                         frameCount -= 1
                         let caller = fastFrames[frameCount]
-                        let callerInstance = caller.sameInstance ? instance : pinnedInstances.removeLast()
+                        let callerInstance = caller.instance.takeUnretainedValue()
+                        unpinAbove(depth: frameCount)
                         return .hostCall(
                             Frame(
                                 instance: callerInstance,
@@ -1977,6 +2132,7 @@ struct WebAssemblyInterpreter {
                             target
                         )
                     }
+                    guard frameCount + 1 < maxCallDepth else { throw WebAssemblyTrap.callDepthExceeded }
                     return .hostCall(
                         Frame(
                             instance: instance,
@@ -2000,20 +2156,19 @@ struct WebAssemblyInterpreter {
                             frameCapacity = self.frameCapacity
                         }
                         fastFrames[frameCount] = FastFrame(
+                            instance: Unmanaged.passUnretained(instance),
                             compiled: Unmanaged.passUnretained(compiled),
                             code: code,
                             base: base,
                             labelBase: labelBase,
                             callerStackLimit: callerStackLimit,
                             resultCount: resultCount,
-                            pc: pc,
-                            sameInstance: sameInstance
+                            pc: pc
                         )
                         frameCount += 1
-                        if !sameInstance {
-                            pinnedInstances.append(instance)
-                            pinnedFunctions.append(target)
-                        }
+                        if !sameInstance { pinInstance(instance, minDepth: frameCount - 1) }
+                    } else if !sameInstance {
+                        pinCallerIfPresent(instance)
                     }
                     self.sp = sp
                     self.labelCount = labelCount
@@ -2049,6 +2204,25 @@ struct WebAssemblyInterpreter {
                     checkStackLimit =
                         compiled.maxOperandDepth > stackLimit - sp
                         || compiled.maxLabelDepth > maxStackValues - labelCount
+                    if compiled.maxOperandDepth <= stackLimit - sp {
+                        let need = sp + compiled.maxOperandDepth
+                        if need > stackCapacity {
+                            self.sp = sp
+                            growStack(minimum: need)
+                            bits = self.bits
+                            side = self.side
+                            stackCapacity = self.stackCapacity
+                        }
+                    }
+                    if compiled.maxLabelDepth <= maxStackValues - labelCount {
+                        let need = labelCount + compiled.maxLabelDepth
+                        if need > labelCapacity {
+                            self.labelCount = labelCount
+                            growLabels(minimum: need)
+                            labels = self.labels
+                            labelCapacity = self.labelCapacity
+                        }
+                    }
                 case .stored:
                     throw WebAssemblyTrap.uninitializedElement
                 }
@@ -2084,17 +2258,12 @@ struct WebAssemblyInterpreter {
                 case .host:
                     if tail {
                         if frameCount == 0 {
-                            self.sp = sp
-                            self.labelCount = labelCount
-                            self.frameCount = frameCount
-                            self.stackLimit = stackLimit
-                            try invokeHost(target)
-                            sp = self.sp
-                            return .done
+                            return .tailHostCall(target)
                         }
                         frameCount -= 1
                         let caller = fastFrames[frameCount]
-                        let callerInstance = caller.sameInstance ? instance : pinnedInstances.removeLast()
+                        let callerInstance = caller.instance.takeUnretainedValue()
+                        unpinAbove(depth: frameCount)
                         return .hostCall(
                             Frame(
                                 instance: callerInstance,
@@ -2108,6 +2277,7 @@ struct WebAssemblyInterpreter {
                             target
                         )
                     }
+                    guard frameCount + 1 < maxCallDepth else { throw WebAssemblyTrap.callDepthExceeded }
                     return .hostCall(
                         Frame(
                             instance: instance,
@@ -2131,20 +2301,19 @@ struct WebAssemblyInterpreter {
                             frameCapacity = self.frameCapacity
                         }
                         fastFrames[frameCount] = FastFrame(
+                            instance: Unmanaged.passUnretained(instance),
                             compiled: Unmanaged.passUnretained(compiled),
                             code: code,
                             base: base,
                             labelBase: labelBase,
                             callerStackLimit: callerStackLimit,
                             resultCount: resultCount,
-                            pc: pc,
-                            sameInstance: sameInstance
+                            pc: pc
                         )
                         frameCount += 1
-                        if !sameInstance {
-                            pinnedInstances.append(instance)
-                            pinnedFunctions.append(target)
-                        }
+                        if !sameInstance { pinInstance(instance, minDepth: frameCount - 1) }
+                    } else if !sameInstance {
+                        pinCallerIfPresent(instance)
                     }
                     self.sp = sp
                     self.labelCount = labelCount
@@ -2180,6 +2349,25 @@ struct WebAssemblyInterpreter {
                     checkStackLimit =
                         compiled.maxOperandDepth > stackLimit - sp
                         || compiled.maxLabelDepth > maxStackValues - labelCount
+                    if compiled.maxOperandDepth <= stackLimit - sp {
+                        let need = sp + compiled.maxOperandDepth
+                        if need > stackCapacity {
+                            self.sp = sp
+                            growStack(minimum: need)
+                            bits = self.bits
+                            side = self.side
+                            stackCapacity = self.stackCapacity
+                        }
+                    }
+                    if compiled.maxLabelDepth <= maxStackValues - labelCount {
+                        let need = labelCount + compiled.maxLabelDepth
+                        if need > labelCapacity {
+                            self.labelCount = labelCount
+                            growLabels(minimum: need)
+                            labels = self.labels
+                            labelCapacity = self.labelCapacity
+                        }
+                    }
                 case .stored:
                     throw WebAssemblyTrap.uninitializedElement
                 }
@@ -2345,7 +2533,8 @@ struct WebAssemblyInterpreter {
                         if frameCount == 0 { return .done }
                         frameCount -= 1
                         let caller = fastFrames[frameCount]
-                        if caller.sameInstance {
+                        let callerInstance = caller.instance.takeUnretainedValue()
+                        if callerInstance === instance {
                             compiled = caller.compiled.takeUnretainedValue()
                             code = caller.code
                             base = caller.base
@@ -2357,8 +2546,27 @@ struct WebAssemblyInterpreter {
                             checkStackLimit =
                                 compiled.maxOperandDepth > stackLimit - sp
                                 || compiled.maxLabelDepth > maxStackValues - labelCount
+                            if compiled.maxOperandDepth <= stackLimit - sp {
+                                let need = sp + compiled.maxOperandDepth
+                                if need > stackCapacity {
+                                    self.sp = sp
+                                    growStack(minimum: need)
+                                    bits = self.bits
+                                    side = self.side
+                                    stackCapacity = self.stackCapacity
+                                }
+                            }
+                            if compiled.maxLabelDepth <= maxStackValues - labelCount {
+                                let need = labelCount + compiled.maxLabelDepth
+                                if need > labelCapacity {
+                                    self.labelCount = labelCount
+                                    growLabels(minimum: need)
+                                    labels = self.labels
+                                    labelCapacity = self.labelCapacity
+                                }
+                            }
                         } else {
-                            let callerInstance = pinnedInstances.removeLast()
+                            unpinAbove(depth: frameCount)
                             return .switchInstance(
                                 Frame(
                                     instance: callerInstance,
@@ -2407,7 +2615,8 @@ struct WebAssemblyInterpreter {
                         if frameCount == 0 { return .done }
                         frameCount -= 1
                         let caller = fastFrames[frameCount]
-                        if caller.sameInstance {
+                        let callerInstance = caller.instance.takeUnretainedValue()
+                        if callerInstance === instance {
                             compiled = caller.compiled.takeUnretainedValue()
                             code = caller.code
                             base = caller.base
@@ -2419,8 +2628,27 @@ struct WebAssemblyInterpreter {
                             checkStackLimit =
                                 compiled.maxOperandDepth > stackLimit - sp
                                 || compiled.maxLabelDepth > maxStackValues - labelCount
+                            if compiled.maxOperandDepth <= stackLimit - sp {
+                                let need = sp + compiled.maxOperandDepth
+                                if need > stackCapacity {
+                                    self.sp = sp
+                                    growStack(minimum: need)
+                                    bits = self.bits
+                                    side = self.side
+                                    stackCapacity = self.stackCapacity
+                                }
+                            }
+                            if compiled.maxLabelDepth <= maxStackValues - labelCount {
+                                let need = labelCount + compiled.maxLabelDepth
+                                if need > labelCapacity {
+                                    self.labelCount = labelCount
+                                    growLabels(minimum: need)
+                                    labels = self.labels
+                                    labelCapacity = self.labelCapacity
+                                }
+                            }
                         } else {
-                            let callerInstance = pinnedInstances.removeLast()
+                            unpinAbove(depth: frameCount)
                             return .switchInstance(
                                 Frame(
                                     instance: callerInstance,

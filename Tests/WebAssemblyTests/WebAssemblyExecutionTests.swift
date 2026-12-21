@@ -562,6 +562,122 @@ struct WebAssemblyExecutionTests {
         #expect(try WebAssemblyInstance(module: widths).call("f") == [.i32(252)])
     }
 
+    @Test("cross-instance tail calls, deep indirect calls, and tail host calls preserve state")
+    func crossInstanceTailAndHostCalls() throws {
+        // 1. A.f1 calls A.f2, which tail-calls B.g; returning to A.f1 must still read A's global.
+        let moduleB = try wasmTestModule([
+            (1, [1, 0x60, 0, 1, 0x7f]),
+            (3, [1, 0]),
+            (6, [1, 0x7f, 0, 0x41, 0xe3, 0x00, 0x0b]),  // B global 0 = 99
+            (7, [1, 1, 103, 0, 0]),
+            (10, wasmCode([[0, 0x23, 0, 0x0b]])),
+        ])
+        let instanceB = try WebAssemblyInstance(module: moduleB)
+        guard case .function(let fnB) = instanceB.export("g") else {
+            Issue.record("Missing B.g export")
+            return
+        }
+        let moduleA = try wasmTestModule([
+            (1, [1, 0x60, 0, 1, 0x7f]),
+            (2, [1, 1, 101, 1, 103, 0, 0]),  // import e.g : () -> i32
+            (3, [2, 0, 0]),  // func 1 = f2, func 2 = f1
+            (6, [1, 0x7f, 0, 0x41, 10, 0x0b]),  // A global 0 = 10
+            (7, [1, 2, 102, 49, 0, 2]),  // export "f1" = func 2
+            (
+                10,
+                wasmCode([
+                    [0, 0x12, 0, 0x0b],  // f2: return_call B.g
+                    [0, 0x10, 1, 0x23, 0, 0x6a, 0x0b],  // f1: call f2 + A.global[0]
+                ])
+            ),
+        ])
+        let instanceA = try WebAssemblyInstance(module: moduleA, imports: { _ in .function(fnB) })
+        #expect(try instanceA.call("f1") == [.i32(109)])
+
+        // 2. Deep return_call target with >1024 locals/operands and >64 nested blocks grows raw stacks.
+        var deepBody: [UInt8] = [1, 0x80, 0x10, 0x7f]  // 2048 i32 locals
+        for _ in 0..<80 { deepBody += [0x02, 0x7f] }
+        deepBody += [0x41, 7]
+        deepBody += repeatElement(UInt8(0x0b), count: 81)
+        let deepIndirect = try wasmTestModule([
+            (1, [1, 0x60, 0, 1, 0x7f]),
+            (3, [2, 0, 0]),
+            (4, [1, 0x70, 0, 1]),
+            (7, [1, 1, 102, 0, 0]),
+            (9, [1, 0, 0x41, 0, 0x0b, 1, 1]),
+            (10, wasmCode([[0, 0x41, 0, 0x13, 0, 0, 0x0b], deepBody])),
+        ])
+        #expect(try WebAssemblyInstance(module: deepIndirect).call("f") == [.i32(7)])
+
+        // 3. Top-level return_call to a host function must run outside the memory borrow
+        //    and preserve fuel charged by the host callback.
+        let tailHostModule = try wasmTestModule([
+            (1, [1, 0x60, 0, 1, 0x7f]),
+            (2, [1, 1, 101, 1, 104, 0, 0]),
+            (3, [1, 0]),
+            (5, [1, 0x00, 0x01]),
+            (7, [2, 1, 102, 0, 1, 1, 109, 2, 0]),
+            (10, wasmCode([[0, 0x12, 0, 0x0b]])),
+        ])
+        var tailHostInst: WebAssemblyInstance?
+        let hostGrow = WebAssemblyFunction(type: .init(parameters: [], results: [.i32])) { _ in
+            guard case .memory(let mem) = tailHostInst?.export("m") else {
+                throw WebAssemblyTrap.unreachable
+            }
+            let oldPages = try mem.grow(1)
+            return [.i32(Int32(oldPages))]
+        }
+        tailHostInst = try WebAssemblyInstance(module: tailHostModule, imports: { _ in .function(hostGrow) })
+        #expect(try tailHostInst!.call("f") == [.i32(1)])
+        guard case .memory(let grown) = tailHostInst?.export("m") else {
+            Issue.record("Missing grown memory export")
+            return
+        }
+        #expect(grown.pages == 2)
+    }
+
+    @Test("fuel exhaustion drains remaining fuel so re-entrant callers cannot reuse it")
+    func fuelExhaustionDrainsBudget() throws {
+        let context = WebAssemblyExecutionContext(limits: .init(fuel: 4), isCancelled: { false })
+        let innerMod = try function(
+            signature: [0x60, 0, 1, 0x7f],
+            body: [0, 0x41, 1, 0x41, 2, 0x6a, 0x41, 3, 0x6a, 0x0b]  // 6 instructions
+        )
+        let tinyMod = try function(signature: [0x60, 0, 1, 0x7f], body: [0, 0x41, 1, 0x0b])  // 2 instructions
+        let inner = try WebAssemblyInstance(module: innerMod, execution: context, imports: { _ in nil })
+        let tiny = try WebAssemblyInstance(module: tinyMod, execution: context, imports: { _ in nil })
+        var firstError: Error?
+        var secondError: Error?
+        let host = WebAssemblyFunction(type: .init(parameters: [], results: [.i32])) { _ in
+            do {
+                _ = try inner.call("f")
+            } catch {
+                firstError = error
+            }
+            do {
+                _ = try tiny.call("f")
+            } catch {
+                secondError = error
+            }
+            return [.i32(1)]
+        }
+        let outerMod = try wasmTestModule([
+            (1, [1, 0x60, 0, 1, 0x7f]),
+            (2, [1, 1, 101, 1, 104, 0, 0]),
+            (3, [1, 0]),
+            (7, [1, 1, 102, 0, 1]),
+            (10, wasmCode([[0, 0x10, 0, 0x0b]])),
+        ])
+        let outer = try WebAssemblyInstance(
+            module: outerMod,
+            execution: context,
+            imports: { _ in .function(host) }
+        )
+        #expect(throws: WebAssemblyTrap.fuelExhausted) { try outer.call("f") }
+        #expect(firstError as? WebAssemblyTrap == .fuelExhausted)
+        #expect(secondError as? WebAssemblyTrap == .fuelExhausted)
+    }
+
     private func function(signature: [UInt8] = [0x60, 0, 0], body: [UInt8]) throws
         -> WebAssemblyValidatedModule
     {
