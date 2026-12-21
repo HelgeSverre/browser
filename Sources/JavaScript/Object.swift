@@ -173,7 +173,14 @@ public final class JSObject: CustomStringConvertible {
         case dataView
     }
 
-    var kind: Kind
+    var kind: Kind {
+        didSet {
+            if kind != oldValue {
+                updateSupportsPackedLookup()
+                baseShapeID &+= 1
+            }
+        }
+    }
     /// Assigned by native constructors. A script can change both the prototype
     /// and the name of an error without changing its original class.
     enum NativeError: String {
@@ -191,8 +198,17 @@ public final class JSObject: CustomStringConvertible {
     /// Intrinsic prototypes are retained by the interpreter, so releasing a
     /// reference to one cannot trigger nested object destruction.
     var isIntrinsicPrototype = false
-    var prototype: JSObject?
-    private var hostProperties: HostProperties?
+    var prototype: JSObject? {
+        didSet {
+            if prototype !== oldValue { baseShapeID &+= 1 }
+        }
+    }
+    private var hostProperties: HostProperties? {
+        didSet {
+            updateSupportsPackedLookup()
+            baseShapeID &+= 1
+        }
+    }
     /// Internal data for a native wrapper, independent of its mutable JavaScript prototype.
     package var hostState: AnyObject?
     /// HostEnsureCanAddPrivateElement allows an exotic host object to reject private brands.
@@ -333,7 +349,12 @@ public final class JSObject: CustomStringConvertible {
         set { builtinSlots = newValue.map(BuiltinSlots.arrayBuffer) }
     }
     /// The backing range for an integer-indexed typed array.
-    var typedArray: JSTypedArray?
+    var typedArray: JSTypedArray? {
+        didSet {
+            updateSupportsPackedLookup()
+            baseShapeID &+= 1
+        }
+    }
     /// The backing range for a DataView.
     var dataView: JSDataView? {
         get {
@@ -641,12 +662,29 @@ public final class JSObject: CustomStringConvertible {
         set { builtinSlots = newValue.map(BuiltinSlots.promise) }
     }
     /// Set for a proxy exotic object, which stores no properties of its own.
-    var proxy: JSProxy?
+    var proxy: JSProxy? {
+        didSet {
+            updateSupportsPackedLookup()
+            baseShapeID &+= 1
+        }
+    }
 
     /// Named host properties and exotic own properties need ordinary Get.
     /// Static host descriptors can use the same packed key as their holder.
-    var supportsPackedLookup: Bool {
-        kind == .ordinary && proxy == nil && typedArray == nil && hostProperties?.value == nil
+    private(set) var supportsPackedLookup = true
+
+    /// Monotonic shape counter bumped when properties are added, deleted,
+    /// reconfigured, rehashed, or structural slots (`kind`, `prototype`, `proxy`,
+    /// `typedArray`, `hostProperties`) change. Not bumped by in-place data writes.
+    private var baseShapeID: UInt64 = 0
+
+    @inline(__always)
+    var shapeID: UInt64 { baseShapeID &+ storage.structureVersion }
+
+    @inline(__always)
+    private func updateSupportsPackedLookup() {
+        supportsPackedLookup =
+            kind == .ordinary && proxy == nil && typedArray == nil && hostProperties?.value == nil
     }
 
     @inline(__always)
@@ -656,8 +694,46 @@ public final class JSObject: CustomStringConvertible {
         return materializeLazyProperty(key, packed: packed)
     }
 
+    /// Reads an own `.data` property value directly from `storage` without
+    /// copying the containing `JSProperty`.
+    @inline(__always)
+    func packedDataValue(_ packed: PackedASCII) -> JSValue? {
+        guard supportsPackedLookup else { return nil }
+        return storage.packedDataValue(packed)
+    }
+
+    /// Updates an own writable `.data` property value directly inside `storage`
+    /// without copying the containing `JSProperty`.
+    @inline(__always)
+    func setPackedDataValue(_ packed: PackedASCII, _ value: JSValue) -> Bool {
+        guard supportsPackedLookup else { return false }
+        return storage.setPackedDataValue(packed, value)
+    }
+
+    /// Resolves the current short-table slot index for `packed`.
+    /// Callers caching this slot must validate `shapeID` before reusing it.
+    @inline(__always)
+    func slotIndex(for packed: PackedASCII) -> Int? {
+        guard supportsPackedLookup else { return nil }
+        return storage.slotIndex(for: packed)
+    }
+
+    /// Reads an own `.data` property value at a cached slot index.
+    @inline(__always)
+    func readPlainData(atSlot slot: Int) -> JSValue? {
+        guard supportsPackedLookup else { return nil }
+        return storage.readDataValue(atSlot: slot)
+    }
+
+    /// Writes an own writable `.data` property value at a cached slot index.
+    @inline(__always)
+    func writePlainData(atSlot slot: Int, _ value: JSValue) -> Bool {
+        guard supportsPackedLookup else { return false }
+        return storage.writeDataValue(atSlot: slot, value)
+    }
+
     @inline(__always) func fastOwnDataValue(named name: String) -> JSValue? {
-        guard kind == .ordinary, proxy == nil, typedArray == nil, hostOperations == nil else { return nil }
+        guard supportsPackedLookup else { return nil }
         return storage.withValueRead(name) { property -> JSValue? in
             if case .data(let value) = property.pointee.slot { return value }
             return nil
@@ -665,12 +741,9 @@ public final class JSObject: CustomStringConvertible {
     }
 
     @inline(__always) func fastOwnDataValue(_ identifier: JSIdentifier) -> JSValue? {
-        guard kind == .ordinary, proxy == nil, typedArray == nil, hostOperations == nil else { return nil }
+        guard supportsPackedLookup else { return nil }
         if let packed = identifier.packed {
-            return storage.withValueRead(packed: packed) { property -> JSValue? in
-                if case .data(let value) = property.pointee.slot { return value }
-                return nil
-            } ?? nil
+            return storage.packedDataValue(packed)
         }
         return storage.withValueRead(identifier.name) { property -> JSValue? in
             if case .data(let value) = property.pointee.slot { return value }
@@ -679,7 +752,7 @@ public final class JSObject: CustomStringConvertible {
     }
 
     @inline(__always) func fastContainsOwn(_ identifier: JSIdentifier) -> Bool? {
-        guard kind == .ordinary, proxy == nil, typedArray == nil, hostOperations == nil else { return nil }
+        guard supportsPackedLookup else { return nil }
         if let packed = identifier.packed {
             if storage.containsPacked(packed) { return true }
         } else if storage.containsKey(JSString(identifier.name)) {
@@ -689,28 +762,23 @@ public final class JSObject: CustomStringConvertible {
     }
 
     @inline(__always) func fastSetOwnData(_ identifier: JSIdentifier, _ value: JSValue) -> Bool {
-        guard kind == .ordinary, proxy == nil, typedArray == nil, hostOperations == nil else { return false }
+        guard supportsPackedLookup else { return false }
+        if let packed = identifier.packed {
+            return storage.setPackedDataValue(packed, value)
+        }
         var changed = false
-        let update: (inout JSProperty) -> Void = { property in
+        _ = storage.withValueResult(identifier.name) { property in
             if case .data = property.slot, property.writable {
                 property.slot = .data(value)
                 changed = true
             }
-        }
-        if let packed = identifier.packed {
-            _ = storage.withValueResult(packed: packed, update)
-        } else {
-            _ = storage.withValueResult(identifier.name, update)
         }
         return changed
     }
 
     /// Fast path for an own writable data property on an ordinary object.
     @inline(__always) func fastOwnDataValue(packed: PackedASCII) -> JSValue? {
-        storage.withValueRead(packed: packed) { property -> JSValue? in
-            if case .data(let value) = property.pointee.slot { return value }
-            return nil
-        } ?? nil
+        storage.packedDataValue(packed)
     }
 
     @inline(__always) func fastContainsOwnPacked(_ packed: PackedASCII) -> Bool {
@@ -720,17 +788,16 @@ public final class JSObject: CustomStringConvertible {
     /// Definitive own-property existence for an ordinary object with no
     /// exotic storage. Nil when the ordinary property machinery must decide.
     @inline(__always) func fastContainsOwn(_ key: JSPropertyKey) -> Bool? {
-        guard kind == .ordinary, proxy == nil, typedArray == nil, hostOperations == nil,
-            case .string(let name) = key
-        else { return nil }
+        guard supportsPackedLookup, case .string(let name) = key else { return nil }
         if storage.containsKey(name) { return true }
         return hostProperties == nil ? false : nil
     }
 
     @inline(__always) func fastSetOwnData(_ key: JSPropertyKey, _ value: JSValue) -> Bool {
-        guard kind == .ordinary, proxy == nil, typedArray == nil, hostOperations == nil,
-            case .string(let name) = key
-        else { return false }
+        guard supportsPackedLookup, case .string(let name) = key else { return false }
+        if let packed = name.packedASCII {
+            return storage.setPackedDataValue(packed, value)
+        }
         var changed = false
         _ = storage.withValue(name) { property in
             if case .data = property.slot, property.writable {
@@ -768,6 +835,7 @@ public final class JSObject: CustomStringConvertible {
     /// Creates a plain JavaScript object for values exposed by the host.
     public init() {
         self.kind = .ordinary
+        self.supportsPackedLookup = true
         self.usesIntrinsicPrototype = true
     }
 
@@ -777,11 +845,13 @@ public final class JSObject: CustomStringConvertible {
 
     init(prototype: JSObject?, kind: Kind) {
         self.kind = kind
+        self.supportsPackedLookup = kind == .ordinary
         self.prototype = prototype
     }
 
     init(hostFunction body: @escaping ([JSValue]) throws -> JSValue) {
         self.kind = .function
+        self.supportsPackedLookup = false
         self.usesIntrinsicPrototype = true
         self.callable = .native(body)
     }
@@ -937,8 +1007,29 @@ public final class JSObject: CustomStringConvertible {
     // MARK: Own properties
 
     /// Returns the index for a canonical array index string below 2^32 - 1.
+    @inline(__always)
+    private static func arrayIndex(word0: UInt64, word1: UInt64, length: UInt8) -> Int? {
+        let count = Int(length)
+        guard count > 0, count <= 10 else { return nil }
+        let first = UInt8(truncatingIfNeeded: word0)
+        guard first >= 48, first <= 57 else { return nil }
+        if first == 48 { return count == 1 ? 0 : nil }
+        var value = Int(first - 48)
+        for index in 1..<count {
+            let word = index < 8 ? word0 : word1
+            let byte = UInt8(truncatingIfNeeded: word >> UInt64((index & 7) &* 8))
+            guard byte >= 48, byte <= 57 else { return nil }
+            value = value * 10 + Int(byte - 48)
+        }
+        return value < 4_294_967_295 ? value : nil
+    }
+
+    @inline(__always)
     static func arrayIndex(_ key: JSString) -> Int? {
-        key.isWellFormed ? arrayIndex(key.text) : nil
+        if let packed = key.packedWords {
+            return arrayIndex(word0: packed.word0, word1: packed.word1, length: packed.length)
+        }
+        return key.isWellFormed ? arrayIndex(key.text) : nil
     }
 
     package static func arrayIndex(_ key: String) -> Int? {
@@ -955,8 +1046,15 @@ public final class JSObject: CustomStringConvertible {
 
     /// `CanonicalNumericIndexString` for integer-indexed exotic objects. A canonical numeric
     /// spelling that is not a non-negative integral index must not fall through to the prototype.
+    @inline(__always)
     static func integerIndexedKey(_ key: JSString) -> JSIntegerIndexedKey? {
-        key.isWellFormed ? integerIndexedKey(key.text) : nil
+        if let packed = key.packedWords {
+            if let index = arrayIndex(word0: packed.word0, word1: packed.word1, length: packed.length) {
+                return .index(index)
+            }
+            if packed.length == 2 && packed.word0 == 0x302d { return .invalid }
+        }
+        return key.isWellFormed ? integerIndexedKey(key.text) : nil
     }
 
     static func integerIndexedKey(_ key: String) -> JSIntegerIndexedKey? {
@@ -1083,13 +1181,15 @@ public final class JSObject: CustomStringConvertible {
                 nextSequence += 1
             }
             symbolStorage[symbol] = stored
+            baseShapeID &+= 1
         }
     }
 
     func removeOwn(_ key: JSPropertyKey) {
         switch key {
         case .string(let name): removeOwn(name)
-        case .symbol(let symbol): symbolStorage[symbol] = nil
+        case .symbol(let symbol):
+            if symbolStorage.removeValue(forKey: symbol) != nil { baseShapeID &+= 1 }
         }
     }
 
@@ -1107,7 +1207,9 @@ public final class JSObject: CustomStringConvertible {
     /// The template contains only consecutively numbered data properties.
     func initializeProperties(_ properties: FastStringMap<JSString, JSProperty>) {
         precondition(nextSequence == 0 && storage.isEmpty)
+        let previous = shapeID
         storage = properties
+        baseShapeID = previous &+ 1
         nextSequence = properties.count
     }
 
@@ -1161,12 +1263,22 @@ public final class JSObject: CustomStringConvertible {
         }
         var stored = property
         if !storage.isEmpty, let existing = storage[key] {
-            stored.sequence = existing.sequence
+            if case .data(let newValue) = property.slot,
+                case .data = existing.slot,
+                existing.writable == property.writable,
+                existing.enumerable == property.enumerable,
+                existing.configurable == property.configurable
+            {
+                _ = storage.withValueResult(key) { $0.slot = .data(newValue) }
+            } else {
+                stored.sequence = existing.sequence
+                storage[key] = stored
+            }
         } else {
             stored.sequence = nextSequence
             nextSequence += 1
+            storage[key] = stored
         }
-        storage[key] = stored
         if !mappedParameters.isEmpty, let index = JSObject.arrayIndex(key), let name = mappedParameters[index]
         {
             if case .data(let value) = property.slot {
@@ -1294,9 +1406,11 @@ public final class JSObject: CustomStringConvertible {
 
     /// Drops every reference this object holds so that reference cycles in its graph can be freed.
     package func releaseReferences() {
+        let previous = shapeID
         hostProperties = nil
         hostState = nil
         storage = FastStringMap()
+        baseShapeID = previous &+ 1
         symbolStorage = [:]
         privateElements = [:]
         elements = []

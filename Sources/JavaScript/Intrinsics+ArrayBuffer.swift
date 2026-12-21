@@ -29,9 +29,17 @@ extension JSContext {
 final class JSArrayBuffer {
     static let maximumByteLength = Int(JSInterpreter.maximumSafeInteger)
 
-    private var storage: [UInt8]?
+    private var ownedBasePointer: UnsafeMutableRawPointer?
+    private var ownedCount = 0
     fileprivate let backing: (any JSArrayBufferBacking)?
     var isTransferable: Bool { backing == nil }
+
+    /// Direct pointer to owned buffer storage when attached and not host-backed.
+    /// Callers must respect `ownedByteLength` bounds.
+    @inline(__always)
+    var ownedBase: UnsafeMutableRawPointer? { ownedBasePointer }
+    @inline(__always)
+    var ownedByteLength: Int { ownedCount }
 
     private static func checkLength(_ length: Int) throws {
         guard (0...maximumByteLength).contains(length) else {
@@ -46,29 +54,66 @@ final class JSArrayBuffer {
         }
     }
 
+    private static func allocateOwned(byteLength: Int) -> UnsafeMutableRawPointer? {
+        guard byteLength > 0 else { return UnsafeMutableRawPointer(bitPattern: 8) }
+        let pointer = UnsafeMutableRawPointer.allocate(byteCount: byteLength, alignment: 8)
+        pointer.initializeMemory(as: UInt8.self, repeating: 0, count: byteLength)
+        return pointer
+    }
+
     init(byteLength: Int) throws {
         try Self.checkAllocation(byteLength)
-        storage = Array(repeating: 0, count: byteLength)
+        ownedBasePointer = Self.allocateOwned(byteLength: byteLength)
+        ownedCount = byteLength
         backing = nil
     }
 
     init(copying bytes: [UInt8]) throws {
         try Self.checkLength(bytes.count)
-        storage = bytes
+        let pointer = Self.allocateOwned(byteLength: bytes.count)
+        if bytes.count > 0, let pointer {
+            bytes.withUnsafeBytes { source in
+                pointer.copyMemory(from: source.baseAddress!, byteCount: bytes.count)
+            }
+        }
+        ownedBasePointer = pointer
+        ownedCount = bytes.count
         backing = nil
     }
 
     init(sharing backing: any JSArrayBufferBacking) throws {
         guard let length = backing.byteLength else { throw JSError.type("ArrayBuffer is detached") }
         try Self.checkLength(length)
+        ownedBasePointer = nil
+        ownedCount = 0
         self.backing = backing
     }
 
-    var byteLength: Int { storage?.count ?? backing?.byteLength ?? 0 }
-    var isDetached: Bool { storage == nil && backing?.byteLength == nil }
+    deinit {
+        if ownedCount > 0 { ownedBasePointer?.deallocate() }
+    }
+
+    var byteLength: Int { ownedBasePointer != nil ? ownedCount : (backing?.byteLength ?? 0) }
+    var isDetached: Bool { ownedBasePointer == nil && backing?.byteLength == nil }
 
     private func withBytes<Result>(_ access: (inout [UInt8]) throws -> Result) throws -> Result {
-        if storage != nil { return try access(&storage!) }
+        if let pointer = ownedBasePointer {
+            var copy =
+                ownedCount > 0
+                ? Array(
+                    UnsafeBufferPointer(
+                        start: pointer.assumingMemoryBound(to: UInt8.self),
+                        count: ownedCount
+                    )
+                ) : []
+            let result = try access(&copy)
+            if ownedCount > 0, copy.count == ownedCount {
+                copy.withUnsafeBytes { source in
+                    pointer.copyMemory(from: source.baseAddress!, byteCount: ownedCount)
+                }
+            }
+            return result
+        }
         guard let result = try backing?.withBytes(access) else {
             throw JSError.type("ArrayBuffer is detached")
         }
@@ -76,11 +121,32 @@ final class JSArrayBuffer {
     }
 
     func copiedBytes() throws -> [UInt8] {
-        try withBytes { $0 }
+        if let pointer = ownedBasePointer {
+            guard ownedCount > 0 else { return [] }
+            return Array(
+                UnsafeBufferPointer(
+                    start: pointer.assumingMemoryBound(to: UInt8.self),
+                    count: ownedCount
+                )
+            )
+        }
+        return try withBytes { $0 }
     }
 
     func copiedBytes(in range: Range<Int>) throws -> [UInt8] {
-        try withBytes { bytes in
+        if let pointer = ownedBasePointer {
+            guard range.lowerBound >= 0, range.upperBound <= ownedCount else {
+                throw JSError.range("ArrayBuffer range is out of bounds")
+            }
+            guard !range.isEmpty else { return [] }
+            return Array(
+                UnsafeBufferPointer(
+                    start: pointer.advanced(by: range.lowerBound).assumingMemoryBound(to: UInt8.self),
+                    count: range.count
+                )
+            )
+        }
+        return try withBytes { bytes in
             guard range.lowerBound >= 0, range.upperBound <= bytes.count else {
                 throw JSError.range("ArrayBuffer range is out of bounds")
             }
@@ -89,8 +155,15 @@ final class JSArrayBuffer {
     }
 
     /// Typed arrays use the platform's native byte order.
+    @inline(__always)
     func integer<T: FixedWidthInteger & BitwiseCopyable>(at offset: Int, as type: T.Type) throws -> T {
-        try withBytes { bytes in
+        if let pointer = ownedBasePointer {
+            guard offset >= 0, offset <= ownedCount - MemoryLayout<T>.size else {
+                throw JSError.range("ArrayBuffer range is out of bounds")
+            }
+            return pointer.loadUnaligned(fromByteOffset: offset, as: type)
+        }
+        return try withBytes { bytes in
             guard offset >= 0, offset <= bytes.count - MemoryLayout<T>.size else {
                 throw JSError.range("ArrayBuffer range is out of bounds")
             }
@@ -98,7 +171,15 @@ final class JSArrayBuffer {
         }
     }
 
+    @inline(__always)
     func replaceInteger<T: FixedWidthInteger & BitwiseCopyable>(_ value: T, at offset: Int) throws {
+        if let pointer = ownedBasePointer {
+            guard offset >= 0, offset <= ownedCount - MemoryLayout<T>.size else {
+                throw JSError.range("ArrayBuffer range is out of bounds")
+            }
+            pointer.storeBytes(of: value, toByteOffset: offset, as: T.self)
+            return
+        }
         try withBytes { bytes in
             guard offset >= 0, offset <= bytes.count - MemoryLayout<T>.size else {
                 throw JSError.range("ArrayBuffer range is out of bounds")
@@ -108,6 +189,20 @@ final class JSArrayBuffer {
     }
 
     func replaceBytes(_ bytes: [UInt8], at offset: Int) throws {
+        if let pointer = ownedBasePointer {
+            guard offset >= 0, offset <= ownedCount, bytes.count <= ownedCount - offset else {
+                throw JSError.range("ArrayBuffer range is out of bounds")
+            }
+            if !bytes.isEmpty {
+                bytes.withUnsafeBytes { source in
+                    pointer.advanced(by: offset).copyMemory(
+                        from: source.baseAddress!,
+                        byteCount: bytes.count
+                    )
+                }
+            }
+            return
+        }
         try withBytes { target in
             guard offset >= 0, offset <= target.count, bytes.count <= target.count - offset else {
                 throw JSError.range("ArrayBuffer range is out of bounds")
@@ -118,6 +213,18 @@ final class JSArrayBuffer {
 
     /// Repeat the first encoded element in place, doubling the filled prefix on each copy.
     func repeatPrefix(of range: Range<Int>, length: Int) throws {
+        if let pointer = ownedBasePointer {
+            guard range.lowerBound >= 0, range.upperBound <= ownedCount, length > 0, length <= range.count
+            else { throw JSError.range("ArrayBuffer range is out of bounds") }
+            let start = pointer.advanced(by: range.lowerBound).assumingMemoryBound(to: UInt8.self)
+            var filled = length
+            while filled < range.count {
+                let count = min(filled, range.count - filled)
+                start.advanced(by: filled).update(from: start, count: count)
+                filled += count
+            }
+            return
+        }
         try withBytes { bytes in
             guard range.lowerBound >= 0, range.upperBound <= bytes.count, length > 0, length <= range.count
             else { throw JSError.range("ArrayBuffer range is out of bounds") }
@@ -136,18 +243,32 @@ final class JSArrayBuffer {
     /// Take ownership only after length conversion and allocation checks have succeeded.
     func transferBytes(toLength length: Int? = nil) throws -> [UInt8] {
         guard isTransferable else { throw JSError.type("ArrayBuffer is not transferable") }
-        let result = try withBytes { bytes in
-            guard let length, length != bytes.count else { return bytes }
-            try Self.checkAllocation(length)
-            if length < bytes.count { return Array(bytes.prefix(length)) }
-            bytes.append(contentsOf: repeatElement(0, count: length - bytes.count))
-            return bytes
+        guard let pointer = ownedBasePointer else { throw JSError.type("ArrayBuffer is detached") }
+        let targetLength = length ?? ownedCount
+        if targetLength != ownedCount {
+            try Self.checkAllocation(targetLength)
+        }
+        var result: [UInt8]
+        if targetLength == 0 {
+            result = []
+        } else {
+            let copyCount = min(ownedCount, targetLength)
+            result = Array(repeating: 0, count: targetLength)
+            if copyCount > 0 {
+                result.withUnsafeMutableBytes { dest in
+                    dest.baseAddress!.copyMemory(from: pointer, byteCount: copyCount)
+                }
+            }
         }
         detach()
         return result
     }
 
-    func detach() { storage = nil }
+    func detach() {
+        if ownedCount > 0 { ownedBasePointer?.deallocate() }
+        ownedBasePointer = nil
+        ownedCount = 0
+    }
 }
 
 extension JSInterpreter {

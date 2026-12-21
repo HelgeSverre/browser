@@ -137,8 +137,64 @@ final class JSTypedArray {
     var byteLength: Int { length * elementKind.byteWidth }
     var isDetached: Bool { buffer.isDetached }
 
+    @inline(__always)
+    private static func fastToUint32(_ value: Double) -> UInt32 {
+        if value >= 0, value < 4_294_967_296, value.rounded(.towardZero) == value {
+            return UInt32(value)
+        }
+        return JSNumber.toUint32(value)
+    }
+
+    @inline(__always)
+    private static func fastToInt32(_ value: Double) -> Int32 {
+        if value >= -2_147_483_648, value < 2_147_483_648, value.rounded(.towardZero) == value {
+            return Int32(value)
+        }
+        return Int32(bitPattern: JSNumber.toUint32(value))
+    }
+
+    @inline(__always)
     func element(at index: Int) throws -> JSValue? {
-        guard !isDetached, index >= 0, index < length else { return nil }
+        guard index >= 0, index < length else { return nil }
+        if let base = buffer.ownedBase {
+            let width = elementKind.byteWidth
+            let offset = byteOffset + index * width
+            switch elementKind {
+            case .float32:
+                return .number(Double(base.loadUnaligned(fromByteOffset: offset, as: Float32.self)))
+            case .float64:
+                return .number(base.loadUnaligned(fromByteOffset: offset, as: Double.self))
+            case .int32:
+                return .number(Double(base.loadUnaligned(fromByteOffset: offset, as: Int32.self)))
+            case .uint32:
+                return .number(Double(base.loadUnaligned(fromByteOffset: offset, as: UInt32.self)))
+            case .uint16:
+                return .number(Double(base.loadUnaligned(fromByteOffset: offset, as: UInt16.self)))
+            case .int16:
+                return .number(Double(base.loadUnaligned(fromByteOffset: offset, as: Int16.self)))
+            case .uint8, .uint8Clamped:
+                return .number(Double(base.load(fromByteOffset: offset, as: UInt8.self)))
+            case .int8:
+                return .number(Double(base.load(fromByteOffset: offset, as: Int8.self)))
+            case .float16:
+                return .number(JSBinary16.decode(base.loadUnaligned(fromByteOffset: offset, as: UInt16.self)))
+            case .bigInt64:
+                return .bigInt(
+                    JSBigInt(
+                        bitPattern: base.loadUnaligned(fromByteOffset: offset, as: UInt64.self),
+                        signed: true
+                    )
+                )
+            case .bigUint64:
+                return .bigInt(
+                    JSBigInt(
+                        bitPattern: base.loadUnaligned(fromByteOffset: offset, as: UInt64.self),
+                        signed: false
+                    )
+                )
+            }
+        }
+        guard !isDetached else { return nil }
         return try elementKind.read(from: buffer, at: byteOffset + index * elementKind.byteWidth)
     }
 
@@ -154,8 +210,70 @@ final class JSTypedArray {
         try buffer.repeatPrefix(of: firstByte..<endByte, length: width)
     }
 
+    @inline(__always)
     func setElement(at index: Int, to value: JSValue) throws {
-        guard !isDetached, index >= 0, index < length else { return }
+        guard index >= 0, index < length else { return }
+        if let base = buffer.ownedBase {
+            let offset = byteOffset + index * elementKind.byteWidth
+            switch (elementKind, value) {
+            case (.float32, .number(let number)):
+                base.storeBytes(of: Float32(number), toByteOffset: offset, as: Float32.self)
+                return
+            case (.float64, .number(let number)):
+                base.storeBytes(of: number, toByteOffset: offset, as: Double.self)
+                return
+            case (.int32, .number(let number)):
+                base.storeBytes(of: Self.fastToInt32(number), toByteOffset: offset, as: Int32.self)
+                return
+            case (.uint32, .number(let number)):
+                base.storeBytes(of: Self.fastToUint32(number), toByteOffset: offset, as: UInt32.self)
+                return
+            case (.uint16, .number(let number)):
+                base.storeBytes(
+                    of: UInt16(truncatingIfNeeded: Self.fastToUint32(number)),
+                    toByteOffset: offset,
+                    as: UInt16.self
+                )
+                return
+            case (.int16, .number(let number)):
+                base.storeBytes(
+                    of: Int16(truncatingIfNeeded: Self.fastToUint32(number)),
+                    toByteOffset: offset,
+                    as: Int16.self
+                )
+                return
+            case (.uint8, .number(let number)):
+                let byte =
+                    number >= 0 && number < 256 && number.rounded(.towardZero) == number
+                    ? UInt8(number) : UInt8(truncatingIfNeeded: JSNumber.toUint32(number))
+                base.storeBytes(of: byte, toByteOffset: offset, as: UInt8.self)
+                return
+            case (.int8, .number(let number)):
+                let byte = UInt8(truncatingIfNeeded: Self.fastToUint32(number))
+                base.storeBytes(of: byte, toByteOffset: offset, as: UInt8.self)
+                return
+            case (.uint8Clamped, .number(let number)):
+                let byte: UInt8
+                if number >= 0 && number <= 255 {
+                    byte = UInt8(number.rounded(.toNearestOrEven))
+                } else if number > 255 {
+                    byte = 255
+                } else {
+                    byte = 0
+                }
+                base.storeBytes(of: byte, toByteOffset: offset, as: UInt8.self)
+                return
+            case (.float16, .number(let number)):
+                base.storeBytes(of: JSBinary16.encode(number), toByteOffset: offset, as: UInt16.self)
+                return
+            case (.bigInt64, .bigInt(let integer)), (.bigUint64, .bigInt(let integer)):
+                base.storeBytes(of: integer.lowWord, toByteOffset: offset, as: UInt64.self)
+                return
+            default:
+                throw JSError.type("invalid numeric type for typed array element")
+            }
+        }
+        guard !isDetached else { return }
         let offset = byteOffset + index * elementKind.byteWidth
         try elementKind.write(value, to: buffer, at: offset)
     }
@@ -526,14 +644,20 @@ extension JSInterpreter {
         return .object(result)
     }
 
+    @inline(__always)
     func typedArrayGet(_ object: JSObject, index: Int) throws -> JSValue {
         guard let view = object.typedArray else { return .undefined }
         return try view.element(at: index) ?? .undefined
     }
 
+    @inline(__always)
     func typedArraySet(_ object: JSObject, index: Int, value: JSValue) throws -> Bool {
         guard let view = object.typedArray else { return false }
-        try view.setElement(at: index, to: view.elementKind.convert(value, in: self))
+        if !view.elementKind.isBigInt, case .number = value {
+            try view.setElement(at: index, to: value)
+        } else {
+            try view.setElement(at: index, to: view.elementKind.convert(value, in: self))
+        }
         return true
     }
 
