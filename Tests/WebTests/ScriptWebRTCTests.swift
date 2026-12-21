@@ -90,7 +90,7 @@ struct ScriptWebRTCTests {
                 document.title = [
                   udp.foundation, udp.component, udp.protocol, udp.priority, udp.address, udp.port, udp.type,
                   tcp.component, tcp.protocol, tcp.type, tcp.relatedAddress, tcp.relatedPort, tcp.tcpType,
-                  tagged.usernameFragment === "candidateUfrag" && tagged.toJSON().usernameFragment === "candidateUfrag",
+                  tagged.usernameFragment === "dictionaryUfrag" && tagged.toJSON().usernameFragment === "dictionaryUfrag",
                   bad.foundation === null && bad.address === null && bad.candidate.startsWith("candidate:"),
                   cloned.relayProtocol === "udp" && cloned.url === "stun:stun.example.test",
                   signaled.relayProtocol === null && signaled.url === null,

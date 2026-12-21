@@ -148,6 +148,7 @@ public struct SCTPInit: Sendable, Equatable {
     public var outboundStreams: UInt16
     public var inboundStreams: UInt16
     public var initialTSN: UInt32
+    public var supportedExtensions: Data
     public var stateCookie: Data?
 
     public init(
@@ -156,6 +157,7 @@ public struct SCTPInit: Sendable, Equatable {
         outboundStreams: UInt16 = UInt16.max,
         inboundStreams: UInt16 = UInt16.max,
         initialTSN: UInt32,
+        supportedExtensions: Data = Data(),
         stateCookie: Data? = nil
     ) {
         self.initiateTag = initiateTag
@@ -163,6 +165,7 @@ public struct SCTPInit: Sendable, Equatable {
         self.outboundStreams = outboundStreams
         self.inboundStreams = inboundStreams
         self.initialTSN = initialTSN
+        self.supportedExtensions = supportedExtensions
         self.stateCookie = stateCookie
     }
 }

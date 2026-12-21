@@ -188,10 +188,7 @@ final class ScriptRTCIceCandidate {
         self.url = url
         let parsed = candidate.isEmpty ? nil : ParsedICECandidate.parse(candidate)
         self.parsed = parsed
-        // Candidate-attribute parsing updates the matching RTCIceCandidate
-        // fields after the dictionary has initialized them. RFC 8838's ufrag
-        // extension therefore identifies this candidate's ICE generation.
-        self.usernameFragment = parsed?.usernameFragment ?? usernameFragment
+        self.usernameFragment = usernameFragment
     }
 }
 

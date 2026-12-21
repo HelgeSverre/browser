@@ -39,10 +39,17 @@ struct PeerSessionIntegrationTests {
         )
     }
 
-    @Test(.timeLimit(.minutes(1)))
-    func independentPeersReconnectAfterAnICESDPRestart() async throws {
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func independentPeersReconnectAfterAnICESDPRestart(changeRemoteTLSID: Bool) async throws {
         let media: [RTCJSEPMedia] = [.dataChannel(mid: "data")]
-        let peers = try await startLoopbackPeers(offerMedia: media, answerMedia: media)
+        let localID = try RTCDTLSTLSID(value: "local_transport_id_0001")
+        let remoteID = try RTCDTLSTLSID(value: "remote_transport_id_0001")
+        let peers = try await startLoopbackPeers(
+            offerMedia: media,
+            answerMedia: media,
+            offerID: localID,
+            answerID: remoteID
+        )
         defer { peers.close() }
 
         let restartedOfferCredentials = uniqueCredentials(prefix: "restartoffer")
@@ -54,6 +61,7 @@ struct PeerSessionIntegrationTests {
                 sessionVersion: 2,
                 usernameFragment: restartedOfferCredentials.usernameFragment,
                 password: restartedOfferCredentials.password,
+                tlsID: localID,
                 media: media
             )
         )
@@ -65,6 +73,7 @@ struct PeerSessionIntegrationTests {
                 sessionVersion: 2,
                 usernameFragment: restartedAnswerCredentials.usernameFragment,
                 password: restartedAnswerCredentials.password,
+                tlsID: changeRemoteTLSID ? RTCDTLSTLSID(value: "remote_transport_id_0002") : remoteID,
                 media: media
             )
         )
@@ -75,7 +84,8 @@ struct PeerSessionIntegrationTests {
             answerer: peers.answerer,
             offer: try RTCSDP.serialize(restartedOffer),
             answer: try RTCSDP.serialize(restartedAnswer),
-            restartInitiator: .offerer
+            restartInitiator: .offerer,
+            expectNewAssociation: changeRemoteTLSID
         )
     }
 
@@ -275,6 +285,8 @@ struct PeerSessionIntegrationTests {
     private func startLoopbackPeers(
         offerMedia: [RTCJSEPMedia],
         answerMedia: [RTCJSEPMedia],
+        offerID: RTCDTLSTLSID? = nil,
+        answerID: RTCDTLSTLSID? = nil,
         forwardTrickleBeforeLocalDescription: Bool = false,
         offererInterposition: PeerSessionInterposition = .none
     ) async throws -> LoopbackPeers {
@@ -325,6 +337,7 @@ struct PeerSessionIntegrationTests {
             sessionID: 1,
             usernameFragment: offererCredentials.usernameFragment,
             password: offererCredentials.password,
+            tlsID: offerID,
             media: offerMedia
         )
         let offer = try RTCJSEPNegotiator.makeOffer(configuration: offerConfiguration)
@@ -335,6 +348,7 @@ struct PeerSessionIntegrationTests {
             sessionID: 2,
             usernameFragment: answererCredentials.usernameFragment,
             password: answererCredentials.password,
+            tlsID: answerID,
             media: answerMedia
         )
         let answer = try RTCJSEPNegotiator.makeAnswer(to: offer, configuration: answerConfiguration)
@@ -385,12 +399,14 @@ struct PeerSessionIntegrationTests {
         sessionVersion: UInt64 = 1,
         usernameFragment: String,
         password: String,
+        tlsID: RTCDTLSTLSID? = nil,
         media: [RTCJSEPMedia]
     ) throws -> RTCJSEPConfiguration {
         RTCJSEPConfiguration(
             origin: .init(sessionID: sessionID, sessionVersion: sessionVersion),
             iceCredentials: .init(usernameFragment: usernameFragment, password: password),
             fingerprint: try .init(value: identity.sha256Fingerprint),
+            tlsID: tlsID,
             media: media
         )
     }
@@ -682,12 +698,14 @@ struct PeerSessionIntegrationTests {
         answerer: PeerTransport,
         offer: String,
         answer: String,
-        restartInitiator: PeerSide
+        restartInitiator: PeerSide,
+        expectNewAssociation: Bool = false
     ) async throws {
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask {
                 var initialConnections = Set<PeerSide>()
                 var restartedConnections = Set<PeerSide>()
+                var newAssociations = Set<PeerSide>()
                 let channel = UUID()
                 var channelCreated = false
                 var restartStarted = false
@@ -695,10 +713,17 @@ struct PeerSessionIntegrationTests {
 
                 for await observed in events {
                     switch observed.event {
+                    case .dtlsState(.connected) where restartStarted:
+                        newAssociations.insert(observed.side)
                     case .connectionState(.connected):
                         if restartStarted {
                             restartedConnections.insert(observed.side)
                             if restartedConnections == Set([.offerer, .answerer]), !sentAfterRestart {
+                                if expectNewAssociation {
+                                    #expect(newAssociations == Set([.offerer, .answerer]))
+                                    return
+                                }
+                                #expect(newAssociations.isEmpty)
                                 sentAfterRestart = true
                                 offerer.submit(
                                     .send(channel, Data("after restart".utf8), binary: false)

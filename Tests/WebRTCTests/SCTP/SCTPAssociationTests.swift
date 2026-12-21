@@ -110,6 +110,17 @@ struct SCTPAssociationTests {
         #expect(afterAcknowledgement.isEmpty)
     }
 
+    @Test("Both handshake legs advertise RE-CONFIG for stream reset")
+    func streamResetNegotiation() async throws {
+        let (initiator, responder) = makePeers()
+        let initial = try datagram(from: await initiator.start(at: 0))
+        let reply = try datagram(from: await responder.receive(initial, at: 1))
+        // Supported Extensions parameter with a single RE-CONFIG chunk type.
+        for packet in [initial, reply] {
+            #expect(packet.dropFirst(32).range(of: Data([0x80, 0x08, 0, 5, 130])) != nil)
+        }
+    }
+
     @Test("negotiates data-channel capacity from both INIT stream counts")
     func handshakeNegotiatesMaximumChannels() async throws {
         let initiator = SCTPAssociation(

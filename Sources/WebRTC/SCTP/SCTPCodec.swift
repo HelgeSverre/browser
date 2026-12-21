@@ -161,6 +161,7 @@ public enum SCTPCodec {
             outboundStreams: outboundStreams,
             inboundStreams: inboundStreams,
             initialTSN: initialTSN,
+            supportedExtensions: parameters[0x8008] ?? Data(),
             stateCookie: parameters[7]
         )
     }
@@ -173,6 +174,9 @@ public enum SCTPCodec {
         append(initial.inboundStreams, to: &value)
         append(initial.initialTSN, to: &value)
         if let cookie = initial.stateCookie { try appendParameter(type: 7, value: cookie, to: &value) }
+        if !initial.supportedExtensions.isEmpty {
+            try appendParameter(type: 0x8008, value: initial.supportedExtensions, to: &value)
+        }
         return value
     }
 

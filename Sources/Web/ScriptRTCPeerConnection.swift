@@ -930,9 +930,8 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         guard let parsed = ParsedICECandidate.parse(candidateString) else {
             throw JSHostException("OperationError", "Invalid ICE candidate string")
         }
-        // RTCIceCandidate first initializes from its dictionary, then parses
-        // the candidate attribute. A supported `ufrag` extension is therefore
-        // the candidate's effective generation identifier.
+        // Trickle signaling may tag the generation in the candidate line.
+        // Keep this transport check separate from the public dictionary fields.
         let effectiveUsernameFragment = parsed.usernameFragment ?? usernameFragment
         try validateRemoteICEGeneration(effectiveUsernameFragment)
         transport.submit(.addCandidate(candidateString, usernameFragment: effectiveUsernameFragment))

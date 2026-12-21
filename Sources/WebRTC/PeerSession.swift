@@ -297,6 +297,20 @@ actor PeerSession {
             // applied to that agent immediately. `localWasOffer` describes a
             // prior negotiation, so it cannot distinguish these messages.
             if let ice, appliedRemoteCredentials == credentials || !isOffer {
+                // A restart offer can provisionally keep DTLS. The answer
+                // determines whether the remote association also survived.
+                if !isOffer, appliedRemoteCredentials == nil, dtlsIsConnected, let localDescription,
+                    !canReuseDTLS(
+                        with: document,
+                        localDescription: localDescription,
+                        localWasOffer: localWasOffer
+                    )
+                {
+                    let generation = transportGeneration
+                    await closeDataChannelsAfterTerminalTransport()
+                    await retireDTLSAssociation()
+                    guard isCurrentTransportGeneration(generation) else { return }
+                }
                 try await applyRemoteDescription(document, to: ice)
                 remoteDescriptionNeedsApplication = false
                 await applyPendingRemoteCandidates()
@@ -566,13 +580,14 @@ actor PeerSession {
         let generation = transportGeneration
         dtlsEvents = Task { [weak self, events = association.events] in
             for await event in events {
-                await self?.receive(event, generation: generation)
+                await self?.receive(event, generation: generation, association: association)
             }
         }
     }
 
-    private func receive(_ event: RTCDTLSEvent, generation: UInt64) async {
-        guard !closed, generation == transportGeneration else { return }
+    private func receive(_ event: RTCDTLSEvent, generation: UInt64, association: OpenSSLDTLSAssociation) async
+    {
+        guard isCurrentTransportGeneration(generation, association: association) else { return }
         switch event {
         case .stateChanged(let state):
             output.yield(.dtlsState(state))
@@ -1375,25 +1390,29 @@ actor PeerSession {
         transportGeneration &+= 1
         iceEvents?.cancel()
         iceEvents = nil
+        await retireDTLSAssociation()
+        if let ice { await ice.close() }
+        await mdnsPublisher.close()
+        ice = nil
+        appliedRemoteCredentials = nil
+        gatheringServers = []
+        gatheringRelayOnly = false
+    }
+
+    private func retireDTLSAssociation() async {
         dtlsEvents?.cancel()
         dtlsEvents = nil
         sctpTimer?.cancel()
         sctpTimer = nil
         mediaFeedbackTimer?.task.cancel()
         mediaFeedbackTimer = nil
-        if let dtls { await dtls.close() }
-        if let ice { await ice.close() }
-        await mdnsPublisher.close()
-        ice = nil
+        let retired = dtls
         dtls = nil
         dtlsRole = nil
         dtlsIsConnected = false
         authenticatedRemoteFingerprint = nil
         activeLocalTLSID = nil
         activeRemoteTLSID = nil
-        appliedRemoteCredentials = nil
-        gatheringServers = []
-        gatheringRelayOnly = false
         if sctp != nil { emitSCTPState(.closed) }
         sctp = nil
         reportedSCTPState = nil
@@ -1406,6 +1425,7 @@ actor PeerSession {
         hasReportedMissingDTLS = false
         streamByChannel.removeAll()
         channelByStream.removeAll()
+        await retired?.close()
     }
 
     private func shutdown() async {

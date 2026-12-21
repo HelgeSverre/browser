@@ -108,6 +108,9 @@ public actor SCTPAssociation {
         return min(outbound, inbound)
     }
 
+    // RFC 6525 advertises RE-CONFIG in Supported Extensions on both handshake legs.
+    private static let supportedExtensions = Data([130])
+
     /// Begins association setup by emitting an INIT packet. Repeated calls while
     /// setup is in progress do not alter state or allocate a new verification tag.
     public func start(at time: SCTPInstant) -> [SCTPOutput] {
@@ -124,7 +127,8 @@ public actor SCTPAssociation {
                             advertisedReceiverWindow: configuration.advertisedReceiverWindow,
                             outboundStreams: configuration.outboundStreams,
                             inboundStreams: configuration.inboundStreams,
-                            initialTSN: configuration.initialTSN
+                            initialTSN: configuration.initialTSN,
+                            supportedExtensions: Self.supportedExtensions
                         )
                     )
                 ]
@@ -371,6 +375,7 @@ public actor SCTPAssociation {
             outboundStreams: configuration.outboundStreams,
             inboundStreams: configuration.inboundStreams,
             initialTSN: configuration.initialTSN,
+            supportedExtensions: Self.supportedExtensions,
             stateCookie: issuedCookie
         )
         return [packetOutput(chunks: [.initAck(acknowledgement)])]
