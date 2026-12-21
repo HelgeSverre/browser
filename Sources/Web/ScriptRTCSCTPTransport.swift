@@ -14,9 +14,7 @@ final class ScriptRTCSCTPTransport: ScriptEventTarget {
     let target = DOMEventTarget()
     let listeners: ScriptEventListeners
     weak var wrapperObject: JSObject?
-    /// The peer connection owns this object's lifetime and visits it during
-    /// collection; the SCTP state keeps only the Web IDL association.
-    weak var dtlsTransportObject: JSObject?
+    var dtlsTransportObject: JSObject?
 
     private(set) var state: State = .connecting
     private(set) var maxMessageSize: Double
@@ -60,6 +58,7 @@ final class ScriptRTCSCTPTransport: ScriptEventTarget {
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
         listeners.visitReferences(&graph)
+        if let dtlsTransportObject { graph.visit(.object(dtlsTransportObject)) }
     }
 
     func releaseReferences() {

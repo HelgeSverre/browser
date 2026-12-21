@@ -15,14 +15,6 @@ final class ScriptRTCConnections {
         let event: PeerTransport.Event
     }
 
-    private final class Registration {
-        weak var object: JSObject?
-
-        init(_ object: JSObject) {
-            self.object = object
-        }
-    }
-
     final class Artifacts {
         let dataChannelPrototype: JSObject
         let dataChannelEventPrototype: JSObject
@@ -78,13 +70,18 @@ final class ScriptRTCConnections {
     private let inbox = DocumentInbox<Reply>()
     private let now: @Sendable () -> ContinuousClock.Instant
     private weak var events: EventInterfaces?
-    private var registrations: [Int: Registration] = [:]
+    // A wrapper may disappear through ARC without an explicit close or a
+    // cycle pass. Only live wrappers are native event sources.
+    private let registrations = NSMapTable<NSNumber, JSObject>(
+        keyOptions: .strongMemory,
+        valueOptions: .weakMemory
+    )
     private var nextIdentifier = 0
     private(set) var artifacts: Artifacts?
 
     /// A registered peer connection can enqueue native transport events after
     /// the document's current task queues become empty.
-    var hasActiveConnections: Bool { !registrations.isEmpty }
+    var hasActiveConnections: Bool { registrations.objectEnumerator()?.nextObject() != nil }
 
     init(events: EventInterfaces, now: @escaping @Sendable () -> ContinuousClock.Instant) {
         self.events = events
@@ -104,36 +101,30 @@ final class ScriptRTCConnections {
     func register(_ connection: ScriptRTCPeerConnection, on object: JSObject) {
         nextIdentifier &+= 1
         let identifier = nextIdentifier
-        registrations[identifier] = Registration(object)
-        connection.attachTransportDelivery { [inbox, now] event in
+        registrations.setObject(object, forKey: NSNumber(value: identifier))
+        connection.attachTransportDelivery(identifier: identifier) { [inbox, now] event in
             inbox.post(Reply(identifier: identifier, event: event), at: now())
         }
     }
 
-    func unregister(_ connection: ScriptRTCPeerConnection) {
-        let matches = registrations.compactMap { identifier, registration in
-            (registration.object?.hostState as? ScriptRTCPeerConnection) === connection ? identifier : nil
-        }
-        for identifier in matches {
-            registrations[identifier] = nil
-            inbox.removeAll { $0.identifier == identifier }
-        }
+    func unregister(identifier: Int) {
+        registrations.removeObject(forKey: NSNumber(value: identifier))
+        inbox.removeAll { $0.identifier == identifier }
     }
 
     func discard() {
-        let registrations = Array(registrations.values)
-        self.registrations.removeAll()
+        let objects = registrations.objectEnumerator()?.allObjects ?? []
+        registrations.removeAllObjects()
         inbox.removeAll { _ in true }
-        for registration in registrations {
-            (registration.object?.hostState as? ScriptRTCPeerConnection)?.discardTransport()
+        for case let object as JSObject in objects {
+            (object.hostState as? ScriptRTCPeerConnection)?.discardTransport()
         }
     }
 
     func deliver(before deadline: ContinuousClock.Instant?, in context: JSContext) throws -> Bool {
         guard let reply = inbox.take(before: deadline)?.message else { return false }
         guard let events, let artifacts,
-            let registration = registrations[reply.identifier],
-            let object = registration.object,
+            let object = registrations.object(forKey: NSNumber(value: reply.identifier)),
             let connection = object.hostState as? ScriptRTCPeerConnection
         else {
             return true
