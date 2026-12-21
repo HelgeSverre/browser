@@ -278,6 +278,47 @@ import Web
         #expect(parts[1] == "#000000|1|0,0,0,255")
     }
 
+    @Test func canvasTextUsesFontAndTextStateForFillAndStroke() async throws {
+        let page = Page(
+            html: """
+                <canvas width=64 height=24></canvas>
+                <script>
+                  const ctx = document.querySelector("canvas").getContext("2d");
+                  const alpha = () => Array.from(ctx.getImageData(0, 0, 64, 24).data)
+                    .filter((_, index) => index % 4 === 3).reduce((total, value) => total + value, 0);
+                  const defaults = [ctx.font, ctx.textAlign, ctx.textBaseline].join("|");
+                  ctx.font = "16px sans-serif";
+                  ctx.textAlign = "right";
+                  ctx.textBaseline = "top";
+                  ctx.save();
+                  ctx.textAlign = "invalid";
+                  ctx.textBaseline = "invalid";
+                  ctx.font = "invalid";
+                  const accepted = [ctx.font, ctx.textAlign, ctx.textBaseline].join("|");
+                  ctx.fillStyle = "#ff0000";
+                  ctx.fillText("A", 20, 0);
+                  const filled = alpha();
+                  ctx.strokeStyle = "#0000ff";
+                  ctx.strokeText("A", 50, 0);
+                  const stroked = alpha();
+                  ctx.fillText("A", 0, 0, 0);
+                  ctx.strokeText("A", 0, 0, -1);
+                  const zeroMaximumWidth = alpha();
+                  ctx.restore();
+                  document.title = [defaults, accepted, filled > 0, stroked > filled,
+                    zeroMaximumWidth === stroked, ctx.textAlign, ctx.textBaseline].join("|");
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "10px sans-serif|start|alphabetic|16px sans-serif|right|top|true|true|true|start|alphabetic"
+        )
+    }
+
     @Test func drawImageRespectsTransformsAndToDataURLHandlesEncodingZeroAndTaint() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [CanvasImageProtocol.self]

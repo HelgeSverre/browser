@@ -1,5 +1,6 @@
 import CSS
 import CoreGraphics
+import CoreText
 import DOM
 import Foundation
 import Graphics
@@ -109,6 +110,7 @@ private struct CanvasDrawingState {
     var globalAlpha = 1.0
     var globalCompositeOperation = "source-over"
     var imageSmoothingEnabled = true
+    var text = CanvasTextState()
 
     var cgLineCap: CGLineCap {
         switch lineCap {
@@ -173,6 +175,169 @@ private struct CanvasDrawingState {
             ? String(Int(roundedAlpha))
             : String(roundedAlpha)
         return "rgba(\(r), \(g), \(b), \(alphaText))"
+    }
+}
+
+private struct CanvasTextState {
+    var font = CanvasFont.default
+    var align = "start"
+    var baseline = "alphabetic"
+}
+
+private struct CanvasFont {
+    static let `default` = CanvasFont(
+        css: "10px sans-serif",
+        size: 10,
+        coreText: CTFontCreateWithName("Helvetica" as CFString, 10, nil)
+    )
+
+    let css: String
+    let size: CGFloat
+    let coreText: CTFont
+
+    static func parse(_ css: String) -> CanvasFont? {
+        let source = css.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !source.isEmpty else { return nil }
+
+        var index = source.startIndex
+        while index < source.endIndex {
+            skipWhitespace(in: source, index: &index)
+            let start = index
+            while index < source.endIndex, !source[index].isWhitespace { index = source.index(after: index) }
+            let token = source[start..<index]
+            guard let size = fontSize(in: token), size >= 0 else { continue }
+
+            skipWhitespace(in: source, index: &index)
+            guard index < source.endIndex else { return nil }
+            let family = firstFamily(in: source[index...])
+            guard !family.isEmpty else { return nil }
+            return CanvasFont(
+                css: source,
+                size: CGFloat(size),
+                coreText: CTFontCreateWithName(
+                    coreTextName(for: family) as CFString,
+                    CGFloat(size),
+                    nil
+                )
+            )
+        }
+        return nil
+    }
+
+    private static func skipWhitespace(in source: String, index: inout String.Index) {
+        while index < source.endIndex, source[index].isWhitespace {
+            index = source.index(after: index)
+        }
+    }
+
+    private static func fontSize(in token: Substring) -> Double? {
+        var index = token.startIndex
+        var sawDigit = false
+        var sawDecimalPoint = false
+        while index < token.endIndex {
+            let character = token[index]
+            if character.isNumber {
+                sawDigit = true
+                index = token.index(after: index)
+            } else if character == ".", !sawDecimalPoint {
+                sawDecimalPoint = true
+                index = token.index(after: index)
+            } else {
+                break
+            }
+        }
+        guard sawDigit, let value = Double(token[..<index]) else { return nil }
+        let unitStart = index
+        while index < token.endIndex, token[index].isLetter || token[index] == "%" {
+            index = token.index(after: index)
+        }
+        let unit = token[unitStart..<index].lowercased()
+        let multiplier: Double
+        switch unit {
+        case "px": multiplier = 1
+        case "pt": multiplier = 96.0 / 72.0
+        case "pc": multiplier = 16
+        case "in": multiplier = 96
+        case "cm": multiplier = 96.0 / 2.54
+        case "mm": multiplier = 96.0 / 25.4
+        case "q": multiplier = 96.0 / 101.6
+        default: return nil
+        }
+        guard value.isFinite, (value * multiplier).isFinite else { return nil }
+        return value * multiplier
+    }
+
+    private static func firstFamily(in source: Substring) -> String {
+        let trimmed = source.drop { $0.isWhitespace }
+        guard let first = trimmed.first else { return "" }
+        if first == "\"" || first == "'" {
+            let afterQuote = trimmed.index(after: trimmed.startIndex)
+            guard let closing = trimmed[afterQuote...].firstIndex(of: first) else { return "" }
+            return String(trimmed[afterQuote..<closing])
+        }
+        let family = trimmed.prefix { $0 != "," }
+        return String(family).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func coreTextName(for family: String) -> String {
+        switch family.lowercased() {
+        case "sans-serif", "system-ui", "ui-sans-serif": "Helvetica"
+        case "serif", "ui-serif": "Times New Roman"
+        case "monospace", "ui-monospace": "Menlo"
+        case "cursive": "Apple Chancery"
+        case "fantasy": "Papyrus"
+        default: family
+        }
+    }
+}
+
+private struct CanvasTextLayout {
+    let path: CGPath
+
+    init?(
+        text: String,
+        state: CanvasDrawingState,
+        x: Double,
+        y: Double,
+        maxWidth: Double?
+    ) {
+        guard !text.isEmpty, state.text.font.size > 0 else { return nil }
+        let line = CTLineCreateWithAttributedString(
+            attributedText(text, font: state.text.font.coreText, spacing: .init())
+        )
+        var ascent: CGFloat = 0
+        var descent: CGFloat = 0
+        var leading: CGFloat = 0
+        let width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
+        guard width.isFinite else { return nil }
+        if let maxWidth, maxWidth <= 0 { return nil }
+
+        let alignedX: CGFloat
+        switch state.text.align {
+        case "right", "end": alignedX = CGFloat(x) - width
+        case "center": alignedX = CGFloat(x) - width / 2
+        default: alignedX = CGFloat(x)
+        }
+        let baseline: CGFloat
+        switch state.text.baseline {
+        case "top": baseline = CGFloat(y) + ascent
+        case "hanging": baseline = CGFloat(y) + ascent * 0.8
+        case "middle": baseline = CGFloat(y) + (ascent - descent) / 2
+        case "ideographic", "bottom": baseline = CGFloat(y) - descent
+        default: baseline = CGFloat(y)
+        }
+        var glyphs = glyphPath(line, at: CGPoint(x: alignedX, y: baseline))
+        if let maxWidth, maxWidth.isFinite, width > CGFloat(maxWidth), width > 0 {
+            let scale = CGFloat(maxWidth) / width
+            var condense = CGAffineTransform(translationX: alignedX, y: 0)
+                .scaledBy(x: scale, y: 1)
+                .translatedBy(x: -alignedX, y: 0)
+            guard let condensed = glyphs.copy(using: &condense) else { return nil }
+            glyphs = condensed
+        }
+        var transform = state.transform
+        guard let transformed = glyphs.copy(using: &transform) else { return nil }
+        path = transformed
     }
 }
 
@@ -343,6 +508,7 @@ final class CanvasBindings {
             Self.installStateMethods(on: context, bridge: bridge)
             Self.installTransformMethods(on: context, bridge: bridge)
             Self.installRectAndPathMethods(on: context, bridge: bridge)
+            Self.installTextMethods(on: context, bridge: bridge)
             context.method("createPattern", length: 2) { [weak bridge] receiver, arguments in
                 _ = try CanvasContext.from(receiver)
                 return try bridge?.canvases.createPattern(arguments) ?? .null
@@ -504,6 +670,40 @@ final class CanvasBindings {
                 try CanvasContext.from(receiver).state.imageSmoothingEnabled = value.isTruthy
             }
         )
+        context.accessor(
+            "font",
+            get: { .string(try CanvasContext.from($0).state.text.font.css) },
+            set: { [weak bridge] receiver, value in
+                guard let bridge else { return }
+                let target = try CanvasContext.from(receiver)
+                let font = try bridge.context.string(value)
+                if let parsed = CanvasFont.parse(font) { target.state.text.font = parsed }
+            }
+        )
+        context.accessor(
+            "textAlign",
+            get: { .string(try CanvasContext.from($0).state.text.align) },
+            set: { [weak bridge] receiver, value in
+                guard let bridge else { return }
+                let target = try CanvasContext.from(receiver)
+                let align = try bridge.context.string(value)
+                if ["start", "end", "left", "right", "center"].contains(align) {
+                    target.state.text.align = align
+                }
+            }
+        )
+        context.accessor(
+            "textBaseline",
+            get: { .string(try CanvasContext.from($0).state.text.baseline) },
+            set: { [weak bridge] receiver, value in
+                guard let bridge else { return }
+                let target = try CanvasContext.from(receiver)
+                let baseline = try bridge.context.string(value)
+                if ["top", "hanging", "middle", "alphabetic", "ideographic", "bottom"].contains(baseline) {
+                    target.state.text.baseline = baseline
+                }
+            }
+        )
     }
 
     private static func installStateMethods(on context: JSHostInterface, bridge: ScriptBridge) {
@@ -658,6 +858,83 @@ final class CanvasBindings {
         path.addLine(to: p3)
         path.closeSubpath()
         return path
+    }
+
+    private static func installTextMethods(on context: JSHostInterface, bridge: ScriptBridge) {
+        context.method("fillText", length: 3) { [weak bridge] receiver, arguments in
+            guard let bridge else { return .undefined }
+            let target = try CanvasContext.from(receiver)
+            guard arguments.count >= 3 else { throw JSError.type("fillText requires text, x, and y") }
+            let text = try bridge.context.string(arguments[0])
+            let x = try bridge.context.number(arguments[1])
+            let y = try bridge.context.number(arguments[2])
+            let maxWidth = try Self.textMaxWidth(arguments, in: bridge.context)
+            guard x.isFinite, y.isFinite,
+                let layout = CanvasTextLayout(
+                    text: text,
+                    state: target.state,
+                    x: x,
+                    y: y,
+                    maxWidth: maxWidth
+                ),
+                let bitmap = target.ensureBitmap()
+            else { return .undefined }
+            if !target.state.fillStyle.originClean { target.originClean = false }
+            if bitmap.fillPath(
+                layout.path,
+                evenOdd: false,
+                paint: target.state.fillStyle.paint,
+                transform: target.state.transform,
+                alpha: target.state.globalAlpha,
+                blendMode: target.state.cgBlendMode,
+                clips: target.state.clips
+            ) {
+                bridge.needsLayout = true
+            }
+            return .undefined
+        }
+        context.method("strokeText", length: 3) { [weak bridge] receiver, arguments in
+            guard let bridge else { return .undefined }
+            let target = try CanvasContext.from(receiver)
+            guard arguments.count >= 3 else { throw JSError.type("strokeText requires text, x, and y") }
+            let text = try bridge.context.string(arguments[0])
+            let x = try bridge.context.number(arguments[1])
+            let y = try bridge.context.number(arguments[2])
+            let maxWidth = try Self.textMaxWidth(arguments, in: bridge.context)
+            guard x.isFinite, y.isFinite,
+                let layout = CanvasTextLayout(
+                    text: text,
+                    state: target.state,
+                    x: x,
+                    y: y,
+                    maxWidth: maxWidth
+                ),
+                let bitmap = target.ensureBitmap()
+            else { return .undefined }
+            if !target.state.strokeStyle.originClean { target.originClean = false }
+            if bitmap.strokePath(
+                layout.path,
+                transform: target.state.transform,
+                paint: target.state.strokeStyle.paint,
+                lineWidth: target.state.lineWidth,
+                lineCap: target.state.cgLineCap,
+                lineJoin: target.state.cgLineJoin,
+                miterLimit: target.state.miterLimit,
+                lineDash: target.state.lineDash,
+                lineDashOffset: target.state.lineDashOffset,
+                alpha: target.state.globalAlpha,
+                blendMode: target.state.cgBlendMode,
+                clips: target.state.clips
+            ) {
+                bridge.needsLayout = true
+            }
+            return .undefined
+        }
+    }
+
+    private static func textMaxWidth(_ arguments: [JSValue], in context: JSContext) throws -> Double? {
+        guard arguments.count >= 4 else { return nil }
+        return try context.number(arguments[3])
     }
 
     private static func installRectAndPathMethods(on context: JSHostInterface, bridge: ScriptBridge) {
