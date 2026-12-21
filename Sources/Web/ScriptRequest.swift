@@ -17,7 +17,7 @@ final class ScriptRequest: JSReferenceHolder {
         var method = "GET"
         var mode = "cors"
         var credentials = ScriptCredentials.sameOrigin
-        var cache = "default"
+        var cache = FetchCacheMode.default
         var redirect = "follow"
         var integrity = ""
         var keepalive = false
@@ -101,13 +101,11 @@ final class ScriptRequest: JSReferenceHolder {
         let bodyValue = try dictionary.field("body") ?? .null
         let streaming = streams.contains(bodyValue)
         let body = try streaming ? nil : ScriptBodyInit(bodyValue, in: context)
-        if let cache = try dictionary.string(
-            "cache",
-            allowed: [
-                "default", "no-store", "reload", "no-cache", "force-cache", "only-if-cached",
-            ]
-        ) {
-            options.cache = cache
+        if let cache = try dictionary.string("cache") {
+            guard let value = FetchCacheMode(rawValue: cache) else {
+                throw JSError.type("Invalid cache mode")
+            }
+            options.cache = value
         }
         if let credentials = try dictionary.string("credentials") {
             guard let value = ScriptCredentials(rawValue: credentials) else {
@@ -177,7 +175,7 @@ final class ScriptRequest: JSReferenceHolder {
             options.method = normalized
         }
         guard options.mode != "navigate",
-            options.cache != "only-if-cached" || options.mode == "same-origin",
+            options.cache != .onlyIfCached || options.mode == "same-origin",
             options.mode != "no-cors" || ["GET", "HEAD", "POST"].contains(options.method)
         else { throw JSError.type("Invalid request mode") }
         self.options = options
@@ -269,7 +267,7 @@ final class ScriptRequest: JSReferenceHolder {
         interface.getter("method") { .string(try require($0).options.method) }
         interface.getter("mode") { .string(try require($0).options.mode) }
         interface.getter("credentials") { .string(try require($0).options.credentials.rawValue) }
-        interface.getter("cache") { .string(try require($0).options.cache) }
+        interface.getter("cache") { .string(try require($0).options.cache.rawValue) }
         interface.getter("redirect") { .string(try require($0).options.redirect) }
         interface.getter("integrity") { .string(try require($0).options.integrity) }
         interface.getter("referrer") { .string(try require($0).options.referrer) }
@@ -359,7 +357,6 @@ final class ScriptRequest: JSReferenceHolder {
         }
         guard let target = URL(string: url), target.isWebAddress,
             options.redirect == "follow", options.integrity.isEmpty, !options.keepalive,
-            let cacheMode = FetchCacheMode(rawValue: options.cache),
             let fetchMode = ScriptFetchMode(rawValue: options.mode)
         else { throw JSError.type("Unsupported fetch options") }
 
@@ -390,7 +387,7 @@ final class ScriptRequest: JSReferenceHolder {
             referrer: referrer,
             method: method,
             headers: headers.author,
-            cacheMode: cacheMode,
+            cacheMode: options.cache,
             credentials: options.credentials,
             policy: settings.policy,
             fetchMode: fetchMode,

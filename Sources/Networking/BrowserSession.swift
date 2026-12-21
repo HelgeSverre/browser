@@ -751,13 +751,7 @@ public actor BrowserSession {
                 let cookieContext: CookieContext =
                     crossedSite ? kind.crossSiteContext(for: method) : .sameSite
                 guard requestPolicy?.allows(current) ?? true else { throw BrowserSessionError.policyRejected }
-                let effectiveCachePolicy: URLRequest.CachePolicy =
-                    (restartTime != nil || automation.cacheDisabled)
-                    ? .reloadIgnoringLocalCacheData : cachePolicy
-                var request = URLRequest(
-                    url: current,
-                    cachePolicy: effectiveCachePolicy
-                )
+                var request = URLRequest(url: current, cachePolicy: cachePolicy)
                 request.setValue(
                     automation.userAgentOverride ?? Self.userAgent,
                     forHTTPHeaderField: "User-Agent"
@@ -822,7 +816,15 @@ public actor BrowserSession {
                 for (name, value) in automation.extraHTTPHeaders {
                     request.setValue(value, forHTTPHeaderField: name)
                 }
+                if restartTime != nil || automation.cacheDisabled {
+                    request.cachePolicy = .reloadIgnoringLocalCacheData
+                }
                 hop?.prepare(&request)
+                // Disabling the cache makes a cache-only request a miss. It
+                // must never turn that request into a network load.
+                if script?.cacheMode == .onlyIfCached, request.cachePolicy != .returnCacheDataDontLoad {
+                    throw URLError(.resourceUnavailable)
+                }
                 let collector = ResponseCollector(
                     limit: max(0, maxBytes),
                     downloadFolder: downloadFolder,
