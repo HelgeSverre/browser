@@ -124,6 +124,7 @@ public final class PeerTransport: Sendable {
         /// Consumers use this to surface the DTLS transport object without
         /// inferring it from ICE or SCTP lifecycle changes.
         case dtlsState(RTCDTLSState)
+        case remoteCertificates([Data])
         case connectionState(State)
         case sctpState(SCTPState)
         case selectedPair(ICECandidatePair)

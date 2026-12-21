@@ -333,7 +333,9 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
     private(set) var transportObjects: ScriptRTCTransportObjects?
 
     private var channels: [WeakChannel] = []
-    private var selectedCandidatePair: ICECandidatePair?
+    private let iceInfo = ScriptICEInfo()
+    private var selectedCandidatePair: ICECandidatePair? { iceInfo.selected }
+    private var remoteCertificates: [Data] = []
     /// These mirror only native `PeerTransport` indications. They are never
     /// derived from RTCPeerConnection's aggregate states.
     private var nativeICETransportState: ScriptRTCIceTransport.State = .new
@@ -736,10 +738,12 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             throw JSError.type("Invalid RTCSdpType")
         }
 
-        if resolvedType != "rollback", let description = try? RTCSDP.parse(resolvedSDP) {
+        let parsedDescription = resolvedType == "rollback" ? nil : try? RTCSDP.parse(resolvedSDP)
+        if let description = parsedDescription {
             updateNegotiatedTransceivers(
                 from: description,
-                setsCurrentDirection: resolvedType == "answer"
+                setsCurrentDirection: resolvedType == "answer",
+                context: context
             )
             ensureSCTPTransport(
                 negotiatedBy: description,
@@ -749,6 +753,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             )
         }
 
+        updateICEInfo(parsedDescription, local: true, type: resolvedType)
         signalingGeneration &+= 1
         let currentGen = signalingGeneration
         if signalingState != previousState {
@@ -883,7 +888,8 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             }
             updateNegotiatedTransceivers(
                 from: description,
-                setsCurrentDirection: type == "answer"
+                setsCurrentDirection: type == "answer",
+                context: context
             )
             ensureSCTPTransport(
                 negotiatedBy: description,
@@ -895,6 +901,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             )
         }
 
+        updateICEInfo(parsedDescription, local: false, type: type)
         if signalingState != previousState {
             try events.dispatch(DOMEvent(type: "signalingstatechange"), on: peerObject)
         }
@@ -903,6 +910,48 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         } else {
             transport.submit(.remoteDescription(sdp: sdp, isOffer: type == "offer"))
             configureMediaTransportIfReady()
+        }
+    }
+
+    private func updateICEInfo(_ document: RTCSDPDocument?, local: Bool, type: String) {
+        if type == "rollback" {
+            iceInfo.rollback()
+            // Only an association from a completed negotiation survives rollback.
+            if let sctpTransport {
+                let current = currentRemoteDescription.flatMap { try? RTCSDP.parse($0.data.sdp) }
+                if let section = current?.media.first(where: { !$0.isRejected && $0.sctpPort != nil }) {
+                    sctpTransport.state.updateRemoteMaxMessageSize(section.maxMessageSize)
+                } else {
+                    sctpTransport.state.closeWithPeerConnection()
+                    self.sctpTransport = nil
+                }
+            }
+            return
+        }
+        guard let document, let description = try? primaryTransport(in: document) else { return }
+        let credentials = description.iceCredentials
+        var generation = local ? iceInfo.local : iceInfo.remote
+        if generation.credentials != credentials {
+            iceInfo.beginChange()
+            generation = ScriptICEGeneration(credentials: credentials)
+            iceInfo.selected = nil
+        }
+        if type == "answer" { iceInfo.commit() }
+        for candidate in description.candidates {
+            generation.add(
+                ScriptRTCIceCandidate(
+                    candidate: "candidate:" + RTCSDP.serialize(candidate),
+                    sdpMid: nil,
+                    sdpMLineIndex: nil,
+                    usernameFragment: credentials?.usernameFragment,
+                    relayProtocol: nil,
+                    url: nil
+                )
+            )
+        }
+        if local { iceInfo.local = generation } else { iceInfo.remote = generation }
+        if iceInfo.role == "unknown", type == "answer" || type == "pranswer" {
+            iceInfo.role = local ? "controlled" : "controlling"
         }
     }
 
@@ -934,6 +983,16 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         // Keep this transport check separate from the public dictionary fields.
         let effectiveUsernameFragment = parsed.usernameFragment ?? usernameFragment
         try validateRemoteICEGeneration(effectiveUsernameFragment)
+        iceInfo.remote.add(
+            ScriptRTCIceCandidate(
+                candidate: candidateString,
+                sdpMid: sdpMid,
+                sdpMLineIndex: sdpMLineIndex,
+                usernameFragment: effectiveUsernameFragment ?? iceInfo.remote.credentials?.usernameFragment,
+                relayProtocol: nil,
+                url: nil
+            )
+        )
         transport.submit(.addCandidate(candidateString, usernameFragment: effectiveUsernameFragment))
     }
 
@@ -1046,7 +1105,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
 
         case .candidate(let value, let mid, let index, let usernameFragment):
             let candidate = context.makeHostObject(prototype: artifacts.iceCandidatePrototype)
-            candidate.hostState = ScriptRTCIceCandidate(
+            let signaled = ScriptRTCIceCandidate(
                 candidate: value,
                 sdpMid: mid,
                 sdpMLineIndex: index,
@@ -1054,6 +1113,8 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
                 relayProtocol: nil,
                 url: nil
             )
+            iceInfo.local.add(signaled)
+            candidate.hostState = signaled
             try events.dispatch(
                 DOMEvent(type: "icecandidate"),
                 on: peerObject,
@@ -1112,6 +1173,10 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             iceConnectionState = next
             try events.dispatch(DOMEvent(type: "iceconnectionstatechange"), on: peerObject)
 
+        case .remoteCertificates(let certificates):
+            remoteCertificates = certificates
+            transportObjects?.dtlsState.certificates = certificates
+
         case .dtlsState(let state):
             let transportState = ScriptRTCDTLSTransport.State(state)
             nativeDTLSTransportState = transportState
@@ -1148,7 +1213,14 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             }
 
         case .selectedPair(let pair):
-            selectedCandidatePair = pair
+            guard iceInfo.selected != pair else { return }
+            iceInfo.selected = pair
+            if let transportObjects {
+                try events.dispatch(
+                    DOMEvent(type: "selectedcandidatepairchange"),
+                    on: transportObjects.iceObject
+                )
+            }
 
         case .incomingChannel(let handle, let definition):
             guard channel(for: handle) == nil, let timers else { return }
@@ -1490,7 +1562,8 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
 
     private func updateNegotiatedTransceivers(
         from document: RTCSDPDocument,
-        setsCurrentDirection: Bool
+        setsCurrentDirection: Bool,
+        context: JSContext? = nil
     ) {
         var available = rtpState.transceivers
         for section in document.media where section.kind == .audio || section.kind == .video {
@@ -1501,6 +1574,11 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
                 } ?? available.firstIndex { $0.kind == kind }
             guard let index else { continue }
             let transceiver = available.remove(at: index)
+            if let context, let events, !section.isRejected {
+                let dtls = ensureTransportObjects(in: context, events: events).dtlsObject
+                transceiver.sender.dtlsTransport = dtls
+                transceiver.receiver.dtlsTransport = dtls
+            }
             transceiver.updateNegotiated(
                 mid: section.mid,
                 currentDirection: setsCurrentDirection
@@ -1545,6 +1623,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
     ) -> ScriptRTCTransportObjects {
         if let transportObjects { return transportObjects }
         let created = ScriptRTCTransportBindings.makeObjects(
+            info: iceInfo,
             prototypes: transportPrototypes,
             iceState: nativeICETransportState,
             gatheringState: nativeICEGatheringState,
@@ -1552,6 +1631,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             in: context,
             events: events
         )
+        created.dtlsState.certificates = remoteCertificates
         transportObjects = created
         return created
     }

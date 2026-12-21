@@ -1,6 +1,62 @@
 import DOM
+import Foundation
 import JavaScript
 import WebRTC
+
+/// Keep signaled candidates separately from the native numeric endpoints.
+/// In particular, a selected mDNS candidate must retain its public name.
+struct ScriptICEGeneration {
+    var credentials: ICECredentials?
+    var candidates: [ScriptRTCIceCandidate] = []
+
+    mutating func add(_ candidate: ScriptRTCIceCandidate) {
+        guard
+            candidate.usernameFragment == nil || candidate.usernameFragment == credentials?.usernameFragment,
+            !candidates.contains(where: { $0.candidate == candidate.candidate })
+        else { return }
+        candidates.append(candidate)
+    }
+
+    func selected(_ native: ICECandidate) -> ScriptRTCIceCandidate {
+        if let match = candidates.first(where: {
+            guard let value = $0.parsed else { return false }
+            return value.foundation == native.foundation && value.port == Int(native.endpoint.port)
+                && value.priority == Int(native.priority) && value.protocolName == native.transport.rawValue
+        }) {
+            return match
+        }
+        // An unsignaled peer-reflexive address is private.
+        return ScriptRTCIceCandidate(
+            candidate: "",
+            sdpMid: nil,
+            sdpMLineIndex: nil,
+            usernameFragment: credentials?.usernameFragment,
+            relayProtocol: nil,
+            url: nil
+        )
+    }
+}
+
+final class ScriptICEInfo {
+    var local = ScriptICEGeneration()
+    var remote = ScriptICEGeneration()
+    var role = "unknown"
+    var selected: ICECandidatePair?
+
+    private var previous: (ScriptICEGeneration, ScriptICEGeneration, ICECandidatePair?, String)?
+
+    func beginChange() {
+        if previous == nil { previous = (local, remote, selected, role) }
+    }
+
+    func commit() { previous = nil }
+
+    func rollback() {
+        guard let previous else { return }
+        (local, remote, selected, role) = previous
+        self.previous = nil
+    }
+}
 
 /// Realm-local WebRTC transport wrappers. They intentionally retain no native
 /// transport: `PeerTransport` delivers Sendable state indications through the
@@ -28,13 +84,16 @@ final class ScriptRTCIceTransport: ScriptEventTarget {
 
     private(set) var state: State
     private(set) var gatheringState: GatheringState
+    let info: ScriptICEInfo
 
     init(
+        info: ScriptICEInfo,
         state: State = .new,
         gatheringState: GatheringState = .new,
         events: EventInterfaces
     ) {
         self.state = state
+        self.info = info
         self.gatheringState = gatheringState
         listeners = events.listeners.forSingleTarget()
     }
@@ -52,6 +111,7 @@ final class ScriptRTCIceTransport: ScriptEventTarget {
     }
 
     func closeWithPeerConnection() {
+        info.selected = nil
         state = .closed
     }
 
@@ -78,6 +138,7 @@ final class ScriptRTCDTLSTransport: ScriptEventTarget {
     let listeners: ScriptEventListeners
     weak var wrapperObject: JSObject?
     weak var iceTransportObject: JSObject?
+    var certificates: [Data] = []
 
     private(set) var state: State
 
@@ -144,7 +205,14 @@ enum ScriptRTCTransportBindings {
         return state
     }
 
-    static func install(in context: JSContext, events: EventInterfaces) -> ScriptRTCTransportPrototypes {
+    static func install(in context: JSContext, events: EventInterfaces, candidatePrototype: JSObject)
+        -> ScriptRTCTransportPrototypes
+    {
+        func candidate(_ state: ScriptRTCIceCandidate, in context: JSContext) -> JSValue {
+            let object = context.makeHostObject(prototype: candidatePrototype)
+            object.hostState = state
+            return .object(object)
+        }
         let ice = context.installHostInterface("RTCIceTransport", inheriting: events.targetPrototype) {
             interface in
             interface.getter("state") {
@@ -155,9 +223,45 @@ enum ScriptRTCTransportBindings {
                 let transport: ScriptRTCIceTransport = try require($0, expected: "RTCIceTransport")
                 return .string(transport.gatheringState.rawValue)
             }
+            interface.getter("component") {
+                let _: ScriptRTCIceTransport = try require($0, expected: "RTCIceTransport")
+                return .string("rtp")
+            }
+            interface.getter("role") {
+                let transport: ScriptRTCIceTransport = try require($0, expected: "RTCIceTransport")
+                return .string(transport.info.role)
+            }
+            for (side, key) in [("Local", \ScriptICEInfo.local), ("Remote", \ScriptICEInfo.remote)] {
+                interface.method("get" + side + "Parameters", length: 0) { [weak context] receiver, _ in
+                    let transport: ScriptRTCIceTransport = try require(receiver, expected: "RTCIceTransport")
+                    guard let context, let credentials = transport.info[keyPath: key].credentials else {
+                        return .null
+                    }
+                    let result = try context.makeObject()
+                    result["usernameFragment"] = .string(credentials.usernameFragment)
+                    result["password"] = .string(credentials.password)
+                    return .object(result)
+                }
+                interface.method("get" + side + "Candidates", length: 0) { [weak context] receiver, _ in
+                    guard let context else { throw JSError.host("Context closed") }
+                    let transport: ScriptRTCIceTransport = try require(receiver, expected: "RTCIceTransport")
+                    return try context.makeArray(
+                        transport.info[keyPath: key].candidates.map { candidate($0, in: context) }
+                    )
+                }
+            }
+            interface.method("getSelectedCandidatePair", length: 0) { [weak context] receiver, _ in
+                let transport: ScriptRTCIceTransport = try require(receiver, expected: "RTCIceTransport")
+                let info = transport.info
+                guard let context, let pair = info.selected else { return .null }
+                let object = try context.makeObject()
+                object["local"] = candidate(info.local.selected(pair.local), in: context)
+                object["remote"] = candidate(info.remote.selected(pair.remote), in: context)
+                return .object(object)
+            }
             installEventHandlers(
                 on: interface,
-                types: ["statechange", "gatheringstatechange"],
+                types: ["statechange", "gatheringstatechange", "selectedcandidatepairchange"],
                 require: { try require($0, expected: "RTCIceTransport") as ScriptRTCIceTransport }
             )
         }
@@ -171,6 +275,13 @@ enum ScriptRTCTransportBindings {
                 let transport: ScriptRTCDTLSTransport = try require($0, expected: "RTCDtlsTransport")
                 return .string(transport.state.rawValue)
             }
+            interface.method("getRemoteCertificates", length: 0) { [weak context] receiver, _ in
+                guard let context else { throw JSError.host("Context closed") }
+                let transport: ScriptRTCDTLSTransport = try require(receiver, expected: "RTCDtlsTransport")
+                return try context.makeArray(
+                    transport.certificates.map { try context.makeArrayBuffer(copying: Array($0)) }
+                )
+            }
             installEventHandlers(
                 on: interface,
                 types: ["statechange"],
@@ -181,6 +292,7 @@ enum ScriptRTCTransportBindings {
     }
 
     static func makeObjects(
+        info: ScriptICEInfo,
         prototypes: ScriptRTCTransportPrototypes,
         iceState: ScriptRTCIceTransport.State,
         gatheringState: ScriptRTCIceTransport.GatheringState,
@@ -190,6 +302,7 @@ enum ScriptRTCTransportBindings {
     ) -> ScriptRTCTransportObjects {
         let iceObject = context.makeHostObject(prototype: prototypes.ice)
         let iceTransport = ScriptRTCIceTransport(
+            info: info,
             state: iceState,
             gatheringState: gatheringState,
             events: events

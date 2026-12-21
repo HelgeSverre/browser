@@ -42,11 +42,14 @@ struct OpenSSLDTLSAssociationTests {
         await relay.install(client: client, server: server)
         var serverEvents = server.events.makeAsyncIterator()
 
+        #expect(await client.peerCertificate() == nil)
         try await server.start()
         try await client.start()
 
         #expect(await client.state == .connected)
         #expect(await server.state == .connected)
+        #expect(await client.peerCertificate() == serverIdentity.certificateDER)
+        #expect(await server.peerCertificate() == clientIdentity.certificateDER)
         let clientSRTP = try await client.exportSRTPKeyingMaterial()
         let serverSRTP = try await server.exportSRTPKeyingMaterial()
         #expect(clientSRTP.profile == .aes128CMHMACSHA1_80)

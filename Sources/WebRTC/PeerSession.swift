@@ -590,6 +590,13 @@ actor PeerSession {
         guard isCurrentTransportGeneration(generation, association: association) else { return }
         switch event {
         case .stateChanged(let state):
+            if state == .connected {
+                let certificate = await association.peerCertificate()
+                guard isCurrentTransportGeneration(generation, association: association) else { return }
+                output.yield(.remoteCertificates(certificate.map { [$0] } ?? []))
+            } else if state == .connecting {
+                output.yield(.remoteCertificates([]))
+            }
             output.yield(.dtlsState(state))
             switch state {
             case .connecting:

@@ -231,6 +231,11 @@ struct MediaStreamTests {
                       video: {deviceId: {exact: "first"}, width: {min: 800}}
                     });
                   } catch (error) { missing = error.constraint; }
+                  const required = await navigator.mediaDevices.getUserMedia({video: {facingMode: {exact: "user"}}});
+                  const front = required.getVideoTracks()[0];
+                  if (front.getSettings().deviceId !== "first" || front.getSettings().facingMode !== "user")
+                    throw new Error("required orientation");
+                  front.stop();
                   const preferred = await navigator.mediaDevices.getUserMedia({video: {facingMode: "environment"}});
                   if (preferred.getVideoTracks()[0].getSettings().deviceId !== "second") throw new Error("facing preference");
                   document.title = [track.getSettings().deviceId, rejected, missing, grouped].join("|");
@@ -380,6 +385,8 @@ struct MediaStreamTests {
                     facingMode: {exact: ["environment", "left"]},
                     advanced: [{width: 640, height: 720}, {aspectRatio: 16 / 9, frameRate: 55}]
                   });
+                  check(track.getSettings().groupId === settings.groupId &&
+                        track.getConstraints().groupId.ideal === otherGroup, "unmatched group preference");
                   check(Array.isArray(track.getConstraints().deviceId.exact), "singleton list");
                   check(track.getSettings().width === 1280 && track.getSettings().frameRate === 55, "advanced set");
                   await track.applyConstraints({frameRate: {exact: 30}});
