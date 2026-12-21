@@ -437,6 +437,8 @@ struct ScriptWebRTCTests {
                 <script>
                 (async () => {
                   const connection = new RTCPeerConnection();
+                  const audio = connection.addTransceiver("audio");
+                  const before = audio.sender.transport;
                   connection.createDataChannel("channel");
                   await connection.setLocalDescription(await connection.createOffer());
                   const sctp = connection.sctp;
@@ -449,10 +451,17 @@ struct ScriptWebRTCTests {
                     ice instanceof RTCIceTransport && ice instanceof EventTarget,
                     sctp.transport === dtls,
                     dtls.iceTransport === ice,
+                    before === null && audio.sender.transport === dtls && audio.receiver.transport === dtls,
+                    ice.getLocalParameters().usernameFragment === connection.localDescription.sdp.match(/a=ice-ufrag:([^\\r\\n]+)/)[1],
+                    ice.getRemoteParameters() === null && ice.getRemoteCandidates().length === 0,
+                    Array.isArray(ice.getLocalCandidates()) && ice.getSelectedCandidatePair() === null,
+                    dtls.getRemoteCertificates().length === 0,
                     initialStates.includes(ice.state),
                     ["new", "connecting", "connected", "closed", "failed"].includes(dtls.state),
                     ["new", "gathering", "complete"].includes(ice.gatheringState)
                   ];
+                  await connection.setLocalDescription({type: "rollback"});
+                  checks.push(connection.sctp === null && ice.getLocalParameters() === null);
                   connection.close();
                   checks.push(
                     sctp.state === "closed" && dtls.state === "closed" && ice.state === "closed"
@@ -465,7 +474,7 @@ struct ScriptWebRTCTests {
         )
         defer { page.close() }
         try await page.prepare(session: BrowserSession())
-        #expect(page.title == "true,true,true,true,true,true,true,true,true")
+        #expect(page.title == Array(repeating: "true", count: 15).joined(separator: ","))
         #expect(page.diagnostics.isEmpty)
     }
 
@@ -531,6 +540,15 @@ struct ScriptWebRTCTests {
                     candidate: "candidate:1 1 udp 100 192.0.2.1 5000 typ host",
                     sdpMid: "0"
                   }));
+                  const ice = pc1.sctp.transport.iceTransport;
+                  const remote = ice.getRemoteCandidates();
+                  const parameters = ice.getRemoteParameters();
+                  parameters.password = "changed";
+                  const received = remote.pop();
+                  const snapshots = received instanceof RTCIceCandidate && received.address === "192.0.2.1" &&
+                    ice.getRemoteCandidates().length === 1 && ice.getLocalCandidates().length > 0 &&
+                    ice.getRemoteParameters().password === pc2.sctp.transport.iceTransport.getLocalParameters().password &&
+                    ice.role === "controlling" && pc2.sctp.transport.iceTransport.role === "controlled";
                   const addMissingMid = await rejectName(pc1.addIceCandidate({
                     candidate: "candidate:1 1 udp 100 192.0.2.1 5000 typ host"
                   }));
@@ -564,6 +582,12 @@ struct ScriptWebRTCTests {
                   const restartedOffer = await pc1.createOffer();
                   const newUfrag = restartedOffer.sdp.match(/a=ice-ufrag:([^\\r\\n]+)/)?.[1];
 
+                  const remoteBefore = ice.getRemoteCandidates().map(c => c.candidate).join("|");
+                  await pc1.setLocalDescription(restartedOffer);
+                  const rotated = ice.getLocalParameters().usernameFragment === newUfrag;
+                  await pc1.setLocalDescription({type: "rollback"});
+                  const restored = ice.getLocalParameters().usernameFragment === oldUfrag &&
+                    ice.getRemoteCandidates().map(c => c.candidate).join("|") === remoteBefore;
                   pc1.close();
                   pc2.close();
 
@@ -577,12 +601,12 @@ struct ScriptWebRTCTests {
                     earlyAnswerErr,
                     earlyCandErr,
                     trickle,
-                    stablePromoted,
+                    stablePromoted, snapshots,
                     addNull, addEmpty, addValid, addMissingMid, addMalformed,
                     addUnsupported, candidateErrors.length === 0,
                     implicitState, afterRollback,
                     legacyOffer.type === "offer",
-                    Boolean(oldUfrag && newUfrag && oldUfrag !== newUfrag)
+                    Boolean(oldUfrag && newUfrag && oldUfrag !== newUfrag && rotated && restored)
                   ].join("|");
                 })();
                 </script>
@@ -595,8 +619,8 @@ struct ScriptWebRTCTests {
         #expect(page.diagnostics.isEmpty)
         #expect(
             page.title
-                == "true|true|true|have-local-offer>stable>have-local-offer>stable|gathering>complete|true|"
-                + "InvalidStateError|InvalidStateError|true|true|"
+                == "true|true|true|have-local-offer>stable>have-local-offer>stable>have-local-offer>stable|gathering>complete|true|"
+                + "InvalidStateError|InvalidStateError|true|true|true|"
                 + "ok|ok|ok|TypeError|OperationError|ok|true|"
                 + "have-local-offer|stable|true|true"
         )

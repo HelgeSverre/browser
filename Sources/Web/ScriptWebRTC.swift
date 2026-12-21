@@ -632,7 +632,11 @@ enum ScriptWebRTC {
         let iceEvent = installIceEvent(in: context, events: events)
         let iceErrorEvent = installIceErrorEvent(in: context, events: events)
         let dataChannelPrototype = installDataChannel(in: context, events: events)
-        let transportPrototypes = ScriptRTCTransportBindings.install(in: context, events: events)
+        let transportPrototypes = ScriptRTCTransportBindings.install(
+            in: context,
+            events: events,
+            candidatePrototype: iceCandidatePrototype
+        )
         let sctpTransportPrototype = installSCTPTransport(in: context, events: events)
         let dataChannelEvent = installDataChannelEvent(in: context, events: events)
         let trackEvent = installTrackEvent(in: context, events: events)

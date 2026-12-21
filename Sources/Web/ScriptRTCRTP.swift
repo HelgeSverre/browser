@@ -97,6 +97,7 @@ final class ScriptRTCRtpSender: JSReferenceHolder {
     // released from `releaseReferences()` when the owning connection is
     // collected or closed.
     var wrapperObject: JSObject?
+    var dtlsTransport: JSObject?
     weak var peerState: ScriptRTCRtpPeerState?
     var onTrackChanged: (() -> Void)?
 
@@ -145,6 +146,7 @@ final class ScriptRTCRtpSender: JSReferenceHolder {
     }
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
+        if let dtlsTransport { graph.visit(.object(dtlsTransport)) }
         if let trackObject { graph.visit(.object(trackObject)) }
         streamObjects.claimStorage()
         for stream in streamObjects { graph.visit(.object(stream)) }
@@ -156,6 +158,7 @@ final class ScriptRTCRtpSender: JSReferenceHolder {
         }
         trackObject = nil
         streamObjects.removeAll()
+        dtlsTransport = nil
         wrapperObject = nil
         onTrackChanged = nil
     }
@@ -171,6 +174,7 @@ final class ScriptRTCRtpReceiver: JSReferenceHolder {
     // Receivers remain observable through `getReceivers()` even when script
     // has not yet retained the receiver wrapper itself.
     var wrapperObject: JSObject?
+    var dtlsTransport: JSObject?
 
     private(set) var audioStatistics: (ssrc: UInt32, counters: ScriptRTCAudioReceptionStatistics)?
 
@@ -199,6 +203,7 @@ final class ScriptRTCRtpReceiver: JSReferenceHolder {
     func setStreams(_ streams: [JSObject]) { streamObjects = streams }
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
+        if let dtlsTransport { graph.visit(.object(dtlsTransport)) }
         if let trackObject { graph.visit(.object(trackObject)) }
         streamObjects.claimStorage()
         for stream in streamObjects { graph.visit(.object(stream)) }
@@ -210,6 +215,7 @@ final class ScriptRTCRtpReceiver: JSReferenceHolder {
         }
         trackObject = nil
         streamObjects.removeAll()
+        dtlsTransport = nil
         wrapperObject = nil
     }
 }
@@ -459,7 +465,10 @@ enum ScriptRTCRtpBindings {
                 let sender: ScriptRTCRtpSender = try require(receiver, expected: "RTCRtpSender")
                 return sender.trackObject.map(JSValue.object) ?? .null
             }
-            interface.getter("transport") { _ in .null }
+            interface.getter("transport") { receiver in
+                let state: ScriptRTCRtpSender = try require(receiver, expected: "RTCRtpSender")
+                return state.dtlsTransport.map(JSValue.object) ?? .null
+            }
             interface.method("getParameters", length: 0) { receiver, _ in
                 let sender: ScriptRTCRtpSender = try require(receiver, expected: "RTCRtpSender")
                 return try parametersObject(for: sender, in: context)
@@ -506,7 +515,10 @@ enum ScriptRTCRtpBindings {
                 let state: ScriptRTCRtpReceiver = try require(receiver, expected: "RTCRtpReceiver")
                 return state.trackObject.map(JSValue.object) ?? .null
             }
-            interface.getter("transport") { _ in .null }
+            interface.getter("transport") { receiver in
+                let state: ScriptRTCRtpReceiver = try require(receiver, expected: "RTCRtpReceiver")
+                return state.dtlsTransport.map(JSValue.object) ?? .null
+            }
             interface.method("getParameters", length: 0) { _, _ in try emptyParametersObject(in: context) }
             interface.method("getContributingSources", length: 0) { _, _ in try context.makeArray([]) }
             interface.method("getSynchronizationSources", length: 0) { _, _ in try context.makeArray([]) }

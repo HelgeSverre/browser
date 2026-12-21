@@ -235,6 +235,17 @@ public actor OpenSSLDTLSAssociation {
         continuation.finish()
     }
 
+    func peerCertificate() -> Data? {
+        guard let session = try? nativeSession() else { return nil }
+        let count = rtc_dtls_peer_certificate(session, nil, 0)
+        guard count > 0 else { return nil }
+        var bytes = Data(count: count)
+        let copied = bytes.withUnsafeMutableBytes {
+            rtc_dtls_peer_certificate(session, $0.bindMemory(to: UInt8.self).baseAddress, count)
+        }
+        return copied == count ? bytes : nil
+    }
+
     private func processHandshakeResult(_ result: rtc_dtls_result_t) async throws {
         if result.rawValue < 0 { throw fail(.handshakeFailed(nativeError())) }
         try await drainOutboundDatagrams()

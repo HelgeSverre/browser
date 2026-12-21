@@ -369,6 +369,21 @@ bool rtc_dtls_is_handshake_complete(const rtc_dtls_session_t *session) {
   return session != NULL && session->ssl != NULL &&
          SSL_is_init_finished(session->ssl);
 }
+size_t rtc_dtls_peer_certificate(const rtc_dtls_session_t *session,
+                                 uint8_t *output, size_t capacity) {
+  if (!rtc_dtls_is_handshake_complete(session))
+    return 0;
+  // The verifier accepts only a single fingerprint-bound peer certificate.
+  X509 *peer = SSL_get0_peer_certificate(session->ssl);
+  int size = peer == NULL ? 0 : i2d_X509(peer, NULL);
+  if (size <= 0)
+    return 0;
+  if (output != NULL &&
+      (capacity < (size_t)size || i2d_X509(peer, &output) != size))
+    return 0;
+  return (size_t)size;
+}
+
 bool rtc_dtls_is_compatible_webrtc_alpn(const uint8_t *protocol,
                                         size_t protocol_length) {
   // RFC 8833 section 2 recommends that an endpoint willing to accept
