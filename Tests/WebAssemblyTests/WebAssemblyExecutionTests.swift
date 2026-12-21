@@ -1,5 +1,6 @@
 import Testing
-import WebAssembly
+
+@testable import WebAssembly
 
 @Suite("WebAssembly execution")
 struct WebAssemblyExecutionTests {
