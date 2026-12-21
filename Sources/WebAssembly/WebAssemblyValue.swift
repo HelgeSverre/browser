@@ -4,6 +4,7 @@ public enum WebAssemblyValue: Equatable {
     case i64(Int64)
     case f32(UInt32)
     case f64(UInt64)
+    case v128(UInt128)
     case function(WebAssemblyFunction?)
     case external(WebAssemblyExternalReference?)
 
@@ -13,6 +14,7 @@ public enum WebAssemblyValue: Equatable {
         case .i64: .i64
         case .f32: .f32
         case .f64: .f64
+        case .v128: .v128
         case .function: .nullable(.function)
         case .external: .nullable(.external)
         }

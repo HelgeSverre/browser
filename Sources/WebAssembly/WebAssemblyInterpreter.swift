@@ -100,6 +100,7 @@ struct WebAssemblyInterpreter {
                 let index = Int(UInt32(bitPattern: try stack.popI32()))
                 let depth = index < depths.count ? depths[index] : fallback
                 if !branch(depth, frame: &frame) { return leave(frame) }
+            case .vector(let op): try stack.vector(op)
             case .numeric(let opcode): try stack.numeric(opcode)
             case .saturatingConversion(let opcode): try stack.saturatingConversion(opcode)
             case .callIndirect(let type, let table):
@@ -202,7 +203,7 @@ extension WebAssemblyValue {
         case .f64: self = .f64(0)
         case .reference(let reference):
             self = reference.heapType == .function ? .function(nil) : .external(nil)
-        case .v128: throw WebAssemblyTrap.typeMismatch
+        case .v128: self = .v128(0)
         }
     }
 }

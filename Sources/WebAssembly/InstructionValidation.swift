@@ -52,10 +52,11 @@ extension InstructionValidator {
             return .tableGet(index)
         case 0x28...0x3e: return try memoryAccess(opcode)
         case 0x3f, 0x40:
-            try context.checkMemory(reader.readUnsignedLEB32())
+            let index = try reader.readUnsignedLEB32()
+            try context.checkMemory(index)
             if opcode == 0x40 { try pop(.i32) }
             try push(.i32)
-            return opcode == 0x40 ? .memoryGrow : .memorySize
+            return opcode == 0x40 ? .memoryGrow(index) : .memorySize(index)
         case 0x23, 0x41...0x44, 0xd0, 0xd2:
             let value = try reader.readConstantOperand(opcode)
             try pushConstant(value)
@@ -70,6 +71,7 @@ extension InstructionValidator {
             try push(.i32)
             return .refIsNull
         case 0xfc: return try extendedInstruction()
+        case 0xfd: return try vectorInstruction()
         default: throw Failure.unsupportedInstruction(opcode: opcode, offset: reader.offset - 1)
         }
     }
@@ -85,6 +87,7 @@ extension InstructionValidator {
         case .i64: try push(.i64)
         case .f32: try push(.f32)
         case .f64: try push(.f64)
+        case .v128: try push(.v128)
         case .globalGet(let index): try push(context.global(index).value)
         case .refNull(let heap):
             let type = Value.nullable(heap)

@@ -5,6 +5,49 @@ import Web
 
 @Suite("WebAssembly in a script realm")
 struct ScriptWebAssemblyTests {
+    @Test func tableUsesItsDeclaredAddressType() async throws {
+        let page = Page(
+            html: """
+                <script>
+                const table = new WebAssembly.Table({element:"externref",address:"i64",initial:1n,maximum:3n});
+                table.set(0n,"a");
+                const before = table.grow(1n,"b");
+                let rejected = false;
+                try {table.get(0)} catch(e){rejected = e instanceof TypeError}
+                document.title = String(table.length === 2n && before === 1n && table.get(0n) === "a" && table.get(1n) === "b" && rejected);
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true")
+    }
+
+    @Test func integerLanesCrossTheScriptBoundaryAsBigInts() async throws {
+        // (i64) -> i64, splat and extract the second lane.
+        let bytes: [UInt8] = [
+            0, 97, 115, 109, 1, 0, 0, 0, 1, 6, 1, 96, 1, 126, 1, 126, 3, 2, 1, 0, 7, 5, 1, 1, 102, 0, 0, 10,
+            11, 1, 9, 0, 32, 0, 253, 18, 253, 29, 1, 11,
+        ]
+        let page = Page(
+            html: """
+                <script>
+                const f = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array(\(bytes)))).exports.f;
+                let rejected = false;
+                try {f(2)} catch(e){rejected = e instanceof TypeError}
+                document.title = String(rejected && f(-9007199254740993n) === -9007199254740993n && f(18446744073709551615n) === -1n);
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true")
+    }
+
     // Import e.f: i32 -> i32 and export g(x) = f(x) + 1.
     static let callbackBytes: [UInt8] = [
         0, 97, 115, 109, 1, 0, 0, 0, 1, 6, 1, 96, 1, 127, 1, 127,

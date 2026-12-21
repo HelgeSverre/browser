@@ -294,7 +294,7 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
         self.init(magnitude, negative: negative)
     }
 
-    init(bitPattern: UInt64, signed: Bool) {
+    package init(bitPattern: UInt64, signed: Bool) {
         if signed {
             self.init(twosComplement: [bitPattern])
         } else {
@@ -303,7 +303,7 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
     }
 
     /// Both signed and unsigned 64-bit stores retain the same low word.
-    var lowWord: UInt64 {
+    package var lowWord: UInt64 {
         let magnitude = words.first ?? 0
         return negative ? 0 &- magnitude : magnitude
     }

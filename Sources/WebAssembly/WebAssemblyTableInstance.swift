@@ -41,6 +41,7 @@ public final class WebAssemblyTableInstance {
 
     public let element: WebAssemblyHeapType
     public let maximum: Int?
+    package let uses64BitAddresses: Bool
     public var count: Int { slots.count }
     package var identity: ObjectIdentifier { ObjectIdentifier(slots) }
     private let capacity: Int
@@ -52,7 +53,8 @@ public final class WebAssemblyTableInstance {
         element: WebAssemblyHeapType,
         minimum: Int,
         maximum: Int? = nil,
-        limits: WebAssemblyExecutionLimits = .init()
+        limits: WebAssemblyExecutionLimits = .init(),
+        uses64BitAddresses: Bool = false
     ) throws {
         let budget = WebAssemblyExecutionBudget(fuel: limits.fuel) { false }
         try self.init(
@@ -60,6 +62,7 @@ public final class WebAssemblyTableInstance {
             minimum: minimum,
             maximum: maximum,
             limits: limits,
+            uses64BitAddresses: uses64BitAddresses,
             owner: nil,
             budget: budget
         )
@@ -70,10 +73,12 @@ public final class WebAssemblyTableInstance {
         minimum: Int,
         maximum: Int?,
         limits: WebAssemblyExecutionLimits,
+        uses64BitAddresses: Bool = false,
         owner: AnyObject?,
         budget: WebAssemblyExecutionBudget
     ) throws {
         try WebAssemblyValueType.nullable(element).checkSupported()
+        self.uses64BitAddresses = uses64BitAddresses
         self.element = element
         self.maximum = maximum
         fuel = limits.fuel
@@ -89,6 +94,7 @@ public final class WebAssemblyTableInstance {
     }
 
     private init(exporting table: WebAssemblyTableInstance) {
+        uses64BitAddresses = table.uses64BitAddresses
         element = table.element
         maximum = table.maximum
         capacity = table.capacity

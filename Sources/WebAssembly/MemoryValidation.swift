@@ -15,16 +15,22 @@ extension InstructionValidator {
         default: throw Failure.unsupportedInstruction(opcode: opcode, offset: reader.offset - 1)
         }
 
-        let flags = try reader.readUnsignedLEB32()
-        guard flags < 128, flags & 63 <= naturalAlignment else { throw Failure.invalidAlignment }
-        try context.checkMemory(flags & 64 == 0 ? 0 : reader.readUnsignedLEB32())
-        let offset = try reader.readUnsignedLEB64(or: .truncatedSectionContents)
-        guard let offset = UInt32(exactly: offset) else { throw Failure.invalidMemoryOffset }
+        let (memory, offset) = try memoryArgument(naturalAlignment: naturalAlignment)
         let store = opcode >= 0x36
         if store { try pop(type) }
         try pop(.i32)
         if !store { try push(type) }
-        return .memoryAccess(opcode: opcode, offset: offset)
+        return .memoryAccess(opcode: opcode, offset: offset, memory: memory)
+    }
+
+    mutating func memoryArgument(naturalAlignment: UInt32) throws -> (UInt32, UInt32) {
+        let flags = try reader.readUnsignedLEB32()
+        guard flags < 128, flags & 63 <= naturalAlignment else { throw Failure.invalidAlignment }
+        let memory: UInt32 = flags & 64 == 0 ? 0 : try reader.readUnsignedLEB32()
+        try context.checkMemory(memory)
+        let offset = try reader.readUnsignedLEB64(or: .truncatedSectionContents)
+        guard let offset = UInt32(exactly: offset) else { throw Failure.invalidMemoryOffset }
+        return (memory, offset)
     }
 
     mutating func extendedInstruction() throws -> Instruction {
@@ -39,14 +45,18 @@ extension InstructionValidator {
             guard let count = context.dataCount else { throw Failure.missingDataCount }
             guard data < count else { throw Failure.invalidData(data) }
             if opcode == 9 { return .dataDrop(data) }
-            try context.checkMemory(reader.readUnsignedLEB32())
+            let memory = try reader.readUnsignedLEB32()
+            try context.checkMemory(memory)
             try bulkOperands()
-            return .memoryInit(data)
+            return .memoryInit(data, memory: memory)
         case 10, 11:
-            try context.checkMemory(reader.readUnsignedLEB32())
-            if opcode == 10 { try context.checkMemory(reader.readUnsignedLEB32()) }
+            let destination = try reader.readUnsignedLEB32()
+            try context.checkMemory(destination)
+            let source = opcode == 10 ? try reader.readUnsignedLEB32() : destination
+            try context.checkMemory(source)
             try bulkOperands()
-            return opcode == 10 ? .memoryCopy : .memoryFill
+            return opcode == 10
+                ? .memoryCopy(destination: destination, source: source) : .memoryFill(destination)
         case 12, 13:
             let element = try reader.readUnsignedLEB32()
             guard element < context.elements.count else { throw Failure.invalidElement(element) }

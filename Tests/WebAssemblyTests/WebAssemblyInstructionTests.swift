@@ -179,11 +179,14 @@ struct WebAssemblyInstructionTests {
         #expect(throws: WebAssemblyBinaryError.unsignedLEB32Overflow) {
             try check([0x0c, 0x80, 0x80, 0x80, 0x80, 0x10, 0x0b])
         }
-        let module = try makeModule([0xfd, 1, 0x0b])
-        #expect(throws: Failure.unsupportedInstruction(opcode: 0xfd, offset: module.bytes.count - 3)) {
+        let module = try makeModule([0xfd, 0x9a, 1, 0x0b])
+        #expect(throws: Failure.unsupportedExtendedInstruction(opcode: 0x9a, offset: module.bytes.count - 4))
+        {
             try module.validate()
         }
-        #expect(throws: Failure.unsupportedType(.v128)) { try check([0, 0x0b], results: [0x7b]) }
+        try check([0, 0x0b], results: [0x7b])
+        #expect(throws: Failure.invalidLane) { try check([0, 0xfd, 0x1b, 4, 0x0b]) }
+        #expect(throws: Failure.typeMismatch) { try check([0x41, 0, 0xfd, 0x4d, 0x0b]) }
     }
 
     @Test("bounds cover nested control, live operands, repeated signatures and the full instruction stream")
