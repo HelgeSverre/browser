@@ -69,7 +69,7 @@ struct DeclarationTests {
     }
 
     @Test("canvas gradient colors preserve CSS syntax provenance")
-    func gradientColors() {
+    func gradientColors() throws {
         let hex = try #require(GradientColor("#f00"))
         #expect(hex.rgba == SIMD4<Float>(1, 0, 0, 1))
         #expect(hex.isLegacy)
@@ -89,7 +89,7 @@ struct DeclarationTests {
     }
 
     @Test("canvas gradients parse light-dark in the light scheme")
-    func gradientLightDarkColors() {
+    func gradientLightDarkColors() throws {
         let color = try #require(GradientColor("light-dark(rgb(0, 255, 0), rgb(0, 0, 255))"))
         #expect(color.rgba == SIMD4<Float>(0, 1, 0, 1))
         #expect(color.isLegacy)

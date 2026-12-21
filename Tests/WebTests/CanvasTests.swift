@@ -337,8 +337,12 @@ import Web
                 <canvas width=64 height=24></canvas>
                 <script>
                   const ctx = document.querySelector("canvas").getContext("2d");
-                  const alpha = () => Array.from(ctx.getImageData(0, 0, 64, 24).data)
-                    .filter((_, index) => index % 4 === 3).reduce((total, value) => total + value, 0);
+                  const alpha = () => {
+                    const bytes = ctx.getImageData(0, 0, 64, 24).data;
+                    let total = 0;
+                    for (let index = 3; index < bytes.length; index += 4) total += bytes[index];
+                    return total;
+                  };
                   const defaults = [ctx.font, ctx.textAlign, ctx.textBaseline].join("|");
                   ctx.font = "16px sans-serif";
                   ctx.textAlign = "right";
