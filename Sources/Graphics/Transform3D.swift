@@ -53,11 +53,34 @@ public struct Transform3D: Sendable, Equatable {
     /// where it is in front of the viewer.
     package var facesBackward: Bool { homography.determinant < 0 }
 
+    /// True when the flattened projective map collapses the z = 0 plane.
+    package var isSingular: Bool { abs(homography.determinant) <= 1e-12 }
+
     /// The point in the plane's parent space, or nil behind the viewer.
     package func project(_ point: CGPoint) -> CGPoint? {
         let mapped = homography * SIMD3(point.x, point.y, 1)
         guard mapped.z > Self.nearPlane else { return nil }
         return CGPoint(x: mapped.x / mapped.z, y: mapped.y / mapped.z)
+    }
+
+    /// Map a point in the plane's parent space back to the z = 0 plane, or nil
+    /// when the transform is singular or the preimage lies behind the viewer.
+    package func unproject(_ point: CGPoint) -> CGPoint? {
+        if isIdentity { return point }
+        if let affine {
+            guard abs(affine.a * affine.d - affine.b * affine.c) > 1e-12 else { return nil }
+            let local = point.applying(affine.inverted())
+            return local.x.isFinite && local.y.isFinite ? local : nil
+        }
+        let h = homography
+        guard abs(h.determinant) > 1e-12 else { return nil }
+        let mapped = h.inverse * SIMD3(point.x, point.y, 1)
+        guard abs(mapped.z) > 1e-12 else { return nil }
+        let local = CGPoint(x: mapped.x / mapped.z, y: mapped.y / mapped.z)
+        guard local.x.isFinite && local.y.isFinite else { return nil }
+        let forward = h * SIMD3(local.x, local.y, 1)
+        guard forward.z > Self.nearPlane else { return nil }
+        return local
     }
 
     /// The depth of a point after the transform, larger toward the viewer.

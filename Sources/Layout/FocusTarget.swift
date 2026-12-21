@@ -63,12 +63,42 @@ public struct FocusTarget: Sendable, Identifiable, Equatable {
     }
 }
 
-/// Retain only curved boundaries in addition to the rectangular intersection.
+/// Retain only curved boundaries and enclosing 3D/2D transforms in addition to
+/// the rectangular intersection in the current coordinate space.
 struct HitClip: Sendable {
+    private final class OuterTransform: Sendable {
+        let transform: Transform3D
+        let clip: HitClip
+
+        init(transform: Transform3D, clip: HitClip) {
+            self.transform = transform
+            self.clip = clip
+        }
+    }
+
     var bounds: CGRect
     private var curves: [RoundedHitBoundary] = []
+    private var outer: OuterTransform?
+    private(set) var transformDepth = 0
 
     init(bounds: CGRect) { self.bounds = bounds }
+
+    private init(bounds: CGRect, curves: [RoundedHitBoundary], outer: OuterTransform?, transformDepth: Int) {
+        self.bounds = bounds
+        self.curves = curves
+        self.outer = outer
+        self.transformDepth = transformDepth
+    }
+
+    func transformed(by transform: Transform3D) -> Self {
+        if transform.isIdentity { return self }
+        return Self(
+            bounds: .infinite,
+            curves: [],
+            outer: OuterTransform(transform: transform, clip: self),
+            transformDepth: transformDepth + 1
+        )
+    }
 
     func intersecting(_ rect: CGRect, radii: CornerRadii) -> Self {
         var result = self
@@ -80,7 +110,33 @@ struct HitClip: Sendable {
     }
 
     func contains(_ point: CGPoint) -> Bool {
-        bounds.contains(point) && curves.allSatisfy { $0.contains(point) }
+        unprojectAndCheck(point) != nil
+    }
+
+    private func unprojectAndCheck(_ point: CGPoint) -> CGPoint? {
+        let local: CGPoint
+        if let outer {
+            guard let parentPoint = outer.clip.unprojectAndCheck(point),
+                let mapped = outer.transform.unproject(parentPoint)
+            else { return nil }
+            local = mapped
+        } else {
+            local = point
+        }
+        guard bounds.contains(local), curves.allSatisfy({ $0.contains(local) }) else { return nil }
+        return local
+    }
+
+    func projectedBounds(stoppingAtDepth targetDepth: Int = 0) -> CGRect {
+        projecting(bounds, stoppingAtDepth: targetDepth)
+    }
+
+    private func projecting(_ rect: CGRect, stoppingAtDepth targetDepth: Int) -> CGRect {
+        let clipped = bounds.intersection(rect)
+        guard !clipped.isNull, !clipped.isEmpty else { return .null }
+        guard transformDepth > targetDepth, let outer else { return clipped }
+        let mapped = outer.transform.projectedBounds(of: clipped) ?? .infinite
+        return outer.clip.projecting(mapped, stoppingAtDepth: targetDepth)
     }
 }
 
@@ -97,7 +153,7 @@ private struct RoundedHitBoundary: @unchecked Sendable {
 package struct HitRegion: Sendable {
     package let nodeID: ObjectIdentifier
     let clip: HitClip
-    package var rect: CGRect { clip.bounds }
+    package let rect: CGRect
 
     package func contains(_ point: CGPoint) -> Bool { clip.contains(point) }
 
@@ -136,10 +192,23 @@ struct InteractionGeometry {
     private struct RecordedHit {
         let node: Node
         let clip: HitClip
+        let rect: CGRect
         let cursor: String
         let pointerEvents: String
         let selectableText: Bool?
         let containsEmbeddedContent: Bool
+    }
+
+    private struct Context3D {
+        struct Plane {
+            let transform: Transform3D
+            let clipDepth: Int
+            var localBounds: CGRect = .null
+            var hits: [RecordedHit] = []
+        }
+
+        var planes: [Plane] = []
+        var activePlaneIndex: Int?
     }
 
     var textLines: [FocusTarget.TextInput.Line] = []
@@ -150,12 +219,66 @@ struct InteractionGeometry {
     private var painted = Set<ObjectIdentifier>()
     private var styles: [ObjectIdentifier: InteractionStyle] = [:]
     private var hits: [RecordedHit] = []
+    private var contexts3D: [Context3D] = []
+
+    var needsActive3DPlane: Bool {
+        guard let last = contexts3D.last else { return false }
+        return last.activePlaneIndex == nil
+    }
+
+    mutating func begin3DContext() {
+        contexts3D.append(Context3D())
+    }
+
+    mutating func set3DPlane(transform: Transform3D, clipDepth: Int) {
+        guard !contexts3D.isEmpty else { return }
+        let last = contexts3D.count - 1
+        contexts3D[last].planes.append(Context3D.Plane(transform: transform, clipDepth: clipDepth))
+        contexts3D[last].activePlaneIndex = contexts3D[last].planes.count - 1
+    }
+
+    mutating func clearActive3DPlane() {
+        guard !contexts3D.isEmpty else { return }
+        contexts3D[contexts3D.count - 1].activePlaneIndex = nil
+    }
+
+    mutating func end3DContext() {
+        guard let context = contexts3D.popLast() else { return }
+        let nonEmpty = context.planes.filter { !$0.hits.isEmpty }
+        guard !nonEmpty.isEmpty else { return }
+        let order = Plane3D.depthSortedOrder(nonEmpty, transform: \.transform, bounds: \.localBounds)
+        for index in order {
+            for recorded in nonEmpty[index].hits {
+                appendHit(recorded)
+            }
+        }
+    }
+
+    private mutating func appendHit(_ recorded: RecordedHit) {
+        if !contexts3D.isEmpty {
+            let last = contexts3D.count - 1
+            if let index = contexts3D[last].activePlaneIndex {
+                contexts3D[last].planes[index].hits.append(recorded)
+                let planeRect = recorded.clip.projectedBounds(
+                    stoppingAtDepth: contexts3D[last].planes[index].clipDepth
+                )
+                if !planeRect.isNull, !planeRect.isEmpty {
+                    let current = contexts3D[last].planes[index].localBounds
+                    contexts3D[last].planes[index].localBounds =
+                        current.isNull ? planeRect : current.union(planeRect)
+                }
+                return
+            }
+        }
+        hits.append(recorded)
+    }
 
     /// Keep the layout's fragment ownership and tab order. Only hit tests and
     /// the focused text control depend on which part of the document is shown.
     mutating func prepareForScroll(by delta: Double) {
         translation = delta
         hits = []
+        contexts3D = []
         textLines = []
         textOrigin = .zero
     }
@@ -207,11 +330,13 @@ struct InteractionGeometry {
     ) {
         guard !node.tag.hasPrefix("#"), !node.isBlockedByModalDialog else { return }
         let region = clip.intersecting(bounds, radii: radii)
-        guard !region.bounds.isEmpty else { return }
-        hits.append(
+        let projected = region.projectedBounds()
+        guard !projected.isNull, !projected.isEmpty else { return }
+        appendHit(
             RecordedHit(
                 node: node,
                 clip: region,
+                rect: projected,
                 cursor: cursor,
                 pointerEvents: pointerEvents,
                 selectableText: selectableText,
@@ -362,6 +487,7 @@ struct InteractionGeometry {
             return HitRegion(
                 nodeID: id,
                 clip: hit.clip,
+                rect: hit.rect,
                 linkHref: action.linkHref,
                 focusID: action.focusID,
                 cursor: cursor,

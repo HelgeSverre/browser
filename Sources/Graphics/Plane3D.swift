@@ -74,33 +74,47 @@ package struct Plane3D: Sendable {
     /// ordering, or caught in a cycle of intersecting planes, keep tree order.
     package static func depthSorted(_ planes: [Plane3D]) -> [Plane3D] {
         guard planes.count > 1 else { return planes }
-        struct Projection {
-            let bounds: CGRect
-            let inverse: simd_double3x3
-        }
-        let projections: [Projection?] = planes.map { plane in
-            let h = plane.transform.homography
-            guard abs(h.determinant) > 1e-12, let bounds = plane.transform.projectedBounds(of: plane.bounds)
+        return depthSortedOrder(planes, transform: \.transform, bounds: \.bounds).map { planes[$0] }
+    }
+
+    private struct SortProjection {
+        let bounds: CGRect
+        let inverse: simd_double3x3
+    }
+
+    /// Returns indices ordered back to front using the same overlap sampling
+    /// and topological sort used when painting `preserve-3d` contexts.
+    package static func depthSortedOrder<T>(
+        _ items: [T],
+        transform: (T) -> Transform3D,
+        bounds: (T) -> CGRect
+    ) -> [Int] {
+        guard items.count > 1 else { return Array(items.indices) }
+        let projections: [SortProjection?] = items.map { item in
+            let itemTransform = transform(item)
+            let h = itemTransform.homography
+            guard abs(h.determinant) > 1e-12,
+                let projected = itemTransform.projectedBounds(of: bounds(item))
             else {
                 return nil
             }
-            return Projection(bounds: bounds, inverse: h.inverse)
+            return SortProjection(bounds: projected, inverse: h.inverse)
         }
         func local(_ point: CGPoint, in index: Int) -> CGPoint? {
             guard let projection = projections[index] else { return nil }
             let mapped = projection.inverse * SIMD3(point.x, point.y, 1)
             guard abs(mapped.z) > 1e-12 else { return nil }
             let result = CGPoint(x: mapped.x / mapped.z, y: mapped.y / mapped.z)
-            let bounds = planes[index].bounds.insetBy(dx: -0.01, dy: -0.01)
-            return bounds.contains(result) ? result : nil
+            let expanded = bounds(items[index]).insetBy(dx: -0.01, dy: -0.01)
+            return expanded.contains(result) ? result : nil
         }
         // Edges run from the farther plane to the nearer one.
-        var after = Array(repeating: [Int](), count: planes.count)
-        var pending = Array(repeating: 0, count: planes.count)
+        var after = Array(repeating: [Int](), count: items.count)
+        var pending = Array(repeating: 0, count: items.count)
         let samples = 4
-        for a in planes.indices {
+        for a in items.indices {
             guard let first = projections[a] else { continue }
-            for b in planes.indices where b > a {
+            for b in items.indices where b > a {
                 guard let second = projections[b] else { continue }
                 let overlap = first.bounds.intersection(second.bounds)
                 guard !overlap.isNull, overlap.width > 0, overlap.height > 0 else { continue }
@@ -111,8 +125,8 @@ package struct Plane3D: Sendable {
                             y: overlap.minY + overlap.height * (Double(row) + 0.5) / Double(samples)
                         )
                         guard let pa = local(point, in: a), let pb = local(point, in: b) else { continue }
-                        let da = planes[a].transform.depth(of: pa)
-                        let db = planes[b].transform.depth(of: pb)
+                        let da = transform(items[a]).depth(of: pa)
+                        let db = transform(items[b]).depth(of: pb)
                         let tolerance = 1e-3 * max(1, abs(da), abs(db))
                         if abs(da - db) <= tolerance { break search }
                         let (far, near) = da < db ? (a, b) : (b, a)
@@ -123,15 +137,15 @@ package struct Plane3D: Sendable {
                 }
             }
         }
-        var result: [Plane3D] = []
-        result.reserveCapacity(planes.count)
-        var done = Array(repeating: false, count: planes.count)
-        for _ in planes.indices {
+        var result: [Int] = []
+        result.reserveCapacity(items.count)
+        var done = Array(repeating: false, count: items.count)
+        for _ in items.indices {
             let next =
-                planes.indices.first { !done[$0] && pending[$0] == 0 }
-                ?? planes.indices.first { !done[$0] }!
+                items.indices.first { !done[$0] && pending[$0] == 0 }
+                ?? items.indices.first { !done[$0] }!
             done[next] = true
-            result.append(planes[next])
+            result.append(next)
             for near in after[next] { pending[near] -= 1 }
         }
         return result

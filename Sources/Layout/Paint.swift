@@ -348,7 +348,11 @@ private final class PaintPass {
         flow inheritedFlow: FlowPaint? = nil,
         parentPerspective: Transform3D? = nil,
         in3DContext: Bool = false,
-        inTransform: Bool = false
+        inTransform: Bool = false,
+        context3DTransform: Transform3D = .identity,
+        context3DOuterClip: HitClip? = nil,
+        skipHits: Bool = false,
+        inherited3DPlaneHidesBackface: Bool = false
     ) {
         guard stack.hasSpace, recording?.supported != false else { return }
         let space = parent.translated(by: box)
@@ -396,13 +400,131 @@ private final class PaintPass {
         if box.select != nil, box.node.isListBox {
             result.listBoxes.append(ListBoxSnapshot(box, rect: rect))
         }
+        let effects = engine.groupEffects(
+            for: box,
+            rect: local,
+            space: space,
+            parentPerspective: parentPerspective,
+            recording: recording
+        )
+        let boxTransform: Transform3D =
+            effects?.transformEffect?(.now).transform ?? effects?.transform ?? .identity
+        let ownPlaneHidden: Bool
+        let ownHitBase: HitClip
+        let planeTransform: Transform3D
+        let planeClipDepth: Int
+        let opens3DContext: Bool
+        let clears3DPlaneOnExit: Bool
+        let childContext3DTransform: Transform3D
+        let childContext3DOuterClip: HitClip?
+        let childSkipHits: Bool
+        let childPlaneHidesBackface: Bool
+        let childIn3DContext = effects.map(\.preserves3D) ?? in3DContext
+
+        if !in3DContext && effects?.preserves3D != true {
+            let hidesThis =
+                (effects?.hidesBackface == true && boxTransform.facesBackward)
+                || (!boxTransform.isIdentity && boxTransform.isSingular)
+            ownPlaneHidden = skipHits || hidesThis
+            ownHitBase = boxTransform.isIdentity ? inheritedClip : inheritedClip.transformed(by: boxTransform)
+            planeTransform = boxTransform
+            planeClipDepth = ownHitBase.transformDepth
+            opens3DContext = false
+            clears3DPlaneOnExit = false
+            childContext3DTransform = .identity
+            childContext3DOuterClip = nil
+            childSkipHits = ownPlaneHidden
+            childPlaneHidesBackface = false
+        } else if !in3DContext && effects?.preserves3D == true {
+            let accumulated = boxTransform
+            let outerClip = inheritedClip
+            ownPlaneHidden =
+                skipHits
+                || (effects?.hidesBackface == true && accumulated.facesBackward)
+                || (!accumulated.isIdentity && accumulated.isSingular)
+            ownHitBase = accumulated.isIdentity ? outerClip : outerClip.transformed(by: accumulated)
+            planeTransform = accumulated
+            planeClipDepth = ownHitBase.transformDepth
+            opens3DContext = !skipHits
+            clears3DPlaneOnExit = false
+            childContext3DTransform = accumulated
+            childContext3DOuterClip = outerClip
+            childSkipHits = skipHits
+            childPlaneHidesBackface = effects?.hidesBackface == true
+        } else if effects == nil {
+            let accumulated = context3DTransform
+            let outerClip = context3DOuterClip ?? inheritedClip
+            ownPlaneHidden =
+                skipHits
+                || (inherited3DPlaneHidesBackface && accumulated.facesBackward)
+                || (!accumulated.isIdentity && accumulated.isSingular)
+            ownHitBase = inheritedClip
+            planeTransform = accumulated
+            planeClipDepth = outerClip.transformDepth + (accumulated.isIdentity ? 0 : 1)
+            opens3DContext = false
+            clears3DPlaneOnExit = false
+            childContext3DTransform = accumulated
+            childContext3DOuterClip = outerClip
+            childSkipHits = skipHits
+            childPlaneHidesBackface = inherited3DPlaneHidesBackface
+        } else if effects?.preserves3D == true {
+            let accumulated = context3DTransform.concatenating(boxTransform)
+            let outerClip = context3DOuterClip ?? inheritedClip
+            ownPlaneHidden =
+                skipHits
+                || (effects?.hidesBackface == true && accumulated.facesBackward)
+                || (!accumulated.isIdentity && accumulated.isSingular)
+            ownHitBase = accumulated.isIdentity ? outerClip : outerClip.transformed(by: accumulated)
+            planeTransform = accumulated
+            planeClipDepth = ownHitBase.transformDepth
+            opens3DContext = false
+            clears3DPlaneOnExit = !skipHits
+            childContext3DTransform = accumulated
+            childContext3DOuterClip = outerClip
+            childSkipHits = skipHits
+            childPlaneHidesBackface = effects?.hidesBackface == true
+        } else {
+            let accumulated = context3DTransform.concatenating(boxTransform)
+            let outerClip = context3DOuterClip ?? inheritedClip
+            ownPlaneHidden =
+                skipHits
+                || (effects?.hidesBackface == true && accumulated.facesBackward)
+                || (!accumulated.isIdentity && accumulated.isSingular)
+            ownHitBase = accumulated.isIdentity ? outerClip : outerClip.transformed(by: accumulated)
+            planeTransform = accumulated
+            planeClipDepth = ownHitBase.transformDepth
+            opens3DContext = false
+            clears3DPlaneOnExit = !skipHits
+            childContext3DTransform = .identity
+            childContext3DOuterClip = nil
+            childSkipHits = ownPlaneHidden
+            childPlaneHidesBackface = false
+        }
+
+        if opens3DContext {
+            interactions.begin3DContext()
+        }
+        defer {
+            if opens3DContext {
+                interactions.end3DContext()
+            } else if clears3DPlaneOnExit {
+                interactions.clearActive3DPlane()
+            }
+        }
+        if !ownPlaneHidden
+            && (opens3DContext || clears3DPlaneOnExit || (in3DContext && interactions.needsActive3DPlane))
+        {
+            interactions.set3DPlane(transform: planeTransform, clipDepth: planeClipDepth)
+        }
+
         let hitClip =
-            clipPath.map { inheritedClip.intersecting(space.map($0.rect), radii: $0.radii) } ?? inheritedClip
+            clipPath.map { ownHitBase.intersecting(space.map($0.rect), radii: $0.radii) } ?? ownHitBase
+        let fixedBase =
+            box.establishesFixedContainingBlock && !boxTransform.isIdentity ? ownHitBase : inheritedFixedClip
         let fixedClip =
-            clipPath.map { inheritedFixedClip.intersecting(space.map($0.rect), radii: $0.radii) }
-            ?? inheritedFixedClip
+            clipPath.map { fixedBase.intersecting(space.map($0.rect), radii: $0.radii) } ?? fixedBase
         let radii = box.cornerRadii(in: rect.size)
-        if !box.isGenerated {
+        if !box.isGenerated && !ownPlaneHidden {
             interactions.recordHit(
                 box.node,
                 bounds: rect,
@@ -425,17 +547,9 @@ private final class PaintPass {
         }
         let filterStart = result.displayList.commands.count
         let imageStart = recording?.uncachedImages.count ?? 0
-        let effects = engine.groupEffects(
-            for: box,
-            rect: local,
-            space: space,
-            parentPerspective: parentPerspective,
-            recording: recording
-        )
         let childInTransform =
             inTransform || effects?.transform.isIdentity == false || effects?.transformEffect != nil
             || effects?.preserves3D == true || effects?.hasSpatialFilters == true
-        let childIn3DContext = effects.map(\.preserves3D) ?? in3DContext
         let paintViewport = childInTransform ? .infinite : canvas
         let childPerspective = box.childPerspective(in: rect)
         var scrollLayer: CGRect?
@@ -581,6 +695,11 @@ private final class PaintPass {
         let contentStart = result.displayList.commands.count
         let childParent = observe ? ObjectIdentifier(box.node) : observationParent
         let paintContents = {
+            if !ownPlaneHidden && (in3DContext || effects?.preserves3D == true)
+                && self.interactions.needsActive3DPlane
+            {
+                self.interactions.set3DPlane(transform: planeTransform, clipDepth: planeClipDepth)
+            }
             self.paintBoxContents(
                 box,
                 rect: rect,
@@ -594,7 +713,8 @@ private final class PaintPass {
                 pointerEvents: pointerEvents,
                 textVisible: textVisible,
                 ellipsized: ellipsized,
-                viewport: paintViewport
+                viewport: paintViewport,
+                skipHits: ownPlaneHidden
             )
         }
         func paintChild(_ child: Box, flow: FlowPaint? = nil, bandChecked: Bool = false) {
@@ -622,7 +742,11 @@ private final class PaintPass {
                     flow: delayed ? nil : flow,
                     parentPerspective: fixed ? nil : childPerspective,
                     in3DContext: fixed ? false : childIn3DContext,
-                    inTransform: fixed ? false : childInTransform
+                    inTransform: fixed ? false : childInTransform,
+                    context3DTransform: fixed ? .identity : childContext3DTransform,
+                    context3DOuterClip: fixed ? nil : childContext3DOuterClip,
+                    skipHits: fixed ? false : childSkipHits,
+                    inherited3DPlaneHidesBackface: fixed ? false : childPlaneHidesBackface
                 )
             }
             if delayed {
@@ -796,7 +920,8 @@ private final class PaintPass {
         pointerEvents: String,
         textVisible: Bool,
         ellipsized: EllipsizedContent?,
-        viewport: CGRect
+        viewport: CGRect,
+        skipHits: Bool
     ) {
         if box.usesNativeRange, bounds.intersects(viewport) {
             box.paintRange(in: space.snapped(content), commands: &result.displayList.commands)
@@ -825,13 +950,15 @@ private final class PaintPass {
                     inlineBounds[id] = inlineBounds[id]?.union(rect) ?? rect
                 }
             }
-            interactions.recordHit(
-                target,
-                bounds: rect,
-                clippingTo: contentClip,
-                cursor: cursor,
-                pointerEvents: pointerEvents
-            )
+            if !skipHits {
+                interactions.recordHit(
+                    target,
+                    bounds: rect,
+                    clippingTo: contentClip,
+                    cursor: cursor,
+                    pointerEvents: pointerEvents
+                )
+            }
         }
         paintReplacedContent(
             box,
@@ -843,7 +970,8 @@ private final class PaintPass {
             contentClip: contentClip,
             cursor: cursor,
             pointerEvents: pointerEvents,
-            viewport: viewport
+            viewport: viewport,
+            skipHits: skipHits
         )
         paintLines(
             box,
@@ -854,7 +982,8 @@ private final class PaintPass {
             port: port,
             textVisible: textVisible,
             ellipsized: ellipsized,
-            viewport: viewport
+            viewport: viewport,
+            skipHits: skipHits
         )
     }
 
@@ -906,7 +1035,8 @@ private final class PaintPass {
         contentClip: HitClip,
         cursor: String,
         pointerEvents: String,
-        viewport: CGRect
+        viewport: CGRect,
+        skipHits: Bool
     ) {
         paintImage(box, rect: rect, content: content, in: space, viewport: viewport)
         if box.node.tag == "video", box.node["controls"] != nil,
@@ -935,14 +1065,16 @@ private final class PaintPass {
             )
         {
             result.displayList.append(child, at: origin, clippedTo: contentClip.bounds)
-            interactions.recordHit(
-                box.node,
-                bounds: space.map(content),
-                clippingTo: contentClip,
-                cursor: cursor,
-                pointerEvents: pointerEvents,
-                containsEmbeddedContent: true
-            )
+            if !skipHits {
+                interactions.recordHit(
+                    box.node,
+                    bounds: space.map(content),
+                    clippingTo: contentClip,
+                    cursor: cursor,
+                    pointerEvents: pointerEvents,
+                    containsEmbeddedContent: true
+                )
+            }
         }
     }
 
@@ -1038,11 +1170,12 @@ private final class PaintPass {
         port: ScrollPort?,
         textVisible: Bool,
         ellipsized: EllipsizedContent?,
-        viewport: CGRect
+        viewport: CGRect,
+        skipHits: Bool
     ) {
         let clipLabel = (box.select != nil || box.node.isButtonInput) && !box.lines.isEmpty
         if clipLabel { result.displayList.commands.append(.clip(space.snapped(content), radius: 0)) }
-        if textVisible, !clipLabel {
+        if textVisible, !clipLabel, !skipHits {
             for source in box.textSources where source.isVisible {
                 guard let owner = source.owner else { continue }
                 if let port { result.scrollPorts[ObjectIdentifier(owner)] = port }

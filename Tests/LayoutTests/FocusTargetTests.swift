@@ -702,6 +702,127 @@ struct FocusTargetTests {
         }
     }
 
+    @Test func hitRegionsProjectThrough2DAnd3DTransformsAndClipToAncestors() throws {
+        // 2D scale + translate moves the hit target away from its untransformed layout box.
+        let movedDoc = parse(
+            "<div id=wrap><button id=btn>Go</button></div><div id=under></div>"
+        )
+        let movedCSS = """
+            body { margin:0 }
+            #wrap { position:relative; width:300px; height:200px }
+            #btn { position:absolute; left:0; top:0; width:60px; height:40px; transform:translate(100px, 50px) scale(2); transform-origin:0 0 }
+            #under { position:absolute; left:0; top:0; width:60px; height:40px }
+            """
+        let moved = LayoutEngine.render(
+            movedDoc,
+            css: movedCSS,
+            viewport: CGSize(width: 300, height: 200)
+        )
+        let btnID = ObjectIdentifier(try #require(movedDoc.descendants.first { $0["id"] == "btn" }))
+        let underID = ObjectIdentifier(try #require(movedDoc.descendants.first { $0["id"] == "under" }))
+        // Original box (30, 20) misses the transformed button and hits #under.
+        #expect(moved.hitRegions.last { $0.contains(CGPoint(x: 30, y: 20)) }?.nodeID == underID)
+        // Scaled/translated box spans [100..220] x [50..130].
+        #expect(moved.hitRegions.last { $0.contains(CGPoint(x: 200, y: 110)) }?.nodeID == btnID)
+
+        // 3D perspective + translateZ expands the projected hit box around perspective-origin.
+        let perspDoc = parse("<div id=stage><div id=card></div></div>")
+        let perspCSS = """
+            body { margin:0 }
+            #stage { position:relative; width:200px; height:200px; perspective:200px; perspective-origin:100px 100px }
+            #card { position:absolute; left:80px; top:80px; width:40px; height:40px; transform:translateZ(100px) }
+            """
+        let persp = LayoutEngine.render(
+            perspDoc,
+            css: perspCSS,
+            viewport: CGSize(width: 200, height: 200)
+        )
+        let cardID = ObjectIdentifier(try #require(perspDoc.descendants.first { $0["id"] == "card" }))
+        // With perspective 200 and translateZ(100), scale factor is 200 / (200 - 100) = 2x -> [60..140] x [60..140].
+        #expect(persp.hitRegions.last { $0.contains(CGPoint(x: 68, y: 100)) }?.nodeID == cardID)
+        #expect(persp.hitRegions.last { $0.contains(CGPoint(x: 132, y: 100)) }?.nodeID == cardID)
+        #expect(persp.hitRegions.last { $0.contains(CGPoint(x: 50, y: 100)) }?.nodeID != cardID)
+
+        // Ancestor overflow: hidden clips a transformed descendant's hit region.
+        let clipDoc = parse("<div id=clip><div id=inner></div></div>")
+        let clipCSS = """
+            body { margin:0 }
+            #clip { position:relative; width:100px; height:100px; overflow:hidden }
+            #inner { position:absolute; left:0; top:0; width:80px; height:80px; transform:translateX(60px) }
+            """
+        let clipped = LayoutEngine.render(
+            clipDoc,
+            css: clipCSS,
+            viewport: CGSize(width: 200, height: 200)
+        )
+        let innerID = ObjectIdentifier(try #require(clipDoc.descendants.first { $0["id"] == "inner" }))
+        #expect(clipped.hitRegions.last { $0.contains(CGPoint(x: 90, y: 40)) }?.nodeID == innerID)
+        #expect(clipped.hitRegions.last { $0.contains(CGPoint(x: 120, y: 40)) }?.nodeID != innerID)
+
+        // Singular / edge-on transforms produce no hits.
+        let singularDoc = parse("<div id=zero></div><div id=edge></div>")
+        let singularCSS = """
+            body { margin:0 }
+            #zero { position:absolute; left:0; top:0; width:80px; height:80px; transform:scale(0) }
+            #edge { position:absolute; left:100px; top:0; width:80px; height:80px; transform:rotateY(90deg) }
+            """
+        let singular = LayoutEngine.render(
+            singularDoc,
+            css: singularCSS,
+            viewport: CGSize(width: 200, height: 200)
+        )
+        let zeroID = ObjectIdentifier(try #require(singularDoc.descendants.first { $0["id"] == "zero" }))
+        let edgeID = ObjectIdentifier(try #require(singularDoc.descendants.first { $0["id"] == "edge" }))
+        #expect(!singular.hitRegions.contains { $0.nodeID == zeroID })
+        #expect(!singular.hitRegions.contains { $0.nodeID == edgeID })
+    }
+
+    @Test func hitRegionsSortPreserve3DDepthAndHonorBackfaceVisibility() throws {
+        // Check both orderings so the rule generalizes beyond DOM order.
+        for (firstZ, secondZ, expectedWinner) in [(40, 10, "first"), (10, 40, "second")] {
+            let doc = parse(
+                "<div id=scene><div id=first></div><div id=second></div></div>"
+            )
+            let css = """
+                body { margin:0 }
+                #scene { position:relative; width:200px; height:200px; perspective:500px; transform-style:preserve-3d }
+                #first, #second { position:absolute; left:50px; top:50px; width:100px; height:100px }
+                #first { transform:translateZ(\(firstZ)px) }
+                #second { transform:translateZ(\(secondZ)px) }
+                """
+            let result = LayoutEngine.render(
+                doc,
+                css: css,
+                viewport: CGSize(width: 200, height: 200)
+            )
+            let expectedID = ObjectIdentifier(
+                try #require(doc.descendants.first { $0["id"] == expectedWinner })
+            )
+            #expect(result.hitRegions.last { $0.contains(CGPoint(x: 100, y: 100)) }?.nodeID == expectedID)
+        }
+
+        // Flip card: rotated preserve-3d parent hides front face and shows rotated back face.
+        let flipDoc = parse(
+            "<div id=stage><div id=card><div id=front></div><div id=back></div></div></div>"
+        )
+        let flipCSS = """
+            body { margin:0 }
+            #stage { position:relative; width:200px; height:200px; perspective:600px }
+            #card { position:relative; width:100px; height:100px; transform-style:preserve-3d; transform:rotateY(180deg) }
+            #front, #back { position:absolute; left:0; top:0; width:100px; height:100px; backface-visibility:hidden }
+            #back { transform:rotateY(180deg) }
+            """
+        let flip = LayoutEngine.render(
+            flipDoc,
+            css: flipCSS,
+            viewport: CGSize(width: 200, height: 200)
+        )
+        let frontID = ObjectIdentifier(try #require(flipDoc.descendants.first { $0["id"] == "front" }))
+        let backID = ObjectIdentifier(try #require(flipDoc.descendants.first { $0["id"] == "back" }))
+        #expect(!flip.hitRegions.contains { $0.nodeID == frontID })
+        #expect(flip.hitRegions.last { $0.contains(CGPoint(x: 50, y: 50)) }?.nodeID == backID)
+    }
+
     private func parse(_ body: String) -> Node {
         HTMLParser.parse("<!doctype html><body>" + body + "</body>")
     }

@@ -410,4 +410,69 @@ struct FontLoadingAndHitTestTests {
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "400|300|350|300|300|400|true|TypeError|200")
     }
+
+    @Test(
+        "elementFromPoint and elementsFromPoint respect CSS 3D projection, preserve-3d depth, and backface-visibility"
+    )
+    func hitTestingWithCSS3DTransforms() async throws {
+        let page = Page(
+            html: """
+                <!doctype html>
+                <html>
+                  <head>
+                    <style>
+                      body { margin: 0; }
+                      #stage {
+                        position: relative;
+                        width: 240px;
+                        height: 200px;
+                        perspective: 400px;
+                        perspective-origin: 120px 100px;
+                        transform-style: preserve-3d;
+                      }
+                      #near, #far {
+                        position: absolute;
+                        left: 70px;
+                        top: 50px;
+                        width: 100px;
+                        height: 100px;
+                      }
+                      #near { transform: translateZ(60px); }
+                      #far { transform: translateZ(10px); }
+                      #flipped {
+                        position: absolute;
+                        left: 0;
+                        top: 0;
+                        width: 50px;
+                        height: 50px;
+                        transform: rotateY(180deg);
+                        backface-visibility: hidden;
+                      }
+                    </style>
+                  </head>
+                  <body>
+                    <div id="stage">
+                      <div id="near"></div>
+                      <div id="far"></div>
+                      <div id="flipped"></div>
+                    </div>
+                    <script>
+                      const top = document.elementFromPoint(120, 100)?.id;
+                      const stack = document.elementsFromPoint(120, 100).map(e => e.id).slice(0, 2).join(",");
+                      const backface = document.elementFromPoint(25, 25)?.id;
+                      document.title = [top, stack, backface].join("|");
+                    </script>
+                  </body>
+                </html>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 240, height: 200))
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "near|near,far|stage")
+    }
 }
