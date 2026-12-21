@@ -62,13 +62,7 @@ extension PackedASCII {
     static func unpackString(word0: UInt64, word1: UInt64, length: UInt8) -> String {
         var words = (word0.littleEndian, word1.littleEndian)
         return withUnsafeBytes(of: &words) { raw in
-            String(
-                decoding: UnsafeBufferPointer(
-                    start: raw.baseAddress!.assumingMemoryBound(to: UInt8.self),
-                    count: Int(length)
-                ),
-                as: UTF8.self
-            )
+            String(decoding: raw.prefix(Int(length)), as: UTF8.self)
         }
     }
 
@@ -182,10 +176,16 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
             let totalBytes = vOffset + capacity * MemoryLayout<Value>.stride
             let raw = UnsafeMutableRawPointer.allocate(byteCount: totalBytes, alignment: Self.alignment)
             self.buffer = raw
-            let slotsPtr = raw.assumingMemoryBound(to: PackedASCII.self)
-            let valuesPtr = raw.advanced(by: vOffset).assumingMemoryBound(to: Value.self)
-            slotsPtr.initialize(repeating: PackedASCII(), count: capacity)
-            valuesPtr.initialize(repeating: .fastMapEmpty, count: capacity)
+            let slotsPtr = raw.initializeMemory(
+                as: PackedASCII.self,
+                repeating: PackedASCII(),
+                count: capacity
+            )
+            let valuesPtr = raw.advanced(by: vOffset).initializeMemory(
+                as: Value.self,
+                repeating: .fastMapEmpty,
+                count: capacity
+            )
             self.slots = slotsPtr
             self.values = valuesPtr
         }
