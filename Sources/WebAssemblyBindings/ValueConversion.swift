@@ -6,6 +6,7 @@ enum ExternalKey: Hashable {
     case memory(ObjectIdentifier)
     case global(ObjectIdentifier)
     case table(ObjectIdentifier)
+    case gc(ObjectIdentifier)
     case tag(ObjectIdentifier)
 }
 
@@ -99,7 +100,20 @@ extension WebAssemblyHost {
                     throw JSError.type("A v128 value cannot cross the JavaScript boundary")
                 }
                 let values = try parameters.enumerated().map { index, type in
-                    try guestValue(index < arguments.count ? arguments[index] : .undefined, as: type)
+                    let input: JSValue = index < arguments.count ? arguments[index] : .undefined
+                    if case .reference(let ref) = type {
+                        if case .null = input, ref.isNullable, case .indexed = ref.heapType,
+                            function.accepts(.function(nil), as: type)
+                        {
+                            return WebAssemblyValue.function(nil)
+                        }
+                        let value = try guestReference(input, as: ref.heapType)
+                        guard function.accepts(value, as: type) else {
+                            throw JSError.type("Incompatible WebAssembly reference")
+                        }
+                        return value
+                    }
+                    return try guestValue(input, as: type)
                 }
                 do {
                     let results = try function.call(values)
@@ -131,17 +145,37 @@ extension WebAssemblyHost {
 
     func guestReference(_ value: JSValue, as type: WebAssemblyHeapType) throws -> WebAssemblyValue {
         switch type {
-        case .external:
+        case .external, .noExternal:
             if case .null = value { return .external(nil) }
+            if case .object(let object) = value, let ref = object.hostState as? WebAssemblyGCObject {
+                return .external(.init(payload: ref))
+            }
+            if case .number(let n) = value, let i = i31(n) { return .external(.init(payload: BoxedI31(i))) }
             return .external(WebAssemblyExternalReference(payload: ExternalValue(value)))
-        case .function:
+        case .function, .noFunction:
             if case .null = value { return .function(nil) }
             let function: WebAssemblyFunction = try state(value)
             return .function(function)
-        default: throw JSError.type("Unsupported WebAssembly reference")
+        case .exception, .noException: throw JSError.type("Unsupported exception reference")
+        default:
+            if case .null = value { return .gc(nil) }
+            if case .object(let object) = value {
+                if let ref = object.hostState as? WebAssemblyGCObject { return .gc(ref) }
+                if case .indexed = type, let function = object.hostState as? WebAssemblyFunction {
+                    return .function(function)
+                }
+            }
+            if case .number(let n) = value, let i = i31(n) { return .i31(i) }
+            return .any(.init(payload: ExternalValue(value)))
         }
     }
 
+    private func i31(_ n: Double) -> Int32? {
+        guard let i = Int32(exactly: n), i >= -(1 << 30), i < 1 << 30, n != 0 || n.sign == .plus else {
+            return nil
+        }
+        return i
+    }
     func scriptValue(_ value: WebAssemblyValue) throws -> JSValue {
         switch value {
         case .v128: throw JSError.type("A v128 value cannot cross the JavaScript boundary")
@@ -149,7 +183,20 @@ extension WebAssemblyHost {
         case .i64(let value): return .bigInt(JSBigInt(bitPattern: UInt64(bitPattern: value), signed: true))
         case .f32(let bits): return .number(Double(Float(bitPattern: bits)))
         case .f64(let bits): return .number(Double(bitPattern: bits))
+        case .gc(let object):
+            guard let object else { return .null }
+            let key = ExternalKey.gc(ObjectIdentifier(object))
+            if let existing = wrapper(for: key) { return .object(existing) }
+            let wrapper = context.frozenRecord([])
+            wrapper.hostState = object
+            wrapper.allowsPrivateElements = false
+            remember(wrapper, as: key)
+            return .object(wrapper)
+        case .i31(let value): return .number(Double(value))
+        case .any(let reference): return (reference.payload as? ExternalValue)?.value ?? .null
         case .external(let reference):
+            if let object = reference?.payload as? WebAssemblyGCObject { return try scriptValue(.gc(object)) }
+            if let n = reference?.payload as? BoxedI31 { return .number(Double(n.value)) }
             return (reference?.payload as? ExternalValue)?.value ?? .null
         case .function(let function):
             guard let function else { return .null }

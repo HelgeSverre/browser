@@ -39,6 +39,8 @@ public final class WebAssemblyTableInstance {
         }
     }
 
+    let definitions: [GCType]
+    let nullable: Bool
     public let element: WebAssemblyHeapType
     public let maximum: UInt64?
     package let uses64BitAddresses: Bool
@@ -76,9 +78,14 @@ public final class WebAssemblyTableInstance {
         limits: WebAssemblyExecutionLimits,
         uses64BitAddresses: Bool = false,
         owner: AnyObject?,
+        definitions: [GCType] = [],
+        nullable: Bool = true,
+        initial: WebAssemblyValue? = nil,
         budget: WebAssemblyExecutionBudget
     ) throws {
-        try WebAssemblyValueType.nullable(element).checkSupported()
+        try WebAssemblyValueType.nullable(element).checkTypeIndex(count: definitions.count)
+        self.definitions = definitions
+        self.nullable = nullable
         self.uses64BitAddresses = uses64BitAddresses
         self.element = element
         self.maximum = maximum
@@ -96,12 +103,14 @@ public final class WebAssemblyTableInstance {
         slots = Slots()
         slots.owner = owner
         retainedOwner = nil
-        let value: WebAssemblyValue = element == .function ? .function(nil) : .external(nil)
+        let value: WebAssemblyValue = initial ?? .null(element, types: definitions)
         _ = try grow(minimum, value: value, budget: budget)
     }
 
     private init(exporting table: WebAssemblyTableInstance) {
         uses64BitAddresses = table.uses64BitAddresses
+        definitions = table.definitions
+        nullable = table.nullable
         element = table.element
         maximum = table.maximum
         capacity = table.capacity
@@ -123,7 +132,9 @@ public final class WebAssemblyTableInstance {
     }
 
     private func stored(_ value: WebAssemblyValue) throws -> WebAssemblyValue {
-        guard value.type == .nullable(element) else { throw WebAssemblyTrap.typeMismatch }
+        guard value.matches(.ref(element, nullable: nullable), in: definitions) else {
+            throw WebAssemblyTrap.typeMismatch
+        }
         return value.forStorage(in: slots.owner)
     }
 

@@ -25,7 +25,9 @@ extension InstructionValidator {
         case 0x11, 0x13:
             let type = try reader.readUnsignedLEB32()
             let table = try reader.readUnsignedLEB32()
-            guard try context.table(table) == .nullable(.function) else { throw Failure.typeMismatch }
+            guard try context.definitions.accepts(.nullable(.function), context.table(table)) else {
+                throw Failure.typeMismatch
+            }
             try pop(context.tables[Int(table)].limits.addressType)
             try call(context.type(type), tail: opcode == 0x13)
             return .callIndirect(type: type, table: table, tail: opcode == 0x13)
@@ -70,16 +72,23 @@ extension InstructionValidator {
             }
             try push(.i32)
             return .refIsNull
+        case 0x14, 0x15, 0xd3...0xd6: return try referenceInstruction(opcode)
+        case 0xfb: return try gcInstruction()
         case 0xfc: return try extendedInstruction()
         case 0xfd: return try vectorInstruction()
         default: throw Failure.unsupportedInstruction(opcode: opcode, offset: reader.offset - 1)
         }
     }
 
-    private mutating func call(_ type: WebAssemblyFunctionType, tail: Bool) throws {
+    mutating func call(_ type: WebAssemblyFunctionType, tail: Bool) throws {
         try consume(type.parameters)
         if tail {
-            guard type.results == controls[0].signature.results else { throw Failure.typeMismatch }
+            guard
+                controls[0].signature.results.elementsEqual(
+                    type.results,
+                    by: { context.definitions.accepts($0, $1) }
+                )
+            else { throw Failure.typeMismatch }
             unreachable()
         } else {
             try produce(type.results)
@@ -88,7 +97,7 @@ extension InstructionValidator {
 
     private mutating func pushConstant(_ value: WebAssemblyConstantExpression) throws {
         switch value {
-        case .arithmetic, .binary: throw Failure.typeMismatch
+        case .gc, .arithmetic, .binary: throw Failure.typeMismatch
         case .i32: try push(.i32)
         case .i64: try push(.i64)
         case .f32: try push(.f32)
@@ -97,20 +106,27 @@ extension InstructionValidator {
         case .globalGet(let index): try push(context.global(index).value)
         case .refNull(let heap):
             let type = Value.nullable(heap)
-            try type.checkSupported(typeCount: context.types.count)
+            try type.checkTypeIndex(count: context.types.count)
             try push(type)
         case .refFunction(let index):
             guard index < context.functions.count else {
                 throw WebAssemblyBinaryError.invalidRefFunctionIndex(index)
             }
             guard context.declaredFunctions.contains(index) else { throw Failure.undeclaredFunction(index) }
-            try push(.nullable(.function))
+            try push(.ref(.indexed(context.functions[Int(index)])))
         }
     }
 
     private mutating func local(_ opcode: UInt8) throws -> Instruction {
         let index = try reader.readUnsignedLEB32()
         guard let type = body.valueType(at: index) else { throw Failure.invalidLocal(index) }
+        if index >= body.parameterCount && !type.defaultable {
+            if opcode == 0x20 {
+                guard initialized.contains(index) else { throw Failure.invalidLocal(index) }
+            } else if initialized.insert(index).inserted {
+                controls[controls.count - 1].initialized.append(index)
+            }
+        }
         if opcode != 0x20 { try pop(type) }
         if opcode != 0x21 { try push(type) }
         // A compressed declaration can cover billions of locals. Keep parameters in place
@@ -136,7 +152,7 @@ extension InstructionValidator {
         if typed {
             guard try reader.readUnsignedLEB32() == 1 else { throw Failure.invalidSelectArity }
             let type = try reader.readValueType()
-            try type.checkSupported(typeCount: context.types.count)
+            try type.checkTypeIndex(count: context.types.count)
             try pop(.i32)
             try pop(type)
             try pop(type)

@@ -49,14 +49,31 @@ public final class WebAssemblyInstance {
             }
             switch (item.descriptor, value) {
             case (.function(let index), .function(let function))
-            where module.declarations.functionTypes[Int(index)] == function.type:
+            where function.matches(index, in: module.declarations):
                 importedFunctions.append(function)
-            case (.global(let type), .global(let global)) where type == global.type:
+            case (.global(let type), .global(let global))
+            where type.isMutable == global.type.isMutable
+                && module.declarations.definitions.accepts(
+                    type.value,
+                    global.type.value,
+                    from: global.definitions
+                )
+                && (!type.isMutable
+                    || global.definitions.accepts(
+                        global.type.value,
+                        type.value,
+                        from: module.declarations.definitions
+                    )):
                 globals.append(global)
             case (.tag(let index), .tag(let tag))
             where tag.parameters == module.declarations.functionTypes[Int(index)].parameters: tags.append(tag)
             case (.memory, _), (.table, _):
-                try storage.link(item, value: value, limits: limits)
+                try storage.link(
+                    item,
+                    value: value,
+                    limits: limits,
+                    definitions: module.declarations.definitions
+                )
             default:
                 throw WebAssemblyLinkError.incompatibleImport(module: item.module, name: item.name)
             }
@@ -68,7 +85,9 @@ public final class WebAssemblyInstance {
         for global in module.segments.globals {
             try budget.consume()
             let value = try evaluate(global.initializer, budget: budget)
-            globals.append(.init(value, mutable: global.type.isMutable, owner: self))
+            globals.append(
+                .init(value, mutable: global.type.isMutable, owner: self, declared: global.type.value)
+            )
         }
         try storage.initialize(
             module: module,
@@ -120,7 +139,12 @@ public final class WebAssemblyInstance {
         _ function: WebAssemblyFunction,
         arguments: [WebAssemblyValue]
     ) throws -> [WebAssemblyValue] {
-        guard arguments.lazy.map(\.type).elementsEqual(function.type.parameters) else {
+        guard
+            arguments.elementsEqual(
+                function.type.parameters,
+                by: { $0.matches($1, in: module.declarations.definitions) }
+            )
+        else {
             throw WebAssemblyTrap.typeMismatch
         }
         return try execution.withBudget { budget in
@@ -137,12 +161,19 @@ public final class WebAssemblyInstance {
     func evaluate(_ expression: WebAssemblyConstantExpression, budget: WebAssemblyExecutionBudget) throws
         -> WebAssemblyValue
     {
+        if case .gc(let op) = expression {
+            var stack: [WebAssemblyValue] = []
+            try stack.gc(op, instance: self, budget: budget)
+            return stack[0]
+        }
         if case .arithmetic(let terms) = expression {
             var stack: [WebAssemblyValue] = []
             for term in terms {
                 try budget.step()
                 if case .binary(let opcode) = term {
                     try stack.numeric(opcode)
+                } else if case .gc(let op) = term {
+                    try stack.gc(op, instance: self, budget: budget)
                 } else {
                     guard stack.count < limits.maximumStackValues else { throw WebAssemblyTrap.stackOverflow }
                     stack.append(try evaluate(term, budget: budget))
@@ -151,14 +182,14 @@ public final class WebAssemblyInstance {
             return stack[0]
         }
         return switch expression {
-        case .binary, .arithmetic: throw WebAssemblyTrap.typeMismatch
+        case .gc, .binary, .arithmetic: throw WebAssemblyTrap.typeMismatch
         case .i32(let value): .i32(value)
         case .i64(let value): .i64(value)
         case .f32(let bits): .f32(bits)
         case .f64(let bits): .f64(bits)
         case .v128(let bits): .v128(bits)
         case .globalGet(let index): globals[Int(index)].value
-        case .refNull(let heap): heap == .function ? .function(nil) : .external(nil)
+        case .refNull(let heap): .null(heap, types: module.declarations.definitions)
         case .refFunction(let index): .function(function(index))
         }
     }

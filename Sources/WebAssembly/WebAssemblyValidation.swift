@@ -66,6 +66,10 @@ enum WebAssemblyInstruction: Sendable, Equatable {
     case branchIf(UInt32)
     case branchTable([UInt32], fallback: UInt32)
     case `return`
+    case gc(GCOperation)
+    case referenceEqual, nonNull
+    case branchNull(UInt32, whenNull: Bool)
+    case callReference(tail: Bool)
     case call(UInt32, tail: Bool = false)
     case callIndirect(type: UInt32, table: UInt32, tail: Bool = false)
     case localGet(UInt32)
@@ -153,9 +157,7 @@ struct ModuleValidation: Sendable {
             try segments.read(
                 section.id,
                 from: &reader,
-                limits: limits,
-                imports: declarations.imports,
-                definedFunctionCount: declarations.definedFunctionTypeIndices.count
+                limits: limits
             )
         }
     }
@@ -183,7 +185,7 @@ struct ModuleValidation: Sendable {
             isCancelled: isCancelled
         ) {
             let type = declarations.definedFunctionTypeIndices[functions.count]
-            for run in body.locals { try run.type.checkSupported(typeCount: context.types.count) }
+            for run in body.locals { try run.type.checkTypeIndex(count: context.types.count) }
             var validator = InstructionValidator(
                 context: context,
                 body: body,
@@ -212,6 +214,7 @@ struct ModuleValidation: Sendable {
 
 struct ValidationContext: Sendable {
     let limits: WebAssemblyDecodingLimits
+    let definitions: [GCType]
     let types: [WebAssemblyFunctionType]
     let functions: [UInt32]
     let tables: [WebAssemblyTableType]
@@ -230,6 +233,7 @@ struct ValidationContext: Sendable {
     {
         memories = declarations.importedMemories + segments.memories
         self.limits = limits
+        definitions = declarations.definitions
         types = declarations.functionTypes
         functions = declarations.functionTypeIndices
         tables = declarations.importedTables + segments.tables
@@ -237,31 +241,32 @@ struct ValidationContext: Sendable {
         elements = segments.elements
         dataCount = segments.dataCount.map(Int.init)
 
-        for type in types {
-            for value in type.parameters { try value.checkSignatureType(typeCount: types.count) }
-            for value in type.results { try value.checkSignatureType(typeCount: types.count) }
-        }
         for table in tables {
-            try WebAssemblyValueType.reference(table.element).checkSupported(typeCount: types.count)
+            try WebAssemblyValueType.reference(table.element).checkTypeIndex(count: types.count)
         }
-        for global in globals { try global.value.checkSupported(typeCount: types.count) }
+        for global in globals { try global.value.checkTypeIndex(count: types.count) }
 
         var references: Set<UInt32> = []
         for item in declarations.exports {
             if case .function(let index) = item.descriptor { references.insert(index) }
         }
-        for global in segments.globals {
-            if case .refFunction(let index) = global.initializer { references.insert(index) }
+        func collect(_ value: WebAssemblyConstantExpression) {
+            if case .refFunction(let index) = value { references.insert(index) }
+            if case .arithmetic(let terms) = value { for term in terms { collect(term) } }
         }
+        for global in segments.globals { collect(global.initializer) }
+        for case let value? in segments.tableInitializers { collect(value) }
         for element in elements {
-            try WebAssemblyValueType.reference(element.type).checkSupported(typeCount: types.count)
-            for case .refFunction(let index) in element.initializers { references.insert(index) }
+            try WebAssemblyValueType.reference(element.type).checkTypeIndex(count: types.count)
+            for value in element.initializers { collect(value) }
         }
         declaredFunctions = references
     }
 
     func type(_ index: UInt32) throws -> WebAssemblyFunctionType {
-        guard index < types.count else { throw WebAssemblyBinaryError.invalidTypeIndex(index) }
+        guard index < types.count, definitions[Int(index)].kind == .function else {
+            throw WebAssemblyBinaryError.invalidTypeIndex(index)
+        }
         return types[Int(index)]
     }
 
@@ -294,24 +299,4 @@ extension WebAssemblyValueType {
         }
     }
 
-    // Nullable abstract references can appear in imported signatures even
-    // when the module has no GC instructions or reference storage.
-    func checkSignatureType(typeCount: Int) throws {
-        if case .reference(let ref) = self, ref.isNullable, ref.heapType == .any || ref.heapType == .equality
-        {
-            return
-        }
-        try checkSupported(typeCount: typeCount)
-    }
-
-    func checkSupported(typeCount: Int? = nil) throws {
-        if let typeCount { try checkTypeIndex(count: typeCount) }
-        switch self {
-        case .i32, .i64, .f32, .f64, .v128: return
-        case .reference(let type)
-        where type.isNullable && (type.heapType == .function || type.heapType == .external):
-            return
-        default: throw WebAssemblyValidationError.unsupportedType(self)
-        }
-    }
 }

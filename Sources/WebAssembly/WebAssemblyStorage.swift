@@ -10,7 +10,8 @@ final class WebAssemblyStorage {
     func link(
         _ item: WebAssemblyImport,
         value: WebAssemblyExternal,
-        limits: WebAssemblyExecutionLimits
+        limits: WebAssemblyExecutionLimits,
+        definitions: [GCType] = []
     ) throws {
         switch (item.descriptor, value) {
         case (.memory(let type), .memory(let memory))
@@ -19,7 +20,9 @@ final class WebAssemblyStorage {
             guard memory.pages <= limits.maximumMemoryPages else { throw WebAssemblyLinkError.resourceLimit }
             memories.append(memory)
         case (.table(let type), .table(let table))
-        where type.element.heapType == table.element
+        where type.element.isNullable == table.nullable
+            && definitions.subtype(table.element, type.element.heapType, from: table.definitions)
+            && table.definitions.subtype(type.element.heapType, table.element, from: definitions)
             && type.limits.uses64BitAddresses == table.uses64BitAddresses
             && type.limits.matches(current: table.count, maximum: table.maximum):
             guard table.count <= limits.maximumTableElements else { throw WebAssemblyLinkError.resourceLimit }
@@ -60,7 +63,7 @@ final class WebAssemblyStorage {
         }
         var available = try remainingTableSpace(budget: budget)
         guard available >= 0 else { throw WebAssemblyLinkError.resourceLimit }
-        for table in module.segments.tables {
+        for (table, initializer) in zip(module.segments.tables, module.segments.tableInitializers) {
             try budget.consume()
             guard let minimum = Int(exactly: table.limits.minimum), minimum <= available else {
                 throw WebAssemblyLinkError.resourceLimit
@@ -73,6 +76,9 @@ final class WebAssemblyStorage {
                 limits: limits,
                 uses64BitAddresses: table.limits.uses64BitAddresses,
                 owner: owner,
+                definitions: module.declarations.definitions,
+                nullable: table.element.isNullable,
+                initial: try initializer.map(evaluate),
                 budget: budget
             )
             tables.append(instance)
@@ -147,11 +153,19 @@ final class WebAssemblyStorage {
     func indirectFunction(
         table: UInt32,
         index: Int,
-        type: WebAssemblyFunctionType
+        type: WebAssemblyFunctionType,
+        expected: UInt32? = nil,
+        declarations: WebAssemblyDeclarations? = nil
     ) throws -> WebAssemblyFunction {
         let value = try tables[Int(table)].get(index)
         guard case .function(let function?) = value else { throw WebAssemblyTrap.uninitializedElement }
-        guard type == function.type else { throw WebAssemblyTrap.indirectCallTypeMismatch }
+        if let expected, let declarations {
+            guard function.matches(expected, in: declarations) else {
+                throw WebAssemblyTrap.indirectCallTypeMismatch
+            }
+        } else if type != function.type {
+            throw WebAssemblyTrap.indirectCallTypeMismatch
+        }
         return function
     }
 
@@ -250,5 +264,44 @@ final class WebAssemblyStorage {
             )
         default: throw WebAssemblyTrap.typeMismatch
         }
+    }
+}
+
+extension WebAssemblyStorage {
+    func arrayValues(
+        _ op: GCOperation,
+        field: GCField,
+        source: Int,
+        count: Int,
+        budget: WebAssemblyExecutionBudget
+    ) throws -> [WebAssemblyValue] {
+        var result: [WebAssemblyValue] = []
+        let segment = Int(op.auxiliary)
+        if let width = field.width {
+            let bytes = data[segment]
+            try checkRange(source, count: count * width, size: bytes.count, trap: .memoryOutOfBounds)
+            try budget.transfer(count, chunkSize: 256) { range in
+                for i in range {
+                    let start = bytes.startIndex + source + i * width
+                    var bits: UInt128 = 0
+                    for j in 0..<width { bits |= UInt128(bytes[start + j]) << (j * 8) }
+                    switch field.value {
+                    case .i32: result.append(.i32(Int32(truncatingIfNeeded: bits)))
+                    case .i64: result.append(.i64(Int64(truncatingIfNeeded: bits)))
+                    case .f32: result.append(.f32(UInt32(truncatingIfNeeded: bits)))
+                    case .f64: result.append(.f64(UInt64(truncatingIfNeeded: bits)))
+                    case .v128: result.append(.v128(bits))
+                    default: throw WebAssemblyTrap.typeMismatch
+                    }
+                }
+            }
+        } else {
+            let values = elements[segment]
+            try checkRange(source, count: count, size: values.count, trap: .tableOutOfBounds)
+            try budget.transfer(count, chunkSize: 256) { range in
+                for i in range { result.append(values[source + i].resolved) }
+            }
+        }
+        return result
     }
 }

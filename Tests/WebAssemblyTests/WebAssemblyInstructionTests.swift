@@ -20,6 +20,7 @@ struct WebAssemblyInstructionTests {
     @Test("unreachable code supplies missing operands but still checks concrete operands and indices")
     func unreachable() throws {
         try check([0, 0x1b, 0x7c, 0x0b], results: [0x7e])
+        #expect(throws: Failure.typeMismatch) { try check([0, 0xd4, 0x45, 0x0b], results: [0x7f]) }
         #expect(throws: Failure.typeMismatch) { try check([0, 0x41, 1, 0x7c, 0x1a, 0x0b]) }
         #expect(throws: Failure.invalidLocal(0)) { try check([0, 0x20, 0, 0x1a, 0x0b]) }
         #expect(throws: Failure.stackUnderflow) { try check([0, 0x02, 0x40, 0x1a, 0x0b, 0x0b]) }
