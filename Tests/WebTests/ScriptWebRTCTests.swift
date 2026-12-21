@@ -582,11 +582,12 @@ struct ScriptWebRTCTests {
                   const restartedOffer = await pc1.createOffer();
                   const newUfrag = restartedOffer.sdp.match(/a=ice-ufrag:([^\\r\\n]+)/)?.[1];
 
+                  const remoteBefore = ice.getRemoteCandidates().map(c => c.candidate).join("|");
                   await pc1.setLocalDescription(restartedOffer);
                   const rotated = ice.getLocalParameters().usernameFragment === newUfrag;
                   await pc1.setLocalDescription({type: "rollback"});
                   const restored = ice.getLocalParameters().usernameFragment === oldUfrag &&
-                    ice.getRemoteCandidates().length === 1;
+                    ice.getRemoteCandidates().map(c => c.candidate).join("|") === remoteBefore;
                   pc1.close();
                   pc2.close();
 
