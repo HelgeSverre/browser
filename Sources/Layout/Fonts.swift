@@ -3,6 +3,20 @@ import CSS
 import CoreText
 import Foundation
 
+/// Resolves a CSS font request against the same system-family and face-matching
+/// rules used by layout. Page `@font-face` data remains owned by its FontBook.
+package func resolvedSystemFont(
+    family: String,
+    size: Double,
+    weight: Double,
+    width: Double,
+    italic: Bool
+) -> CTFont {
+    FontBook(sources: [], viewportWidth: 0)
+        .cascade(family: family, size: size, weight: weight, width: width, italic: italic)
+        .primary
+}
+
 /// The font resolver used by layout. It keeps page fonts private to the page's
 /// `FontBook` instance and delegates glyph selection and shaping to CoreText.
 ///

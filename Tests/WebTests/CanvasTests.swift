@@ -291,13 +291,13 @@ import Web
                     return total;
                   };
                   const defaults = [ctx.font, ctx.textAlign, ctx.textBaseline].join("|");
-                  ctx.font = "16px sans-serif";
+                  ctx.font = "bold italic 16px/20px serif, sans-serif";
                   ctx.textAlign = "right";
                   ctx.textBaseline = "top";
                   ctx.save();
                   ctx.textAlign = "invalid";
                   ctx.textBaseline = "invalid";
-                  ctx.font = "invalid";
+                  ctx.font = "not a font";
                   const accepted = [ctx.font, ctx.textAlign, ctx.textBaseline].join("|");
                   ctx.fillStyle = "#ff0000";
                   ctx.fillText("A", 20, 0);
@@ -319,7 +319,7 @@ import Web
         #expect(page.diagnostics.isEmpty)
         #expect(
             page.title
-                == "10px sans-serif|start|alphabetic|16px sans-serif|right|top|true|true|true|start|alphabetic"
+                == "10px sans-serif|start|alphabetic|bold italic 16px/20px serif, sans-serif|right|top|true|true|true|start|alphabetic"
         )
     }
 

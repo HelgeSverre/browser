@@ -641,6 +641,60 @@ private func font(_ value: String, make: (String, String) -> Declaration) -> [De
     return []
 }
 
+/// A resolved CSS `font` shorthand for callers that need the same parsing and
+/// font-selection inputs as layout without constructing a style tree.
+package struct CSSFontShorthand {
+    package let family: String
+    package let size: Double
+    package let weight: Double
+    package let width: Double
+    package let italic: Bool
+
+    package static func parse(
+        _ source: String,
+        inheritedSize: Double,
+        rootFontSize: Double = 16,
+        viewport: CGSize = .zero,
+        inheritedWeight: Double = CSSFontWeight.normal
+    ) -> CSSFontShorthand? {
+        let declarations = CSSParser.expand(name: "font", value: source, important: false)
+        let properties = Dictionary(uniqueKeysWithValues: declarations.map { ($0.name, $0.value) })
+        guard
+            declarations.count == 6,
+            let family = properties["font-family"],
+            !cssFontFamilies(family).isEmpty,
+            let sizeValue = properties["font-size"],
+            let weightValue = properties["font-weight"],
+            let widthValue = properties["font-width"],
+            let style = properties["font-style"],
+            ["normal", "italic", "oblique"].contains(style.asciiLowercased)
+        else { return nil }
+
+        let lengths = CSSLength(
+            fontSize: inheritedSize,
+            viewport: viewport,
+            rootFontSize: rootFontSize
+        )
+        guard let size = lengths.resolve(sizeValue, basis: inheritedSize), size.isFinite, size >= 0 else {
+            return nil
+        }
+        let computedWeight = CSSFontWeight.computed(
+            weightValue,
+            inheriting: CSSPropertyValue.serialize(inheritedWeight)
+        )
+        guard let weight = Double(computedWeight), let width = CSSFontWidth.number(widthValue) else {
+            return nil
+        }
+        return CSSFontShorthand(
+            family: family,
+            size: size,
+            weight: weight,
+            width: width,
+            italic: style.asciiLowercased != "normal"
+        )
+    }
+}
+
 package func splitTopLevel(_ text: String, separator: Character) -> [String] {
     CSSComponentScanner.splitTopLevel(text, separator: separator)
 }
