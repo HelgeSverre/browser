@@ -195,6 +195,8 @@ public final class JSObject: CustomStringConvertible {
     private var hostProperties: HostProperties?
     /// Internal data for a native wrapper, independent of its mutable JavaScript prototype.
     package var hostState: AnyObject?
+    /// HostEnsureCanAddPrivateElement allows an exotic host object to reject private brands.
+    package var allowsPrivateElements = true
 
     private final class LazyPropertyTable {
         let schema: JSLazyPropertySchema

@@ -246,7 +246,7 @@ struct ModuleFraming: Sendable {
 }
 
 struct DeclarationDecoder: Sendable {
-    private var functionTypes: [WebAssemblyFunctionType] = []
+    private var definitions: [GCType] = []
     private(set) var imports: [WebAssemblyImport] = []
     private(set) var definedFunctionTypeIndices: [UInt32] = []
     private var exports: [WebAssemblyExport] = []
@@ -258,9 +258,7 @@ struct DeclarationDecoder: Sendable {
     ) throws {
         switch id {
         case .type:
-            functionTypes = try reader.readVector(limits: limits) {
-                try $0.readFunctionType(limits: limits)
-            }
+            definitions = try reader.readTypes(limits: limits)
         case .importSection:
             imports = try reader.readVector(limits: limits) { try $0.readImport(limits: limits) }
         case .function:
@@ -291,12 +289,15 @@ struct DeclarationDecoder: Sendable {
     }
 
     private func validateType(_ index: UInt32) throws {
-        guard index < functionTypes.count else { throw WebAssemblyBinaryError.invalidTypeIndex(index) }
+        guard index < definitions.count, definitions[Int(index)].kind == .function else {
+            throw WebAssemblyBinaryError.invalidTypeIndex(index)
+        }
     }
 
     func finish() -> WebAssemblyDeclarations {
         return WebAssemblyDeclarations(
-            functionTypes: functionTypes,
+            definitions: definitions,
+            functionTypes: definitions.map(\.signature),
             imports: imports,
             definedFunctionTypeIndices: definedFunctionTypeIndices,
             exports: exports,

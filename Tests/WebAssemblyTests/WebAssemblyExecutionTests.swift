@@ -1,8 +1,114 @@
 import Testing
-import WebAssembly
+
+@testable import WebAssembly
 
 @Suite("WebAssembly execution")
 struct WebAssemblyExecutionTests {
+    @Test("an exported imported function checks typed references in its defining module")
+    func importedTypedFunctionUsesDefiningTypes() throws {
+        // The structurally equivalent structs intentionally occupy different
+        // type indices. The function is defined in `provider` and re-exported
+        // by `consumer`.
+        let provider = try wasmTestModule([
+            (
+                1,
+                [
+                    4,
+                    0x60, 0, 0,
+                    0x5f, 0,
+                    0x60, 1, 0x63, 1, 1, 0x7f,
+                    0x60, 0, 1, 0x63, 1,
+                ]
+            ),
+            (3, [2, 2, 3]),
+            (7, [2, 1, 102, 0, 0, 4, 109, 97, 107, 101, 0, 1]),
+            (10, wasmCode([[0, 0x20, 0, 0x1a, 0x41, 42, 0x0b], [0, 0xfb, 0, 1, 0x0b]])),
+        ])
+        let providerInstance = try WebAssemblyInstance(module: provider)
+        guard case .function(let function) = providerInstance.export("f"),
+            case .gc(let value?) = try providerInstance.call("make").first
+        else {
+            Issue.record("Missing provider exports")
+            return
+        }
+
+        let consumer = try wasmTestModule([
+            (1, [2, 0x5f, 0, 0x60, 1, 0x63, 0, 1, 0x7f]),
+            (2, [1, 1, 109, 1, 102, 0, 1]),
+            (7, [1, 1, 102, 0, 0]),
+        ])
+        let consumerInstance = try WebAssemblyInstance(
+            module: consumer,
+            imports: { _ in .function(function) }
+        )
+        #expect(try consumerInstance.call("f", arguments: [.gc(value)]) == [.i32(42)])
+    }
+
+    @Test("packed array loads extend after truncation and check the unsigned index")
+    func packedArrays() throws {
+        // array.new with the low byte of the first parameter, array.get_s or array.get_u
+        for op: UInt8 in [12, 13] {
+            let module = try wasmTestModule([
+                (1, [2, 0x5e, 0x78, 1, 0x60, 2, 127, 127, 1, 127]), (3, [1, 1]), (7, [1, 1, 102, 0, 0]),
+                (10, wasmCode([[0, 32, 0, 65, 2, 251, 6, 0, 32, 1, 251, op, 0, 11]])),
+            ])
+            let instance = try WebAssemblyInstance(module: module)
+            #expect(try instance.call("f", arguments: [.i32(511), .i32(1)]) == [.i32(op == 12 ? -1 : 255)])
+            #expect(throws: WebAssemblyTrap.arrayOutOfBounds) {
+                try instance.call("f", arguments: [.i32(1), .i32(-1)])
+            }
+        }
+    }
+
+    @Test("typed calls use the referenced function and trap on a null target")
+    func typedCalls() throws {
+        let binary = try wasmTestModule([
+            (1, [2, 96, 0, 1, 127, 96, 1, 99, 0, 1, 127]), (3, [2, 0, 1]),
+            (7, [2, 1, 97, 0, 0, 1, 102, 0, 1]), (10, wasmCode([[0, 65, 15, 11], [0, 32, 0, 20, 0, 11]])),
+        ])
+        let instance = try WebAssemblyInstance(module: binary)
+        guard case .function(let fn) = instance.export("a") else {
+            Issue.record("Missing export")
+            return
+        }
+        #expect(try instance.call("f", arguments: [.function(fn)]) == [.i32(15)])
+        #expect(throws: WebAssemblyTrap.nullReference) { try instance.call("f", arguments: [.function(nil)]) }
+    }
+
+    @Test("recursive structs keep reachable cycles and release their external fields when unrooted")
+    func recursiveStructs() throws {
+        // Two mutable links and one external payload shared through a recursive type.
+        let binary = try wasmTestModule([
+            (1, [2, 78, 1, 95, 2, 99, 0, 1, 111, 0, 96, 1, 111, 1, 100, 0]), (3, [1, 1]),
+            (7, [1, 1, 102, 0, 0]),
+            (
+                10,
+                wasmCode([
+                    [
+                        1, 1, 99, 0, 208, 0, 32, 0, 251, 0, 0, 34, 1, 32, 1, 208, 111, 251, 0, 0, 251, 5, 0,
+                        0, 32, 1, 212, 11,
+                    ]
+                ])
+            ),
+        ])
+        weak var witness: WebAssemblyExternalReference?
+        func exercise() throws {
+            let vm = try WebAssemblyInstance(module: binary)
+            let value = WebAssemblyExternalReference()
+            witness = value
+            guard case .gc(let a?) = try vm.call("f", arguments: [.external(value)]).first,
+                case .gc(let b?) = a[0]
+            else {
+                Issue.record("Missing links")
+                return
+            }
+            #expect(b[0] == .gc(a))
+            #expect(a[1] == .external(value))
+        }
+        try exercise()
+        #expect(witness == nil)
+    }
+
     @Test("wide signed and unsigned products return the low half first")
     func wideProducts() throws {
         for opcode: UInt8 in [21, 22] {

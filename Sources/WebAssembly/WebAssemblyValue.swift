@@ -7,6 +7,9 @@ public enum WebAssemblyValue: Equatable {
     case v128(UInt128)
     case function(WebAssemblyFunction?)
     case external(WebAssemblyExternalReference?)
+    case gc(WebAssemblyGCObject?)
+    case i31(Int32)
+    case any(WebAssemblyExternalReference)
 
     public var type: WebAssemblyValueType {
         switch self {
@@ -17,6 +20,9 @@ public enum WebAssemblyValue: Equatable {
         case .v128: .v128
         case .function: .nullable(.function)
         case .external: .nullable(.external)
+        case .gc(let object): .nullable(object.map { .indexed($0.index) } ?? .none)
+        case .any: .nullable(.any)
+        case .i31: .nullable(.i31)
         }
     }
 }
@@ -42,6 +48,7 @@ public final class WebAssemblyGlobalInstance {
         }
     }
 
+    let definitions: [GCType]
     public let type: WebAssemblyGlobalType
     public var value: WebAssemblyValue { cell.value.resolved }
     private let cell: Cell
@@ -52,13 +59,20 @@ public final class WebAssemblyGlobalInstance {
         self.init(value, mutable: mutable, owner: nil)
     }
 
-    init(_ value: WebAssemblyValue, mutable: Bool, owner: WebAssemblyInstance?) {
-        type = .init(value: value.type, isMutable: mutable)
+    init(
+        _ value: WebAssemblyValue,
+        mutable: Bool,
+        owner: WebAssemblyInstance?,
+        declared: WebAssemblyValueType? = nil
+    ) {
+        definitions = owner?.module.declarations.definitions ?? []
+        type = .init(value: declared ?? value.type, isMutable: mutable)
         cell = Cell(value: value, owner: owner)
         retainedOwner = nil
     }
 
     private init(exporting global: WebAssemblyGlobalInstance) {
+        definitions = global.definitions
         type = global.type
         cell = global.cell
         retainedOwner = cell.owner
@@ -69,7 +83,9 @@ public final class WebAssemblyGlobalInstance {
     }
 
     public func set(_ value: WebAssemblyValue) throws {
-        guard type.isMutable, value.type == type.value else { throw WebAssemblyTrap.typeMismatch }
+        guard type.isMutable, value.matches(type.value, in: definitions) else {
+            throw WebAssemblyTrap.typeMismatch
+        }
         cell.value = value.forStorage(in: cell.owner)
     }
 }
@@ -113,14 +129,31 @@ public final class WebAssemblyFunction: Equatable {
         body = .stored(.init(instance: instance, index: index))
     }
 
+    func matches(_ index: UInt32, in declarations: WebAssemblyDeclarations) -> Bool {
+        if case .guest(let owner, let i) = body {
+            let source = owner.module.declarations
+            return declarations.definitions.subtype(
+                .indexed(source.definedFunctionTypeIndices[i]),
+                .indexed(index),
+                from: source.definitions
+            )
+        }
+        return type == declarations.functionTypes[Int(index)]
+    }
+    package func accepts(_ value: WebAssemblyValue, as type: WebAssemblyValueType) -> Bool {
+        if case .guest(let owner, _) = body {
+            return value.matches(type, in: owner.module.declarations.definitions)
+        }
+        return value.matches(type, in: [])
+    }
     public func call(_ arguments: [WebAssemblyValue] = []) throws -> [WebAssemblyValue] {
         switch body {
         case .host(let callback):
-            guard arguments.lazy.map(\.type).elementsEqual(type.parameters) else {
+            guard arguments.elementsEqual(type.parameters, by: { accepts($0, as: $1) }) else {
                 throw WebAssemblyTrap.typeMismatch
             }
             let results = try callback(arguments)
-            guard results.lazy.map(\.type).elementsEqual(type.results) else {
+            guard results.elementsEqual(type.results, by: { accepts($0, as: $1) }) else {
                 throw WebAssemblyTrap.typeMismatch
             }
             return results

@@ -1,4 +1,5 @@
 public enum WebAssemblyTrap: Error, Equatable {
+    case nullReference, castFailure, arrayOutOfBounds
     case unreachable, typeMismatch
     case callDepthExceeded, stackOverflow, fuelExhausted, cancelled
     case integerDivideByZero, integerOverflow, invalidConversionToInteger

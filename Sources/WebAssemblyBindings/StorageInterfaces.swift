@@ -87,14 +87,21 @@ extension WebAssemblyHost {
             let table: WebAssemblyTableInstance = try state(receiver)
             let offset = try index(args.first, wide: table.uses64BitAddresses)
             guard offset < table.count else { throw JSError.range("Table index out of bounds") }
-            try table.set(offset, to: tableValue(args, as: table.element))
+            do { try table.set(offset, to: tableValue(args, as: table.element)) } catch WebAssemblyTrap
+                .typeMismatch
+            { throw JSError.type("Incompatible WebAssembly table element") }
             return .undefined
         }
         type.method("grow", length: 1) { [weak self] receiver, args in
             guard let self else { throw JSError.host("Realm has been closed") }
             let table: WebAssemblyTableInstance = try state(receiver)
             let delta = try index(args.first, wide: table.uses64BitAddresses)
-            let previous = try table.grow(delta, value: tableValue(args, as: table.element))
+            let previous: Int32
+            do {
+                previous = try table.grow(delta, value: tableValue(args, as: table.element))
+            } catch WebAssemblyTrap.typeMismatch {
+                throw JSError.type("Incompatible WebAssembly table element")
+            }
             // The guest returns the old u32 size as i32 bits. A full table can still grow by zero.
             guard previous != -1 || delta == 0 else { throw JSError.range("WebAssembly table cannot grow") }
             return table.addressValue(Int(UInt32(bitPattern: previous)))
@@ -159,7 +166,8 @@ extension WebAssemblyHost {
             guard let self else { throw JSError.host("Realm has been closed") }
             let global: WebAssemblyGlobalInstance = try state(receiver)
             guard global.type.isMutable else { throw JSError.type("Immutable WebAssembly global") }
-            try global.set(guestValue(value, as: global.type.value))
+            do { try global.set(guestValue(value, as: global.type.value)) } catch WebAssemblyTrap.typeMismatch
+            { throw JSError.type("Incompatible WebAssembly global value") }
         }
         type.method("valueOf", length: 0) { receiver, _ in try read(receiver) }
     }

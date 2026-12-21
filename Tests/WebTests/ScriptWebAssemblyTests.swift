@@ -5,6 +5,31 @@ import Web
 
 @Suite("WebAssembly in a script realm")
 struct ScriptWebAssemblyTests {
+    @Test func exportedStructsRejectPrivateBrandsButOrdinaryFrozenObjectsAcceptThem() async throws {
+        let page = Page(
+            html: """
+                <script>
+                // Export an immutable global initialized with an empty struct.
+                const bytes = new Uint8Array([0,97,115,109,1,0,0,0,1,3,1,95,0,
+                    6,8,1,100,0,0,251,0,0,11,7,5,1,1,103,3,0]);
+                const g = new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports.g;
+                class Base { constructor(o) { return o } }
+                class Stamp extends Base { #field = 1 }
+                const ordinary = Object.freeze({});
+                let rejected = false;
+                try {new Stamp(g.value)} catch (error) {rejected = error instanceof TypeError}
+                document.title = String(rejected && new Stamp(ordinary) === ordinary &&
+                    Object.getPrototypeOf(g.value) === null && g.value === g.value);
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true")
+    }
+
     @Test func storageUsesItsDeclaredAddressType() async throws {
         let page = Page(
             html: """

@@ -125,6 +125,9 @@ extension JSInterpreter {
             }
             try createDataProperty(object, key, value)
         case .private(let name):
+            guard object.allowsPrivateElements else {
+                throw JSError.type("Object cannot have private elements")
+            }
             guard object.privateElements[name] == nil else {
                 throw JSError.type("private field '#\(name.name)' has already been declared")
             }
@@ -136,6 +139,9 @@ extension JSInterpreter {
     func initializeInstance(_ object: JSObject, of constructor: JSObject) throws {
         guard let elements = constructor.classElements else { return }
         for (name, property) in elements.privateMethods {
+            guard object.allowsPrivateElements else {
+                throw JSError.type("Object cannot have private elements")
+            }
             guard object.privateElements[name] == nil else {
                 throw JSError.type("private method '#\(name.name)' has already been declared")
             }

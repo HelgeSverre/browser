@@ -1,5 +1,6 @@
 public enum WebAssemblyHeapType: Sendable, Equatable {
     case exception, array, structure, i31, equality, any, external, function
+    case bottomReference
     case none, noExternal, noFunction, noException
     case indexed(UInt32)
 }
@@ -103,6 +104,7 @@ public struct WebAssemblyIndexSpaces: Sendable, Equatable {
 ///
 /// This does not perform complete validation of instruction bodies or defined non-function spaces.
 public struct WebAssemblyDeclarations: Sendable, Equatable {
+    let definitions: [GCType]
     public let functionTypes: [WebAssemblyFunctionType]
     public let imports: [WebAssemblyImport]
     public let definedFunctionTypeIndices: [UInt32]
