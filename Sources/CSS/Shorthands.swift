@@ -660,7 +660,6 @@ package struct CSSFontShorthand {
         let declarations = CSSParser.expand(name: "font", value: source, important: false)
         let properties = Dictionary(uniqueKeysWithValues: declarations.map { ($0.name, $0.value) })
         guard
-            declarations.count == 6,
             let family = properties["font-family"],
             !cssFontFamilies(family).isEmpty,
             let sizeValue = properties["font-size"],

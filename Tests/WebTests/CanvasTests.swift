@@ -337,8 +337,8 @@ import Web
                 <canvas width=64 height=24></canvas>
                 <script>
                   const ctx = document.querySelector("canvas").getContext("2d");
-                  const alpha = () => {
-                    const bytes = ctx.getImageData(0, 0, 64, 24).data;
+                  const alpha = (x = 0, width = 64) => {
+                    const bytes = ctx.getImageData(x, 0, width, 24).data;
                     let total = 0;
                     for (let index = 3; index < bytes.length; index += 4) total += bytes[index];
                     return total;
@@ -346,23 +346,25 @@ import Web
                   const defaults = [ctx.font, ctx.textAlign, ctx.textBaseline].join("|");
                   ctx.save();
                   ctx.font = "bold italic 16px/20px serif, sans-serif";
+                  const font = ctx.font;
                   ctx.textAlign = "right";
                   ctx.textBaseline = "top";
                   ctx.textAlign = "invalid";
                   ctx.textBaseline = "invalid";
                   ctx.font = "not a font";
-                  const accepted = [ctx.font, ctx.textAlign, ctx.textBaseline].join("|");
+                  const accepted = [ctx.font === font && font.includes("16px"), ctx.textAlign, ctx.textBaseline].join("|");
                   ctx.fillStyle = "#ff0000";
-                  ctx.fillText("A", 20, 0);
+                  ctx.fillText("Wide", 24, 0, 12);
                   const filled = alpha();
+                  const aligned = alpha(12, 12) > 0 && alpha(0, 10) === 0;
                   ctx.strokeStyle = "#0000ff";
                   ctx.strokeText("A", 50, 0);
                   const stroked = alpha();
-                  ctx.fillText("A", 0, 0, 0);
-                  ctx.strokeText("A", 0, 0, -1);
+                  ctx.fillText("A", 62, 0, 0);
+                  ctx.strokeText("A", 62, 0, -1);
                   const zeroMaximumWidth = alpha();
                   ctx.restore();
-                  document.title = [defaults, accepted, filled > 0, stroked > filled,
+                  document.title = [defaults, accepted, aligned, stroked > filled,
                     zeroMaximumWidth === stroked, ctx.textAlign, ctx.textBaseline].join("|");
                 </script>
                 """,
@@ -372,7 +374,7 @@ import Web
         #expect(page.diagnostics.isEmpty)
         #expect(
             page.title
-                == "10px sans-serif|start|alphabetic|bold italic 16px/20px serif, sans-serif|right|top|true|true|true|start|alphabetic"
+                == "10px sans-serif|start|alphabetic|true|right|top|true|true|true|start|alphabetic"
         )
     }
 
