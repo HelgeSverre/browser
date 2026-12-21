@@ -110,7 +110,7 @@ extension WebAssemblyValue {
 }
 
 extension Double {
-    fileprivate func truncated<I: FixedWidthInteger>(saturating: Bool) throws -> I {
+    func truncated<I: FixedWidthInteger>(saturating: Bool) throws -> I {
         if isNaN {
             guard saturating else { throw WebAssemblyTrap.invalidConversionToInteger }
             return 0

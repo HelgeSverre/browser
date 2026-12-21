@@ -152,6 +152,15 @@ public final class WebAssemblyMemoryInstance {
         }
     }
 
+    @inline(__always)
+    func withUnsafeMutableRawBytes<Result>(
+        _ body: (UnsafeMutableRawPointer?, Int) throws -> Result
+    ) rethrows -> Result {
+        try bytes.withUnsafeMutableBufferPointer { buffer in
+            try body(buffer.baseAddress.map(UnsafeMutableRawPointer.init), buffer.count)
+        }
+    }
+
     func access(_ opcode: UInt8, offset: UInt64, stack: inout [WebAssemblyValue]) throws {
         if opcode >= 0x36 {
             guard let value = stack.popLast() else { throw WebAssemblyTrap.typeMismatch }
