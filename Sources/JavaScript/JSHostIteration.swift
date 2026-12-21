@@ -81,8 +81,7 @@ package final class JSHostAsyncIterator: JSReferenceHolder {
     }
 
     package func visitReferences(_ graph: inout JSReferenceGraph) {
-        graph.visit(.object(record.iterator))
-        graph.visit(record.next)
+        graph.visit(record: record)
     }
 
     package func next() throws -> JSValue {
