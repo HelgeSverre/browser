@@ -139,12 +139,7 @@ public final class WebAssemblyInstance {
         _ function: WebAssemblyFunction,
         arguments: [WebAssemblyValue]
     ) throws -> [WebAssemblyValue] {
-        guard
-            arguments.elementsEqual(
-                function.type.parameters,
-                by: { $0.matches($1, in: module.declarations.definitions) }
-            )
-        else {
+        guard arguments.elementsEqual(function.type.parameters, by: function.accepts(_:as:)) else {
             throw WebAssemblyTrap.typeMismatch
         }
         return try execution.withBudget { budget in

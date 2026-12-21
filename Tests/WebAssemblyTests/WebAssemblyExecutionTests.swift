@@ -4,6 +4,46 @@ import Testing
 
 @Suite("WebAssembly execution")
 struct WebAssemblyExecutionTests {
+    @Test("an exported imported function checks typed references in its defining module")
+    func importedTypedFunctionUsesDefiningTypes() throws {
+        // The structurally equivalent structs intentionally occupy different
+        // type indices. The function is defined in `provider` and re-exported
+        // by `consumer`.
+        let provider = try wasmTestModule([
+            (
+                1,
+                [
+                    4,
+                    0x60, 0, 0,
+                    0x5f, 0,
+                    0x60, 1, 0x63, 1, 1, 0x7f,
+                    0x60, 0, 1, 0x63, 1,
+                ]
+            ),
+            (3, [2, 2, 3]),
+            (7, [2, 1, 102, 0, 0, 4, 109, 97, 107, 101, 0, 1]),
+            (10, wasmCode([[0, 0x20, 0, 0x1a, 0x41, 42, 0x0b], [0, 0xfb, 0, 1, 0x0b]])),
+        ])
+        let providerInstance = try WebAssemblyInstance(module: provider)
+        guard case .function(let function) = providerInstance.export("f"),
+            case .gc(let value?) = try providerInstance.call("make").first
+        else {
+            Issue.record("Missing provider exports")
+            return
+        }
+
+        let consumer = try wasmTestModule([
+            (1, [2, 0x5f, 0, 0x60, 1, 0x63, 0, 1, 0x7f]),
+            (2, [1, 1, 109, 1, 102, 0, 1]),
+            (7, [1, 1, 102, 0, 0]),
+        ])
+        let consumerInstance = try WebAssemblyInstance(
+            module: consumer,
+            imports: { _ in .function(function) }
+        )
+        #expect(try consumerInstance.call("f", arguments: [.gc(value)]) == [.i32(42)])
+    }
+
     @Test("packed array loads extend after truncation and check the unsigned index")
     func packedArrays() throws {
         // array.new with the low byte of the first parameter, array.get_s or array.get_u
