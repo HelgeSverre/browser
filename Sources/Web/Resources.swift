@@ -437,15 +437,8 @@ struct Resources: Sendable {
     }
 
     private func dataResponse(_ url: URL, audio: Bool = false, video: Bool = false) throws -> Response {
-        let input = url.absoluteString.dropFirst(5).prefix { $0 != "#" }
-        guard let comma = input.firstIndex(of: ",") else { throw URLError(.badURL) }
-        var mimeType = String(input[..<comma]).trimmingCharacters(in: asciiSpaces)
-        let base64 = removeBase64Flag(from: &mimeType)
-        if mimeType.hasPrefix(";") { mimeType = "text/plain" + mimeType }
-        let type =
-            mimeType
-            .split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false).first?
-            .trimmingCharacters(in: asciiSpaces).lowercased() ?? "text/plain"
+        let response = try dataURLResponse(url)
+        let type = response.mimeType ?? "text/plain"
         guard
             audio
                 ? type.hasPrefix("audio/")
@@ -454,21 +447,41 @@ struct Resources: Sendable {
                     : type == "text/css" || type.hasPrefix("image/") || type.hasPrefix("font/")
                         || ScriptPolicy.javaScriptTypes.contains(type)
         else { throw URLError(.unsupportedURL) }
-        let encoded = input[input.index(after: comma)...]
-        let decoded = try URLCoding.percentDecode(Array(encoded.utf8)[...]) {
+        return response
+    }
+}
+
+/// Fetch's `data:` URL processor shared by element loads and Fetch API requests.
+/// The URL Standard parser has already separated the fragment from the payload.
+func dataURLResponse(_ url: URL) throws -> Response {
+    guard url.scheme?.caseInsensitiveCompare("data") == .orderedSame else {
+        throw URLError(.badURL)
+    }
+    let input = url.absoluteString.dropFirst(5).prefix { $0 != "#" }
+    guard let comma = input.firstIndex(of: ",") else { throw URLError(.badURL) }
+    var mimeType = String(input[..<comma]).trimmingCharacters(in: asciiSpaces)
+    let base64 = removeBase64Flag(from: &mimeType)
+    if mimeType.hasPrefix(";") { mimeType = "text/plain" + mimeType }
+    let serializedType = Response.serializedMediaType(mimeType)
+    let contentType = serializedType.isEmpty ? "text/plain;charset=US-ASCII" : serializedType
+    let encoded = input[input.index(after: comma)...]
+    let decoded = URLCoding.percentDecode(Array(encoded.utf8)[...])
+    let data: Data
+    if base64 {
+        guard let binary = forgivingBase64(decoded) else {
             throw URLError(.cannotDecodeContentData)
         }
-        let data: Data
-        if base64 {
-            guard let binary = forgivingBase64(decoded) else {
-                throw URLError(.cannotDecodeContentData)
-            }
-            data = binary
-        } else {
-            data = decoded
-        }
-        return Response(data: data, url: url, status: 200, mimeType: String(type))
+        data = binary
+    } else {
+        data = decoded
     }
+    return Response(
+        data: data,
+        url: url,
+        status: 200,
+        mimeType: nil,
+        headers: ["content-type": [contentType]]
+    )
 }
 
 private func removeBase64Flag(from mimeType: inout String) -> Bool {

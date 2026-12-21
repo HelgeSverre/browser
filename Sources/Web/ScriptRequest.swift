@@ -319,33 +319,28 @@ final class ScriptRequest: JSReferenceHolder {
     ) throws {
         let signal = try ScriptAbortSignal.require(signal, in: context)
         if signal.aborted { throw JSStoredError.thrown(signal.reason).error }
-        if url.hasPrefix("blob:") {
+        let isBlob = url.hasPrefix("blob:")
+        if isBlob || url.hasPrefix("data:") {
             // Strip the fragment before Foundation can encode its delimiter
             // into the opaque path. The Request itself retains the fragment.
-            guard options.method == "GET", options.integrity.isEmpty, let blob,
+            guard options.integrity.isEmpty,
+                !isBlob || (options.method == "GET" && blob != nil),
                 let target = URL(string: String(url.prefix { $0 != "#" }))
             else { throw JSError.type("Failed to fetch") }
-            if !settings.policy.allowsResolvedBlobConnection(target) {
-                if let violation = settings.policy.violatedConnectionPolicy(for: target, resolvedBlob: true) {
-                    let position = PageConsole.position(in: context)
-                    fetches.reporting?.recordCSPViolation(
-                        documentURL: settings.client.absoluteString,
-                        referrer: nil,
-                        blockedURL: target.absoluteString,
-                        effectiveDirective: violation.effectiveDirective,
-                        originalPolicy: violation.originalPolicy,
-                        sourceFile: position?.address,
-                        disposition: "enforce",
-                        statusCode: 0,
-                        lineNumber: position?.line,
-                        columnNumber: position?.column
-                    )
-                }
-                throw JSError.type("Failed to fetch")
+            try validateLocalConnection(
+                target,
+                resolvedBlob: isBlob,
+                fetches: fetches,
+                in: context,
+                settings: settings
+            )
+            let response: Response?
+            if isBlob {
+                response = blob?.response(url: target, range: headers.get("range"))
+            } else {
+                response = try? dataURLResponse(target)
             }
-            guard let response = blob.response(url: target, range: headers.get("range")) else {
-                throw JSError.type("Failed to fetch")
-            }
+            guard let response else { throw JSError.type("Failed to fetch") }
             let id = fetches.enqueueLocal(
                 response,
                 for: .promise(promise, owner),
@@ -396,4 +391,39 @@ final class ScriptRequest: JSReferenceHolder {
         )
         try fetches.observeAbort(self.signal, for: id, in: context)
     }
+
+    private func validateLocalConnection(
+        _ target: URL,
+        resolvedBlob: Bool,
+        fetches: ScriptFetches,
+        in context: JSContext,
+        settings: Settings
+    ) throws {
+        let allowed =
+            resolvedBlob
+            ? settings.policy.allowsResolvedBlobConnection(target)
+            : settings.policy.connectionPolicy(sameOriginOnly: false).allows(target)
+        guard allowed else {
+            if let violation = settings.policy.violatedConnectionPolicy(
+                for: target,
+                resolvedBlob: resolvedBlob
+            ) {
+                let position = PageConsole.position(in: context)
+                fetches.reporting?.recordCSPViolation(
+                    documentURL: settings.client.absoluteString,
+                    referrer: nil,
+                    blockedURL: target.absoluteString,
+                    effectiveDirective: violation.effectiveDirective,
+                    originalPolicy: violation.originalPolicy,
+                    sourceFile: position?.address,
+                    disposition: "enforce",
+                    statusCode: 0,
+                    lineNumber: position?.line,
+                    columnNumber: position?.column
+                )
+            }
+            throw JSError.type("Failed to fetch")
+        }
+    }
+
 }

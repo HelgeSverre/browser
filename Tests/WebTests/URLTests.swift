@@ -6,6 +6,82 @@ import Testing
 @testable import Web
 
 @Suite struct URLTests {
+    @Test func fetchDataURLsProduceLocalResponses() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <script>
+                  async function rejected(input) {
+                    try { await fetch(input); return "unexpected"; }
+                    catch (error) { return error.name; }
+                  }
+                  async function read() {
+                    const plain = await fetch("data:,hello#ignored");
+                    const encoded = await fetch("data:text/plain;base64,Y2Fmw6k%3D");
+                    document.title = [
+                      plain.status, plain.ok, plain.type, plain.url.endsWith("#ignored"),
+                      plain.headers.get("content-type"), await plain.text(),
+                      encoded.headers.get("content-type"), await encoded.text(),
+                      await rejected("data:text/plain;base64,%%%%"),
+                      await (await fetch("data:,body", {method: "POST"})).text(),
+                    ].join("|");
+                  }
+                  read().catch(error => document.title = String(error));
+                </script>
+                """,
+            url: URL(string: "https://example.test/path")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "200|true|basic|false|text/plain;charset=US-ASCII|hello|text/plain|café|TypeError|body"
+        )
+    }
+
+    @Test func fetchDataURLsRespectConnectionPolicyAndAbort() async throws {
+        let session = BrowserSession()
+        let allowed = Page(
+            html: """
+                <script>
+                  async function read() {
+                    const response = await fetch("data:,allowed");
+                    const controller = new AbortController();
+                    const aborted = fetch("data:,aborted", {signal: controller.signal})
+                      .then(() => "unexpected", error => error.name);
+                    controller.abort();
+                    document.title = [await response.text(), await aborted].join("|");
+                  }
+                  read().catch(error => document.title = String(error));
+                </script>
+                """,
+            url: URL(string: "https://example.test/path")!
+        )
+        defer { allowed.close() }
+        try await allowed.prepare(session: session, policyHeaders: ["connect-src data:"])
+        try await drainImports(on: allowed, session: session)
+        #expect(allowed.diagnostics.isEmpty)
+        #expect(allowed.title == "allowed|AbortError")
+
+        let blocked = Page(
+            html: """
+                <script>
+                  fetch("data:,blocked").then(
+                    () => document.title = "unexpected",
+                    error => document.title = error.name
+                  );
+                </script>
+                """,
+            url: URL(string: "https://example.test/path")!
+        )
+        defer { blocked.close() }
+        try await blocked.prepare(session: session, policyHeaders: ["connect-src 'none'"])
+        try await drainImports(on: blocked, session: session)
+        #expect(blocked.title == "TypeError")
+    }
+
     @Test func blobRequestsCaptureBytesBeforeRevocation() async throws {
         let session = BrowserSession()
         let page = Page(
