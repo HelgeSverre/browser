@@ -402,29 +402,58 @@ struct WebGLPixelStore {
         }
     }
 
-    private static func premultiplyRGBA8(_ bytes: inout [UInt8]) {
-        for i in stride(from: 0, to: bytes.count, by: 4) {
-            let a = Int(bytes[i + 3])
-            if a == 255 { continue }
-            if a == 0 {
-                bytes[i] = 0
-                bytes[i + 1] = 0
-                bytes[i + 2] = 0
-                continue
+    // Fixed-point 16-bit reciprocal table matching `min(255, (c * 255 + a / 2) / a)` for all
+    // (c, a) in 0...255 x 1...254 using `((c * scale + 32768) >> 16)`.
+    private static let unpremultiplyScaleTable: [UInt32] = (0..<256).map { a in
+        guard a > 0 else { return 0 }
+        return ((255 << 16) + UInt32(a) - 1) / UInt32(a)
+    }
+
+    static func premultiplyRGBA8(_ bytes: inout [UInt8]) {
+        bytes.withUnsafeMutableBufferPointer { buf in
+            guard let ptr = buf.baseAddress else { return }
+            let count = buf.count & ~3
+            var i = 0
+            while i < count {
+                let a = UInt32(ptr[i + 3])
+                if a == 0 {
+                    ptr[i] = 0
+                    ptr[i + 1] = 0
+                    ptr[i + 2] = 0
+                } else if a != 255 {
+                    let rn = UInt32(ptr[i]) &* a &+ 128
+                    let gn = UInt32(ptr[i + 1]) &* a &+ 128
+                    let bn = UInt32(ptr[i + 2]) &* a &+ 128
+                    ptr[i] = UInt8((rn &+ (rn >> 8)) >> 8)
+                    ptr[i + 1] = UInt8((gn &+ (gn >> 8)) >> 8)
+                    ptr[i + 2] = UInt8((bn &+ (bn >> 8)) >> 8)
+                }
+                i += 4
             }
-            bytes[i] = UInt8((Int(bytes[i]) * a + 127) / 255)
-            bytes[i + 1] = UInt8((Int(bytes[i + 1]) * a + 127) / 255)
-            bytes[i + 2] = UInt8((Int(bytes[i + 2]) * a + 127) / 255)
         }
     }
 
-    private static func unpremultiplyRGBA8(_ bytes: inout [UInt8]) {
-        for i in stride(from: 0, to: bytes.count, by: 4) {
-            let a = Int(bytes[i + 3])
-            if a == 0 || a == 255 { continue }
-            bytes[i] = UInt8(clamping: (Int(bytes[i]) * 255 + a / 2) / a)
-            bytes[i + 1] = UInt8(clamping: (Int(bytes[i + 1]) * 255 + a / 2) / a)
-            bytes[i + 2] = UInt8(clamping: (Int(bytes[i + 2]) * 255 + a / 2) / a)
+    static func unpremultiplyRGBA8(_ bytes: inout [UInt8]) {
+        unpremultiplyScaleTable.withUnsafeBufferPointer { lut in
+            guard let scaleTable = lut.baseAddress else { return }
+            bytes.withUnsafeMutableBufferPointer { buf in
+                guard let ptr = buf.baseAddress else { return }
+                let count = buf.count & ~3
+                var i = 0
+                while i < count {
+                    let a = Int(ptr[i + 3])
+                    if a != 0 && a != 255 {
+                        let scale = scaleTable[a]
+                        let r = (UInt32(ptr[i]) &* scale &+ 32_768) >> 16
+                        let g = (UInt32(ptr[i + 1]) &* scale &+ 32_768) >> 16
+                        let b = (UInt32(ptr[i + 2]) &* scale &+ 32_768) >> 16
+                        ptr[i] = r > 255 ? 255 : UInt8(r)
+                        ptr[i + 1] = g > 255 ? 255 : UInt8(g)
+                        ptr[i + 2] = b > 255 ? 255 : UInt8(b)
+                    }
+                    i += 4
+                }
+            }
         }
     }
 
@@ -551,7 +580,7 @@ struct WebGLPixelStore {
     /// or `UNPACK_PREMULTIPLY_ALPHA_WEBGL` is enabled. Returns tightly packed bytes
     /// (alignment = 1, skip = 0, rowLength = 0).
     func transformTypedArrayPixels(
-        _ source: [UInt8],
+        _ source: UnsafeRawBufferPointer,
         width: Int,
         height: Int,
         depth: Int,
@@ -577,23 +606,28 @@ struct WebGLPixelStore {
         let dstRowBytes = width * bpp
         let dstSliceBytes = dstRowBytes * height
         var output = [UInt8](repeating: 0, count: dstSliceBytes * depth)
+        let srcBase = source.baseAddress
 
-        for z in 0..<depth {
-            let srcSliceBase = (z + skipImages) * srcSliceStride
-            let dstSliceBase = z * dstSliceBytes
-            for y in 0..<height {
-                let srcY = unpackFlipY ? (height - 1 - y) : y
-                let srcOffset = srcSliceBase + (srcY + skipRows) * srcRowStride + skipPixels * bpp
-                let dstOffset = dstSliceBase + y * dstRowBytes
-                guard srcOffset >= 0, srcOffset + dstRowBytes <= source.count else {
-                    return nil
+        let copied: Bool = output.withUnsafeMutableBytes { dstRaw in
+            guard let dstBase = dstRaw.baseAddress else { return false }
+            for z in 0..<depth {
+                let srcSliceBase = (z + skipImages) * srcSliceStride
+                let dstSliceBase = z * dstSliceBytes
+                for y in 0..<height {
+                    let srcY = unpackFlipY ? (height - 1 - y) : y
+                    let srcOffset = srcSliceBase + (srcY + skipRows) * srcRowStride + skipPixels * bpp
+                    let dstOffset = dstSliceBase + y * dstRowBytes
+                    guard srcOffset >= 0, srcOffset + dstRowBytes <= source.count else {
+                        return false
+                    }
+                    if let srcBase, dstRowBytes > 0 {
+                        memcpy(dstBase.advanced(by: dstOffset), srcBase.advanced(by: srcOffset), dstRowBytes)
+                    }
                 }
-                output.replaceSubrange(
-                    dstOffset..<(dstOffset + dstRowBytes),
-                    with: source[srcOffset..<(srcOffset + dstRowBytes)]
-                )
             }
+            return true
         }
+        guard copied else { return nil }
 
         if unpackPremultiplyAlpha {
             Self.premultiplyPacked(&output, format: format, type: type)

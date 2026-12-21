@@ -143,121 +143,181 @@ final class WebGLBindings {
         )
     }
 
-    private static func readFloatSequence(
-        _ value: JSValue,
-        srcOffset: Int,
-        srcLength: Int,
-        in js: JSContext,
-        gl: WebGLContext
-    ) throws -> [Float]? {
-        var all: [Float]
-        if value.typedArrayKind == .float32, let view = try? js.bufferView(value) {
-            let raw = try view.copiedBytes()
-            all = raw.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
-        } else {
-            all = []
-            let ok = try js.forEachIterable(value) { item in
-                all.append(Float(try js.number(item)))
+    private static func withTypedSequence<T>(
+        _ rawBytes: [UInt8],
+        as type: T.Type,
+        offset: Int,
+        length: Int,
+        gl: WebGLContext,
+        _ body: (UnsafeBufferPointer<T>) -> Void
+    ) -> Bool {
+        rawBytes.withUnsafeBytes { raw in
+            let stride = MemoryLayout<T>.stride
+            let totalCount = raw.count / stride
+            guard offset >= 0, length >= 0, offset <= totalCount else {
+                gl.recordError(WebGLConstants.invalidValue)
+                return false
             }
-            guard ok else { throw JSError.type("Expected Float32Array or sequence of numbers") }
+            let end = length > 0 ? offset + length : totalCount
+            guard end <= totalCount else {
+                gl.recordError(WebGLConstants.invalidValue)
+                return false
+            }
+            let count = end - offset
+            guard count > 0, let base = raw.baseAddress else {
+                body(UnsafeBufferPointer<T>(start: nil, count: 0))
+                return true
+            }
+            let start = base.advanced(by: offset * stride)
+            if Int(bitPattern: start) & (MemoryLayout<T>.alignment - 1) == 0 {
+                let typed = UnsafeBufferPointer<T>(
+                    start: start.assumingMemoryBound(to: T.self),
+                    count: count
+                )
+                body(typed)
+            } else {
+                let aligned = UnsafeMutableBufferPointer<T>.allocate(capacity: count)
+                defer { aligned.deallocate() }
+                if let dst = aligned.baseAddress {
+                    memcpy(dst, start, count * stride)
+                }
+                body(UnsafeBufferPointer(aligned))
+            }
+            return true
         }
-        return sliceSequence(all, offset: srcOffset, length: srcLength, gl: gl)
     }
 
-    private static func readInt32Sequence(
-        _ value: JSValue,
-        srcOffset: Int,
-        srcLength: Int,
-        in js: JSContext,
-        gl: WebGLContext
-    ) throws -> [Int32]? {
-        var all: [Int32]
-        if value.typedArrayKind == .int32, let view = try? js.bufferView(value) {
-            let raw = try view.copiedBytes()
-            all = raw.withUnsafeBytes { Array($0.bindMemory(to: Int32.self)) }
-        } else {
-            all = []
-            let ok = try js.forEachIterable(value) { item in
-                all.append(try js.int32(item))
-            }
-            guard ok else { throw JSError.type("Expected Int32Array or sequence of integers") }
-        }
-        return sliceSequence(all, offset: srcOffset, length: srcLength, gl: gl)
-    }
-
-    private static func readUint32Sequence(
-        _ value: JSValue,
-        srcOffset: Int,
-        srcLength: Int,
-        in js: JSContext,
-        gl: WebGLContext
-    ) throws -> [UInt32]? {
-        var all: [UInt32]
-        if value.typedArrayKind == .uint32, let view = try? js.bufferView(value) {
-            let raw = try view.copiedBytes()
-            all = raw.withUnsafeBytes { Array($0.bindMemory(to: UInt32.self)) }
-        } else {
-            all = []
-            let ok = try js.forEachIterable(value) { item in
-                all.append(UInt32(bitPattern: try js.int32(item)))
-            }
-            guard ok else { throw JSError.type("Expected Uint32Array or sequence of unsigned integers") }
-        }
-        return sliceSequence(all, offset: srcOffset, length: srcLength, gl: gl)
-    }
-
-    private static func sliceSequence<T>(
+    private static func withSequenceSlice<T>(
         _ items: [T],
         offset: Int,
         length: Int,
-        gl: WebGLContext
-    ) -> [T]? {
+        gl: WebGLContext,
+        _ body: (UnsafeBufferPointer<T>) -> Void
+    ) -> Bool {
         guard offset >= 0, length >= 0, offset <= items.count else {
             gl.recordError(WebGLConstants.invalidValue)
-            return nil
+            return false
         }
         let end = length > 0 ? offset + length : items.count
         guard end <= items.count else {
             gl.recordError(WebGLConstants.invalidValue)
-            return nil
+            return false
         }
-        if offset == 0 && end == items.count { return items }
-        return Array(items[offset..<end])
+        items.withUnsafeBufferPointer { buf in
+            body(UnsafeBufferPointer(rebasing: buf[offset..<end]))
+        }
+        return true
     }
 
-    private static func extractBufferSourceSlice(
+    @discardableResult
+    private static func withFloatSequence(
+        _ value: JSValue,
+        srcOffset: Int,
+        srcLength: Int,
+        in js: JSContext,
+        gl: WebGLContext,
+        _ body: (UnsafeBufferPointer<Float>) -> Void
+    ) throws -> Bool {
+        // NOTE: JSBufferView currently only exposes copiedBytes() (source is fileprivate in JavaScript),
+        // so this eliminates the secondary [Float] and slice copies; a future JSBufferView.withUnsafeBytes
+        // API can remove the remaining single byte copy.
+        if value.typedArrayKind == .float32, let view = try? js.bufferView(value) {
+            let raw = try view.copiedBytes()
+            return withTypedSequence(raw, as: Float.self, offset: srcOffset, length: srcLength, gl: gl, body)
+        }
+        var all: [Float] = []
+        let ok = try js.forEachIterable(value) { item in
+            all.append(Float(try js.number(item)))
+        }
+        guard ok else { throw JSError.type("Expected Float32Array or sequence of numbers") }
+        return withSequenceSlice(all, offset: srcOffset, length: srcLength, gl: gl, body)
+    }
+
+    @discardableResult
+    private static func withInt32Sequence(
+        _ value: JSValue,
+        srcOffset: Int,
+        srcLength: Int,
+        in js: JSContext,
+        gl: WebGLContext,
+        _ body: (UnsafeBufferPointer<Int32>) -> Void
+    ) throws -> Bool {
+        if value.typedArrayKind == .int32, let view = try? js.bufferView(value) {
+            let raw = try view.copiedBytes()
+            return withTypedSequence(raw, as: Int32.self, offset: srcOffset, length: srcLength, gl: gl, body)
+        }
+        var all: [Int32] = []
+        let ok = try js.forEachIterable(value) { item in
+            all.append(try js.int32(item))
+        }
+        guard ok else { throw JSError.type("Expected Int32Array or sequence of integers") }
+        return withSequenceSlice(all, offset: srcOffset, length: srcLength, gl: gl, body)
+    }
+
+    @discardableResult
+    private static func withUint32Sequence(
+        _ value: JSValue,
+        srcOffset: Int,
+        srcLength: Int,
+        in js: JSContext,
+        gl: WebGLContext,
+        _ body: (UnsafeBufferPointer<UInt32>) -> Void
+    ) throws -> Bool {
+        if value.typedArrayKind == .uint32, let view = try? js.bufferView(value) {
+            let raw = try view.copiedBytes()
+            return withTypedSequence(
+                raw,
+                as: UInt32.self,
+                offset: srcOffset,
+                length: srcLength,
+                gl: gl,
+                body
+            )
+        }
+        var all: [UInt32] = []
+        let ok = try js.forEachIterable(value) { item in
+            all.append(UInt32(bitPattern: try js.int32(item)))
+        }
+        guard ok else { throw JSError.type("Expected Uint32Array or sequence of unsigned integers") }
+        return withSequenceSlice(all, offset: srcOffset, length: srcLength, gl: gl, body)
+    }
+
+    private static func withBufferSourceSlice(
         _ value: JSValue,
         srcOffset: Int,
         length: Int,
         in js: JSContext,
-        gl: WebGLContext
-    ) throws -> [UInt8]? {
+        gl: WebGLContext,
+        _ body: (UnsafeRawBufferPointer) -> Void
+    ) throws {
         if let view = try? js.bufferView(value) {
             let bytes = try view.copiedBytes()
             let elemSize = view.elementSize
             guard srcOffset >= 0, length >= 0 else {
                 gl.recordError(WebGLConstants.invalidValue)
-                return nil
+                return
             }
             let byteStart = srcOffset * elemSize
             guard byteStart <= bytes.count else {
                 gl.recordError(WebGLConstants.invalidValue)
-                return nil
+                return
             }
             let byteCount = length > 0 ? (length * elemSize) : (bytes.count - byteStart)
             guard byteStart + byteCount <= bytes.count else {
                 gl.recordError(WebGLConstants.invalidValue)
-                return nil
+                return
             }
-            if byteStart == 0 && byteCount == bytes.count { return bytes }
-            return Array(bytes[byteStart..<(byteStart + byteCount)])
+            bytes.withUnsafeBytes { raw in
+                body(UnsafeRawBufferPointer(rebasing: raw[byteStart..<(byteStart + byteCount)]))
+            }
+            return
         }
         let bytes = try js.bufferSourceBytes(value, operation: "WebGL buffer operation")
         guard srcOffset == 0 && length == 0 else {
             gl.recordError(WebGLConstants.invalidValue)
-            return nil
+            return
         }
-        return bytes
+        bytes.withUnsafeBytes(body)
     }
 
     // MARK: - Object Extraction Helpers
@@ -1177,16 +1237,13 @@ final class WebGLBindings {
                     (isWebGL2Interface && args.count >= 5)
                     ? try Self.intOffsetArg(args, 4, in: bridge.context)
                     : 0
-                guard
-                    let bytes = try Self.extractBufferSourceSlice(
-                        dataOrSize,
-                        srcOffset: srcOffset,
-                        length: length,
-                        in: bridge.context,
-                        gl: gl
-                    )
-                else { return .undefined }
-                bytes.withUnsafeBytes { raw in
+                try Self.withBufferSourceSlice(
+                    dataOrSize,
+                    srcOffset: srcOffset,
+                    length: length,
+                    in: bridge.context,
+                    gl: gl
+                ) { raw in
                     gl.backend.bufferData(target, data: raw, usage: usage)
                 }
             default:
@@ -1218,16 +1275,13 @@ final class WebGLBindings {
                 (isWebGL2Interface && args.count >= 5)
                 ? try Self.intOffsetArg(args, 4, in: bridge.context)
                 : 0
-            guard
-                let bytes = try Self.extractBufferSourceSlice(
-                    args[2],
-                    srcOffset: srcOffset,
-                    length: length,
-                    in: bridge.context,
-                    gl: gl
-                )
-            else { return .undefined }
-            bytes.withUnsafeBytes { raw in
+            try Self.withBufferSourceSlice(
+                args[2],
+                srcOffset: srcOffset,
+                length: length,
+                in: bridge.context,
+                gl: gl
+            ) { raw in
                 gl.backend.bufferSubData(target, offset: dstByteOffset, data: raw)
             }
             return .undefined
@@ -1917,7 +1971,7 @@ final class WebGLBindings {
         func installFloatVectorUniform(
             _ name: String,
             width: Int,
-            upload: @escaping (WebGLBackend, Int32, [Float]) -> Void
+            upload: @escaping (WebGLBackend, Int32, UnsafeBufferPointer<Float>) -> Void
         ) {
             api.method(name, length: 2) { [weak bridge] receiver, args in
                 guard let bridge else { return .undefined }
@@ -1931,20 +1985,19 @@ final class WebGLBindings {
                 let srcLength =
                     (isWebGL2Interface && args.count >= 4)
                     ? try Self.intOffsetArg(args, 3, in: bridge.context) : 0
-                guard
-                    let values = try Self.readFloatSequence(
-                        args[1],
-                        srcOffset: srcOffset,
-                        srcLength: srcLength,
-                        in: bridge.context,
-                        gl: gl
-                    )
-                else { return .undefined }
-                guard !values.isEmpty, values.count.isMultiple(of: width) else {
-                    gl.recordError(WebGLConstants.invalidValue)
-                    return .undefined
+                try Self.withFloatSequence(
+                    args[1],
+                    srcOffset: srcOffset,
+                    srcLength: srcLength,
+                    in: bridge.context,
+                    gl: gl
+                ) { values in
+                    guard !values.isEmpty, values.count.isMultiple(of: width) else {
+                        gl.recordError(WebGLConstants.invalidValue)
+                        return
+                    }
+                    upload(gl.backend, loc, values)
                 }
-                upload(gl.backend, loc, values)
                 return .undefined
             }
         }
@@ -1956,7 +2009,7 @@ final class WebGLBindings {
         func installIntVectorUniform(
             _ name: String,
             width: Int,
-            upload: @escaping (WebGLBackend, Int32, [Int32]) -> Void
+            upload: @escaping (WebGLBackend, Int32, UnsafeBufferPointer<Int32>) -> Void
         ) {
             api.method(name, length: 2) { [weak bridge] receiver, args in
                 guard let bridge else { return .undefined }
@@ -1970,20 +2023,19 @@ final class WebGLBindings {
                 let srcLength =
                     (isWebGL2Interface && args.count >= 4)
                     ? try Self.intOffsetArg(args, 3, in: bridge.context) : 0
-                guard
-                    let values = try Self.readInt32Sequence(
-                        args[1],
-                        srcOffset: srcOffset,
-                        srcLength: srcLength,
-                        in: bridge.context,
-                        gl: gl
-                    )
-                else { return .undefined }
-                guard !values.isEmpty, values.count.isMultiple(of: width) else {
-                    gl.recordError(WebGLConstants.invalidValue)
-                    return .undefined
+                try Self.withInt32Sequence(
+                    args[1],
+                    srcOffset: srcOffset,
+                    srcLength: srcLength,
+                    in: bridge.context,
+                    gl: gl
+                ) { values in
+                    guard !values.isEmpty, values.count.isMultiple(of: width) else {
+                        gl.recordError(WebGLConstants.invalidValue)
+                        return
+                    }
+                    upload(gl.backend, loc, values)
                 }
-                upload(gl.backend, loc, values)
                 return .undefined
             }
         }
@@ -1995,7 +2047,7 @@ final class WebGLBindings {
         func installMatrixUniform(
             _ name: String,
             elementsPerMatrix: Int,
-            upload: @escaping (WebGLBackend, Int32, Bool, [Float]) -> Void
+            upload: @escaping (WebGLBackend, Int32, Bool, UnsafeBufferPointer<Float>) -> Void
         ) {
             api.method(name, length: 3) { [weak bridge] receiver, args in
                 guard let bridge else { return .undefined }
@@ -2014,20 +2066,19 @@ final class WebGLBindings {
                 let srcLength =
                     (isWebGL2Interface && args.count >= 5)
                     ? try Self.intOffsetArg(args, 4, in: bridge.context) : 0
-                guard
-                    let values = try Self.readFloatSequence(
-                        args[2],
-                        srcOffset: srcOffset,
-                        srcLength: srcLength,
-                        in: bridge.context,
-                        gl: gl
-                    )
-                else { return .undefined }
-                guard !values.isEmpty, values.count.isMultiple(of: elementsPerMatrix) else {
-                    gl.recordError(WebGLConstants.invalidValue)
-                    return .undefined
+                try Self.withFloatSequence(
+                    args[2],
+                    srcOffset: srcOffset,
+                    srcLength: srcLength,
+                    in: bridge.context,
+                    gl: gl
+                ) { values in
+                    guard !values.isEmpty, values.count.isMultiple(of: elementsPerMatrix) else {
+                        gl.recordError(WebGLConstants.invalidValue)
+                        return
+                    }
+                    upload(gl.backend, loc, transpose, values)
                 }
-                upload(gl.backend, loc, transpose, values)
                 return .undefined
             }
         }
@@ -2165,24 +2216,25 @@ final class WebGLBindings {
                 let gl = try WebGLContext.from(receiver)
                 guard !gl.isContextLost, args.count >= 2 else { return .undefined }
                 let index = try Self.uint32Arg(args, 0, in: bridge.context)
-                guard
-                    let values = try Self.readFloatSequence(
-                        args[1],
-                        srcOffset: 0,
-                        srcLength: 0,
-                        in: bridge.context,
-                        gl: gl
-                    ),
-                    values.count >= count
-                else {
-                    gl.recordError(WebGLConstants.invalidValue)
-                    return .undefined
+                var enough = false
+                let ok = try Self.withFloatSequence(
+                    args[1],
+                    srcOffset: 0,
+                    srcLength: 0,
+                    in: bridge.context,
+                    gl: gl
+                ) { values in
+                    guard values.count >= count else { return }
+                    enough = true
+                    switch count {
+                    case 1: gl.backend.vertexAttrib1f(index, values[0])
+                    case 2: gl.backend.vertexAttrib2f(index, values[0], values[1])
+                    case 3: gl.backend.vertexAttrib3f(index, values[0], values[1], values[2])
+                    default: gl.backend.vertexAttrib4f(index, values[0], values[1], values[2], values[3])
+                    }
                 }
-                switch count {
-                case 1: gl.backend.vertexAttrib1f(index, values[0])
-                case 2: gl.backend.vertexAttrib2f(index, values[0], values[1])
-                case 3: gl.backend.vertexAttrib3f(index, values[0], values[1], values[2])
-                default: gl.backend.vertexAttrib4f(index, values[0], values[1], values[2], values[3])
+                if !ok || !enough {
+                    gl.recordError(WebGLConstants.invalidValue)
                 }
                 return .undefined
             }
@@ -2409,16 +2461,13 @@ final class WebGLBindings {
                 let srcLength =
                     (isWebGL2Interface && args.count >= 9)
                     ? try Self.intOffsetArg(args, 8, in: bridge.context) : 0
-                guard
-                    let bytes = try Self.extractBufferSourceSlice(
-                        args[6],
-                        srcOffset: srcOffset,
-                        length: srcLength,
-                        in: bridge.context,
-                        gl: gl
-                    )
-                else { return .undefined }
-                bytes.withUnsafeBytes { raw in
+                try Self.withBufferSourceSlice(
+                    args[6],
+                    srcOffset: srcOffset,
+                    length: srcLength,
+                    in: bridge.context,
+                    gl: gl
+                ) { raw in
                     gl.backend.compressedTexImage2D(
                         target: target,
                         level: level,
@@ -2465,16 +2514,13 @@ final class WebGLBindings {
                 let srcLength =
                     (isWebGL2Interface && args.count >= 10)
                     ? try Self.intOffsetArg(args, 9, in: bridge.context) : 0
-                guard
-                    let bytes = try Self.extractBufferSourceSlice(
-                        args[7],
-                        srcOffset: srcOffset,
-                        length: srcLength,
-                        in: bridge.context,
-                        gl: gl
-                    )
-                else { return .undefined }
-                bytes.withUnsafeBytes { raw in
+                try Self.withBufferSourceSlice(
+                    args[7],
+                    srcOffset: srcOffset,
+                    length: srcLength,
+                    in: bridge.context,
+                    gl: gl
+                ) { raw in
                     gl.backend.compressedTexSubImage2D(
                         target: target,
                         level: level,
@@ -2694,48 +2740,44 @@ final class WebGLBindings {
 
         // ArrayBufferView source
         let srcOffset = (isWebGL2 && args.count >= 10) ? try intOffsetArg(args, 9, in: js) : 0
-        guard
-            let rawBytes = try extractBufferSourceSlice(
-                pixelsArg,
-                srcOffset: srcOffset,
-                length: 0,
-                in: js,
-                gl: gl
-            )
-        else { return }
-
-        if gl.pixelStore.unpackFlipY || gl.pixelStore.unpackPremultiplyAlpha {
-            guard
-                let transformed = gl.pixelStore.transformTypedArrayPixels(
-                    rawBytes,
-                    width: Int(width),
-                    height: Int(height),
-                    depth: 1,
-                    format: format,
-                    type: type,
-                    isWebGL2: gl.isWebGL2
-                )
-            else {
-                gl.recordError(WebGLConstants.invalidOperation)
-                return
-            }
-            gl.pixelStore.withTightUnpack(isWebGL2: gl.isWebGL2, backend: gl.backend) {
-                transformed.withUnsafeBytes { raw in
-                    gl.backend.texImage2D(
-                        target: target,
-                        level: level,
-                        internalFormat: internalFormat,
-                        width: width,
-                        height: height,
-                        border: border,
+        try withBufferSourceSlice(
+            pixelsArg,
+            srcOffset: srcOffset,
+            length: 0,
+            in: js,
+            gl: gl
+        ) { rawBytes in
+            if gl.pixelStore.unpackFlipY || gl.pixelStore.unpackPremultiplyAlpha {
+                guard
+                    let transformed = gl.pixelStore.transformTypedArrayPixels(
+                        rawBytes,
+                        width: Int(width),
+                        height: Int(height),
+                        depth: 1,
                         format: format,
                         type: type,
-                        data: raw
+                        isWebGL2: gl.isWebGL2
                     )
+                else {
+                    gl.recordError(WebGLConstants.invalidOperation)
+                    return
                 }
-            }
-        } else {
-            rawBytes.withUnsafeBytes { raw in
+                gl.pixelStore.withTightUnpack(isWebGL2: gl.isWebGL2, backend: gl.backend) {
+                    transformed.withUnsafeBytes { raw in
+                        gl.backend.texImage2D(
+                            target: target,
+                            level: level,
+                            internalFormat: internalFormat,
+                            width: width,
+                            height: height,
+                            border: border,
+                            format: format,
+                            type: type,
+                            data: raw
+                        )
+                    }
+                }
+            } else {
                 gl.backend.texImage2D(
                     target: target,
                     level: level,
@@ -2745,7 +2787,7 @@ final class WebGLBindings {
                     border: border,
                     format: format,
                     type: type,
-                    data: raw
+                    data: rawBytes
                 )
             }
         }
@@ -2876,48 +2918,44 @@ final class WebGLBindings {
         }
 
         let srcOffset = (isWebGL2 && args.count >= 10) ? try intOffsetArg(args, 9, in: js) : 0
-        guard
-            let rawBytes = try extractBufferSourceSlice(
-                pixelsArg,
-                srcOffset: srcOffset,
-                length: 0,
-                in: js,
-                gl: gl
-            )
-        else { return }
-
-        if gl.pixelStore.unpackFlipY || gl.pixelStore.unpackPremultiplyAlpha {
-            guard
-                let transformed = gl.pixelStore.transformTypedArrayPixels(
-                    rawBytes,
-                    width: Int(width),
-                    height: Int(height),
-                    depth: 1,
-                    format: format,
-                    type: type,
-                    isWebGL2: gl.isWebGL2
-                )
-            else {
-                gl.recordError(WebGLConstants.invalidOperation)
-                return
-            }
-            gl.pixelStore.withTightUnpack(isWebGL2: gl.isWebGL2, backend: gl.backend) {
-                transformed.withUnsafeBytes { raw in
-                    gl.backend.texSubImage2D(
-                        target: target,
-                        level: level,
-                        xoffset: xoffset,
-                        yoffset: yoffset,
-                        width: width,
-                        height: height,
+        try withBufferSourceSlice(
+            pixelsArg,
+            srcOffset: srcOffset,
+            length: 0,
+            in: js,
+            gl: gl
+        ) { rawBytes in
+            if gl.pixelStore.unpackFlipY || gl.pixelStore.unpackPremultiplyAlpha {
+                guard
+                    let transformed = gl.pixelStore.transformTypedArrayPixels(
+                        rawBytes,
+                        width: Int(width),
+                        height: Int(height),
+                        depth: 1,
                         format: format,
                         type: type,
-                        data: raw
+                        isWebGL2: gl.isWebGL2
                     )
+                else {
+                    gl.recordError(WebGLConstants.invalidOperation)
+                    return
                 }
-            }
-        } else {
-            rawBytes.withUnsafeBytes { raw in
+                gl.pixelStore.withTightUnpack(isWebGL2: gl.isWebGL2, backend: gl.backend) {
+                    transformed.withUnsafeBytes { raw in
+                        gl.backend.texSubImage2D(
+                            target: target,
+                            level: level,
+                            xoffset: xoffset,
+                            yoffset: yoffset,
+                            width: width,
+                            height: height,
+                            format: format,
+                            type: type,
+                            data: raw
+                        )
+                    }
+                }
+            } else {
                 gl.backend.texSubImage2D(
                     target: target,
                     level: level,
@@ -2927,7 +2965,7 @@ final class WebGLBindings {
                     height: height,
                     format: format,
                     type: type,
-                    data: raw
+                    data: rawBytes
                 )
             }
         }
@@ -3694,7 +3732,7 @@ final class WebGLBindings {
         func installUintVectorUniform(
             _ name: String,
             width: Int,
-            upload: @escaping (WebGLBackend, Int32, [UInt32]) -> Void
+            upload: @escaping (WebGLBackend, Int32, UnsafeBufferPointer<UInt32>) -> Void
         ) {
             api.method(name, length: 2) { [weak bridge] receiver, args in
                 guard let bridge else { return .undefined }
@@ -3704,20 +3742,19 @@ final class WebGLBindings {
                 else { return .undefined }
                 let srcOffset = args.count >= 3 ? try Self.intOffsetArg(args, 2, in: bridge.context) : 0
                 let srcLength = args.count >= 4 ? try Self.intOffsetArg(args, 3, in: bridge.context) : 0
-                guard
-                    let values = try Self.readUint32Sequence(
-                        args[1],
-                        srcOffset: srcOffset,
-                        srcLength: srcLength,
-                        in: bridge.context,
-                        gl: gl
-                    )
-                else { return .undefined }
-                guard !values.isEmpty, values.count.isMultiple(of: width) else {
-                    gl.recordError(WebGLConstants.invalidValue)
-                    return .undefined
+                try Self.withUint32Sequence(
+                    args[1],
+                    srcOffset: srcOffset,
+                    srcLength: srcLength,
+                    in: bridge.context,
+                    gl: gl
+                ) { values in
+                    guard !values.isEmpty, values.count.isMultiple(of: width) else {
+                        gl.recordError(WebGLConstants.invalidValue)
+                        return
+                    }
+                    upload(gl.backend, loc, values)
                 }
-                upload(gl.backend, loc, values)
                 return .undefined
             }
         }
@@ -3817,19 +3854,21 @@ final class WebGLBindings {
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 2 else { return .undefined }
             let index = try Self.uint32Arg(args, 0, in: bridge.context)
-            guard
-                let vals = try Self.readInt32Sequence(
-                    args[1],
-                    srcOffset: 0,
-                    srcLength: 0,
-                    in: bridge.context,
-                    gl: gl
-                ), vals.count >= 4
-            else {
-                gl.recordError(WebGLConstants.invalidValue)
-                return .undefined
+            var enough = false
+            let ok = try Self.withInt32Sequence(
+                args[1],
+                srcOffset: 0,
+                srcLength: 0,
+                in: bridge.context,
+                gl: gl
+            ) { vals in
+                guard vals.count >= 4 else { return }
+                enough = true
+                gl.backend.vertexAttribI4i(index, vals[0], vals[1], vals[2], vals[3])
             }
-            gl.backend.vertexAttribI4i(index, vals[0], vals[1], vals[2], vals[3])
+            if !ok || !enough {
+                gl.recordError(WebGLConstants.invalidValue)
+            }
             return .undefined
         }
 
@@ -3838,19 +3877,21 @@ final class WebGLBindings {
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 2 else { return .undefined }
             let index = try Self.uint32Arg(args, 0, in: bridge.context)
-            guard
-                let vals = try Self.readUint32Sequence(
-                    args[1],
-                    srcOffset: 0,
-                    srcLength: 0,
-                    in: bridge.context,
-                    gl: gl
-                ), vals.count >= 4
-            else {
-                gl.recordError(WebGLConstants.invalidValue)
-                return .undefined
+            var enough = false
+            let ok = try Self.withUint32Sequence(
+                args[1],
+                srcOffset: 0,
+                srcLength: 0,
+                in: bridge.context,
+                gl: gl
+            ) { vals in
+                guard vals.count >= 4 else { return }
+                enough = true
+                gl.backend.vertexAttribI4ui(index, vals[0], vals[1], vals[2], vals[3])
             }
-            gl.backend.vertexAttribI4ui(index, vals[0], vals[1], vals[2], vals[3])
+            if !ok || !enough {
+                gl.recordError(WebGLConstants.invalidValue)
+            }
             return .undefined
         }
 
@@ -3959,48 +4000,45 @@ final class WebGLBindings {
                     }
                 } else {
                     let srcOffset = args.count >= 11 ? try Self.intOffsetArg(args, 10, in: bridge.context) : 0
-                    guard
-                        let rawBytes = try Self.extractBufferSourceSlice(
-                            pixelsArg,
-                            srcOffset: srcOffset,
-                            length: 0,
-                            in: bridge.context,
-                            gl: gl
-                        )
-                    else { return .undefined }
-                    if gl.pixelStore.unpackFlipY || gl.pixelStore.unpackPremultiplyAlpha {
-                        guard
-                            let transformed = gl.pixelStore.transformTypedArrayPixels(
-                                rawBytes,
-                                width: Int(width),
-                                height: Int(height),
-                                depth: Int(depth),
-                                format: format,
-                                type: type,
-                                isWebGL2: true
-                            )
-                        else {
-                            gl.recordError(WebGLConstants.invalidOperation)
-                            return .undefined
-                        }
-                        gl.pixelStore.withTightUnpack(isWebGL2: true, backend: gl.backend) {
-                            transformed.withUnsafeBytes { raw in
-                                gl.backend.texImage3D(
-                                    target: target,
-                                    level: level,
-                                    internalFormat: internalFormat,
-                                    width: width,
-                                    height: height,
-                                    depth: depth,
-                                    border: border,
+                    try Self.withBufferSourceSlice(
+                        pixelsArg,
+                        srcOffset: srcOffset,
+                        length: 0,
+                        in: bridge.context,
+                        gl: gl
+                    ) { rawBytes in
+                        if gl.pixelStore.unpackFlipY || gl.pixelStore.unpackPremultiplyAlpha {
+                            guard
+                                let transformed = gl.pixelStore.transformTypedArrayPixels(
+                                    rawBytes,
+                                    width: Int(width),
+                                    height: Int(height),
+                                    depth: Int(depth),
                                     format: format,
                                     type: type,
-                                    data: raw
+                                    isWebGL2: true
                                 )
+                            else {
+                                gl.recordError(WebGLConstants.invalidOperation)
+                                return
                             }
-                        }
-                    } else {
-                        rawBytes.withUnsafeBytes { raw in
+                            gl.pixelStore.withTightUnpack(isWebGL2: true, backend: gl.backend) {
+                                transformed.withUnsafeBytes { raw in
+                                    gl.backend.texImage3D(
+                                        target: target,
+                                        level: level,
+                                        internalFormat: internalFormat,
+                                        width: width,
+                                        height: height,
+                                        depth: depth,
+                                        border: border,
+                                        format: format,
+                                        type: type,
+                                        data: raw
+                                    )
+                                }
+                            }
+                        } else {
                             gl.backend.texImage3D(
                                 target: target,
                                 level: level,
@@ -4011,7 +4049,7 @@ final class WebGLBindings {
                                 border: border,
                                 format: format,
                                 type: type,
-                                data: raw
+                                data: rawBytes
                             )
                         }
                     }
@@ -4083,49 +4121,46 @@ final class WebGLBindings {
                 }
             } else {
                 let srcOffset = args.count >= 12 ? try Self.intOffsetArg(args, 11, in: bridge.context) : 0
-                guard
-                    let rawBytes = try Self.extractBufferSourceSlice(
-                        pixelsArg,
-                        srcOffset: srcOffset,
-                        length: 0,
-                        in: bridge.context,
-                        gl: gl
-                    )
-                else { return .undefined }
-                if gl.pixelStore.unpackFlipY || gl.pixelStore.unpackPremultiplyAlpha {
-                    guard
-                        let transformed = gl.pixelStore.transformTypedArrayPixels(
-                            rawBytes,
-                            width: Int(width),
-                            height: Int(height),
-                            depth: Int(depth),
-                            format: format,
-                            type: type,
-                            isWebGL2: true
-                        )
-                    else {
-                        gl.recordError(WebGLConstants.invalidOperation)
-                        return .undefined
-                    }
-                    gl.pixelStore.withTightUnpack(isWebGL2: true, backend: gl.backend) {
-                        transformed.withUnsafeBytes { raw in
-                            gl.backend.texSubImage3D(
-                                target: target,
-                                level: level,
-                                xoffset: xoffset,
-                                yoffset: yoffset,
-                                zoffset: zoffset,
-                                width: width,
-                                height: height,
-                                depth: depth,
+                try Self.withBufferSourceSlice(
+                    pixelsArg,
+                    srcOffset: srcOffset,
+                    length: 0,
+                    in: bridge.context,
+                    gl: gl
+                ) { rawBytes in
+                    if gl.pixelStore.unpackFlipY || gl.pixelStore.unpackPremultiplyAlpha {
+                        guard
+                            let transformed = gl.pixelStore.transformTypedArrayPixels(
+                                rawBytes,
+                                width: Int(width),
+                                height: Int(height),
+                                depth: Int(depth),
                                 format: format,
                                 type: type,
-                                data: raw
+                                isWebGL2: true
                             )
+                        else {
+                            gl.recordError(WebGLConstants.invalidOperation)
+                            return
                         }
-                    }
-                } else {
-                    rawBytes.withUnsafeBytes { raw in
+                        gl.pixelStore.withTightUnpack(isWebGL2: true, backend: gl.backend) {
+                            transformed.withUnsafeBytes { raw in
+                                gl.backend.texSubImage3D(
+                                    target: target,
+                                    level: level,
+                                    xoffset: xoffset,
+                                    yoffset: yoffset,
+                                    zoffset: zoffset,
+                                    width: width,
+                                    height: height,
+                                    depth: depth,
+                                    format: format,
+                                    type: type,
+                                    data: raw
+                                )
+                            }
+                        }
+                    } else {
                         gl.backend.texSubImage3D(
                             target: target,
                             level: level,
@@ -4137,7 +4172,7 @@ final class WebGLBindings {
                             depth: depth,
                             format: format,
                             type: type,
-                            data: raw
+                            data: rawBytes
                         )
                     }
                 }
@@ -4169,16 +4204,13 @@ final class WebGLBindings {
             guard !gl.isContextLost, args.count >= 8 else { return .undefined }
             let srcOffset = args.count >= 9 ? try Self.intOffsetArg(args, 8, in: bridge.context) : 0
             let srcLength = args.count >= 10 ? try Self.intOffsetArg(args, 9, in: bridge.context) : 0
-            guard
-                let bytes = try Self.extractBufferSourceSlice(
-                    args[7],
-                    srcOffset: srcOffset,
-                    length: srcLength,
-                    in: bridge.context,
-                    gl: gl
-                )
-            else { return .undefined }
-            bytes.withUnsafeBytes { raw in
+            try Self.withBufferSourceSlice(
+                args[7],
+                srcOffset: srcOffset,
+                length: srcLength,
+                in: bridge.context,
+                gl: gl
+            ) { raw in
                 gl.backend.compressedTexImage3D(
                     target: (try? Self.uint32Arg(args, 0, in: bridge.context)) ?? 0,
                     level: (try? Self.int32Arg(args, 1, in: bridge.context)) ?? 0,
@@ -4199,16 +4231,13 @@ final class WebGLBindings {
             guard !gl.isContextLost, args.count >= 10 else { return .undefined }
             let srcOffset = args.count >= 11 ? try Self.intOffsetArg(args, 10, in: bridge.context) : 0
             let srcLength = args.count >= 12 ? try Self.intOffsetArg(args, 11, in: bridge.context) : 0
-            guard
-                let bytes = try Self.extractBufferSourceSlice(
-                    args[9],
-                    srcOffset: srcOffset,
-                    length: srcLength,
-                    in: bridge.context,
-                    gl: gl
-                )
-            else { return .undefined }
-            bytes.withUnsafeBytes { raw in
+            try Self.withBufferSourceSlice(
+                args[9],
+                srcOffset: srcOffset,
+                length: srcLength,
+                in: bridge.context,
+                gl: gl
+            ) { raw in
                 gl.backend.compressedTexSubImage3D(
                     target: (try? Self.uint32Arg(args, 0, in: bridge.context)) ?? 0,
                     level: (try? Self.int32Arg(args, 1, in: bridge.context)) ?? 0,
@@ -4483,17 +4512,16 @@ final class WebGLBindings {
             let buffer = try Self.uint32Arg(args, 0, in: bridge.context)
             let drawBuffer = try Self.int32Arg(args, 1, in: bridge.context)
             let srcOffset = args.count >= 4 ? try Self.intOffsetArg(args, 3, in: bridge.context) : 0
-            guard
-                let vals = try Self.readFloatSequence(
-                    args[2],
-                    srcOffset: srcOffset,
-                    srcLength: 0,
-                    in: bridge.context,
-                    gl: gl
-                )
-            else { return .undefined }
-            gl.backend.clearBufferfv(buffer, drawBuffer: drawBuffer, values: vals)
-            gl.didMutateDrawFramebuffer()
+            let ok = try Self.withFloatSequence(
+                args[2],
+                srcOffset: srcOffset,
+                srcLength: 0,
+                in: bridge.context,
+                gl: gl
+            ) { vals in
+                gl.backend.clearBufferfv(buffer, drawBuffer: drawBuffer, values: vals)
+            }
+            if ok { gl.didMutateDrawFramebuffer() }
             return .undefined
         }
 
@@ -4504,17 +4532,16 @@ final class WebGLBindings {
             let buffer = try Self.uint32Arg(args, 0, in: bridge.context)
             let drawBuffer = try Self.int32Arg(args, 1, in: bridge.context)
             let srcOffset = args.count >= 4 ? try Self.intOffsetArg(args, 3, in: bridge.context) : 0
-            guard
-                let vals = try Self.readInt32Sequence(
-                    args[2],
-                    srcOffset: srcOffset,
-                    srcLength: 0,
-                    in: bridge.context,
-                    gl: gl
-                )
-            else { return .undefined }
-            gl.backend.clearBufferiv(buffer, drawBuffer: drawBuffer, values: vals)
-            gl.didMutateDrawFramebuffer()
+            let ok = try Self.withInt32Sequence(
+                args[2],
+                srcOffset: srcOffset,
+                srcLength: 0,
+                in: bridge.context,
+                gl: gl
+            ) { vals in
+                gl.backend.clearBufferiv(buffer, drawBuffer: drawBuffer, values: vals)
+            }
+            if ok { gl.didMutateDrawFramebuffer() }
             return .undefined
         }
 
@@ -4525,17 +4552,16 @@ final class WebGLBindings {
             let buffer = try Self.uint32Arg(args, 0, in: bridge.context)
             let drawBuffer = try Self.int32Arg(args, 1, in: bridge.context)
             let srcOffset = args.count >= 4 ? try Self.intOffsetArg(args, 3, in: bridge.context) : 0
-            guard
-                let vals = try Self.readUint32Sequence(
-                    args[2],
-                    srcOffset: srcOffset,
-                    srcLength: 0,
-                    in: bridge.context,
-                    gl: gl
-                )
-            else { return .undefined }
-            gl.backend.clearBufferuiv(buffer, drawBuffer: drawBuffer, values: vals)
-            gl.didMutateDrawFramebuffer()
+            let ok = try Self.withUint32Sequence(
+                args[2],
+                srcOffset: srcOffset,
+                srcLength: 0,
+                in: bridge.context,
+                gl: gl
+            ) { vals in
+                gl.backend.clearBufferuiv(buffer, drawBuffer: drawBuffer, values: vals)
+            }
+            if ok { gl.didMutateDrawFramebuffer() }
             return .undefined
         }
 

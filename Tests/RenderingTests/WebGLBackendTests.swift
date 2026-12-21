@@ -789,4 +789,113 @@ struct WebGLBackendTests {
         )
         #expect(backend.getError() == Self.glNoError)
     }
+
+    @Test func snapshotPreservesNonDefaultPackReadStateAndLiveImages() throws {
+        let glPixelPackBuffer: UInt32 = 0x88EB
+        let glPixelPackBufferBinding: UInt32 = 0x88ED
+        let glPackAlignment: UInt32 = 0x0D05
+        let glPackRowLength: UInt32 = 0x0D02
+        let glPackSkipRows: UInt32 = 0x0D03
+        let glPackSkipPixels: UInt32 = 0x0D04
+        let glReadFramebuffer: UInt32 = 0x8CA8
+        let glReadFramebufferBinding: UInt32 = 0x8CAA
+
+        // Odd width (5x5) ensures packAlignment=8 exercises temporary tight-pack switching.
+        let backend = try #require(
+            WebGLBackend(
+                width: 5,
+                height: 5,
+                attributes: WebGLAttributes(alpha: true, depth: false, stencil: false, antialias: false)
+            )
+        )
+        defer { backend.close() }
+
+        backend.clearColor(red: 0, green: 1, blue: 0, alpha: 1)
+        backend.clear(Self.glColorBufferBit)
+
+        let pbo = backend.createBuffer()
+        backend.bindBuffer(glPixelPackBuffer, pbo)
+        backend.bufferData(glPixelPackBuffer, size: 64, usage: Self.glStaticDraw)
+        backend.pixelStorei(pname: glPackAlignment, param: 8)
+        backend.pixelStorei(pname: glPackRowLength, param: 9)
+        backend.pixelStorei(pname: glPackSkipPixels, param: 2)
+        backend.pixelStorei(pname: glPackSkipRows, param: 1)
+
+        let userFBO = backend.createFramebuffer()
+        let tex = backend.createTexture()
+        backend.bindTexture(Self.glTexture2D, tex)
+        backend.texImage2D(
+            target: Self.glTexture2D,
+            level: 0,
+            internalFormat: Self.glRGBA8,
+            width: 5,
+            height: 5,
+            border: 0,
+            format: Self.glRGBA,
+            type: Self.glUnsignedByte,
+            data: nil
+        )
+        backend.bindFramebuffer(glReadFramebuffer, userFBO)
+        backend.framebufferTexture2D(
+            target: glReadFramebuffer,
+            attachment: Self.glColorAttachment0,
+            texTarget: Self.glTexture2D,
+            texture: tex,
+            level: 0
+        )
+
+        let firstSnap = try #require(backend.snapshotCGImage())
+        #expect(snapshotPixel(firstSnap, x: 2, y: 2) == [0, 255, 0, 255])
+
+        // All pack, PBO, and read-FBO state must remain restored after snapshotCGImage().
+        #expect(backend.getInteger(glPackAlignment) == 8)
+        #expect(backend.getInteger(glPackRowLength) == 9)
+        #expect(backend.getInteger(glPackSkipPixels) == 2)
+        #expect(backend.getInteger(glPackSkipRows) == 1)
+        #expect(backend.getInteger(glPixelPackBufferBinding) == Int32(bitPattern: pbo))
+        #expect(backend.getInteger(glReadFramebufferBinding) == Int32(bitPattern: userFBO))
+
+        // Clearing default FBO and taking another snapshot must not mutate firstSnap.
+        backend.bindBuffer(glPixelPackBuffer, 0)
+        backend.clearColor(red: 0, green: 0, blue: 1, alpha: 1)
+        backend.clear(Self.glColorBufferBit)
+        let secondSnap = try #require(backend.snapshotCGImage())
+        #expect(snapshotPixel(secondSnap, x: 2, y: 2) == [0, 0, 255, 255])
+        #expect(snapshotPixel(firstSnap, x: 2, y: 2) == [0, 255, 0, 255])
+        #expect(backend.getError() == Self.glNoError)
+
+        // Opaque (alpha: false) odd-width snapshot forces alpha=255 via UInt32 word loop.
+        let opaque = try #require(
+            WebGLBackend(
+                width: 5,
+                height: 5,
+                attributes: WebGLAttributes(alpha: false, depth: false, stencil: false, antialias: false)
+            )
+        )
+        defer { opaque.close() }
+        opaque.clearColor(red: 0.4, green: 0.6, blue: 0.2, alpha: 0.0)
+        opaque.clear(Self.glColorBufferBit)
+        let opaqueSnap = try #require(opaque.snapshotCGImage())
+        let opaquePx = snapshotPixel(opaqueSnap, x: 4, y: 0)
+        #expect(opaquePx[3] == 255)
+        #expect(abs(Int(opaquePx[0]) - 102) <= 2)
+
+        // Closing and recreating contexts on the same thread clears the TLS cache cleanly.
+        let temp = try #require(
+            WebGLBackend(width: 4, height: 4, attributes: WebGLAttributes(antialias: false))
+        )
+        temp.clearColor(red: 1, green: 0, blue: 0, alpha: 1)
+        temp.clear(Self.glColorBufferBit)
+        #expect(readPixel(temp, x: 1, y: 1) == [255, 0, 0, 255])
+        temp.close()
+
+        let replacement = try #require(
+            WebGLBackend(width: 4, height: 4, attributes: WebGLAttributes(antialias: false))
+        )
+        defer { replacement.close() }
+        replacement.clearColor(red: 0, green: 1, blue: 0, alpha: 1)
+        replacement.clear(Self.glColorBufferBit)
+        #expect(readPixel(replacement, x: 1, y: 1) == [0, 255, 0, 255])
+        #expect(replacement.getError() == Self.glNoError)
+    }
 }

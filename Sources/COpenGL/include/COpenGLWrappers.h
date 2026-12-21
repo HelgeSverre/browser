@@ -13,10 +13,6 @@
 
 // MARK: - CGL Context Management
 
-static inline CGLError copengl_set_current_context(CGLContextObj _Nullable ctx) {
-    return CGLSetCurrentContext(ctx);
-}
-
 static inline void copengl_release_context(CGLContextObj _Nonnull ctx) {
     CGLReleaseContext(ctx);
 }
