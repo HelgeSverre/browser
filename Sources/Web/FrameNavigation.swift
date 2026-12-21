@@ -143,7 +143,13 @@ final class FrameNavigation {
                 }
                 let allowScripts = scripting && policy.sandbox.allowsScripts
 
-                let content = NavigatedDocument.content(for: response)
+                let content: NavigatedDocument.Content
+                if case .inline(let html, _, _, _) = source {
+                    // srcdoc is already a string. A meta declaration cannot reinterpret its code points.
+                    content = .init(html: html, document: nil, charset: nil)
+                } else {
+                    content = NavigatedDocument.content(for: response)
+                }
                 if isObject, content.document == nil, let type = response.mimeType,
                     type.lowercased() != "text/html"
                 {
