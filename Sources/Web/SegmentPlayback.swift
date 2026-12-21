@@ -196,6 +196,15 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
 
     var buffered: [ClosedRange<Double>] { serialized { playableRanges() } }
 
+    func setOutputDevice(_ routingID: String?) throws {
+        try serialized {
+            audioRenderer.audioOutputDeviceUniqueID = routingID
+            guard routingID == nil || audioRenderer.audioOutputDeviceUniqueID == routingID else {
+                throw ScriptAudioOutputError.notReadable
+            }
+        }
+    }
+
     func buffered(for stream: Stream) -> [ClosedRange<Double>] {
         serialized { stream == .audio ? audio.ranges : video.ranges }
     }

@@ -30,6 +30,8 @@ protocol VideoPlayback: AnyObject {
     var playbackStateSource: @Sendable () -> Bool { get }
     var frameSource: @Sendable () -> CGImage? { get }
 
+    /// A nil route asks macOS to use the current default output device.
+    func setOutputDevice(_ routingID: String?) throws
     @discardableResult
     func play() -> Bool
     func pause()
@@ -141,6 +143,13 @@ final class VideoOutput: NSObject, VideoPlayback, @unchecked Sendable {
 
     var frameSource: @Sendable () -> CGImage? {
         { [weak self] in self?.copyFrame() }
+    }
+
+    func setOutputDevice(_ routingID: String?) throws {
+        player.audioOutputDeviceUniqueID = routingID
+        guard routingID == nil || player.audioOutputDeviceUniqueID == routingID else {
+            throw ScriptAudioOutputError.notReadable
+        }
     }
 
     @discardableResult

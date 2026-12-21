@@ -25,6 +25,9 @@ public final class Page {
 
     let visibility: Visibility
     package var clipboard: ClipboardBackend
+    /// Supplied by the browser shell for a top-level tab. Frames retain the
+    /// same gate while resolving permission against their own origin.
+    package var mediaCapture: (any ScriptMediaCaptureProvider)?
     private var requestedHidden = false
     public let document: Node
     let location: DocumentLocation
@@ -537,6 +540,7 @@ public final class Page {
             origin: opener?.windowDocument.origin ?? page.windowDocument.origin,
             initialHref: request.initialHref
         )
+        page.mediaCapture = opener?.mediaCapture
         page.location.windowDocument = page.windowDocument
         if let opener, let base {
             page.windowDocument.fetchClient.update(url: request.source, base: base, policy: opener.policy)
@@ -649,6 +653,9 @@ public final class Page {
     private var imageProvider: LayoutEngine.ImageProvider {
         { [weak self, responsiveImages, mediaPreferences] node, viewport in
             if node.tag == "video" {
+                if let stream = self?.scripts?.mediaPresentation.image(for: node) {
+                    return (stream, nil)
+                }
                 let poster = node.imageSource.flatMap { self?.images[$0] }
                 return (self?.scripts?.video.image(for: node, poster: poster) ?? poster, nil)
             }
@@ -815,6 +822,7 @@ public final class Page {
         downloadFolder: URL? = nil,
         networkLog: NetworkLog? = nil,
         history: NavigationHistory,
+        mediaCapture: (any ScriptMediaCaptureProvider)? = nil,
         context: AuxiliaryContext? = nil,
         auxiliary: AuxiliaryNavigation? = nil,
         submission: FormNavigation? = nil,
@@ -855,6 +863,7 @@ public final class Page {
                 visibility: visibility,
                 clipboard: clipboard,
                 downloadFolder: downloadFolder,
+                mediaCapture: mediaCapture,
                 progress: progress,
                 preview: target == url ? preview : nil,
                 navigation: attempt,
@@ -918,6 +927,7 @@ public final class Page {
         visibility: Visibility,
         clipboard: ClipboardBackend,
         downloadFolder: URL?,
+        mediaCapture: (any ScriptMediaCaptureProvider)?,
         progress: @escaping ProgressHandler,
         preview: LoadingPreview?,
         navigation: NetworkLog.Navigation?,
@@ -985,6 +995,7 @@ public final class Page {
             clipboard: clipboard,
             document: content.document
         )
+        page.mediaCapture = mediaCapture
         if let charset = content.charset { page.document.documentCharset = charset }
         var provisional = history
         provisional.commit(response.url, replacing: entry, restoring: restoring)
@@ -1567,6 +1578,7 @@ public final class Page {
             workerScriptLoader: workerScriptLoader,
             navigatorOverrides: navigatorOverrides
         )
+        bridge.mediaCapture = mediaCapture
         bridge.dialogHandler = { [weak self] request in
             self?.automationOptions.dialogHandler?(request) ?? PageDialogResponse(accept: false)
         }
@@ -1697,6 +1709,13 @@ public final class Page {
 
     /// After preparation the page may still need document tasks before window.load.
     package var isLoadPending: Bool { scripts?.pendingLoad != nil }
+
+    /// Native document event sources may post a task after the JavaScript and
+    /// resource queues are briefly idle. Test drivers retain the document
+    /// executor while a peer connection remains registered for that reason.
+    package var hasActiveNativeEventSource: Bool {
+        scripts?.rtcConnections.hasActiveConnections == true
+    }
 
     /// Each active document gets its own task and microtask checkpoint. Keep
     /// the requested value with the task even if the tab switches back first.
@@ -1943,6 +1962,9 @@ public final class Page {
         var fetching = documentFonts?.isLoading == true || loader.hasPending
         if let scripts {
             scripts.fetches.observe(wake)
+            scripts.rtcConnections.observe { wake.yield() }
+            for queue in scripts.mediaRequests { queue.observe { wake.yield() } }
+            scripts.mediaPresentation.observe { wake.yield() }
             scripts.windowDocument.inbox.observe { wake.yield() }
             scripts.storageEvents.observe { wake.yield() }
             scripts.clipboardChanges.observe { wake.yield() }

@@ -1,5 +1,14 @@
 // swift-tools-version: 6.2
+import Foundation
 import PackageDescription
+
+#if arch(arm64)
+    let webRTCArchitecture = "arm64"
+#else
+    let webRTCArchitecture = "x86_64"
+#endif
+let webRTCOpenSSL = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appending(path: ".build/webrtc-openssl/4.1.1/\(webRTCArchitecture)").path
 
 let package = Package(
     name: "Browser",
@@ -30,6 +39,31 @@ let package = Package(
         ),
         .target(name: "Networking", dependencies: ["Platform"], resources: [.embedInCode("../../VERSION")]),
         .target(
+            name: "CWebRTCDTLS",
+            cSettings: [.unsafeFlags(["-I", webRTCOpenSSL + "/include"])],
+            linkerSettings: [
+                .unsafeFlags([
+                    webRTCOpenSSL + "/lib/libssl.a",
+                    webRTCOpenSSL + "/lib/libcrypto.a",
+                ])
+            ]
+        ),
+        .target(
+            // Software VP8 decoding needs to meet the frame deadline even in a debug browser.
+            name: "VP8",
+            swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))]
+        ),
+        .target(
+            name: "WebRTC",
+            dependencies: ["CWebRTCDTLS", "VP8"],
+            linkerSettings: [
+                .linkedFramework("AudioToolbox"),
+                .linkedFramework("CoreMedia"),
+                .linkedFramework("CoreVideo"),
+                .linkedFramework("VideoToolbox"),
+            ]
+        ),
+        .target(
             name: "COpenGL",
             cSettings: [.define("GL_SILENCE_DEPRECATION")],
             linkerSettings: [.linkedFramework("OpenGL")]
@@ -42,7 +76,7 @@ let package = Package(
             name: "Web",
             dependencies: [
                 "DOM", "HTML", "CSS", "JavaScript", "WebAssemblyBindings", "Networking", "Layout", "Graphics",
-                "Platform",
+                "Platform", "WebRTC",
             ]
         ),
         .target(
@@ -113,6 +147,7 @@ let package = Package(
             dependencies: ["WebAssemblyBindings", "WebAssembly", "JavaScript"]
         ),
         .testTarget(name: "NetworkingTests", dependencies: ["Networking", "ConformanceSupport"]),
+        .testTarget(name: "WebRTCTests", dependencies: ["WebRTC", "VP8"]),
         .testTarget(name: "RenderingTests", dependencies: ["Rendering", "Graphics", "Layout", "HTML"]),
         .testTarget(name: "LayoutTests", dependencies: ["Layout", "Graphics", "CSS", "HTML", "DOM"]),
         .testTarget(

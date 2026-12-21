@@ -52,6 +52,7 @@ jobs:
           toolchain="$HOME/Library/Developer/Toolchains/swift-$version-RELEASE.xctoolchain"
           echo "TOOLCHAINS=$(plutil -extract CFBundleIdentifier raw "$toolchain/Info.plist")" >> "$GITHUB_ENV"
       - run: swift --version | grep -F "Swift version $(<.swift-version) "
+      - run: Tools/BuildWebRTCOpenSSL.sh
       - run: BROWSER_WRITE_ACID=1 swift test -c release
       - run: swift run -c release --skip-build SpecGen --check
       - name: Verify generated public suffix rules

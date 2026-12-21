@@ -100,6 +100,7 @@ final class FrameNavigation {
         viewport: LayoutViewport?,
         screen: ScreenMetrics,
         visibility: Page.Visibility,
+        mediaCapture: (any ScriptMediaCaptureProvider)?,
         now: @escaping @Sendable () -> ContinuousClock.Instant
     ) {
         let timeOrigin = now()
@@ -167,6 +168,7 @@ final class FrameNavigation {
                     inheritedBaseURL: baseURL,
                     document: content.document
                 )
+                child.mediaCapture = mediaCapture
                 if let charset = content.charset { child.document.documentCharset = charset }
                 let hints = policy.network?.clientHints ?? .navigation
                 let hintContainer = hints.policy?.container(

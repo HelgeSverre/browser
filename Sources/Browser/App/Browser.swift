@@ -167,6 +167,12 @@ final class Browser: NSObject, NSApplicationDelegate {
                         savedCookies: [],
                         writeCookies: nil
                     )
+                },
+                mediaCaptureFactory: {
+                    #if DEBUG
+                        if BrowserTestMediaCapture.isEnabled { return BrowserTestMediaCapture() }
+                    #endif
+                    return nil
                 }
             )
             let hostEvents = await host.events()

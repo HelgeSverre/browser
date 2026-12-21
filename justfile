@@ -5,9 +5,13 @@ set positional-arguments
 default:
     @just --list --unsorted
 
+[private]
+@prepare-webrtc:
+    Tools/BuildWebRTCOpenSSL.sh
+
 # Build the development app bundle.
 [group('build')]
-@build:
+@build: prepare-webrtc
     swift build --product Browser
     swift Tools/Bundle.swift debug
 
@@ -29,7 +33,7 @@ default:
 
 # Save a full-page screenshot of a URL or file, with optional Snapshot options.
 [group('run')]
-@screenshot url *args:
+@screenshot url *args: prepare-webrtc
     mkdir -p agent/output
     swift run -c release Snapshot "$1" agent/output/screenshot.png 1280 800 --full-page --scripts "${@:2}"
     open "$PWD/agent/output/screenshot.png"
@@ -41,18 +45,18 @@ default:
 
 # Run the test suite.
 [group('test')]
-@test *args:
+@test *args: prepare-webrtc
     swift test "$@"
 
 # Compare Acid1, Acid2 and Acid3 with their references in Preview.
 [group('test')]
-@acid:
+@acid: prepare-webrtc
     BROWSER_WRITE_ACID=1 swift test --filter AcidTests
     open -a Preview "$PWD/agent/output/acid/report.png"
 
 # Install an optimized build in ~/Applications.
 [group('install')]
-@install:
+@install: prepare-webrtc
     swift build -c release --product Browser
     swift Tools/Bundle.swift release install
 
@@ -82,6 +86,6 @@ reinstall: install
     Tools/release.sh
 
 [private]
-@bundle-release:
+@bundle-release: prepare-webrtc
     swift build -c release --product Browser
     swift Tools/Bundle.swift release

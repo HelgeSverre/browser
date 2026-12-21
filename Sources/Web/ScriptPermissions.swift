@@ -54,7 +54,13 @@ enum ScriptPermissions {
         }
     }
 
-    private final class PermissionsMarker {}
+    private final class PermissionsMarker {
+        var stateOverride: (String) -> String?
+
+        init(stateOverride: @escaping (String) -> String?) {
+            self.stateOverride = stateOverride
+        }
+    }
 
     private static func requirePermissions(_ receiver: JSValue) throws {
         guard case .object(let object) = receiver,
@@ -64,11 +70,20 @@ enum ScriptPermissions {
         }
     }
 
+    static func setStateOverride(
+        on permissionsObject: JSObject,
+        _ stateOverride: @escaping (String) -> String?
+    ) {
+        (permissionsObject.hostState as? PermissionsMarker)?.stateOverride = stateOverride
+    }
+
     static func install(
         in context: JSContext,
         events: EventInterfaces,
-        policyAllows: @escaping (String) -> Bool = { _ in true }
+        policyAllows: @escaping (String) -> Bool = { _ in true },
+        stateOverride: @escaping (String) -> String? = { _ in nil }
     ) -> JSObject {
+        let marker = PermissionsMarker(stateOverride: stateOverride)
         let statusPrototype = context.installHostInterface(
             "PermissionStatus",
             inheriting: events.targetPrototype
@@ -123,7 +138,11 @@ enum ScriptPermissions {
                         }
 
                         let permissionState: String
-                        if (name == "clipboard-read" || name == "clipboard-write") && !policyAllows(name) {
+                        if let override = marker.stateOverride(name) {
+                            permissionState = override
+                        } else if (name == "clipboard-read" || name == "clipboard-write")
+                            && !policyAllows(name)
+                        {
                             permissionState = "denied"
                         } else {
                             permissionState = defaultState
@@ -149,7 +168,7 @@ enum ScriptPermissions {
         }
 
         let permissionsObject = context.makeHostObject(prototype: permissionsPrototype)
-        permissionsObject.hostState = PermissionsMarker()
+        permissionsObject.hostState = marker
         return permissionsObject
     }
 }
