@@ -135,6 +135,11 @@ extension ScriptBridge {
     func installDocumentPrototype(_ prototype: JSHostInterface) {
         installDocumentReflection(on: prototype)
         installDocumentFullscreen(on: prototype)
+        prototype.method("hasFocus", length: 0) { [weak self] receiver, _ in
+            guard let self else { return .boolean(false) }
+            let owner = try wrappedParent(receiver, as: .document)
+            return .boolean(hasFocus(owner))
+        }
         if case .object(let constructor) = prototype.prototype["constructor"] {
             constructor["parseHTMLUnsafe"] = .object(
                 context.makeHostFunction("parseHTMLUnsafe", length: 1) { [weak self] arguments in
@@ -308,6 +313,15 @@ extension ScriptBridge {
             guard let argument = arguments.first else { throw JSError.type("Expected an event interface") }
             return try events.createEvent(context.string(argument))
         }
+    }
+
+    /// HTML's has-focus steps. A document must still be the active document
+    /// for its navigable and every embedding navigable, and its top-level
+    /// browsing context must have system focus.
+    private func hasFocus(_ owner: Node) -> Bool {
+        if let page = frames?.owner(of: owner) { return page.documentHasFocus() }
+        guard owner === document else { return false }
+        return !documentHidden && windowDocument.window.active === windowDocument
     }
 
     func installHitTesting(on prototype: JSHostInterface, shadow: Bool) {

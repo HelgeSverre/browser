@@ -1611,40 +1611,30 @@ extension Page {
         session: BrowserSession,
         viewport: LayoutViewport,
         preferences: ClientHintPreferences? = nil,
+        visibility: Visibility = Visibility(),
         networkLog: NetworkLog? = nil,
         mediaCapture: (any ScriptMediaCaptureProvider)? = nil,
         waitingFor completion: LoadCompletion = .windowLoad(),
         automation: PageAutomationOptions = PageAutomationOptions(),
         isolation: isolated (any Actor)? = #isolation
     ) async throws -> sending Page {
-        let scheme = url.scheme?.lowercased() ?? ""
-        if url.absoluteString.lowercased() == "about:blank" || scheme == "about" {
-            let page = Page(html: "", url: url, scripting: true)
-            page.mediaCapture = mediaCapture
-            page.applyAutomationOptions(automation)
-            var hints = ClientHintContext.navigation
-            hints.preferences =
-                preferences ?? .init(dark: false, reducedMotion: false, reducedTransparency: false)
-            hints.setViewport(viewport.size, scale: viewport.scale)
-            let network = DocumentNetwork(navigation: networkLog?.navigate(), hints: hints)
-            let response = Response(data: Data(), url: url, status: 200, mimeType: "text/html")
-            try await page.prepare(
-                response: response,
-                session: session,
-                viewport: viewport,
-                screen: ScreenMetrics(size: viewport.size),
-                network: network,
-                timeOrigin: .now,
-                waitingFor: completion
-            )
-            return page
-        }
-        if scheme == "data" {
-            guard let decoded = decodeDataURL(url) else {
-                throw URLError(.badURL)
+        let scheme = url.scheme?.lowercased()
+        if scheme == "about" || scheme == "data" {
+            let response: Response
+            if scheme == "data" {
+                guard let decoded = decodeDataURL(url) else { throw URLError(.badURL) }
+                response = Response(data: decoded.data, url: url, status: 200, mimeType: decoded.mimeType)
+            } else {
+                response = Response(data: Data(), url: url, status: 200, mimeType: "text/html")
             }
-            let html = String(decoding: decoded.data, as: UTF8.self)
-            let page = Page(html: html, url: url, scripting: true)
+            let page = Page(
+                html: String(decoding: response.data, as: UTF8.self),
+                url: url,
+                scripting: true,
+                navigationContext: .sameSite,
+                inlineFrameContext: .root,
+                visibility: visibility
+            )
             page.mediaCapture = mediaCapture
             page.applyAutomationOptions(automation)
             var hints = ClientHintContext.navigation
@@ -1652,12 +1642,6 @@ extension Page {
                 preferences ?? .init(dark: false, reducedMotion: false, reducedTransparency: false)
             hints.setViewport(viewport.size, scale: viewport.scale)
             let network = DocumentNetwork(navigation: networkLog?.navigate(), hints: hints)
-            let response = Response(
-                data: decoded.data,
-                url: url,
-                status: 200,
-                mimeType: decoded.mimeType
-            )
             try await page.prepare(
                 response: response,
                 session: session,
@@ -1677,6 +1661,7 @@ extension Page {
             viewport: viewport,
             screen: ScreenMetrics(size: viewport.size),
             preferences: preferences,
+            visibility: visibility,
             networkLog: networkLog,
             history: NavigationHistory(),
             mediaCapture: mediaCapture,

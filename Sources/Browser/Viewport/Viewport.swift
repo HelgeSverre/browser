@@ -609,6 +609,7 @@ final class Viewport: NSView, NSMenuItemValidation {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        content.visibility.focused = window?.isKeyWindow == true && !isHidden
         updateAnimationLink()
         let center = NotificationCenter.default
         let changed = NSWindow.didChangeScreenNotification
@@ -813,6 +814,7 @@ final class Viewport: NSView, NSMenuItemValidation {
     override func mouseDragged(with event: NSEvent) { track(event, phase: .move) }
 
     func windowDidResignKey() {
+        content.visibility.focused = false
         finishNativeInput()
         activeMenu?.menu.cancelTracking()
         focusOverlay.isHidden = true
@@ -837,6 +839,7 @@ final class Viewport: NSView, NSMenuItemValidation {
     }
 
     func windowDidBecomeKey() {
+        content.visibility.focused = true
         content.clipboard.pollExternalChanges()
         if hasPage && !inputPaused {
             wake?.yield()

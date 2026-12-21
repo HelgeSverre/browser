@@ -15,11 +15,22 @@ public final class Page {
     /// A new realm samples this shared state once, before its first script.
     /// Standalone pages and conformance harnesses start in the foreground.
     package final class Visibility: Sendable {
-        private let state = Mutex(false)
+        private struct State {
+            var hidden = false
+            var focused = true
+        }
+
+        private let state = Mutex(State())
         package init() {}
         package var hidden: Bool {
-            get { state.withLock { $0 } }
-            set { state.withLock { $0 = newValue } }
+            get { state.withLock { $0.hidden } }
+            set { state.withLock { $0.hidden = newValue } }
+        }
+        /// System focus belongs to the top-level browsing context. Descendant
+        /// documents share this value through their parent's Visibility.
+        package var focused: Bool {
+            get { state.withLock { $0.focused } }
+            set { state.withLock { $0.focused = newValue } }
         }
     }
 
@@ -476,6 +487,39 @@ public final class Page {
             if requiresLayout { self?.formControlsChanged = true }
         }
         interaction.focus.isRendered = { [weak self] in self?.isRendered($0) == true }
+        interaction.focus.didRequestFocus = { [weak self] in self?.focusEmbeddingFrame() }
+    }
+
+    func documentHasFocus() -> Bool {
+        guard
+            !visibility.hidden,
+            visibility.focused,
+            windowDocument.window.active === windowDocument,
+            !windowDocument.window.isClosed
+        else { return false }
+
+        var current = self
+        while let frame = current.embeddingFrame {
+            guard
+                frame.page === current, let parent = frame.parent,
+                parent.interaction.focus.focused === frame.element,
+                current.windowDocument.window.parent === parent.windowDocument.window,
+                parent.windowDocument.window.active === parent.windowDocument
+            else {
+                return false
+            }
+            current = parent
+        }
+        return current.windowDocument.window.parent == nil
+    }
+
+    private func focusEmbeddingFrame() {
+        guard let frame = embeddingFrame, frame.page === self, let parent = frame.parent else { return }
+        parent.interaction.focus.focus(
+            frame.element,
+            visible: interaction.focus.isVisible,
+            preventScroll: true
+        )
     }
 
     /// A script may focus an element before first paint or immediately after

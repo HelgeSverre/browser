@@ -47,6 +47,9 @@ final class DocumentFocus {
     private(set) var isVisible = false
     var isRendered: ((Node) -> Bool)?
     var didChange: (() -> Void)?
+    /// A repeated focus call can move the focused area back into an embedded
+    /// document even when its local active element has not changed.
+    var didRequestFocus: (() -> Void)?
 
     init(document: Node) {
         self.document = document
@@ -113,7 +116,9 @@ final class DocumentFocus {
 
     private func transition(to next: Node?, visible: Bool, preventScroll: Bool) {
         guard next !== focused else {
-            guard let next, isVisible != visible else { return }
+            guard let next else { return }
+            didRequestFocus?()
+            guard focused === next, isVisible != visible else { return }
             isVisible = visible
             updateState(for: next)
             recordChange(preventScroll: preventScroll)
@@ -135,6 +140,8 @@ final class DocumentFocus {
         guard let next, accepts(next) else { return }
         setFocused(next, visible: visible, preventScroll: preventScroll)
         let afterFocus = generation
+        didRequestFocus?()
+        guard focused === next, generation == afterFocus else { return }
         dispatch("focus", to: next, relatedTarget: previous)
         guard focused === next, generation == afterFocus else { return }
         dispatch("focusin", to: next, relatedTarget: previous, bubbles: true)
@@ -293,6 +300,11 @@ extension ScriptBridge {
             guard node.namespace == namespace else { throw JSError.type("Invalid focus receiver") }
             return node
         }
+        func owner(of node: Node, in bridge: ScriptBridge) throws -> ScriptBridge? {
+            guard node.nodeDocument !== bridge.document else { return bridge }
+            guard let frames = bridge.frames, let page = frames.owner(of: node) else { return nil }
+            return try frames.realm(for: page.windowDocument)
+        }
         prototype.accessor(
             "tabIndex",
             get: { [weak self] receiver in
@@ -313,8 +325,9 @@ extension ScriptBridge {
         prototype.method("focus", length: 0) { [weak self] receiver, arguments in
             guard let self else { return .undefined }
             let node = try element(self, receiver)
+            guard let owner = try owner(of: node, in: self) else { return .undefined }
             let options = arguments.first.flatMap(FocusOptions.init)
-            focus.focusFromScript(
+            owner.focus.focusFromScript(
                 node,
                 visible: options?.visible,
                 preventScroll: options?.preventScroll ?? false
@@ -322,8 +335,11 @@ extension ScriptBridge {
             return .undefined
         }
         prototype.method("blur", length: 0) { [weak self] receiver, _ in
-            guard let self, focus.focused === (try element(self, receiver)) else { return .undefined }
-            focus.focus(nil, visible: false)
+            guard let self else { return .undefined }
+            let node = try element(self, receiver)
+            guard let owner = try owner(of: node, in: self) else { return .undefined }
+            guard owner.focus.focused === node else { return .undefined }
+            owner.focus.focus(nil, visible: false)
             return .undefined
         }
     }
