@@ -45,6 +45,21 @@ extension JSContext {
         }
     }
 
+    /// Fill an ArrayBuffer or a view without writing outside its visible byte range.
+    package func fillBufferSource(
+        _ value: JSValue,
+        operation: String,
+        bytes: (Int) throws -> [UInt8]
+    ) throws -> Int {
+        try perform {
+            let source = try interpreter.bufferSource(of: value, operation: operation)
+            guard !source.buffer.isDetached else { throw JSError.type("ArrayBuffer is detached") }
+            let result = try bytes(source.byteLength)
+            try source.replaceBytes(result)
+            return result.count
+        }
+    }
+
     package func uint8ArrayByteLength(
         _ value: JSValue,
         operation: String,

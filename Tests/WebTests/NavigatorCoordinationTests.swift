@@ -619,6 +619,172 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
         #expect(opaque == "ok", Comment(rawValue: opaque))
     }
 
+    @Test func originPrivateDirectoryHandlesAreOriginScopedAndSupportTreeOperations() async throws {
+        let origin = uniqueOrigin(prefix: "origin-private-files")
+        let session = CoordinationStubProtocol.makeSession()
+        let result = try await runPage(
+            """
+            const root = await navigator.storage.getDirectory();
+            assertEq(root.kind, "directory", "root kind");
+            assertEq(root.name, "", "root name");
+            const directory = await root.getDirectoryHandle("notes", { create: true });
+            const file = await directory.getFileHandle("entry", { create: true });
+            assertEq(directory.kind, "directory", "child directory kind");
+            assertEq(file.kind, "file", "file kind");
+            assertEq(await root.isSameEntry(root), true, "same root");
+            assertEq(await root.isSameEntry(directory), false, "different entries");
+            assertEq(JSON.stringify(await root.resolve(file)), '["notes","entry"]', "file path");
+            const snapshot = await file.getFile();
+            assert(snapshot instanceof File, "snapshot is a File");
+            assertEq(snapshot.name, "entry", "snapshot name");
+            assertEq(await snapshot.text(), "", "initial snapshot bytes");
+            await assertRejects(root.getFileHandle("missing"), "NotFoundError", "missing file");
+            await assertRejects(root.removeEntry("notes"), "InvalidModificationError", "nonrecursive remove");
+            await root.removeEntry("notes", { recursive: true });
+            await assertRejects(root.getDirectoryHandle("notes"), "NotFoundError", "removed directory");
+            await assertRejects(file.getFile(), "NotFoundError", "removed file");
+            await assertRejects(directory.getFileHandle("x", {create:true}), "NotFoundError", "removed parent");
+            await assertRejects(root.getFileHandle(""), "TypeError", "empty name");
+            await assertRejects(root.getFileHandle("item", 1), "TypeError", "invalid options");
+            await assertRejects(root.resolve(null), "TypeError", "invalid handle");
+            await root.getFileHandle("shared", { create: true });
+            """,
+            url: origin,
+            session: session
+        )
+        #expect(result == "ok", Comment(rawValue: result))
+
+        let sameOrigin = try await runPage(
+            """
+            const root = await navigator.storage.getDirectory();
+            const file = await root.getFileHandle("shared");
+            assertEq(file.name, "shared", "same origin retains entry");
+            """,
+            url: origin,
+            session: session
+        )
+        #expect(sameOrigin == "ok", Comment(rawValue: sameOrigin))
+
+        let otherOrigin = try await runPage(
+            """
+            const root = await navigator.storage.getDirectory();
+            await assertRejects(root.getFileHandle("shared"), "NotFoundError", "other origin is isolated");
+            """,
+            url: uniqueOrigin(prefix: "other-origin-private-files"),
+            session: session
+        )
+        #expect(otherOrigin == "ok", Comment(rawValue: otherOrigin))
+
+        let opaque = try await runPage(
+            """
+            await assertRejects(navigator.storage.getDirectory(), "SecurityError", "opaque directory");
+            """,
+            url: URL(string: "file:///tmp/origin-private-opaque.html")!,
+            session: session
+        )
+        #expect(opaque == "ok", Comment(rawValue: opaque))
+
+        let newSession = try await runPage(
+            """
+            const root = await navigator.storage.getDirectory();
+            await assertRejects(root.getFileHandle("shared"), "NotFoundError", "new session is isolated");
+            """,
+            url: origin
+        )
+        #expect(newSession == "ok", Comment(rawValue: newSession))
+    }
+
+    @Test func originPrivateFileAccessSharesWorkerWritesWithTheWindow() async throws {
+        let origin = uniqueOrigin(prefix: "origin-private-worker")
+        let session = CoordinationStubProtocol.makeSession()
+        CoordinationStubProtocol.register(
+            "\(origin)opfs-worker.js",
+            status: 200,
+            headers: ["Content-Type": "application/javascript"],
+            body: """
+                (async () => {
+                  const root = await navigator.storage.getDirectory();
+                  const file = await root.getFileHandle("sync", { create: true });
+                  const handle = await file.createSyncAccessHandle();
+                  const source = new Uint8Array([99, 1, 2, 3, 98]).subarray(1, 4);
+                  const written = handle.write(source, { at: 2.7 });
+                  const destination = new Uint8Array([17, 0, 0, 0, 18]);
+                  const read = handle.read(destination.subarray(1, 4), { at: 3 });
+                  const appended = handle.write(new Uint8Array([4]), null);
+                  const eof = handle.read(new Uint8Array(2), { at: 99 });
+                  const afterEOF = handle.write(new Uint8Array([5]));
+                  handle.truncate(4.7);
+                  const afterTruncate = handle.write(new Uint8Array([6]));
+                  let rangeErrors = 0;
+                  for (const at of [-1, 2 ** 53, Infinity, NaN]) {
+                    try { handle.read(new Uint8Array(1), { at }); } catch (error) {
+                      if (error.name === "TypeError") rangeErrors++;
+                    }
+                  }
+                  try { handle.truncate(-1); } catch (error) {
+                    if (error.name === "TypeError") rangeErrors++;
+                  }
+                  const { quota } = await navigator.storage.estimate();
+                  let oversized = "";
+                  try { handle.truncate(quota + 1); } catch (error) { oversized = error.name; }
+                  try { handle.write(new Uint8Array([7]), { at: quota }); } catch (error) {
+                    oversized += "/" + error.name;
+                  }
+                  let locked = "";
+                  try { await file.createSyncAccessHandle(); } catch (error) { locked = error.name; }
+                  let removeLocked = "";
+                  try { await root.removeEntry("sync"); } catch (error) { removeLocked = error.name; }
+                  const snapshot = await file.getFile();
+                  const snapshotBytes = Array.from(new Uint8Array(await snapshot.arrayBuffer()));
+                  handle.flush();
+                  handle.close();
+                  const reopened = await file.createSyncAccessHandle();
+                  const size = reopened.getSize();
+                  const buffer = new ArrayBuffer(size);
+                  reopened.read(buffer);
+                  const rawBytes = Array.from(new Uint8Array(buffer));
+                  reopened.close();
+                  postMessage({ written, read, appended, eof, afterEOF, afterTruncate, rangeErrors,
+                    destination: Array.from(destination), snapshotBytes, rawBytes, oversized, locked, removeLocked, size });
+                })().catch(error => postMessage({ error: error.name + ":" + error.message }));
+                """
+        )
+        let worker = try await runPage(
+            """
+            const message = await new Promise((resolve, reject) => {
+              const worker = new Worker("/opfs-worker.js");
+              worker.onmessage = event => { worker.terminate(); resolve(event.data); };
+              worker.onerror = event => reject(new Error(event.message || "worker error"));
+            });
+            assert(!message.error, "worker error: " + message.error);
+            assertEq(message.written, 3, "view write length");
+            assertEq(message.read, 2, "view read length");
+            assertEq(message.appended, 1, "cursor append after explicit read");
+            assertEq(message.eof, 0, "read beyond end");
+            assertEq(message.afterEOF, 1, "cursor clamps after eof read");
+            assertEq(message.afterTruncate, 1, "cursor clamps after truncate");
+            assertEq(message.rangeErrors, 5, "EnforceRange errors");
+            assertEq(JSON.stringify(message.destination), "[17,2,3,0,18]", "view read placement");
+            assertEq(JSON.stringify(message.snapshotBytes), "[0,0,1,2,6]", "file snapshot bytes");
+            assertEq(JSON.stringify(message.rawBytes), "[0,0,1,2,6]", "raw ArrayBuffer read");
+            assertEq(message.oversized, "QuotaExceededError/QuotaExceededError", "reject oversized growth");
+            assertEq(message.locked, "NoModificationAllowedError", "exclusive handle");
+            assertEq(message.removeLocked, "NoModificationAllowedError", "locked file cannot be removed");
+            assertEq(message.size, 5, "size after cursor-clamped write");
+            const root = await navigator.storage.getDirectory();
+            const shared = await root.getFileHandle("sync");
+            assertEq((await shared.getFile()).size, 5, "worker writes visible to window");
+            assertEq((await navigator.storage.estimate()).usage, 5, "shared usage");
+            await root.removeEntry("sync");
+            assertEq((await navigator.storage.estimate()).usage, 0, "reclaim removed bytes");
+            """,
+            url: origin,
+            session: session,
+            maxTicks: 400
+        )
+        #expect(worker == "ok", Comment(rawValue: worker))
+    }
+
     // MARK: - Permissions
 
     @Test func permissionsQueryAndPermissionStatusBehavior() async throws {

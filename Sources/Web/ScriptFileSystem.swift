@@ -1,0 +1,446 @@
+import Foundation
+import JavaScript
+import Networking
+import Synchronization
+
+/// Origin private file system handles used by `StorageManager.getDirectory()`.
+/// Files live in an origin-partitioned in-memory tree shared by Window and
+/// DedicatedWorker realms in the same browsing session.
+enum ScriptFileSystem {
+    private enum Kind: String {
+        case file, directory
+    }
+
+    /// A handle is a locator. Resolve it against the current tree for each operation
+    /// so a removed subtree cannot remain accessible through an old handle.
+    private typealias Path = [String]
+
+    private final class Entry {
+        let kind: Kind
+        var data = Data()
+        var locked = false
+
+        init(kind: Kind) { self.kind = kind }
+    }
+
+    private struct Contents {
+        var entries: [Path: Entry] = [[]: Entry(kind: .directory)]
+        var usage = 0
+
+        @discardableResult
+        func require(_ path: Path, kind: Kind) throws -> Entry {
+            guard let entry = entries[path], entry.kind == kind else {
+                throw JSHostException("NotFoundError", "The entry no longer exists")
+            }
+            return entry
+        }
+
+        mutating func remove(_ path: Path, recursive: Bool) throws {
+            guard let entry = entries[path] else {
+                throw JSHostException("NotFoundError", "The entry does not exist")
+            }
+            let targets = entry.kind == .file ? [path] : entries.keys.filter { $0.starts(with: path) }
+            guard recursive || targets.count == 1 else {
+                throw JSHostException("InvalidModificationError", "The directory is not empty")
+            }
+            guard !targets.contains(where: { entries[$0]?.locked == true }) else {
+                throw JSHostException("NoModificationAllowedError", "The file is locked")
+            }
+            for target in targets {
+                if let removed = entries.removeValue(forKey: target) { usage -= removed.data.count }
+            }
+        }
+
+        // The exclusive access lock keeps the file present while its size changes.
+        // Check the bucket's advertised budget before allocating any zero-filled gap.
+        mutating func resize(_ entry: Entry, to size: Int) throws {
+            let delta = size - entry.data.count
+            guard delta <= ScriptStorageManager.defaultQuotaBytes - usage else {
+                throw JSHostException("QuotaExceededError", "The storage quota was exceeded")
+            }
+            entry.data.count = size
+            usage += delta
+        }
+    }
+
+    /// Serialize tree edits, locks and usage accounting across Window and workers.
+    /// Argument conversion and promise settlement always happen outside this lock.
+    private final class Bucket: Sendable {
+        let contents = Mutex(Contents())
+    }
+
+    private final class HandleState {
+        let bucket: Bucket
+        let path: Path
+        let kind: Kind
+        var name: String { path.last ?? "" }
+
+        init(bucket: Bucket, path: Path, kind: Kind) {
+            self.bucket = bucket
+            self.path = path
+            self.kind = kind
+        }
+
+        func entry(named name: String, kind: Kind, create: Bool) throws -> HandleState {
+            let child = path + [name]
+            try bucket.contents.withLock { contents in
+                try contents.require(path, kind: .directory)
+                if let entry = contents.entries[child] {
+                    guard entry.kind == kind else {
+                        throw JSHostException("TypeMismatchError", "The entry is not a \(kind.rawValue)")
+                    }
+                } else if create {
+                    contents.entries[child] = Entry(kind: kind)
+                } else {
+                    throw JSHostException("NotFoundError", "The entry does not exist")
+                }
+            }
+            return HandleState(bucket: bucket, path: child, kind: kind)
+        }
+
+        func snapshot() throws -> Data {
+            try bucket.contents.withLock { contents in
+                try contents.require(path, kind: .file).data
+            }
+        }
+    }
+
+    private final class SyncAccessState {
+        let file: HandleState
+        var cursor = 0
+        private var closed = false
+
+        init(file: HandleState) throws {
+            try file.bucket.contents.withLock { contents in
+                let entry = try contents.require(file.path, kind: .file)
+                guard !entry.locked else {
+                    throw JSHostException("NoModificationAllowedError", "The file is already locked")
+                }
+                entry.locked = true
+            }
+            self.file = file
+        }
+
+        deinit { close() }
+
+        func close() {
+            guard !closed else { return }
+            closed = true
+            file.bucket.contents.withLock { $0.entries[file.path]?.locked = false }
+        }
+
+        func requireOpen() throws {
+            guard !closed else {
+                throw JSHostException("InvalidStateError", "The access handle is closed")
+            }
+        }
+
+        func write(_ bytes: [UInt8], at offset: Int) throws {
+            let end = offset + bytes.count
+            try file.bucket.contents.withLock { contents in
+                let entry = try contents.require(file.path, kind: .file)
+                if end > entry.data.count { try contents.resize(entry, to: end) }
+                entry.data.replaceSubrange(offset..<end, with: bytes)
+            }
+            cursor = end
+        }
+
+        func truncate(to size: Int) throws {
+            try file.bucket.contents.withLock { contents in
+                let entry = try contents.require(file.path, kind: .file)
+                try contents.resize(entry, to: size)
+            }
+            cursor = min(cursor, size)
+        }
+    }
+
+    private static let roots = Mutex<[LocalStorage.Key: Bucket]>([:])
+    private static let directoryPrototypeSlot = JSHostSlot("fileSystemDirectoryHandlePrototype")
+    private static let filePrototypeSlot = JSHostSlot("fileSystemFileHandlePrototype")
+    private static let syncAccessPrototypeSlot = JSHostSlot("fileSystemSyncAccessHandlePrototype")
+    private static let registerCleanupOnce: Void = {
+        LocalStorage.registerSessionCleanup { sessionID in
+            roots.withLock { map in
+                map = map.filter { $0.key.sessionID != sessionID }
+            }
+        }
+    }()
+
+    private static func root(for key: LocalStorage.Key) -> Bucket {
+        _ = registerCleanupOnce
+        return roots.withLock { map in
+            if let existing = map[key] { return existing }
+            let created = Bucket()
+            map[key] = created
+            return created
+        }
+    }
+
+    static func usage(for key: LocalStorage.Key) -> Int {
+        let bucket = roots.withLock { $0[key] }
+        return bucket?.contents.withLock { $0.usage } ?? 0
+    }
+
+    private static func validName(_ name: String) throws -> String {
+        guard !name.isEmpty, name != ".", name != "..", !name.contains("/"),
+            !name.contains("\0")
+        else {
+            throw JSError.type("Invalid file or directory name")
+        }
+        return name
+    }
+
+    private static func requireName(_ arguments: [JSValue], in context: JSContext) throws -> String {
+        guard let first = arguments.first else {
+            throw JSError.type("A file or directory name is required")
+        }
+        return try context.string(first)
+    }
+
+    private static func option(_ key: String, in arguments: [JSValue], context: JSContext) throws -> JSValue {
+        switch arguments.dropFirst().first ?? .undefined {
+        case .undefined, .null: return .undefined
+        case .object(let options): return try context.property(key, of: .object(options))
+        default: throw JSError.type("Expected an options dictionary")
+        }
+    }
+
+    private static func ioOffset(_ arguments: [JSValue], in context: JSContext) throws -> Int? {
+        let at = try option("at", in: arguments, context: context)
+        if case .undefined = at { return nil }
+        return try enforcingUnsignedLongLong(at, in: context)
+    }
+
+    // Web IDL [EnforceRange] rounds toward zero before checking the safe integer range.
+    private static func enforcingUnsignedLongLong(_ value: JSValue, in context: JSContext) throws -> Int {
+        let number = try context.number(value).rounded(.towardZero)
+        guard number >= 0, number < 0x1p53 else { throw JSError.type("Expected an unsigned long long") }
+        return Int(number)
+    }
+
+    private static func requireHandle(_ value: JSValue) throws -> HandleState {
+        guard case .object(let object) = value, let state = object.hostState as? HandleState else {
+            throw JSError.type("Expected a FileSystemHandle")
+        }
+        return state
+    }
+
+    private static func requireDirectory(_ value: JSValue) throws -> HandleState {
+        let handle = try requireHandle(value)
+        guard handle.kind == .directory else { throw JSError.type("Expected a FileSystemDirectoryHandle") }
+        return handle
+    }
+
+    private static func requireFile(_ value: JSValue) throws -> HandleState {
+        let handle = try requireHandle(value)
+        guard handle.kind == .file else { throw JSError.type("Expected a FileSystemFileHandle") }
+        return handle
+    }
+
+    private static func requireSyncAccess(_ value: JSValue) throws -> SyncAccessState {
+        guard case .object(let object) = value,
+            let state = object.hostState as? SyncAccessState
+        else {
+            throw JSError.type("Expected a FileSystemSyncAccessHandle")
+        }
+        return state
+    }
+
+    private static func promise(
+        in context: JSContext,
+        _ body: () throws -> JSValue
+    ) throws -> JSValue {
+        let promise = try context.makePromise()
+        do {
+            let value = try body()
+            try context.resolve(promise, with: value)
+        } catch {
+            try context.reject(promise, because: error)
+        }
+        return promise.value
+    }
+
+    private static func makeHandle(
+        _ handle: HandleState,
+        in context: JSContext
+    ) throws -> JSValue {
+        let slot = handle.kind == .file ? filePrototypeSlot : directoryPrototypeSlot
+        let object = context.makeHostObject(prototype: try interfacePrototype(slot, in: context))
+        object.hostState = handle
+        return .object(object)
+    }
+
+    private static func interfacePrototype(_ slot: JSHostSlot, in context: JSContext) throws -> JSObject {
+        guard case .object(let prototype) = slot[context.globalObject] else {
+            throw JSError.host("File system interface is not installed")
+        }
+        return prototype
+    }
+
+    static func install(in context: JSContext, isWindow: Bool) {
+        let handle = context.installHostInterface("FileSystemHandle") { interface in
+            interface.getter("kind") { .string(try requireHandle($0).kind.rawValue) }
+            interface.getter("name") { .string(try requireHandle($0).name) }
+            interface.method("isSameEntry", length: 1) { [weak context] receiver, arguments in
+                guard let context else { return .undefined }
+                return try promise(in: context) {
+                    let state = try requireHandle(receiver)
+                    let other = try requireHandle(arguments.first ?? .undefined)
+                    return .boolean(
+                        state.bucket === other.bucket && state.path == other.path && state.kind == other.kind
+                    )
+                }
+            }
+        }
+
+        let directory = context.installHostInterface(
+            "FileSystemDirectoryHandle",
+            inheriting: handle
+        ) { interface in
+            for (method, kind) in [("getFileHandle", Kind.file), ("getDirectoryHandle", .directory)] {
+                interface.method(method, length: 1) { [weak context] receiver, arguments in
+                    guard let context else { return .undefined }
+                    return try promise(in: context) {
+                        let directory = try requireDirectory(receiver)
+                        let name = try validName(requireName(arguments, in: context))
+                        let create = try option("create", in: arguments, context: context).isTruthy
+                        let entry = try directory.entry(named: name, kind: kind, create: create)
+                        return try makeHandle(entry, in: context)
+                    }
+                }
+            }
+
+            interface.method("removeEntry", length: 1) { [weak context] receiver, arguments in
+                guard let context else { return .undefined }
+                return try promise(in: context) {
+                    let directory = try requireDirectory(receiver)
+                    let name = try validName(requireName(arguments, in: context))
+                    let recursive = try option("recursive", in: arguments, context: context).isTruthy
+                    try directory.bucket.contents.withLock {
+                        try $0.require(directory.path, kind: .directory)
+                        try $0.remove(directory.path + [name], recursive: recursive)
+                    }
+                    return .undefined
+                }
+            }
+
+            interface.method("resolve", length: 1) { [weak context] receiver, arguments in
+                guard let context else { return .undefined }
+                return try promise(in: context) {
+                    let directory = try requireDirectory(receiver)
+                    let other = try requireHandle(arguments.first ?? .undefined)
+                    guard directory.bucket === other.bucket, other.path.starts(with: directory.path) else {
+                        return .null
+                    }
+                    let path = other.path.dropFirst(directory.path.count)
+                    return try context.makeArray(path.map(JSValue.string))
+                }
+            }
+        }
+
+        directoryPrototypeSlot[context.globalObject] = .object(directory)
+        let file = context.installHostInterface("FileSystemFileHandle", inheriting: handle) {
+            interface in
+            interface.method("getFile", length: 0) { [weak context] receiver, _ in
+                guard let context else { return .undefined }
+                return try promise(in: context) {
+                    let file = try requireFile(receiver)
+                    return .object(
+                        try ScriptDataTransfer.makeFile(
+                            .init(name: file.name, type: "", data: file.snapshot()),
+                            in: context
+                        )
+                    )
+                }
+            }
+            if !isWindow {
+                interface.method("createSyncAccessHandle", length: 0) {
+                    [weak context] receiver, _ in
+                    guard let context else { return .undefined }
+                    return try promise(in: context) {
+                        let file = try requireFile(receiver)
+                        let prototype = try interfacePrototype(syncAccessPrototypeSlot, in: context)
+                        let object = context.makeHostObject(prototype: prototype)
+                        object.hostState = try SyncAccessState(file: file)
+                        return .object(object)
+                    }
+                }
+            }
+        }
+
+        filePrototypeSlot[context.globalObject] = .object(file)
+        if !isWindow {
+            let sync = context.installHostInterface("FileSystemSyncAccessHandle") { interface in
+                interface.method("write", length: 1) { [weak context] receiver, arguments in
+                    guard let context else { return .undefined }
+                    let state = try requireSyncAccess(receiver)
+                    guard let buffer = arguments.first else {
+                        throw JSError.type("A buffer is required")
+                    }
+                    try context.validateBufferSource(buffer, operation: "write")
+                    let at = try ioOffset(arguments, in: context) ?? state.cursor
+                    try state.requireOpen()
+                    let bytes = try context.bufferSourceBytes(buffer, operation: "write")
+                    try state.write(bytes, at: at)
+                    return .number(Double(bytes.count))
+                }
+
+                interface.method("read", length: 1) { [weak context] receiver, arguments in
+                    guard let context else { return .undefined }
+                    let state = try requireSyncAccess(receiver)
+                    guard let buffer = arguments.first else {
+                        throw JSError.type("A buffer is required")
+                    }
+                    try context.validateBufferSource(buffer, operation: "read")
+                    let at = try ioOffset(arguments, in: context) ?? state.cursor
+                    try state.requireOpen()
+                    let data = try state.file.snapshot()
+                    let start = min(data.count, at)
+                    let count = try context.fillBufferSource(buffer, operation: "read") { capacity in
+                        Array(data[start...].prefix(capacity))
+                    }
+                    state.cursor = start + count
+                    return .number(Double(count))
+                }
+
+                interface.method("truncate", length: 1) { [weak context] receiver, arguments in
+                    guard let context else { return .undefined }
+                    let state = try requireSyncAccess(receiver)
+                    guard let value = arguments.first else {
+                        throw JSError.type("A size is required")
+                    }
+                    let size = try enforcingUnsignedLongLong(value, in: context)
+                    try state.requireOpen()
+                    try state.truncate(to: size)
+                    return .undefined
+                }
+
+                interface.method("getSize", length: 0) { receiver, _ in
+                    let state = try requireSyncAccess(receiver)
+                    try state.requireOpen()
+                    return .number(Double(try state.file.snapshot().count))
+                }
+
+                interface.method("flush", length: 0) { receiver, _ in
+                    let state = try requireSyncAccess(receiver)
+                    try state.requireOpen()
+                    return .undefined
+                }
+
+                interface.method("close", length: 0) { receiver, _ in
+                    let state = try requireSyncAccess(receiver)
+                    state.close()
+                    return .undefined
+                }
+            }
+            syncAccessPrototypeSlot[context.globalObject] = .object(sync)
+        }
+    }
+
+    static func makeRootHandle(
+        key: LocalStorage.Key,
+        in context: JSContext
+    ) throws -> JSValue {
+        try makeHandle(HandleState(bucket: root(for: key), path: [], kind: .directory), in: context)
+    }
+}
