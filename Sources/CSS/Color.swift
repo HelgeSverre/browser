@@ -1,11 +1,79 @@
 import Foundation
 import Platform
 
+/// A CSS color prepared for a canvas gradient.
+///
+/// Canvas gradients are not associated with the element that created them, so
+/// `currentColor` resolves to opaque black. The syntax marker preserves whether
+/// a color uses the legacy sRGB representation; rendering uses it to select the
+/// corresponding interpolation behavior without making the general CSS color
+/// parser depend on canvas.
+package struct GradientColor {
+    package let rgba: SIMD4<Float>
+    package let isLegacy: Bool
+
+    package init?(_ source: String) {
+        let input = source.trimmingCharacters(in: .cssWhitespace).lowercased()
+        guard let parsed = parseGradientColor(input) else { return nil }
+        rgba = parsed.rgba
+        isLegacy = parsed.isLegacy
+    }
+}
+
 /// Parses an absolute CSS color into unpremultiplied, gamma-encoded sRGB.
 /// `currentColor` intentionally remains unresolved: it is a property-level
 /// dependency and is handled by cascade/layout.
 package func parseColor(_ source: String) -> SIMD4<Float>? {
     return parseNormalizedColor(source.trimmingCharacters(in: .cssWhitespace).lowercased())
+}
+
+/// Parses the canvas-specific subset of a CSS color. Keep the general parser
+/// unaware of canvas state: CSS properties resolve `currentColor` against their
+/// owning element, while a detached canvas gradient resolves it to black.
+private func parseGradientColor(_ input: String) -> (rgba: SIMD4<Float>, isLegacy: Bool)? {
+    guard !input.isEmpty else { return nil }
+    if input == "currentcolor" { return (SIMD4<Float>(0, 0, 0, 1), true) }
+
+    if let body = colorFunctionBody(input, named: "light-dark") {
+        guard NativeStackLimit().hasSpace else { return nil }
+        let arguments = CSSComponentScanner.splitTopLevel(body, separator: ",", keepEmptyLast: true)
+        guard arguments.count == 2,
+            let light = parseGradientColor(arguments[0]),
+            parseGradientColor(arguments[1]) != nil
+        else { return nil }
+        // Canvas has no associated element color scheme. Its canvas-neutral
+        // color parsing therefore uses the light alternative.
+        return light
+    }
+
+    guard let rgba = parseNormalizedColor(input) else { return nil }
+    return (rgba, usesLegacyColorSyntax(input))
+}
+
+private func colorFunctionBody(_ input: String, named name: String) -> String? {
+    guard let open = input.firstIndex(of: "("), input.last == ")",
+        input[..<open] == name
+    else { return nil }
+    return String(input[input.index(after: open)..<input.index(before: input.endIndex)])
+}
+
+/// CSS Color 4 defines the comma-separated forms of `rgb()`, `rgba()`,
+/// `hsl()`, and `hsla()` as legacy syntax. Hex colors, named colors and
+/// `transparent` likewise carry the legacy sRGB representation. In contrast,
+/// Color 5's relative colors and `color-mix()` remain modern colors even when
+/// their input colors use legacy syntax.
+private func usesLegacyColorSyntax(_ input: String) -> Bool {
+    if input == "transparent" || input.first == "#" || CSSNamedColors.rgb[input] != nil {
+        return true
+    }
+    guard let open = input.firstIndex(of: "(") else { return false }
+    switch input[..<open] {
+    case "rgb", "rgba", "hsl", "hsla":
+        let body = String(input[input.index(after: open)..<input.index(before: input.endIndex)])
+        return CSSComponentScanner.splitTopLevel(body, separator: ",", keepEmptyLast: true).count > 1
+    default:
+        return false
+    }
 }
 
 private func parseNormalizedColor(_ input: String) -> SIMD4<Float>? {
