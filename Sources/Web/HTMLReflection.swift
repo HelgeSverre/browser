@@ -239,6 +239,7 @@ extension ScriptBridge {
         case .webHTMLSourceElement:
             urls("src")
             strings("type", "srcset", "sizes", "media")
+            unsigned("width", "height")
         case .webHTMLTrackElement:
             urls("src")
             strings("srclang", "label")

@@ -549,6 +549,13 @@ import Web
                     cell.rowSpan, cell.getAttribute("bgcolor") === "", heading.colSpan === undefined];
                   cell.inert = false;
                   result.push(cell.hasAttribute("inert"));
+                  const source = document.createElement("source");
+                  result.push(source.height);
+                  source.setAttribute("width", "  +17px");
+                  source.height = 25;
+                  result.push(source.width, source.getAttribute("height"));
+                  source.width = -1;
+                  result.push(source.width, source.getAttribute("width"));
                   document.title = result.join("|");
                 </script>
                 """,
@@ -556,7 +563,7 @@ import Web
         )
         try await page.prepare(session: BrowserSession())
         #expect(page.diagnostics.isEmpty)
-        #expect(page.title == "rtl|RtL||true|x|-2147483648|1000|2000|7|true|true|false")
+        #expect(page.title == "rtl|RtL||true|x|-2147483648|1000|2000|7|true|true|false|0|17|25|0|0")
     }
 
     @Test func numericReflectionUsesLiveBoundsAndIgnoresNonpositiveProgressMaxima() async throws {
