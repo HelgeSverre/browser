@@ -1325,16 +1325,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         for (index, transceiver) in rtpState.transceivers.enumerated() {
             let kind: RTCSDPMediaKind = transceiver.kind == "audio" ? .audio : .video
             let direction = RTCSDPDirection(rawValue: transceiver.direction) ?? .inactive
-            let sendCodecs = rtpCodecs(
-                for: kind,
-                role: .sender,
-                preferences: transceiver.preferredCodecs
-            )
-            let receiveCodecs = rtpCodecs(
-                for: kind,
-                role: .receiver,
-                preferences: transceiver.preferredCodecs
-            )
+            let codecs = rtpCodecs(for: kind, preferences: transceiver.preferredCodecs)
             let streamIDs = transceiver.sender.streamObjects.compactMap { stream -> RTCSDPStreamID? in
                 guard let state = stream.hostState as? ScriptMediaStream else { return nil }
                 let trackID = (transceiver.sender.trackObject?.hostState as? ScriptMediaTrack)?.id
@@ -1345,9 +1336,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
                     kind: kind,
                     mid: transceiver.mid ?? String(index),
                     direction: direction,
-                    codecs: [],
-                    sendCodecs: sendCodecs,
-                    receiveCodecs: receiveCodecs,
+                    codecs: codecs,
                     streamIDs: streamIDs,
                     localSSRC: transceiver.localSSRC == 0 ? nil : transceiver.localSSRC,
                     cname: cname
@@ -1388,20 +1377,10 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
 
     private func rtpCodecs(
         for kind: RTCSDPMediaKind,
-        role: ScriptRTCRtpCodecCapability.EndpointRole,
         preferences: [ScriptRTCRtpCodecCapability]?
     ) -> [RTCSDPCodec] {
-        let implemented: [RTPCodec]
-        switch kind {
-        case .audio: implemented = [.opus, .pcmu]
-        case .video:
-            switch role {
-            case .sender: implemented = [.h264]
-            case .receiver, .transceiver: implemented = [.h264, .vp8]
-            }
-        case .application, .unknown: return []
-        }
-        guard let supported = ScriptRTCRtpCodecCapability.capabilities(for: kind.token, role: role) else {
+        let implemented = RTPCodec.supported(for: kind)
+        guard let supported = ScriptRTCRtpCodecCapability.capabilities(for: kind.token) else {
             return []
         }
         return (preferences ?? supported).compactMap { preference in
@@ -1461,7 +1440,12 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
                 mediaBridge.remove(mid: mid, sender: transceiver.sender, receiver: transceiver.receiver)
                 continue
             }
-            let codecs = negotiatedRTPCodecs(local: localSection, remote: remoteSection)
+            let formats = RTCJSEPNegotiator.rtpCodecs(
+                local: localSection,
+                remote: remoteSection,
+                localIsAnswer: currentLocalDescription?.data.type == "answer"
+            )
+            let codecs = formats.negotiated
             let direction = ScriptRTCNegotiatedMediaDirection(
                 local: localSection.direction,
                 remote: remoteSection.direction,
@@ -1482,7 +1466,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
                     section: .init(
                         mid: mid,
                         mediaType: transceiver.kind == "audio" ? .audio : .video,
-                        codecs: codecs,
+                        codecs: formats.payloads,
                         rtcpMux: localSection.rtcpMux && remoteSection.rtcpMux,
                         localSSRC: transceiver.localSSRC,
                         remoteSSRC: remoteSection.ssrcAttributes.first?.ssrc
@@ -1503,35 +1487,6 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             )
         }
         transport.submit(.configureMedia(media))
-    }
-
-    private func negotiatedRTPCodecs(
-        local: RTCSDPMediaSection,
-        remote: RTCSDPMediaSection
-    ) -> [RTPCodec] {
-        let localAnswer = currentLocalDescription?.data.type == "answer"
-        let answer = localAnswer ? local : remote
-        let offer = localAnswer ? remote : local
-        return answer.codecs.compactMap { codec in
-            guard
-                let offered = offer.codecs.first(where: {
-                    $0.payloadType == codec.payloadType
-                        && $0.name.caseInsensitiveCompare(codec.name) == .orderedSame
-                        && $0.clockRate == codec.clockRate
-                        && ($0.channels ?? 1) == (codec.channels ?? 1)
-                })
-            else { return nil }
-            let mimeType = "\(local.kind.token)/\(codec.name)"
-            let pli = RTCSDPFeedback(type: "nack", parameter: "pli")
-            return RTPCodec(
-                mimeType: mimeType,
-                clockRate: codec.clockRate,
-                channels: codec.channels ?? (local.kind == .audio ? 1 : nil),
-                payloadType: codec.payloadType,
-                formatParameters: codec.formatParameterValues,
-                supportsPictureLossIndication: codec.feedback.contains(pli) && offered.feedback.contains(pli)
-            )
-        }
     }
 
     private func updateNegotiatedTransceivers(

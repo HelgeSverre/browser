@@ -9,13 +9,14 @@ public enum WebRTCCodec: String, CaseIterable, Sendable, Hashable {
     case pcmu
     case pcma
     case h264
+    case vp8
 
     /// The static RTP payload type when one is assigned by RFC 3551.
     public var staticPayloadType: UInt8? {
         switch self {
         case .pcmu: 0
         case .pcma: 8
-        case .opus, .h264: nil
+        case .opus, .h264, .vp8: nil
         }
     }
 }

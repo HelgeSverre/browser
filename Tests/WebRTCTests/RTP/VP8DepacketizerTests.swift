@@ -124,16 +124,54 @@ struct VP8DepacketizerTests {
         #expect(descriptor.partitionID == 0)
     }
 
-    @Test func doesNotPacketizeVP8WithoutAnRFC7741Packetizer() throws {
+    @Test func packetizesOneVP8PartitionWithinTheRTPBudgetAndRoundTripsAcrossSequenceWrap() throws {
+        var packetizer = try RTPPacketizer(
+            codec: .vp8,
+            ssrc: 1,
+            initialSequenceNumber: 65_534,
+            maximumPacketSize: 16
+        )
+        let frame = RTPFrame(timestamp: 90_000, payload: Data([0, 1, 2, 3, 4, 5, 6, 7, 8]))
+        let packets = try packetizer.packetize(frame)
+
+        #expect(packets.map(\.sequenceNumber) == [65_534, 65_535, 0])
+        #expect(packets.map(\.marker) == [false, false, true])
+        #expect(packets.map(\.payload) == [Data([0x10, 0, 1, 2]), Data([0, 3, 4, 5]), Data([0, 6, 7, 8])])
+        #expect(packets.allSatisfy { (try? $0.wireData().count) == 16 })
+
+        var depacketizer = RTPDepacketizer(codec: .vp8)
+        #expect(try packets.flatMap { try depacketizer.receive($0) } == [frame])
+        #expect(!depacketizer.needsKeyFrame)
+
+        let nonFinalFrame = try packetizer.packetize(
+            RTPFrame(timestamp: 180_000, payload: Data([0, 1]), marker: false)
+        )
+        #expect(nonFinalFrame.allSatisfy { !$0.marker })
+    }
+
+    @Test func packetizingVP8RequiresRoomForTheDescriptorAndEncodedByte() throws {
         var packetizer = try RTPPacketizer(
             codec: .vp8,
             ssrc: 1,
             initialSequenceNumber: 1,
-            maximumPacketSize: 1_200
+            maximumPacketSize: 13
         )
 
-        #expect(throws: RTPError.unsupportedCodec) {
-            try packetizer.packetize(RTPFrame(timestamp: 0, payload: Data([0x00])))
+        #expect(throws: RTPError.mtuTooSmall) {
+            try packetizer.packetize(RTPFrame(timestamp: 0, payload: Data([0])))
+        }
+        var minimum = try RTPPacketizer(
+            codec: .vp8,
+            ssrc: 1,
+            initialSequenceNumber: 1,
+            maximumPacketSize: 14
+        )
+        #expect(
+            try minimum.packetize(RTPFrame(timestamp: 0, payload: Data([0]))).first?.payload
+                == Data([0x10, 0])
+        )
+        #expect(throws: RTPError.invalidVP8Payload) {
+            try minimum.packetize(RTPFrame(timestamp: 0, payload: Data()))
         }
     }
 

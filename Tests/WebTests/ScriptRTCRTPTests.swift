@@ -203,12 +203,12 @@ struct ScriptRTCRTPTests {
                     ordered.endsWith(" 0 111"),
                     defaultOrder.endsWith(" 111 0"),
                     offer.sdp.includes(" H264/90000") && offer.sdp.includes(" PCMU/8000"),
-                    videoSend.codecs.length === 1 && videoSend.codecs[0].mimeType === "video/H264"
+                    videoSend.codecs.map(codec => codec.mimeType).join(",") === "video/H264,video/VP8"
                       && videoReceive.codecs.map(codec => codec.mimeType).join(",") === "video/H264,video/VP8",
                     videoLine.endsWith(" 97 96") && offer.sdp.includes("a=rtcp-fb:97 nack pli")
                       && offer.sdp.includes("a=rtcp-fb:96 nack pli"),
                     sendOnlyOffer.sdp.includes("a=sendonly") && sendOnlyOffer.sdp.includes(" H264/90000")
-                      && !sendOnlyOffer.sdp.includes(" VP8/90000"),
+                      && sendOnlyOffer.sdp.includes(" VP8/90000"),
                     errorName(() => transceiver.setCodecPreferences([{ mimeType: "audio/opus", clockRate: 8_000, channels: 2 }])) === "InvalidModificationError"
                   ].join(",");
                 })();

@@ -238,6 +238,25 @@ struct RTCSDPTests {
             }
         )
 
+        var reducedAnswer = answer.media[0]
+        reducedAnswer.codecs = [vp8]
+        let offerer = RTCJSEPNegotiator.rtpCodecs(
+            local: offered.media[0],
+            remote: reducedAnswer,
+            localIsAnswer: false
+        )
+        #expect(offerer.negotiated.map(\.payloadType) == [97])
+        #expect(offerer.payloads.map(\.payloadType) == [97, 96])
+        #expect(offerer.payloads.last?.supportsPictureLossIndication == false)
+
+        let answerer = RTCJSEPNegotiator.rtpCodecs(
+            local: reducedAnswer,
+            remote: offered.media[0],
+            localIsAnswer: true
+        )
+        #expect(answerer.payloads == answerer.negotiated)
+        #expect(answerer.payloads.map(\.payloadType) == [97])
+
         let receiveOnlyOffer = try RTCJSEPNegotiator.makeOffer(
             configuration: .init(
                 origin: .init(sessionID: 3, sessionVersion: 1),

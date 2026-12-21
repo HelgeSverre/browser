@@ -21,10 +21,8 @@ final class ScriptRTCMediaBridge {
         // never block the document thread, the encoder, or audio playback.
         private let decodeQueue = DispatchQueue(label: "WebRTC.receive", qos: .userInitiated)
         private var receivedCodec: RTPCodec?
-        private var audioDecoder: RTCTrackDecoder?
-        private var vp8Decoder: RTCVP8Decoder?
+        private var decoder: RTCTrackDecoder?
         private var waitingForKeyFrame = false
-        private var h264Decoder: RTCTrackDecoder?
         private var h264Assembler: RTCH264AccessUnitAssembler?
 
         init(
@@ -74,25 +72,21 @@ final class ScriptRTCMediaBridge {
             let format = frame.receivedCodec ?? codec
             if receivedCodec != format {
                 receivedCodec = format
-                audioDecoder = nil
-                h264Decoder = nil
+                decoder = nil
                 h264Assembler = nil
-                vp8Decoder = nil
                 waitingForKeyFrame = false
             }
             do {
                 if format.isVP8 {
                     if waitingForKeyFrame, frame.payload.first.map({ $0 & 1 == 0 }) != true { return }
-                    if vp8Decoder == nil { vp8Decoder = RTCVP8Decoder() }
-                    if let decoded = try vp8Decoder?.decode(frame) {
-                        inboundSink?.deliver(.video(decoded))
-                    }
+                    if decoder == nil { decoder = RTCTrackDecoder(vp8: RTCVP8Decoder()) }
+                    try deliver(.vp8(frame))
                     waitingForKeyFrame = false
                     return
                 }
                 if format.isAudio, let kind = Self.codecKind(for: format) {
-                    if audioDecoder == nil {
-                        audioDecoder = try RTCTrackDecoder(
+                    if decoder == nil {
+                        decoder = try RTCTrackDecoder(
                             audio: kind,
                             channelCount: Int(format.channels ?? 1)
                         )
@@ -103,9 +97,7 @@ final class ScriptRTCMediaBridge {
                         sampleCount: audioSampleCount(for: frame, codec: format),
                         data: frame.payload
                     )
-                    try audioDecoder?.decode(.audio(encoded)) { [weak sink = inboundSink] result in
-                        if case .success(let raw) = result { sink?.deliver(raw) }
-                    }
+                    try deliver(.audio(encoded))
                     return
                 }
                 if h264Assembler == nil, format.isH264, let remoteSSRC {
@@ -116,16 +108,14 @@ final class ScriptRTCMediaBridge {
                 h264Assembler = assembler
                 for event in events {
                     guard case .accessUnit(let accessUnit) = event else { continue }
-                    if h264Decoder == nil, let parameters = assembler.parameterSets {
-                        h264Decoder = try RTCTrackDecoder(h264ParameterSets: parameters)
+                    if decoder == nil, let parameters = assembler.parameterSets {
+                        decoder = try RTCTrackDecoder(h264ParameterSets: parameters)
                     }
-                    try h264Decoder?.decode(.video(accessUnit)) { [weak sink = inboundSink] result in
-                        if case .success(let raw) = result { sink?.deliver(raw) }
-                    }
+                    try deliver(.h264(accessUnit))
                 }
             } catch {
                 guard format.isVP8 else { return }
-                vp8Decoder = nil
+                decoder = nil
                 guard !waitingForKeyFrame, format.supportsPictureLossIndication, let remoteSSRC else {
                     return
                 }
@@ -142,6 +132,12 @@ final class ScriptRTCMediaBridge {
             }
         }
 
+        private func deliver(_ frame: RTCEncodedTrackFrame) throws {
+            try decoder?.decode(frame) { [weak sink = inboundSink] result in
+                if case .success(let raw) = result { sink?.deliver(raw) }
+            }
+        }
+
         private func send(_ encoded: RTCEncodedTrackFrame) {
             switch encoded {
             case .audio(let frame):
@@ -155,9 +151,11 @@ final class ScriptRTCMediaBridge {
                         )
                     )
                 )
-            case .video(let accessUnit):
-                let timestamp = Self.videoTimestamp(accessUnit.timestamp)
-                let duration = accessUnit.duration.map(Self.videoTimestamp)
+            case .vp8(let frame):
+                transport.submit(.sendMedia(mid: mid, frame: frame))
+            case .h264(let accessUnit):
+                let timestamp = accessUnit.timestamp.rtpVideoTimestamp
+                let duration = accessUnit.duration?.rtpVideoTimestamp
                 // VideoToolbox returns the SPS/PPS separately. Send them in-band
                 // before the picture so the receiver can initialize its decoder.
                 let units = accessUnit.parameterSets + accessUnit.nalUnits
@@ -211,6 +209,7 @@ final class ScriptRTCMediaBridge {
                 guard let kind = codecKind(for: codec) else { throw WebRTCCodecError.unavailable(.opus) }
                 return try RTCTrackEncoder(audio: kind, channelCount: Int(codec.channels ?? 1))
             case .video:
+                if codec.isVP8 { return RTCTrackEncoder(vp8: RTCVP8Encoder()) }
                 guard codec.isH264 else { throw RTPError.unsupportedCodec }
                 return try RTCTrackEncoder(h264: .init())
             }
@@ -221,16 +220,8 @@ final class ScriptRTCMediaBridge {
             case "audio/opus": .opus
             case "audio/pcmu": .pcmu
             case "audio/pcma": .pcma
-            case "video/h264": .h264
             default: nil
             }
-        }
-
-        private static func videoTimestamp(_ time: RTCMediaTime) -> UInt32 {
-            UInt32(
-                truncatingIfNeeded: time.value.multipliedReportingOverflow(by: 90_000).partialValue
-                    / Int64(time.timescale)
-            )
         }
     }
 

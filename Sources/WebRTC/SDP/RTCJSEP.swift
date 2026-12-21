@@ -336,6 +336,55 @@ public enum RTCJSEPNegotiator {
         )
     }
 
+    /// The answer selects what we can send. The local description also
+    /// establishes the payload types we can decode (RFC 9429, section 5.10).
+    package static func rtpCodecs(
+        local: RTCSDPMediaSection,
+        remote: RTCSDPMediaSection,
+        localIsAnswer: Bool
+    ) -> (negotiated: [RTPCodec], payloads: [RTPCodec]) {
+        let answer = localIsAnswer ? local : remote
+        let offer = localIsAnswer ? remote : local
+        let pli = RTCSDPFeedback(type: "nack", parameter: "pli")
+        func format(_ codec: RTCSDPCodec, supportsPLI: Bool) -> RTPCodec {
+            RTPCodec(
+                mimeType: "\(local.kind.token)/\(codec.name)",
+                clockRate: codec.clockRate,
+                channels: codec.channels ?? (local.kind == .audio ? 1 : nil),
+                payloadType: codec.payloadType,
+                formatParameters: codec.formatParameterValues,
+                supportsPictureLossIndication: supportsPLI
+            )
+        }
+        let negotiated = answer.codecs.compactMap { codec -> RTPCodec? in
+            guard
+                let offered = offer.codecs.first(where: {
+                    $0.payloadType == codec.payloadType
+                        && $0.name.caseInsensitiveCompare(codec.name) == .orderedSame
+                        && $0.clockRate == codec.clockRate
+                        && ($0.channels ?? 1) == (codec.channels ?? 1)
+                })
+            else { return nil }
+            return format(codec, supportsPLI: codec.feedback.contains(pli) && offered.feedback.contains(pli))
+        }
+        guard !localIsAnswer, local.direction.canReceive, remote.direction.canSend else {
+            return (negotiated, negotiated)
+        }
+        let supported = RTPCodec.supported(for: local.kind)
+        var payloads = negotiated
+        for codec in local.codecs
+        where !answer.codecs.contains(where: { $0.payloadType == codec.payloadType }) {
+            let incoming = format(codec, supportsPLI: false)
+            if supported.contains(where: {
+                $0.mimeType == incoming.mimeType && $0.clockRate == incoming.clockRate
+                    && $0.channels == incoming.channels
+            }) {
+                payloads.append(incoming)
+            }
+        }
+        return (negotiated, payloads)
+    }
+
     private static func negotiatedCodecs(offered: [RTCSDPCodec], local: [RTCSDPCodec]) -> [RTCSDPCodec] {
         offered.compactMap { remote in
             guard let own = local.first(where: { codecMatches(remote: remote, local: $0) }) else {
