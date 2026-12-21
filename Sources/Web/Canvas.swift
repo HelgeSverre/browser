@@ -660,6 +660,98 @@ final class CanvasBindings {
         return path
     }
 
+    /// Appends an HTML Canvas ellipse. Canvas angles increase clockwise because
+    /// the canvas coordinate system has a downward-pointing y axis.
+    private static func appendEllipse(
+        to path: CGMutablePath,
+        center: CGPoint,
+        radiusX: Double,
+        radiusY: Double,
+        rotation: Double,
+        startAngle: Double,
+        endAngle: Double,
+        counterclockwise: Bool,
+        transform: CGAffineTransform
+    ) {
+        let twoPi = 2 * Double.pi
+        let requestedSweep = endAngle - startAngle
+        let sweep: Double
+        if (!counterclockwise && requestedSweep >= twoPi) || (counterclockwise && -requestedSweep >= twoPi) {
+            sweep = counterclockwise ? -twoPi : twoPi
+        } else {
+            let reducedStart = startAngle.remainder(dividingBy: twoPi)
+            let reducedEnd = endAngle.remainder(dividingBy: twoPi)
+            let reducedSweep = reducedEnd - reducedStart
+            if counterclockwise {
+                sweep = reducedSweep > 0 ? reducedSweep - twoPi : reducedSweep
+            } else {
+                sweep = reducedSweep < 0 ? reducedSweep + twoPi : reducedSweep
+            }
+        }
+        // Reduction keeps trigonometric evaluation stable for valid, very large
+        // finite angles without changing the ellipse's geometry.
+        let reducedStart = startAngle.remainder(dividingBy: twoPi)
+
+        let reducedRotation = rotation.remainder(dividingBy: twoPi)
+        let cosine = cos(reducedRotation)
+        let sine = sin(reducedRotation)
+        func point(_ angle: Double) -> CGPoint {
+            let x = radiusX * cos(angle)
+            let y = radiusY * sin(angle)
+            return CGPoint(
+                x: center.x + x * cosine - y * sine,
+                y: center.y + x * sine + y * cosine
+            ).applying(transform)
+        }
+        func derivative(_ angle: Double) -> CGPoint {
+            let x = -radiusX * sin(angle)
+            let y = radiusY * cos(angle)
+            return CGPoint(
+                x: x * cosine - y * sine,
+                y: x * sine + y * cosine
+            ).applying(
+                CGAffineTransform(
+                    a: transform.a,
+                    b: transform.b,
+                    c: transform.c,
+                    d: transform.d,
+                    tx: 0,
+                    ty: 0
+                )
+            )
+        }
+
+        let initial = point(reducedStart)
+        if path.isEmpty {
+            path.move(to: initial)
+        } else {
+            path.addLine(to: initial)
+        }
+        guard sweep != 0 else { return }
+
+        let count = Int(ceil(abs(sweep) / (Double.pi / 2)))
+        for index in 0..<count {
+            let first = reducedStart + sweep * Double(index) / Double(count)
+            let second = reducedStart + sweep * Double(index + 1) / Double(count)
+            let scale = 4.0 / 3.0 * tan((second - first) / 4.0)
+            let firstPoint = point(first)
+            let secondPoint = point(second)
+            let firstDerivative = derivative(first)
+            let secondDerivative = derivative(second)
+            path.addCurve(
+                to: secondPoint,
+                control1: CGPoint(
+                    x: firstPoint.x + firstDerivative.x * scale,
+                    y: firstPoint.y + firstDerivative.y * scale
+                ),
+                control2: CGPoint(
+                    x: secondPoint.x - secondDerivative.x * scale,
+                    y: secondPoint.y - secondDerivative.y * scale
+                )
+            )
+        }
+    }
+
     private static func installRectAndPathMethods(on context: JSHostInterface, bridge: ScriptBridge) {
         context.method("clearRect", length: 4) { [weak bridge] receiver, arguments in
             guard let bridge else { return .undefined }
@@ -824,39 +916,44 @@ final class CanvasBindings {
             guard radius >= 0 else {
                 throw JSHostException("IndexSizeError", "Canvas arc radius must be non-negative")
             }
-            let center = CGPoint(x: x, y: y)
-            let twoPi = 2 * Double.pi
-            let fullCircle =
-                counterclockwise ? (startAngle - endAngle >= twoPi) : (endAngle - startAngle >= twoPi)
-            if fullCircle {
-                let mid = startAngle + (counterclockwise ? -Double.pi : Double.pi)
-                let end = startAngle + (counterclockwise ? -twoPi : twoPi)
-                target.path.addArc(
-                    center: center,
-                    radius: radius,
-                    startAngle: startAngle,
-                    endAngle: mid,
-                    clockwise: counterclockwise,
-                    transform: target.state.transform
-                )
-                target.path.addArc(
-                    center: center,
-                    radius: radius,
-                    startAngle: mid,
-                    endAngle: end,
-                    clockwise: counterclockwise,
-                    transform: target.state.transform
-                )
-            } else {
-                target.path.addArc(
-                    center: center,
-                    radius: radius,
-                    startAngle: startAngle,
-                    endAngle: endAngle,
-                    clockwise: counterclockwise,
-                    transform: target.state.transform
+            Self.appendEllipse(
+                to: target.path,
+                center: CGPoint(x: x, y: y),
+                radiusX: radius,
+                radiusY: radius,
+                rotation: 0,
+                startAngle: startAngle,
+                endAngle: endAngle,
+                counterclockwise: counterclockwise,
+                transform: target.state.transform
+            )
+            return .undefined
+        }
+        context.method("ellipse", length: 7) { [weak bridge] receiver, arguments in
+            guard let bridge else { return .undefined }
+            let target = try CanvasContext.from(receiver)
+            guard arguments.count >= 7 else {
+                throw JSError.type(
+                    "ellipse requires x, y, radiusX, radiusY, rotation, startAngle and endAngle"
                 )
             }
+            let values = try arguments.prefix(7).map { try bridge.context.number($0) }
+            let counterclockwise = arguments.dropFirst(7).first?.isTruthy ?? false
+            guard values.allSatisfy(\.isFinite) else { return .undefined }
+            guard values[2] >= 0, values[3] >= 0 else {
+                throw JSHostException("IndexSizeError", "Canvas ellipse radii must be non-negative")
+            }
+            Self.appendEllipse(
+                to: target.path,
+                center: CGPoint(x: values[0], y: values[1]),
+                radiusX: values[2],
+                radiusY: values[3],
+                rotation: values[4],
+                startAngle: values[5],
+                endAngle: values[6],
+                counterclockwise: counterclockwise,
+                transform: target.state.transform
+            )
             return .undefined
         }
         context.method("fill", length: 0) { [weak bridge] receiver, arguments in
