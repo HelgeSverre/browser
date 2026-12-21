@@ -155,6 +155,7 @@ final class InlineFrameDocument {
         )
         page.embeddingFrame = self
         page.mediaCapture = parent.mediaCapture
+        page.setWindowMetrics(parent.windowMetrics, fromHost: parent.hasHostWindowMetrics)
         page.activateWindow()
         page.updatePreferences(parent.displayPreferences)
         page.updateFullscreenDisplayMode(parent.isFullscreenDisplayMode)
@@ -241,6 +242,8 @@ final class InlineFrameDocument {
             scripting: parent.permitsScripting,
             viewport: viewport ?? initialViewport(),
             screen: parent.screenMetrics,
+            windowMetrics: parent.windowMetrics,
+            windowMetricsFromHost: parent.hasHostWindowMetrics,
             visibility: parent.visibility,
             mediaCapture: parent.mediaCapture,
             now: parent.frameClock
@@ -272,6 +275,7 @@ final class InlineFrameDocument {
             page.activateWindow()
             if case .external = source { parent.recordFrameVisit(child.url) }
             page.updateScreen(parent.screenMetrics)
+            page.setWindowMetrics(parent.windowMetrics, fromHost: parent.hasHostWindowMetrics)
             page.updatePreferences(parent.displayPreferences)
             page.updateFullscreenDisplayMode(parent.isFullscreenDisplayMode)
             page.updateVisibility(hidden: parent.visibility.hidden)

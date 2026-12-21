@@ -503,6 +503,7 @@ final class BrowserTab: Hashable {
         let startingAddressInteraction = addressInteraction
         let initialViewport = viewport.initialLayoutViewport
         let initialScreen = viewport.initialScreenMetrics
+        let initialWindowMetrics = viewport.initialWindowMetrics
         let preferences = viewport.clientHintPreferences
         let preview = loadingPreview(for: url)
         let captureProvider = self.captureProvider
@@ -513,6 +514,7 @@ final class BrowserTab: Hashable {
                     action: action,
                     viewport: initialViewport,
                     screen: initialScreen,
+                    windowMetrics: initialWindowMetrics,
                     preferences: preferences,
                     mediaCapture: captureProvider,
                     history: history,

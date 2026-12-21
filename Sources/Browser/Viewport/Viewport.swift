@@ -592,6 +592,8 @@ final class Viewport: NSView, NSMenuItemValidation {
 
     private var screenMetrics: ScreenMetrics?
     var initialScreenMetrics: ScreenMetrics? { screenMetrics ?? NSScreen.main?.webMetrics }
+    var initialWindowMetrics: WindowMetrics { currentWindowMetrics }
+    private var webExposedScreenArea: CGRect?
 
     private var cachedPreferences: ClientHintPreferences?
     var clientHintPreferences: ClientHintPreferences {
@@ -614,14 +616,21 @@ final class Viewport: NSView, NSMenuItemValidation {
         let center = NotificationCenter.default
         let changed = NSWindow.didChangeScreenNotification
         let configured = NSApplication.didChangeScreenParametersNotification
+        let moved = NSWindow.didMoveNotification
+        let resized = NSWindow.didResizeNotification
         center.removeObserver(self, name: changed, object: nil)
         center.removeObserver(self, name: configured, object: nil)
+        center.removeObserver(self, name: moved, object: nil)
+        center.removeObserver(self, name: resized, object: nil)
         guard let window else {
             screenMetrics = nil
+            webExposedScreenArea = nil
             return
         }
         center.addObserver(self, selector: #selector(displayChanged), name: changed, object: window)
         center.addObserver(self, selector: #selector(displayChanged), name: configured, object: nil)
+        center.addObserver(self, selector: #selector(windowGeometryChanged), name: moved, object: window)
+        center.addObserver(self, selector: #selector(windowGeometryChanged), name: resized, object: window)
         displayChanged()
     }
 
@@ -637,7 +646,16 @@ final class Viewport: NSView, NSMenuItemValidation {
 
     @objc private func displayChanged() {
         screenMetrics = window?.screen?.webMetrics
+        updateWebExposedScreenArea()
         requestFrame()
+    }
+
+    @objc private func windowGeometryChanged() {
+        requestFrame()
+    }
+
+    private func updateWebExposedScreenArea() {
+        webExposedScreenArea = NSScreen.screens.map(\.frame).reduce(CGRect.null) { $0.union($1) }
     }
 
     override func viewDidChangeBackingProperties() {
@@ -1261,11 +1279,25 @@ final class Viewport: NSView, NSMenuItemValidation {
             scale: Double(window?.backingScaleFactor ?? 1),
             scroll: scroll,
             screen: screenMetrics,
+            windowMetrics: currentWindowMetrics,
             preferences: clientHintPreferences,
             zoom: zoom,
             revision: revision,
             search: search,
             presentedFullscreen: changingFullscreen ? nil : (frameData?.isFullscreen ?? false)
+        )
+    }
+
+    private var currentWindowMetrics: WindowMetrics {
+        guard let window else { return WindowMetrics(viewport: bounds.size) }
+        let area = webExposedScreenArea ?? .null
+        guard !area.isNull else { return WindowMetrics(viewport: bounds.size) }
+        let frame = window.frame
+        return WindowMetrics(
+            x: frame.minX - area.minX,
+            y: area.maxY - frame.maxY,
+            width: frame.width,
+            height: frame.height
         )
     }
 

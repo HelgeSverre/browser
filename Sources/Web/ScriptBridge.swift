@@ -113,6 +113,7 @@ final class ScriptBridge {
         }
     }
     let clientGeometry: ClientGeometry?
+    let clientWindow: ScriptWindowMetrics
     var scrollChanged = false
     var needsPaint = false
     var animatedStylesChanged = false {
@@ -243,6 +244,7 @@ final class ScriptBridge {
         fullscreen: DocumentFullscreen = DocumentFullscreen(),
         clientGeometry: ClientGeometry? = nil,
         screen: ScreenMetrics = ScreenMetrics(size: .zero),
+        windowMetrics: WindowMetrics = WindowMetrics(),
         timeline: DocumentTimeline? = nil,
         computedStyle: @escaping (Node, String?) -> [String: String],
         workerScriptLoader: WorkerScriptLoader? = nil,
@@ -268,6 +270,7 @@ final class ScriptBridge {
         self.fullscreen = fullscreen
         audio.video = video
         self.clientGeometry = clientGeometry
+        clientWindow = ScriptWindowMetrics(windowMetrics)
         self.screen = ScriptScreen(screen)
         self.computedStyle = computedStyle
         let location = location ?? DocumentLocation(url: url)

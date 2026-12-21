@@ -380,7 +380,8 @@ final class TabPages: URLProtocol, @unchecked Sendable {
                   window.onload = () => {
                     const loaded = document.body.getClientRects()[0];
                     document.title = [Math.floor(initial.width), Math.floor(loaded.height),
-                      screen.width, screen.availHeight, devicePixelRatio].join();
+                      screen.width, screen.availHeight, devicePixelRatio, outerWidth, outerHeight, screenX, screenY].join();
+                    screen.onchange = () => document.title = "screen changed";
                   };
                 </script>
                 <style>body { height:100vh }</style>

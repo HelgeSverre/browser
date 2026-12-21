@@ -12,6 +12,7 @@ struct FrameRequest: Sendable, Equatable {
     let scale: Double
     var scroll: Double
     var screen: ScreenMetrics?
+    var windowMetrics: WindowMetrics? = nil
     var preferences: ClientHintPreferences?
     var zoom = PageZoom()
     var revision: UInt64 = 0
@@ -241,6 +242,7 @@ actor Content {
         action: NavigationAction = .direct,
         viewport: LayoutViewport? = nil,
         screen: ScreenMetrics? = nil,
+        windowMetrics: WindowMetrics? = nil,
         preferences: ClientHintPreferences? = nil,
         mediaCapture: (any ScriptMediaCaptureProvider)? = nil,
         history committed: NavigationHistory? = nil,
@@ -301,6 +303,7 @@ actor Content {
             scripting: true,
             viewport: viewport,
             screen: screen,
+            windowMetrics: windowMetrics,
             preferences: preferences,
             visibility: visibility,
             clipboard: clipboard,
@@ -500,6 +503,7 @@ actor Content {
         guard let page else { return nil }
         let previousDeadline = page.nextTaskDeadline
         if let screen = request.screen { page.updateScreen(screen) }
+        if let windowMetrics = request.windowMetrics { page.updateWindowMetrics(windowMetrics) }
         let size = request.cssSize
         let scale = request.rasterScale
         let effectivePreferences = automationState?.emulatedPreferences ?? request.preferences
