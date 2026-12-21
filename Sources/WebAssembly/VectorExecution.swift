@@ -1,7 +1,7 @@
 // Lane zero occupies the least significant bits, independent of host endianness.
 // Sign extension is explicit. Packing always discards bits beyond the lane.
 extension UInt128 {
-    static func lanes(_ width: Int, _ make: (Int) throws -> Int64) rethrows -> UInt128 {
+    @inline(__always) static func lanes(_ width: Int, _ make: (Int) throws -> Int64) rethrows -> UInt128 {
         var result: UInt128 = 0
         let mask = (UInt128(1) << width) - 1
         for i in 0..<(128 / width) {
@@ -9,7 +9,7 @@ extension UInt128 {
         }
         return result
     }
-    func lane(_ width: Int, _ index: Int, signed: Bool = false) -> Int64 {
+    @inline(__always) func lane(_ width: Int, _ index: Int, signed: Bool = false) -> Int64 {
         let bits = self << (128 - width * (index + 1))
         if signed { return Int64(truncatingIfNeeded: Int128(bitPattern: bits) >> (128 - width)) }
         return Int64(truncatingIfNeeded: bits >> (128 - width))
@@ -26,32 +26,40 @@ extension Array where Element == WebAssemblyValue {
         guard case .v128(let bits) = popLast() else { throw WebAssemblyTrap.typeMismatch }
         return bits
     }
-    private mutating func popLane(_ type: WebAssemblyValueType) throws -> Int64 {
-        switch type {
-        case .i32: return Int64(try popI32())
-        case .i64: return try popI64()
-        case .f32: return Int64(try popF32())
-        case .f64: return Int64(bitPattern: try popF64())
-        default: throw WebAssemblyTrap.typeMismatch
-        }
-    }
+}
 
-    mutating func vector(_ operation: VectorInstruction) throws {
+extension VectorInstruction {
+    /// Read operands directly from the interpreter's typed stack, rightmost first.
+    func evaluate(pop: (WebAssemblyValueType) -> WebAssemblyValue) throws -> WebAssemblyValue {
+        func popVector() throws -> UInt128 {
+            guard case .v128(let bits) = pop(.v128) else { throw WebAssemblyTrap.typeMismatch }
+            return bits
+        }
+
+        func popLane(_ type: WebAssemblyValueType) throws -> Int64 {
+            switch pop(type) {
+            case .i32(let value): return Int64(value)
+            case .i64(let value): return value
+            case .f32(let bits): return Int64(bits)
+            case .f64(let bits): return Int64(bitPattern: bits)
+            default: throw WebAssemblyTrap.typeMismatch
+            }
+        }
+
         let result: UInt128
-        switch operation {
+        switch self {
         case .splat(let width, let type):
             let value = try popLane(type)
             result = .lanes(width) { _ in value }
         case .extract(let width, let index, let type, let signed):
             let value = try popVector().lane(width, index, signed: signed)
             switch type {
-            case .i32: append(.i32(Int32(truncatingIfNeeded: value)))
-            case .i64: append(.i64(value))
-            case .f32: append(.f32(UInt32(truncatingIfNeeded: value)))
-            case .f64: append(.f64(UInt64(bitPattern: value)))
+            case .i32: return .i32(Int32(truncatingIfNeeded: value))
+            case .i64: return .i64(value)
+            case .f32: return .f32(UInt32(truncatingIfNeeded: value))
+            case .f64: return .f64(UInt64(bitPattern: value))
             default: throw WebAssemblyTrap.typeMismatch
             }
-            return
         case .replace(let width, let index, let type):
             let value = try popLane(type)
             result = try popVector().replacing(width, index, with: value)
@@ -89,25 +97,18 @@ extension Array where Element == WebAssemblyValue {
             result = (a & mask) | (b & ~mask)
         case .reduction(let op):
             let bits = try popVector()
-            if op == 0x53 {
-                append(.i32(bits == 0 ? 0 : 1))
-                return
-            }
+            if op == 0x53 { return .i32(bits == 0 ? 0 : 1) }
             let width = UInt128.integerWidth(op)
             var mask: Int32 = 0
             for i in 0..<(128 / width) {
                 let x = bits.lane(width, i, signed: true)
-                if op & 31 == 3 && x == 0 {
-                    append(.i32(0))
-                    return
-                }
+                if op & 31 == 3 && x == 0 { return .i32(0) }
                 if x < 0 { mask |= 1 << i }
             }
-            append(.i32(op & 31 == 3 ? 1 : mask))
-            return
+            return .i32(op & 31 == 3 ? 1 : mask)
         case .shift(let op):
             let width = UInt128.integerWidth(op)
-            let count = Int(try popI32()) & (width - 1)
+            let count = Int(try popLane(.i32)) & (width - 1)
             let a = try popVector()
             result = .lanes(width) { i in
                 let x = a.lane(width, i, signed: op & 31 == 12)
@@ -120,6 +121,6 @@ extension Array where Element == WebAssemblyValue {
             let b = try popVector()
             result = try popVector().applying(op, b)
         }
-        append(.v128(result))
+        return .v128(result)
     }
 }

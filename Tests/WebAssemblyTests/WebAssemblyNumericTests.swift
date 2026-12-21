@@ -18,8 +18,8 @@ struct WebAssemblyNumericTests {
         #expect(try a.applying(0x6f, b) == 0x0200_807e)
         #expect(try a.applying(0x7c) == 0x0000_ffff)
         var stack: [WebAssemblyValue] = [.v128(a), .v128(b), .v128(5)]
-        try stack.vector(.byteDot(add: true))
-        #expect(stack == [.v128(6)])
+        let dot = try VectorInstruction.byteDot(add: true).evaluate { _ in stack.removeLast() }
+        #expect(dot == .v128(6))
     }
 
     @Test("vector minimum distinguishes signed zero and pseudo-minimum keeps its first unordered operand")
