@@ -1828,6 +1828,17 @@ struct JavaScriptTests {
                 const altProto = { mix(a, b, c) { return 99 + a + b + c; } };
                 Object.setPrototypeOf(second, altProto);
                 const m6 = second.mix(1, 0, 0);
+                // Reading a prototype property in a loop must observe Object.setPrototypeOf and mutations on the new prototype.
+                const protoA = { label: 'a' };
+                const protoB = { label: 'b' };
+                const holder = Object.create(protoA);
+                function readLabel(target) { return target.label; }
+                let protoReads = '';
+                for (let idx = 0; idx < 4; idx++) {
+                    if (idx === 2) Object.setPrototypeOf(holder, protoB);
+                    if (idx === 3) protoB.label = 'c';
+                    protoReads += readLabel(holder);
+                }
                 Object.defineProperty(first, 'x', { get() { return 77; }, configurable: true });
                 const g1 = first.x;
                 const shadow = Object.create({ tag: 'proto' });
@@ -1844,13 +1855,13 @@ struct JavaScriptTests {
                 [
                     pack4(1, 2, 3, 4),
                     pack4(1, 2, 3),
-                    m1, m2, m3, m4, m5, m6,
+                    m1, m2, m3, m4, m5, m6, protoReads,
                     g1, s1, s2, s3,
                     f32[1], f32[9] === undefined,
                     assigned, u8[0], u8[5] === undefined,
                 ].join();
                 """
-            ).description == "4321,321,14,32,10,4,6,100,77,proto,own,proto,2.5,true,300,44,true"
+            ).description == "4321,321,14,32,10,4,6,100,aabc,77,proto,own,proto,2.5,true,300,44,true"
         )
 
         // Numeric for-loop fast path honors counter/limit mutation, fallback types, labels, and TDZ.
