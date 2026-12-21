@@ -422,6 +422,7 @@ public actor BrowserSession {
         referrerPolicy: ReferrerPolicy = .strictOriginWhenCrossOrigin,
         secureContext: URL? = nil,
         maxBytes: Int = .max,
+        defaultAccept: String? = nil,
         inspector: NetworkLog.Source? = nil,
         formPost: FormPost? = nil,
         opaqueInitiator: Bool = false,
@@ -451,6 +452,7 @@ public actor BrowserSession {
             requestPolicy: requestPolicy,
             form: formPost.map { FormRequest($0, from: initiator) },
             referrer: initiator.map { RequestReferrer($0, policy: referrerPolicy) },
+            defaultAccept: defaultAccept,
             maxBytes: maxBytes,
             inspector: inspector,
             clientHints: clientHints,
@@ -533,6 +535,7 @@ public actor BrowserSession {
         requestPolicy: ResourceRequestPolicy?,
         opaqueImport: Bool = false,
         method: FetchMethod = .get,
+        defaultAccept: String? = nil,
         inspector: NetworkLog.Source? = nil,
         clientHints: ClientHintContext? = nil
     ) async throws -> Response {
@@ -545,6 +548,7 @@ public actor BrowserSession {
             requestPolicy: requestPolicy,
             opaqueImport: opaqueImport,
             method: method,
+            defaultAccept: defaultAccept,
             inspector: inspector,
             clientHints: clientHints
         ).response
@@ -647,6 +651,7 @@ public actor BrowserSession {
         opaqueImport: Bool,
         method: FetchMethod,
         headers: AuthorRequestHeaders = .init(),
+        defaultAccept: String? = nil,
         cacheMode: FetchCacheMode = .default,
         inspector: NetworkLog.Source?,
         streaming: Bool = false,
@@ -677,6 +682,7 @@ public actor BrowserSession {
             requestPolicy: requestPolicy,
             script: script,
             referrer: referrer,
+            defaultAccept: defaultAccept,
             opaqueImport: opaqueImport,
             streaming: streaming,
             maxBytes: maxBytes,
@@ -697,6 +703,7 @@ public actor BrowserSession {
         form: FormRequest? = nil,
         referrer: RequestReferrer? = nil,
         requestHeaders: [String: String] = [:],
+        defaultAccept: String? = nil,
         opaqueImport: Bool = false,
         downloadFolder: URL? = nil,
         streaming: Bool = false,
@@ -756,6 +763,9 @@ public actor BrowserSession {
                     forHTTPHeaderField: "User-Agent"
                 )
                 request.httpShouldHandleCookies = false
+                if let defaultAccept {
+                    request.setValue(defaultAccept, forHTTPHeaderField: "Accept")
+                }
                 if !opaqueImport, let script {
                     script.apply(
                         to: &request,
