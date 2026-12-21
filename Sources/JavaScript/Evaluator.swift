@@ -1363,22 +1363,15 @@ extension JSInterpreter {
             let node = Unmanaged<JSFunctionNode>.fromOpaque(nodeRaw).takeUnretainedValue()
             if node.isDirectCallable, !(object === evalFunction && isEvalCallee(callee)) {
                 let closure = Unmanaged<JSScope>.fromOpaque(closureRaw).takeUnretainedValue()
-                let count = arguments.count
-                let arg0 = count > 0 ? try evaluate(arguments[0], in: scope) : .undefined
-                let arg1 = count > 1 ? try evaluate(arguments[1], in: scope) : .undefined
-                let arg2 = count > 2 ? try evaluate(arguments[2], in: scope) : .undefined
-                let arg3 = count > 3 ? try evaluate(arguments[3], in: scope) : .undefined
-                return try callSimpleUser(
-                    node,
+                let calleeScope = try prepareDirectCallScope(
+                    arguments,
+                    node: node,
                     closure: closure,
                     function: object,
                     this: receiver,
-                    argCount: count,
-                    arg0: arg0,
-                    arg1: arg1,
-                    arg2: arg2,
-                    arg3: arg3
+                    in: scope
                 )
+                return try runSimpleUserBody(node, scope: calleeScope)
             }
         }
         if arguments.count == 1, let result = try matchLiteral(function, receiver, arguments[0]) {
@@ -1386,6 +1379,39 @@ extension JSInterpreter {
         }
         let values = try evaluateArguments(operands, in: scope)
         return try invoke(callee, function: function, this: receiver, arguments: values, in: scope)
+    }
+
+    /// Evaluates up to 4 direct arguments in its own frame so the argument locals
+    /// are popped off the native stack before entering the callee body.
+    @inline(never)
+    private func prepareDirectCallScope(
+        _ arguments: [JSExpression],
+        node: JSFunctionNode,
+        closure: JSScope,
+        function: JSObject?,
+        this: JSValue,
+        in scope: JSScope
+    ) throws -> JSScope {
+        let count = arguments.count
+        let arg0 = count > 0 ? try evaluate(arguments[0], in: scope) : .undefined
+        let arg1 = count > 1 ? try evaluate(arguments[1], in: scope) : .undefined
+        let arg2 = count > 2 ? try evaluate(arguments[2], in: scope) : .undefined
+        let arg3 = count > 3 ? try evaluate(arguments[3], in: scope) : .undefined
+        try checkStack()
+        guard executionState.pointee.callDepth < limits.maximumCallDepth else {
+            throw JSError.range("maximumCallDepth reached")
+        }
+        return try prepareSimpleUserDirect(
+            node,
+            closure: closure,
+            function: function,
+            this: this,
+            argCount: count,
+            arg0: arg0,
+            arg1: arg1,
+            arg2: arg2,
+            arg3: arg3
+        )
     }
 
     private func evaluateCallExpression(_ expression: JSExpression, in scope: JSScope) throws -> JSValue {
@@ -1429,22 +1455,15 @@ extension JSInterpreter {
             arguments.count <= 4, !arguments.contains(where: \.isSpread)
         {
             try step()
-            let count = arguments.count
-            let arg0 = count > 0 ? try evaluate(arguments[0], in: scope) : .undefined
-            let arg1 = count > 1 ? try evaluate(arguments[1], in: scope) : .undefined
-            let arg2 = count > 2 ? try evaluate(arguments[2], in: scope) : .undefined
-            let arg3 = count > 3 ? try evaluate(arguments[3], in: scope) : .undefined
-            return try callSimpleUser(
-                node,
+            let calleeScope = try prepareDirectCallScope(
+                arguments,
+                node: node,
                 closure: scope,
                 function: nil,
                 this: .undefined,
-                argCount: count,
-                arg0: arg0,
-                arg1: arg1,
-                arg2: arg2,
-                arg3: arg3
+                in: scope
             )
+            return try runSimpleUserBody(node, scope: calleeScope)
         }
         let constructor = try evaluate(callee, in: scope)
         let values = try evaluateList(arguments, in: scope)

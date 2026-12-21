@@ -2136,7 +2136,7 @@ final class JSInterpreter {
         return (makeScope(parent: closure), false)
     }
 
-    private func prepareSimpleUserDirect(
+    func prepareSimpleUserDirect(
         _ node: JSFunctionNode,
         closure: JSScope,
         function: JSObject?,
@@ -2209,6 +2209,31 @@ final class JSInterpreter {
         return scope
     }
 
+    /// Runs a prepared simple user function body without keeping argument locals
+    /// on the recursive native stack frame.
+    @inline(never)
+    func runSimpleUserBody(_ node: JSFunctionNode, scope: JSScope) throws -> JSValue {
+        let savedDepth = executionState.pointee.callDepth
+        let savedStrict = executionState.pointee.strict
+        let savedNodeRaw = executionState.pointee.currentNodeRaw
+        let hasStack = executionState.pointee.hasSourceStack
+        executionState.pointee.callDepth = savedDepth + 1
+        executionState.pointee.strict = node.strict
+        executionState.pointee.currentNodeRaw = Unmanaged.passUnretained(node).toOpaque()
+        if hasStack { sourceStack?.push(node.name ?? node.inferredName) }
+        defer {
+            if hasStack { sourceStack?.pop() }
+            executionState.pointee.callDepth = savedDepth
+            executionState.pointee.strict = savedStrict
+            executionState.pointee.currentNodeRaw = savedNodeRaw
+            recycleFunctionScope(scope, for: node)
+        }
+        if case .returned(let value) = try executeList(node.body, in: scope) {
+            return value
+        }
+        return .undefined
+    }
+
     /// Evaluates a simple user function without allocating an argument array for
     /// 0 to 4 arguments. Arguments are already evaluated in the caller frame.
     func callSimpleUser(
@@ -2223,20 +2248,8 @@ final class JSInterpreter {
         arg3: JSValue = .undefined
     ) throws -> JSValue {
         try checkStack()
-        let savedDepth = executionState.pointee.callDepth
-        guard savedDepth < limits.maximumCallDepth else { throw JSError.range("maximumCallDepth reached") }
-        let savedStrict = executionState.pointee.strict
-        let savedNodeRaw = executionState.pointee.currentNodeRaw
-        let hasStack = executionState.pointee.hasSourceStack
-        executionState.pointee.callDepth = savedDepth + 1
-        executionState.pointee.strict = node.strict
-        executionState.pointee.currentNodeRaw = Unmanaged.passUnretained(node).toOpaque()
-        if hasStack { sourceStack?.push(node.name ?? node.inferredName) }
-        defer {
-            if hasStack { sourceStack?.pop() }
-            executionState.pointee.callDepth = savedDepth
-            executionState.pointee.strict = savedStrict
-            executionState.pointee.currentNodeRaw = savedNodeRaw
+        guard executionState.pointee.callDepth < limits.maximumCallDepth else {
+            throw JSError.range("maximumCallDepth reached")
         }
         let scope = try prepareSimpleUserDirect(
             node,
@@ -2249,19 +2262,7 @@ final class JSInterpreter {
             arg2: arg2,
             arg3: arg3
         )
-        do {
-            let result: JSValue
-            if case .returned(let value) = try executeList(node.body, in: scope) {
-                result = value
-            } else {
-                result = .undefined
-            }
-            recycleFunctionScope(scope, for: node)
-            return result
-        } catch {
-            recycleFunctionScope(scope, for: node)
-            throw error
-        }
+        return try runSimpleUserBody(node, scope: scope)
     }
 
     /// Fast FunctionDeclarationInstantiation for functions with a simple
