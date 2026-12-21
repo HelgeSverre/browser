@@ -1272,7 +1272,8 @@ struct JavaScriptTests {
             for batch in batches { batch.values.append(try context.makeArray([])) }
         }
         let kept = try context.evaluate("({ label: 'live' })")
-        // The last script result must be owned only by its host batch on return.
+        // Released host objects stay pinned only until the next script-thread
+        // compaction/collection observes that the realm holds the sole reference.
         for batch in batches { batch.values.append(try context.evaluate("({ items: [] })")) }
         weak var released: JSObject?
         if case .object(let object) = batches.last?.values.last { released = object }
@@ -1280,8 +1281,8 @@ struct JavaScriptTests {
         DispatchQueue.concurrentPerform(iterations: batches.count) { index in
             batches[index].values.removeAll()
         }
-        #expect(released == nil)
         context.collectCycles()
+        #expect(released == nil)
         #expect(try context.property("label", of: kept).description == "live")
     }
 
@@ -1507,6 +1508,7 @@ struct JavaScriptTests {
         try context.resolve(gate, with: .string("n"))
         try context.performMicrotaskCheckpoint()
         #expect(try context.evaluate("result").description == "7")
+        context.collectCycles()
         #expect(held == nil)
     }
 
@@ -1982,7 +1984,8 @@ struct JavaScriptTests {
                 == "1|WeakRef|false|false|false|WeakRef|false|false|true|0|deref|[object WeakRef]|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true|true"
         )
 
-        // After the synchronous turn ends, ClearKeptObjects releases the ephemeral target.
+        // After the synchronous turn ends and ClearKeptObjects runs, collection clears the target.
+        context.collectCycles()
         #expect(try context.evaluate("ephemeralRef.deref() === undefined").description == "true")
 
         // Symbol target: live while referenced, cleared after dropped.
