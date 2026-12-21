@@ -187,7 +187,7 @@ package enum SVGImage {
 
     private static func path(for node: Node) -> CGPath? {
         switch node.tag {
-        case "path": return node["d"].flatMap(PathData.init)?.path
+        case "path": return node["d"].flatMap(svgPathData)
         case "rect":
             let x = svgNumber(node["x"]) ?? 0
             let y = svgNumber(node["y"]) ?? 0
@@ -435,101 +435,105 @@ private struct SVGNumbers {
     }
 }
 
-private struct PathData {
-    let path: CGPath
-    init?(_ text: String) {
-        var scanner = Scanner(text)
-        let path = CGMutablePath()
-        var command: Character?
-        var current = CGPoint.zero
-        var start = CGPoint.zero
-        var previousControl: CGPoint?
-        func point(_ relative: Bool) -> CGPoint? {
-            guard let x = scanner.number(), let y = scanner.number() else { return nil }
-            return relative ? CGPoint(x: current.x + x, y: current.y + y) : CGPoint(x: x, y: y)
-        }
-        while scanner.more() {
-            if let letter = scanner.command() { command = letter }
-            guard let activeCommand = command else { return nil }
-            let relative = activeCommand.isLowercase
-            switch activeCommand.lowercased() {
-            case "m":
-                guard let next = point(relative) else { return nil }
-                path.move(to: next)
-                current = next
-                start = next
-                previousControl = nil
-                command = relative ? "l" : "L"
-            case "l":
-                guard let next = point(relative) else { return nil }
-                path.addLine(to: next)
-                current = next
-                previousControl = nil
-            case "h":
-                guard let x = scanner.number() else { return nil }
-                current.x = relative ? current.x + x : x
-                path.addLine(to: current)
-                previousControl = nil
-            case "v":
-                guard let y = scanner.number() else { return nil }
-                current.y = relative ? current.y + y : y
-                path.addLine(to: current)
-                previousControl = nil
-            case "c":
-                guard let a = point(relative), let b = point(relative), let next = point(relative) else {
-                    return nil
-                }
-                path.addCurve(to: next, control1: a, control2: b)
-                current = next
-                previousControl = b
-            case "s":
-                guard let b = point(relative), let next = point(relative) else { return nil }
-                let a =
-                    previousControl.map { CGPoint(x: 2 * current.x - $0.x, y: 2 * current.y - $0.y) }
-                    ?? current
-                path.addCurve(to: next, control1: a, control2: b)
-                current = next
-                previousControl = b
-            case "q":
-                guard let control = point(relative), let next = point(relative) else { return nil }
-                path.addQuadCurve(to: next, control: control)
-                current = next
-                previousControl = control
-            case "t":
-                guard let next = point(relative) else { return nil }
-                let control =
-                    previousControl.map { CGPoint(x: 2 * current.x - $0.x, y: 2 * current.y - $0.y) }
-                    ?? current
-                path.addQuadCurve(to: next, control: control)
-                current = next
-                previousControl = control
-            case "a":
-                guard let rx = scanner.number(), let ry = scanner.number(), let rotation = scanner.number(),
-                    let large = scanner.flag(), let sweep = scanner.flag(), let next = point(relative)
-                else { return nil }
-                addArc(
-                    from: current,
-                    to: next,
-                    rx: rx,
-                    ry: ry,
-                    rotation: rotation,
-                    large: large,
-                    sweep: sweep,
-                    path: path
-                )
-                current = next
-                previousControl = nil
-            case "z":
-                path.closeSubpath()
-                current = start
-                previousControl = nil
-                command = nil
-            default: return nil
-            }
-        }
-        guard !path.isEmpty else { return nil }
-        self.path = path
+/// Parses SVG path data into a Core Graphics path.
+///
+/// This owns the shared syntax used by inline SVG and Canvas Path2D. A `nil`
+/// result means no valid initial moveto was found. SVG error handling retains
+/// the complete command prefix before an incomplete trailing command.
+package func svgPathData(_ text: String) -> CGPath? {
+    var scanner = Scanner(text)
+    let path = CGMutablePath()
+    var command: Character?
+    var current = CGPoint.zero
+    var start = CGPoint.zero
+    var previousCubicControl: CGPoint?
+    var previousQuadraticControl: CGPoint?
+    func point(_ relative: Bool) -> CGPoint? {
+        guard let x = scanner.number(), let y = scanner.number() else { return nil }
+        return relative ? CGPoint(x: current.x + x, y: current.y + y) : CGPoint(x: x, y: y)
     }
+    func validPrefix() -> CGPath? {
+        path.isEmpty ? nil : path
+    }
+    while scanner.more() {
+        if let letter = scanner.command() { command = letter }
+        guard let activeCommand = command else { return validPrefix() }
+        let relative = activeCommand.isLowercase
+        guard activeCommand.lowercased() == "m" || !path.isEmpty else { return nil }
+        let cubic = previousCubicControl
+        let quadratic = previousQuadraticControl
+        previousCubicControl = nil
+        previousQuadraticControl = nil
+        switch activeCommand.lowercased() {
+        case "m":
+            guard let next = point(relative) else { return validPrefix() }
+            path.move(to: next)
+            current = next
+            start = next
+            command = relative ? "l" : "L"
+        case "l":
+            guard let next = point(relative) else { return validPrefix() }
+            path.addLine(to: next)
+            current = next
+        case "h":
+            guard let x = scanner.number() else { return validPrefix() }
+            current.x = relative ? current.x + x : x
+            path.addLine(to: current)
+        case "v":
+            guard let y = scanner.number() else { return validPrefix() }
+            current.y = relative ? current.y + y : y
+            path.addLine(to: current)
+        case "c":
+            guard let a = point(relative), let b = point(relative), let next = point(relative) else {
+                return validPrefix()
+            }
+            path.addCurve(to: next, control1: a, control2: b)
+            current = next
+            previousCubicControl = b
+        case "s":
+            guard let b = point(relative), let next = point(relative) else { return validPrefix() }
+            let a =
+                cubic.map { CGPoint(x: 2 * current.x - $0.x, y: 2 * current.y - $0.y) }
+                ?? current
+            path.addCurve(to: next, control1: a, control2: b)
+            current = next
+            previousCubicControl = b
+        case "q":
+            guard let control = point(relative), let next = point(relative) else { return validPrefix() }
+            path.addQuadCurve(to: next, control: control)
+            current = next
+            previousQuadraticControl = control
+        case "t":
+            guard let next = point(relative) else { return validPrefix() }
+            let control =
+                quadratic.map { CGPoint(x: 2 * current.x - $0.x, y: 2 * current.y - $0.y) }
+                ?? current
+            path.addQuadCurve(to: next, control: control)
+            current = next
+            previousQuadraticControl = control
+        case "a":
+            guard let rx = scanner.number(), let ry = scanner.number(), let rotation = scanner.number(),
+                let large = scanner.flag(), let sweep = scanner.flag(), let next = point(relative)
+            else { return validPrefix() }
+            addArc(
+                from: current,
+                to: next,
+                rx: rx,
+                ry: ry,
+                rotation: rotation,
+                large: large,
+                sweep: sweep,
+                path: path
+            )
+            current = next
+        case "z":
+            path.closeSubpath()
+            current = start
+            command = nil
+        default: return validPrefix()
+        }
+    }
+    return path.isEmpty ? nil : path
 }
 
 /// Compact SVG number and command scanner. It accepts sign-separated numbers
@@ -654,8 +658,8 @@ private func addArc(
                 y: center.y + rx * cos(angle) * sine + ry * sin(angle) * cosine
             )
         }
-        let p0 = point(a0)
-        let p3 = point(a1)
+        let p0 = index == 0 ? start : point(a0)
+        let p3 = index + 1 == segments ? end : point(a1)
         let c1 = CGPoint(
             x: p0.x + alpha * (-rx * sin(a0) * cosine - ry * cos(a0) * sine),
             y: p0.y + alpha * (-rx * sin(a0) * sine + ry * cos(a0) * cosine)

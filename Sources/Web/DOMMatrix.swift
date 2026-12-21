@@ -5,7 +5,7 @@ import simd
 enum DOMMatrix {
     private typealias Snapshot = GeometrySnapshot<DOMMatrixValue>
 
-    static func install(in context: JSContext, isWindow: Bool, pointPrototype: JSObject) {
+    static func install(in context: JSContext, isWindow: Bool, pointPrototype: JSObject) -> JSObject {
         func interface(_ name: String, parent: JSObject? = nil) -> JSHostInterface {
             let readOnly = parent == nil
             let binding = context.installHostInterface(name, length: 0, inheriting: parent) {
@@ -153,6 +153,18 @@ enum DOMMatrix {
                 }
             }
         }
+        return mutable
+    }
+
+    static func snapshot(_ transform: CGAffineTransform, in context: JSContext, prototype: JSObject) throws
+        -> JSValue
+    {
+        let matrix = try DOMMatrixValue(elements: [
+            transform.a, transform.b, transform.c, transform.d, transform.tx, transform.ty,
+        ])
+        let object = context.makeHostObject(prototype: prototype)
+        object.hostState = Snapshot(matrix, readOnly: false)
+        return .object(object)
     }
 
     private static func fromArray(

@@ -16,7 +16,22 @@ struct DOMMatrixValue: GeometryValue {
 
     init() {}
 
-    init(_ input: JSValue, in context: JSContext) throws {
+    /// DOMMatrix2DInit reads just the inherited affine members. In particular
+    /// getters for is2D or any 3D entry must not be invoked by a canvas API.
+    static func affineTransform(_ input: JSValue, in context: JSContext) throws -> CGAffineTransform? {
+        let matrix = try DOMMatrixValue(input, in: context, affineOnly: true).value
+        guard affine.allSatisfy({ matrix[$0.1][$0.2].isFinite }) else { return nil }
+        return CGAffineTransform(
+            a: matrix[0][0],
+            b: matrix[0][1],
+            c: matrix[1][0],
+            d: matrix[1][1],
+            tx: matrix[3][0],
+            ty: matrix[3][1]
+        )
+    }
+
+    init(_ input: JSValue, in context: JSContext, affineOnly: Bool = false) throws {
         switch input {
         case .undefined, .null:
             value = matrix_identity_double4x4
@@ -36,14 +51,16 @@ struct DOMMatrixValue: GeometryValue {
         let affine = Self.affine
         let aliases = try affine.map { try number($0.0) }
         let entries = try affine.map { try number(Self.member($0.1, $0.2)) }
-        let flag = try context.property("is2D", of: input)
+        let flag: JSValue = affineOnly ? .undefined : try context.property("is2D", of: input)
         var matrix = matrix_identity_double4x4
         var planar = true
-        for column in 0..<4 {
-            for row in 0..<4 where row >= 2 || column == 2 {
-                guard let value = try number(Self.member(column, row)) else { continue }
-                if value != matrix[column][row] { planar = false }
-                matrix[column][row] = value
+        if !affineOnly {
+            for column in 0..<4 {
+                for row in 0..<4 where row >= 2 || column == 2 {
+                    guard let value = try number(Self.member(column, row)) else { continue }
+                    if value != matrix[column][row] { planar = false }
+                    matrix[column][row] = value
+                }
             }
         }
         for (index, (_, column, row)) in affine.enumerated() {
