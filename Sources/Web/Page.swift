@@ -523,6 +523,9 @@ public final class Page {
             visible: interaction.focus.isVisible,
             preventScroll: true
         )
+        if parent.interaction.focus.focused === frame.element {
+            _ = parent.interaction.focus.takeChange()
+        }
     }
 
     /// A script may focus an element before first paint or immediately after
