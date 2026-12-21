@@ -154,7 +154,7 @@ import Web
                   const values = [style.top, style.left, style.bottom, style.getPropertyValue('right'),
                     style.maxWidth, style.maxHeight, style.marginTop, style.marginRight, style.marginBottom,
                     style.marginLeft, style.boxSizing, style.pointerEvents, box.style.top];
-                  box.style.cssText = 'position: fixed; top: 7px; max-height: 31px; margin-bottom: 8px;' +
+                  box.style.cssText = 'position: fixed; top: 7px; max-height: 31px; margin-bottom: calc(5px + env(unknown, 3px));' +
                     'box-sizing: border-box; pointer-events: none';
                   values.push(style.top, style.maxHeight, style.marginBottom, style.boxSizing,
                     style.pointerEvents, box.style.top);

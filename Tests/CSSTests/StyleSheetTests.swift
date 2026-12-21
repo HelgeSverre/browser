@@ -448,6 +448,31 @@ struct StyleSheetTests {
         #expect(childStyle["font-size"] == "18px")
     }
 
+    @Test("environment variables substitute safe-area values and selected fallbacks")
+    func environmentVariablesSubstituteBeforePropertyUse() {
+        let node = Node(tag: "div", attributes: ["class": "target"])
+        let sheet = StyleSheet(
+            """
+            .target {
+              --fallback: env(unknown-env, 12px);
+              --invalid: env(unknown-env);
+              width: var(--fallback);
+              bottom: env(safe-area-inset-bottom);
+              margin-left: calc(100px + env(safe-area-inset-top, 50px));
+              margin-right: env(safe-area-inset-top 0, 17px);
+            }
+            """,
+            viewportWidth: 320
+        )
+        let style = sheet.style(for: node)
+        #expect(style["--fallback"] == "12px")
+        #expect(style["--invalid"] == nil)
+        #expect(style["width"] == "12px")
+        #expect(style["bottom"] == "0px")
+        #expect(style["margin-left"] == "calc(100px + 0px)")
+        #expect(style["margin-right"] == "17px")
+    }
+
     @Test("universal registered properties provide initial values and control inheritance")
     func registeredUniversalProperties() {
         let parent = Node(tag: "section", attributes: ["class": "parent"])

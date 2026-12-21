@@ -43,26 +43,19 @@ func isCSSNewlineByte(_ byte: UInt8) -> Bool {
     byte == 0x0A || byte == 0x0D || byte == 0x0C
 }
 
-/// Zero-allocation ASCII case-insensitive check for `var(`.
-func containsVarFunction(_ value: String) -> Bool {
+/// Fast rejection for the common case with no pending substitutions.
+/// The resolver checks token boundaries and skips quoted strings and comments.
+func containsSubstitutionFunction(_ value: String) -> Bool {
     let bytes = value.utf8
-    let end = bytes.endIndex
-    var i = bytes.startIndex
-    while i < end {
-        let b = bytes[i]
-        if b == 0x76 || b == 0x56 {
-            let i1 = bytes.index(after: i)
-            if i1 < end, bytes[i1] == 0x61 || bytes[i1] == 0x41 {
-                let i2 = bytes.index(after: i1)
-                if i2 < end, bytes[i2] == 0x72 || bytes[i2] == 0x52 {
-                    let i3 = bytes.index(after: i2)
-                    if i3 < end, bytes[i3] == 0x28 {
-                        return true
-                    }
-                }
+    var start = bytes.startIndex
+    while let open = bytes[start...].firstIndex(of: 0x28) {
+        if let name = bytes.index(open, offsetBy: -3, limitedBy: bytes.startIndex) {
+            let prefix = bytes[name..<open]
+            if isASCIIEqualIgnoringCase(prefix, "var") || isASCIIEqualIgnoringCase(prefix, "env") {
+                return true
             }
         }
-        bytes.formIndex(after: &i)
+        start = bytes.index(after: open)
     }
     return false
 }
@@ -423,6 +416,10 @@ enum CSSComponentScanner {
     }
 
     static func firstTopLevelColon(in text: Substring) -> String.Index? {
+        firstTopLevel(0x3A, in: text)
+    }
+
+    static func firstTopLevel(_ delimiter: UInt8, in text: Substring) -> String.Index? {
         let bytes = text.utf8
         let end = bytes.endIndex
         var state = State()
@@ -435,7 +432,7 @@ enum CSSComponentScanner {
                 state.commentEnd = nil
                 continue
             }
-            if top, byte == 0x3A { return index }
+            if top, byte == delimiter { return index }
             bytes.formIndex(after: &index)
         }
         return nil

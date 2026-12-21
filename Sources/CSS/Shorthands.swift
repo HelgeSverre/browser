@@ -31,7 +31,7 @@ extension CSSParser {
             _ shorthand: String = name,
             longhands: [String]
         ) -> Bool {
-            if value.utf8.contains(0x28), containsVarFunction(value) {
+            if containsSubstitutionFunction(value) {
                 for longhand in longhands {
                     output.append(
                         Declaration(
@@ -65,7 +65,7 @@ extension CSSParser {
             guard
                 ["auto", "text", "none", "all", "contain"].contains(keyword)
                     || CSSPropertyValue.cssWideKeywords.contains(keyword)
-                    || (value.utf8.contains(0x28) && containsVarFunction(value))
+                    || containsSubstitutionFunction(value)
             else { return }
             output.append(declaration("user-select", value))
         case "container":
@@ -89,7 +89,7 @@ extension CSSParser {
         case "filter", "aspect-ratio":
             let lower = value.asciiLowercased
             guard
-                (value.utf8.contains(0x28) && containsVarFunction(value))
+                containsSubstitutionFunction(value)
                     || CSSPropertyValue.cssWideKeywords.contains(lower)
                     || (name == "filter" ? CSSColorFilter.parse(value) != nil : CSSAspectRatio(value) != nil)
             else { return }

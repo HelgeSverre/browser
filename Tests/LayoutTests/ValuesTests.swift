@@ -55,6 +55,22 @@ import Testing
         #expect(lengths.resolve("auto", basis: 1) == nil)
     }
 
+    @Test func resolvesEnvironmentVariablesInsideLengthMath() {
+        let safe = CSSLength(
+            fontSize: 16,
+            viewport: CGSize(width: 800, height: 600),
+            environment: .init(safeAreaTop: 7, safeAreaRight: 11, safeAreaBottom: 13, safeAreaLeft: 17)
+        )
+        #expect(safe.resolve("env(safe-area-inset-bottom)", basis: 1) == 13)
+        #expect(safe.resolve("max(10%, env(safe-area-inset-bottom))", basis: 100) == 13)
+        #expect(safe.resolve("calc(env(safe-area-inset-left) + 3px)", basis: 1) == 20)
+        #expect(safe.resolve("env(unknown, 9px)", basis: 1) == 9)
+        #expect(safe.resolve("env(unknown, env(safe-area-inset-top))", basis: 1) == 7)
+        #expect(safe.resolve("env(safe-area-inset-top 0, 19px)", basis: 1) == 19)
+        #expect(safe.resolve("env(safe-area-inset-top 0)", basis: 1) == nil)
+        #expect(safe.resolve("env(unknown)", basis: 1) == nil)
+    }
+
     @Test func distinguishesNumberMathFromLengthMath() {
         #expect(lengths.evaluate("calc(5 / 4)", basis: 1) == .number(1.25))
         #expect(lengths.evaluate("calc(2 * .75)", basis: 1) == .number(1.5))

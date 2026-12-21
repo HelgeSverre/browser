@@ -46,6 +46,17 @@ struct DeclarationTests {
         #expect(style["background-color"] == "yellow")
     }
 
+    @Test func environmentFunctionsDeferPropertyGrammarButRejectMalformedArguments() {
+        for input in ["env(future 1.5, 1px)", "env(missing,)", "max(1px, env(future))"] {
+            #expect(CSSParser.normalizedValue(input, for: "width") == input)
+        }
+        for input in ["env()", "env({}, red)", "env(name {1})", "env(name, {red} blue)", "var(--x, env())"] {
+            #expect(CSSParser.normalizedValue(input, for: "color") == nil)
+        }
+        #expect(StyleSheet.supports("color: env(unknown, {rgb(1, 2, 3)})"))
+        #expect(!StyleSheet.supports("color: env(, red)"))
+    }
+
     @Test func colorMixRespectsFallbacksAndCustomProperties() {
         let sheet = StyleSheet(
             """
@@ -148,14 +159,23 @@ struct DeclarationTests {
     func bracedCustomPropertyValueDoesNotSplitDeclarations() {
         let node = Node(tag: "div", attributes: ["class": "subject"])
         let sheet = StyleSheet(
-            ".subject { --component: { before; after: value }; color: var(--component); border-color: var(--missing, { fallback; nested: (value) }); background-color: green; }",
+            """
+            .subject {
+                --component: { before; after: value };
+                --resolved: var(--component);
+                --outer: var(--missing, { fallback; nested: (value) });
+                color: var(--component);
+                background-color: green;
+            }
+            """,
             viewportWidth: 800
         )
 
-        let style = sheet.style(for: node)
+        let style = sheet.style(for: node, inheriting: ["color": "purple"])
 
-        #expect(style["color"] == "{ before; after: value }")
-        #expect(style["border-top-color"] == "{ fallback; nested: (value) }")
+        #expect(style["--resolved"] == "{ before; after: value }")
+        #expect(style["--outer"] == "{ fallback; nested: (value) }")
+        #expect(style["color"] == "purple")
         #expect(style["background-color"] == "green")
     }
 

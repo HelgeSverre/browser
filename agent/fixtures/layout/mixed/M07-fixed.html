@@ -28,3 +28,10 @@ b { position:fixed; width:36px; top:24px }
 <b style="position:relative;top:0;width:80px;height:32px;transform:translateX(25%) translateY(50%) scale(1)"></b>
 <b style="position:relative;top:16px;left:20px;width:80px;height:32px"></b>
 </div></section>
+<section title="Safe-area insets and environment fallbacks in absolute offsets"><div style="position:relative;height:100px">
+<b style="position:absolute;top:auto;left:12px;bottom:10px"></b>
+<b style="position:absolute;top:auto;left:60px;bottom:max(10%,env(safe-area-inset-bottom))"></b>
+<b style="position:absolute;top:auto;left:108px;bottom:env(missing,10px)"></b>
+<b style="position:absolute;top:12px;right:12px"></b>
+<b style="position:absolute;top:48px;right:max(12px,env(safe-area-inset-right))"></b>
+</div></section>

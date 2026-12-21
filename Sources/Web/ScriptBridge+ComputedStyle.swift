@@ -105,6 +105,14 @@ extension ScriptBridge {
             )
         }
         let value = style[canonicalCSSProperty(property)] ?? cssOMInitialValues[property] ?? ""
+        // Simplify math whose result is already absolute without forcing layout.
+        // Expressions with percentages or other context-dependent units still
+        // need their reference box, and custom properties retain their tokens.
+        if !property.hasPrefix("--"), value.contains("("),
+            case .length(let pixels) = CSSLength.absoluteValue(value)
+        {
+            return JSValue.number(pixels).description + "px"
+        }
         if property == "transform" {
             // CSSOM resolves a transform list to the matrix it computes to.
             // Lengths that need the reference box keep their specified form.

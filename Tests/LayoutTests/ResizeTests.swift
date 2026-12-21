@@ -117,6 +117,36 @@ import Testing
         )
     }
 
+    @Test func environmentValuesResolveInAbsoluteInsetsAndMath() throws {
+        let document = HTMLParser.parse(
+            """
+            <div id=container><i id=math></i><i id=fallback></i></div>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin:0 }
+                #container { position:relative; width:100px; height:100px }
+                #math {
+                    position:absolute; width:20px; height:20px;
+                    bottom:max(10%, env(safe-area-inset-bottom));
+                    right:max(10%, env(safe-area-inset-right));
+                }
+                #fallback {
+                    position:absolute; width:20px; height:20px;
+                    bottom:env(unknown-inset, 10px);
+                    right:env(unknown-inset, 10px);
+                }
+                """,
+            viewport: CGSize(width: 160, height: 120)
+        )
+        for name in ["math", "fallback"] {
+            let node = try #require(document.descendants.first { $0["id"] == name })
+            #expect(result.frames[ObjectIdentifier(node)] == CGRect(x: 70, y: 70, width: 20, height: 20))
+        }
+    }
+
     @Test(arguments: [0.0, 18, 140])
     func autoWidthAbsoluteTextUsesShrinkToFitAndAnchorsTheChosenInset(width: Double) throws {
         let document = HTMLParser.parse(

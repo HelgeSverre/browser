@@ -180,7 +180,9 @@ enum CSSPropertyValue {
     static func normalized(_ input: String, for name: String) -> String? {
         let byteCount = input.utf8.count
         guard byteCount > 0 else { return nil }
-        if input.utf8.contains(0x28), containsVarFunction(input) { return input }
+        if containsSubstitutionFunction(input), let valid = input.pendingSubstitutionIsValid {
+            return valid ? input : nil
+        }
         if byteCount >= 5 && byteCount <= 12 {
             let lower = input.asciiLowercased
             if cssWideKeywords.contains(lower) { return lower }

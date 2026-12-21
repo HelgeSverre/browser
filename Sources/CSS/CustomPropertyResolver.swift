@@ -4,11 +4,17 @@ import Platform
 /// Resolve the winning declarations for one element. Inherited custom properties
 /// have already been computed in their parent's scope.
 struct CustomPropertyResolver {
+    fileprivate enum Function {
+        case variable
+        case environment
+    }
+
     private enum State {
         case evaluating(Int)
         case computed(String?)
     }
 
+    private let environment: CSSLength.Environment
     private let values: [String: String]
     private let inherited: [String: String]
     private let registrations: [String: PropertyRegistration]
@@ -18,8 +24,10 @@ struct CustomPropertyResolver {
     init(
         values: [String: String],
         inherited: [String: String] = [:],
-        registrations: [String: PropertyRegistration] = [:]
+        registrations: [String: PropertyRegistration] = [:],
+        environment: CSSLength.Environment = .init()
     ) {
+        self.environment = environment
         self.values = values
         self.inherited = inherited
         self.registrations = registrations
@@ -93,21 +101,27 @@ struct CustomPropertyResolver {
         var cursor = value.startIndex
         var output = SerializedComponents()
         var invalid = false
-        while let start = value.nextVariable(from: cursor) {
+        while let function = value.nextSubstitution(from: cursor) {
+            let start = function.index
             let open = value.index(start, offsetBy: 3)
             guard let close = matchingParen(in: value, from: open) else { return nil }
             let arguments = value[value.index(after: open)..<close]
-            let comma = arguments.firstIndex(of: ",")
-            guard let name = customPropertyName(arguments[..<(comma ?? close)]) else { return nil }
-
-            var replacement = resolve(name, cycleStart: &cycleStart)
-            // Only a selected fallback creates dependencies. Keep all commas
-            // after the first, and distinguish an empty fallback from no fallback.
-            if replacement == nil, let comma {
-                let fallback = arguments[value.index(after: comma)...].trimmingCharacters(
-                    in: .cssWhitespace
-                )
-                replacement = substitute(fallback, cycleStart: &cycleStart)
+            var replacement: String?
+            switch function.kind {
+            case .variable:
+                let comma = arguments.firstIndex(of: ",")
+                guard let name = customPropertyName(arguments[..<(comma ?? close)]) else { return nil }
+                replacement = resolve(name, cycleStart: &cycleStart)
+                // Only a selected fallback creates dependencies. Keep all commas
+                // after the first, and distinguish an empty fallback from no fallback.
+                if replacement == nil, let comma {
+                    let fallback = arguments[value.index(after: comma)...].trimmingCharacters(
+                        in: .cssWhitespace
+                    )
+                    replacement = substitute(fallback, cycleStart: &cycleStart)
+                }
+            case .environment:
+                replacement = substituteEnvironment(arguments, cycleStart: &cycleStart)
             }
             if let replacement {
                 guard output.append(value[cursor..<start]), output.append(replacement)
@@ -124,6 +138,61 @@ struct CustomPropertyResolver {
         if cursor == value.startIndex { return value }
         guard output.append(value[cursor...]) else { return nil }
         return output.value
+    }
+
+    private mutating func substituteEnvironment(_ arguments: Substring, cycleStart: inout Int?) -> String? {
+        guard let args = EnvironmentArguments(arguments),
+            let resolvedName = substitute(args.name, cycleStart: &cycleStart)
+        else { return nil }
+        let tokens = splitWhitespace(resolvedName)
+        guard let rawName = tokens.first, let name = cssIdentifier(rawName),
+            !CSSPropertyValue.cssWideKeywords.contains(name.asciiLowercased),
+            name.asciiLowercased != "default"
+        else { return nil }
+        // All supported variables are scalar. An indexed name is unknown,
+        // while malformed indices invalidate the whole declaration.
+        for index in tokens.dropFirst() {
+            let digits = index.first == "+" ? index.dropFirst() : index[...]
+            guard !digits.isEmpty, digits.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
+        }
+        if tokens.count == 1, let value = environment.value(for: name) {
+            return CSSPropertyValue.serialize(value) + "px"
+        }
+        guard let fallback = args.fallback else { return nil }
+        return substitute(fallback, cycleStart: &cycleStart)
+    }
+}
+
+/// An env() argument has a free-form token grammar. Only the selected
+/// argument is interpreted as a variable name or property value later.
+private struct EnvironmentArguments {
+    let name: String
+    let fallback: String?
+
+    init?(_ source: Substring) {
+        let comma = CSSComponentScanner.firstTopLevel(0x2C, in: source)
+        guard let name = Self.argument(source[..<(comma ?? source.endIndex)]), !name.isEmpty else {
+            return nil
+        }
+        self.name = name
+        if let comma {
+            guard let value = Self.argument(source[source.index(after: comma)...]) else { return nil }
+            fallback = value
+        } else {
+            fallback = nil
+        }
+    }
+
+    private static func argument(_ raw: Substring) -> String? {
+        let text = raw.trimmingASCIIWhitespace().droppingLeadingComments().trimmingASCIIWhitespaceSlice()
+        if text.isEmpty { return "" }
+        // A single enclosing {} is permitted, but a top-level block cannot
+        // be mixed with other tokens in the same argument.
+        guard let part = CSSComponentScanner.declarationValue(text, custom: false), !part.important else {
+            return nil
+        }
+        guard text.first == "{" else { return part.text }
+        return text.dropFirst().dropLast().trimmingASCIIWhitespace()
     }
 }
 
@@ -331,15 +400,35 @@ extension String {
     var referencedCustomProperties: Set<String> {
         var names = Set<String>()
         var cursor = startIndex
-        while let variable = nextVariable(from: cursor) {
-            cursor = index(variable, offsetBy: 4)
+        while let function = nextSubstitution(from: cursor) {
+            cursor = index(function.index, offsetBy: 4)
+            guard function.kind == .variable else { continue }
             let token = self[cursor...].prefix { $0 != "," && $0 != ")" && $0 != "(" }
             if let name = customPropertyName(token) { names.insert(name) }
         }
         return names
     }
 
-    fileprivate func nextVariable(from start: Index) -> Index? {
+    /// nil means there was no substitution outside strings and comments.
+    var pendingSubstitutionIsValid: Bool? {
+        var cursor = startIndex
+        var found = false
+        while let function = nextSubstitution(from: cursor) {
+            found = true
+            let open = index(function.index, offsetBy: 3)
+            cursor = index(after: open)
+            if function.kind == .environment {
+                guard let end = matchingParen(in: self, from: open),
+                    EnvironmentArguments(self[cursor..<end]) != nil
+                else { return false }
+            }
+        }
+        return found ? true : nil
+    }
+
+    fileprivate func nextSubstitution(from start: Index) -> (
+        index: Index, kind: CustomPropertyResolver.Function
+    )? {
         var quote: Character?
         var escaped = false
         var index = start
@@ -354,20 +443,32 @@ extension String {
             } else if quote == nil, character == "/", let close = cssCommentEnd(startingAt: index) {
                 index = close == endIndex ? endIndex : self.index(after: close)
                 continue
-            } else if quote == nil, character == "v" || character == "V",
-                self[index...].prefix(4).lowercased() == "var("
+            } else if quote == nil,
+                let function = substitutionFunction(at: index)
             {
-                if index != startIndex {
-                    let previous = self[self.index(before: index)]
-                    if previous.isLetter || previous.isNumber || previous == "_" || previous == "-" {
-                        index = self.index(after: index)
-                        continue
-                    }
-                }
-                return index
+                return (index, function)
             }
             index = self.index(after: index)
         }
         return nil
+    }
+
+    private func substitutionFunction(at index: Index) -> CustomPropertyResolver.Function? {
+        let first = self[index]
+        guard first == "v" || first == "V" || first == "e" || first == "E" else { return nil }
+        let prefix = self[index...].utf8.prefix(4)
+        let kind: CustomPropertyResolver.Function
+        if isASCIIEqualIgnoringCase(prefix, "var(") {
+            kind = .variable
+        } else if isASCIIEqualIgnoringCase(prefix, "env(") {
+            kind = .environment
+        } else {
+            return nil
+        }
+        if index != startIndex {
+            let previous = self[self.index(before: index)]
+            guard !previous.isLetter, !previous.isNumber, previous != "_", previous != "-" else { return nil }
+        }
+        return kind
     }
 }

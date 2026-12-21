@@ -295,7 +295,9 @@ public struct StyleSheet: Sendable {
                 if name == "background-image" || name == "mask-image" || name.hasPrefix("--") {
                     let value = declaration.value
                     guard value.utf8.contains(0x28) else { continue }
-                    guard declaration.hasVar || value.asciiLowercased.contains("url(") else { continue }
+                    guard declaration.hasSubstitution || value.asciiLowercased.contains("url(") else {
+                        continue
+                    }
                     if let selector {
                         pending[selector.bucketKey, default: []].append((selector, declaration))
                     } else {
@@ -1106,7 +1108,7 @@ public struct StyleSheet: Sendable {
             case .revert, .revertLayer:
                 break
             case nil:
-                if declaration.hasVar {
+                if declaration.hasSubstitution {
                     result[name] = declaration.value
                     deferred.append(declaration)
                 } else if hasRegistrations, let registration = registeredProperties[name] {
@@ -1195,7 +1197,7 @@ public struct StyleSheet: Sendable {
             inherited: parent,
             registrations: registeredProperties
         )
-        // A shorthand with var() participates in the cascade as individual
+        // A shorthand with a pending substitution participates in the cascade as individual
         // longhands, but its token stream can only be parsed after substitution.
         var expansions: [String: [Declaration]] = [:]
         for declaration in deferred {
@@ -1222,7 +1224,15 @@ public struct StyleSheet: Sendable {
                     } else {
                         inherited
                     }
-                result[name] = resolver.resolve(name) ?? fallback
+                // A substituted value must still match the property's grammar.
+                // If it doesn't, the cascade has already selected the winner.
+                if let value = resolver.resolve(name),
+                    name.hasPrefix("--") || CSSPropertyValue.normalized(value, for: name) != nil
+                {
+                    result[name] = value
+                } else {
+                    result[name] = fallback
+                }
                 continue
             }
             if expansions[shorthand] == nil {
@@ -1641,7 +1651,7 @@ struct Declaration: Sendable {
     let value: String
     let important: Bool
     var pendingShorthand: String?
-    let hasVar: Bool
+    let hasSubstitution: Bool
     let wideKeyword: CSSWideKeyword?
 
     init(name: String, value: String, important: Bool, pendingShorthand: String? = nil) {
@@ -1651,7 +1661,7 @@ struct Declaration: Sendable {
         self.pendingShorthand = pendingShorthand
         let wide = CSSWideKeyword(value)
         self.wideKeyword = wide
-        self.hasVar = wide == nil && value.utf8.contains(0x28) && containsVarFunction(value)
+        self.hasSubstitution = wide == nil && containsSubstitutionFunction(value)
     }
 }
 /// In normal order the unlayered declarations in each scope follow its
