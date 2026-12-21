@@ -525,10 +525,10 @@ extension JSInterpreter {
             let denseCount = array.elements.count
             let length = array.arrayLength
             for index in 0..<elements.count {
+                guard index < denseCount || index >= length else { return false }
                 guard let element = elements[index] else { continue }
                 guard element.initializer == nil,
-                    case .target(.identifier) = element.pattern,
-                    index < denseCount || index >= length
+                    case .target(.identifier) = element.pattern
                 else { return false }
             }
             for index in 0..<elements.count {
@@ -671,13 +671,14 @@ extension JSInterpreter {
         }
         guard let holderRaw = try lookupRaw(loopId, in: loopScope) else { return nil }
         let holder = Unmanaged<JSScope>.fromOpaque(holderRaw).takeUnretainedValue()
-        guard holder.objectRaw == nil, !holder.hasWith, loopId.cachedScopeRaw == holderRaw,
-            loopId.cachedSlot >= 0
+        guard holder.objectRaw == nil, !holder.hasWith, !loopScope.hasWith,
+            loopId.cachedScopeRaw == holderRaw, loopId.cachedSlot >= 0
         else { return nil }
         let counterSlot = loopId.cachedSlot
+        let epoch = bindingEpoch
         var value: JSValue = .undefined
         while true {
-            guard
+            guard bindingEpoch == epoch,
                 let current = holder.withCachedBinding(
                     slot: counterSlot,
                     identifier: loopId,
@@ -726,12 +727,14 @@ extension JSInterpreter {
                 return completion
             }
             try step()
-            if holder.incrementCachedBinding(
-                slot: counterSlot,
-                identifier: loopId,
-                delta: delta,
-                prefix: true
-            ) == nil {
+            if bindingEpoch != epoch
+                || holder.incrementCachedBinding(
+                    slot: counterSlot,
+                    identifier: loopId,
+                    delta: delta,
+                    prefix: true
+                ) == nil
+            {
                 _ = try evaluate(update, in: loopScope)
                 return try continueForLoop(
                     value: value,

@@ -1920,6 +1920,33 @@ struct JavaScriptTests {
                 """
             ).description == "true,4,5"
         )
+        #expect(
+            try context.evaluate(
+                """
+                (() => {
+                    let i = 0;
+                    const box = { i: 5 };
+                    let seen = [];
+                    with (box) {
+                        for (i = 0; i < 3; i++) seen.push(i);
+                    }
+                    let evalSeen = [];
+                    for (var j = 0; j < 4; j++) {
+                        if (j === 1) eval("var j = 2");
+                        evalSeen.push(j);
+                    }
+                    let holeCalls = 0;
+                    Object.defineProperty(Array.prototype, 1, {
+                        configurable: true,
+                        get() { holeCalls++; return 9; }
+                    });
+                    const [first, ,] = [1, , ];
+                    delete Array.prototype[1];
+                    return [seen.join(''), i, box.i, evalSeen.join(''), first, holeCalls].join(',');
+                })()
+                """
+            ).description == "012,0,3,023,1,1"
+        )
     }
 
     @Test("lazy built-in function properties preserve descriptor, order, deletion and integrity semantics")
