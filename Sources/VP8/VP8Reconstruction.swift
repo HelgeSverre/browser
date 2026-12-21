@@ -225,7 +225,7 @@ enum VP8Reconstruction {
         return sum >= 0 ? (sum + 4) >> 3 : -((-sum + 4) >> 3)
     }
 
-    private static func writeMacroblock(
+    static func writeMacroblock(
         _ prediction: [UInt8],
         to plane: VP8Plane,
         x: Int,

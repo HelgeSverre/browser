@@ -1,6 +1,6 @@
 /// Shared picture and syntax values for RFC 6386. All motion components
 /// use eighth-pixel units, including fractional chroma motion.
-enum VP8Error: Error {
+package enum VP8Error: Error {
     case truncated, malformed, missingReference, unsupported
 }
 

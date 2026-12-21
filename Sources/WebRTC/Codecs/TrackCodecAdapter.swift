@@ -26,12 +26,14 @@ public enum RTCTrackRawFrame {
 /// the RTP layer's responsibility.
 public enum RTCEncodedTrackFrame: Sendable, Equatable {
     case audio(RTCEncodedAudioFrame)
-    case video(RTCH264AccessUnit)
+    case h264(RTCH264AccessUnit)
+    case vp8(RTPFrame)
 
     public var codec: WebRTCCodec {
         switch self {
         case .audio(let frame): frame.codec
-        case .video: .h264
+        case .h264: .h264
+        case .vp8: .vp8
         }
     }
 }
@@ -44,6 +46,7 @@ public final class RTCTrackEncoder {
     private enum Encoder {
         case opus(RTCOpusEncoder)
         case g711(G711Codec.Law)
+        case vp8(RTCVP8Encoder)
         case h264(RTCH264Encoder)
         case unconfiguredH264(RTCH264EncoderConfiguration)
     }
@@ -57,8 +60,8 @@ public final class RTCTrackEncoder {
         switch encoder {
         case .opus: .opus
         case .g711(let law): law.codec
-        case .h264: .h264
-        case .unconfiguredH264: .h264
+        case .h264, .unconfiguredH264: .h264
+        case .vp8: .vp8
         }
     }
 
@@ -75,9 +78,14 @@ public final class RTCTrackEncoder {
             guard channelCount == 1 else { throw WebRTCCodecError.invalidChannelCount(channelCount) }
             encoder = .g711(.aLaw)
             audioFormat = (sampleRate: 8_000, channelCount: 1)
-        case .h264:
+        case .h264, .vp8:
             throw WebRTCCodecError.incompatibleFrame(codec)
         }
+    }
+
+    public init(vp8: RTCVP8Encoder) {
+        audioFormat = nil
+        encoder = .vp8(vp8)
     }
 
     public init(h264 configuration: RTCH264EncoderConfiguration) throws {
@@ -125,6 +133,8 @@ public final class RTCTrackEncoder {
             let input = try normalizedAudio(pcm)
             let start = Self.scale(timestamp, from: pcm.sampleRate, to: input.sampleRate)
             completion(.success(.audio(try G711Codec.encode(input, using: law, timestamp: start))))
+        case (.vp8(let encoder), .video(let frame)):
+            completion(.success(.vp8(try encoder.encode(frame, forceKeyFrame: forceKeyFrame))))
         case (.h264, .video(let frame)), (.unconfiguredH264, .video(let frame)):
             let encoder = try h264Encoder(for: frame)
             try encoder.encode(
@@ -133,11 +143,9 @@ public final class RTCTrackEncoder {
                 duration: frame.duration,
                 forceKeyFrame: forceKeyFrame
             ) { result in
-                completion(result.map(RTCEncodedTrackFrame.video))
+                completion(result.map(RTCEncodedTrackFrame.h264))
             }
-        case (.opus, .video), (.g711, .video), (.h264, .audio):
-            throw WebRTCCodecError.incompatibleFrame(codec)
-        case (.unconfiguredH264, .audio):
+        default:
             throw WebRTCCodecError.incompatibleFrame(codec)
         }
     }
@@ -162,7 +170,7 @@ public final class RTCTrackEncoder {
             let created = try RTCH264Encoder(configuration: configuration, resolution: resolution)
             encoder = .h264(created)
             return created
-        case .opus, .g711:
+        case .opus, .g711, .vp8:
             throw WebRTCCodecError.incompatibleFrame(codec)
         }
     }
@@ -230,6 +238,7 @@ public final class RTCTrackDecoder {
         case opus(RTCOpusDecoder)
         case g711(WebRTCCodec)
         case h264(RTCH264Decoder)
+        case vp8(RTCVP8Decoder)
     }
 
     private let decoder: Decoder
@@ -241,9 +250,13 @@ public final class RTCTrackDecoder {
         case .pcmu, .pcma:
             guard channelCount == 1 else { throw WebRTCCodecError.invalidChannelCount(channelCount) }
             decoder = .g711(codec)
-        case .h264:
+        case .h264, .vp8:
             throw WebRTCCodecError.incompatibleFrame(codec)
         }
+    }
+
+    public init(vp8: RTCVP8Decoder) {
+        decoder = .vp8(vp8)
     }
 
     public init(h264ParameterSets: [Data]) throws {
@@ -257,7 +270,11 @@ public final class RTCTrackDecoder {
         case (.g711(let codec), .audio(let encoded)):
             guard encoded.codec == codec else { throw WebRTCCodecError.incompatibleFrame(codec) }
             completion(.success(.audio(try G711Codec.decode(encoded), timestamp: encoded.timestamp)))
-        case (.h264(let decoder), .video(let encoded)):
+        case (.vp8(let decoder), .vp8(let encoded)):
+            if let decoded = try decoder.decode(encoded) {
+                completion(.success(.video(decoded)))
+            }
+        case (.h264(let decoder), .h264(let encoded)):
             try decoder.decode(encoded) { result in
                 completion(
                     result.map {
@@ -271,7 +288,7 @@ public final class RTCTrackDecoder {
                     }
                 )
             }
-        case (.opus, .video), (.g711, .video), (.h264, .audio):
+        default:
             throw WebRTCCodecError.incompatibleFrame(frame.codec)
         }
     }

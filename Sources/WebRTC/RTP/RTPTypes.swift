@@ -40,11 +40,20 @@ public struct RTPCodec: Sendable, Hashable {
     )
 
     public static let vp8 = RTPCodec(mimeType: "video/VP8", clockRate: 90_000, payloadType: 97)
+
+    package static func supported(for kind: RTCSDPMediaKind) -> [Self] {
+        switch kind {
+        case .audio: [.opus, .pcmu]
+        case .video: [.h264, .vp8]
+        case .application, .unknown: []
+        }
+    }
+
     public var isVP8: Bool { mimeType == "video/vp8" }
     public var isH264: Bool { mimeType == "video/h264" }
     public var isAudio: Bool { mimeType.hasPrefix("audio/") }
     public var canEncode: Bool {
-        isH264 || mimeType == "audio/opus" || mimeType == "audio/pcmu" || mimeType == "audio/pcma"
+        isH264 || isVP8 || mimeType == "audio/opus" || mimeType == "audio/pcmu" || mimeType == "audio/pcma"
     }
 }
 

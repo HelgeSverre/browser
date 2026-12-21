@@ -5,18 +5,12 @@ import JavaScript
 /// These values are also the only values accepted by
 /// `RTCRtpTransceiver.setCodecPreferences`.
 struct ScriptRTCRtpCodecCapability: Equatable {
-    enum EndpointRole {
-        case sender
-        case receiver
-        case transceiver
-    }
-
     let mimeType: String
     let clockRate: UInt32
     let channels: UInt16?
     let sdpFmtpLine: String?
 
-    static func capabilities(for kind: String, role: EndpointRole = .transceiver) -> [Self]? {
+    static func capabilities(for kind: String) -> [Self]? {
         switch kind {
         case "audio":
             return [
@@ -31,10 +25,7 @@ struct ScriptRTCRtpCodecCapability: Equatable {
                 sdpFmtpLine: "packetization-mode=1;profile-level-id=42e01f"
             )
             let vp8 = Self(mimeType: "video/VP8", clockRate: 90_000, channels: nil, sdpFmtpLine: nil)
-            return switch role {
-            case .sender: [h264]
-            case .receiver, .transceiver: [h264, vp8]
-            }
+            return [h264, vp8]
         default:
             return nil
         }
@@ -505,7 +496,7 @@ enum ScriptRTCRtpBindings {
                 return .undefined
             }
         }
-        installCapabilities(on: prototype, role: .sender, in: context)
+        installCapabilities(on: prototype, in: context)
         return prototype
     }
 
@@ -520,7 +511,7 @@ enum ScriptRTCRtpBindings {
             interface.method("getContributingSources", length: 0) { _, _ in try context.makeArray([]) }
             interface.method("getSynchronizationSources", length: 0) { _, _ in try context.makeArray([]) }
         }
-        installCapabilities(on: prototype, role: .receiver, in: context)
+        installCapabilities(on: prototype, in: context)
         return prototype
     }
 
@@ -611,10 +602,9 @@ enum ScriptRTCRtpBindings {
 
     private static func capabilitiesObject(
         for kind: String,
-        role: ScriptRTCRtpCodecCapability.EndpointRole,
         in context: JSContext
     ) throws -> JSValue {
-        guard let capabilities = ScriptRTCRtpCodecCapability.capabilities(for: kind, role: role) else {
+        guard let capabilities = ScriptRTCRtpCodecCapability.capabilities(for: kind) else {
             return .null
         }
         let result = try context.makeObject()
@@ -629,7 +619,6 @@ enum ScriptRTCRtpBindings {
 
     private static func installCapabilities(
         on prototype: JSObject,
-        role: ScriptRTCRtpCodecCapability.EndpointRole,
         in context: JSContext
     ) {
         guard case .object(let constructor) = prototype["constructor"] else { return }
@@ -637,7 +626,7 @@ enum ScriptRTCRtpBindings {
             context.makeHostFunction("getCapabilities", length: 1) { arguments in
                 guard let value = arguments.first else { throw JSError.type("kind is required") }
                 let kind = try context.string(value)
-                return try capabilitiesObject(for: kind, role: role, in: context)
+                return try capabilitiesObject(for: kind, in: context)
             }
         )
     }

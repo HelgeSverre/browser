@@ -25,9 +25,9 @@ public struct RTPPacketizer: Sendable {
 
     /// Packetizes an audio payload or a complete single-NAL video frame.
     public mutating func packetize(_ frame: RTPFrame) throws -> [RTPPacket] {
-        // VP8 forwarding is receive-only. It must not silently emit malformed
-        // raw VP8 RTP packets without an RFC 7741 payload descriptor.
-        guard !codec.isVP8 else { throw RTPError.unsupportedCodec }
+        if codec.isVP8 {
+            return try packetizeVP8(frame)
+        }
         if codec.isH264 {
             return try packetizeH264(
                 nalUnits: [frame.payload],
@@ -36,6 +36,48 @@ public struct RTPPacketizer: Sendable {
             )
         }
         return try packetizeGeneric(frame)
+    }
+
+    /// RFC 7741 packetization for one complete VP8 compressed frame.
+    ///
+    /// The encoder currently emits one logical token partition, so every
+    /// packet carries partition ID zero. The first packet identifies the
+    /// beginning of that partition and the RTP marker identifies the end of
+    /// the frame. A later encoder can add extended descriptors or additional
+    /// partitions without changing this framing contract.
+    public mutating func packetizeVP8(_ frame: RTPFrame) throws -> [RTPPacket] {
+        guard codec.isVP8 else { throw RTPError.unsupportedCodec }
+        guard !frame.payload.isEmpty else { throw RTPError.invalidVP8Payload }
+        // RFC 7741's mandatory descriptor consumes one payload octet after
+        // the fixed RTP header. There must still be room for encoded data.
+        let maximumEncodedBytes = maximumPacketSize - 12 - 1
+        guard maximumEncodedBytes > 0 else { throw RTPError.mtuTooSmall }
+
+        var packets: [RTPPacket] = []
+        packets.reserveCapacity((frame.payload.count + maximumEncodedBytes - 1) / maximumEncodedBytes)
+        var offset = frame.payload.startIndex
+        var startsPartition = true
+        while offset < frame.payload.endIndex {
+            let end = frame.payload.index(
+                offset,
+                offsetBy: min(
+                    maximumEncodedBytes,
+                    frame.payload.distance(from: offset, to: frame.payload.endIndex)
+                )
+            )
+            var payload = Data([startsPartition ? 0x10 : 0x00])
+            payload.append(contentsOf: frame.payload[offset..<end])
+            packets.append(
+                nextPacket(
+                    payload: payload,
+                    timestamp: frame.timestamp,
+                    marker: frame.marker && end == frame.payload.endIndex
+                )
+            )
+            offset = end
+            startsPartition = false
+        }
+        return packets
     }
 
     /// RFC 6184 packetization mode 1. NAL units must have no Annex-B start code.
