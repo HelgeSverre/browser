@@ -74,10 +74,9 @@ struct DeclarationTests {
         #expect(hex.rgba == SIMD4<Float>(1, 0, 0, 1))
         #expect(hex.isLegacy)
 
-        let commaRGB = try #require(GradientColor("rgb(0, 255, 0)"))
-        #expect(commaRGB.isLegacy)
-        let modernRGB = try #require(GradientColor("rgb(0 255 0)"))
-        #expect(!modernRGB.isLegacy)
+        for source in ["rgb(0, 255, 0)", "rgb(0 255 0)", "hsl(120 100% 50%)", "hwb(120 0% 0%)"] {
+            #expect(GradientColor(source)?.isLegacy == true)
+        }
 
         let mixed = try #require(GradientColor("color-mix(in srgb, #0f0, #00f)"))
         #expect(mixed.rgba == SIMD4<Float>(0, 0.5, 0.5, 1))

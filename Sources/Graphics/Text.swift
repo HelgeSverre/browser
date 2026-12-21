@@ -84,9 +84,9 @@ package func glyphPath(_ line: CTLine, at baseline: CGPoint) -> CGPath {
         let run = runs[index] as! CTRun
         let count = CTRunGetGlyphCount(run)
         guard count > 0,
-            let font = (CTRunGetAttributes(run) as NSDictionary)
-                .object(forKey: kCTFontAttributeName) as? CTFont
+            let fontValue = (CTRunGetAttributes(run) as NSDictionary).object(forKey: kCTFontAttributeName)
         else { continue }
+        let font = fontValue as! CTFont
 
         var glyphs = [CGGlyph](repeating: 0, count: count)
         var positions = [CGPoint](repeating: .zero, count: count)

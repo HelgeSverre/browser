@@ -344,10 +344,10 @@ import Web
                     return total;
                   };
                   const defaults = [ctx.font, ctx.textAlign, ctx.textBaseline].join("|");
+                  ctx.save();
                   ctx.font = "16px sans-serif";
                   ctx.textAlign = "right";
                   ctx.textBaseline = "top";
-                  ctx.save();
                   ctx.textAlign = "invalid";
                   ctx.textBaseline = "invalid";
                   ctx.font = "invalid";

@@ -53,14 +53,14 @@ private final class CanvasPatternState {
 
 private final class CanvasGradient {
     private let shape: CanvasGradientPaint.Shape
-    private var stops: [(offset: Double, color: SIMD4<Float>)] = []
+    private var stops: [(offset: Double, color: GradientColor)] = []
     private var cachedPaint: CanvasGradientPaint?
 
     init(shape: CanvasGradientPaint.Shape) {
         self.shape = shape
     }
 
-    func addColorStop(offset: Double, color: SIMD4<Float>) {
+    func addColorStop(offset: Double, color: GradientColor) {
         stops.append((offset, color))
         cachedPaint = nil
     }
@@ -69,8 +69,44 @@ private final class CanvasGradient {
         if let cachedPaint { return cachedPaint }
         // Stable ordering preserves the discontinuity between coincident stops.
         stops.sort { $0.offset < $1.offset }
-        let result = CanvasGradientPaint(shape: shape, stops: stops)
+        let result = CanvasGradientPaint(shape: shape, stops: paintStops())
         cachedPaint = result
+        return result
+    }
+
+    private typealias Stop = (offset: Double, color: SIMD4<Float>)
+
+    /// Core Graphics interpolates in sRGB. For gradients with modern color
+    /// stops, subdivide the Oklab curve until the midpoint error is below
+    /// half a channel step in the canvas's 8-bit backing store.
+    private func paintStops() -> [Stop] {
+        let colors = stops.map { (offset: $0.offset, color: $0.color.rgba) }
+        guard colors.count > 1, stops.contains(where: { !$0.color.isLegacy }) else { return colors }
+        var result = [colors[0]]
+        func lab(_ stop: Stop) -> SIMD3<Double> {
+            let value = stop.color
+            return oklab(from: SIMD3(Double(value.x), Double(value.y), Double(value.z)))
+        }
+        func append(_ left: Stop, _ right: Stop, from: SIMD3<Double>, to: SIMD3<Double>) {
+            let offset = (left.offset + right.offset) * 0.5
+            let middle = (from + to) * 0.5
+            if offset > left.offset, offset < right.offset, middle != from, middle != to {
+                let rgb = gamutMappedSRGB(for: middle)
+                let linear = (left.color + right.color) * 0.5
+                let color = SIMD4(SIMD3<Float>(rgb), linear.w)
+                let delta = color - linear
+                if max(delta.max(), -delta.min()) > 0.5 / 255 {
+                    let stop = (offset, color)
+                    append(left, stop, from: from, to: middle)
+                    append(stop, right, from: middle, to: to)
+                    return
+                }
+            }
+            result.append(right)
+        }
+        for (left, right) in zip(colors, colors.dropFirst()) {
+            append(left, right, from: lab(left), to: lab(right))
+        }
         return result
     }
 }
@@ -209,11 +245,11 @@ private struct CanvasTextState {
 }
 
 private struct CanvasFont {
-    static let `default` = CanvasFont(
+    static var `default`: CanvasFont { CanvasFont(
         css: "10px sans-serif",
         size: 10,
         coreText: CTFontCreateWithName("Helvetica" as CFString, 10, nil)
-    )
+    ) }
 
     let css: String
     let size: CGFloat
@@ -327,19 +363,19 @@ private struct CanvasTextLayout {
     ) {
         guard !text.isEmpty, state.text.font.size > 0 else { return nil }
         let line = CTLineCreateWithAttributedString(
-            attributedText(text, font: state.text.font.coreText, spacing: .init())
+            attributedText(text.map { "\t\n\r\u{C}".contains($0) ? " " : String($0) }.joined(), font: state.text.font.coreText, spacing: .init())
         )
         var ascent: CGFloat = 0
         var descent: CGFloat = 0
         var leading: CGFloat = 0
         let width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
         guard width.isFinite else { return nil }
-        if let maxWidth, maxWidth <= 0 { return nil }
-
+        if let maxWidth, !maxWidth.isFinite || maxWidth <= 0 { return nil }
+        let effectiveWidth = min(width, maxWidth ?? width)
         let alignedX: CGFloat
         switch state.text.align {
-        case "right", "end": alignedX = CGFloat(x) - width
-        case "center": alignedX = CGFloat(x) - width / 2
+        case "right", "end": alignedX = CGFloat(x) - effectiveWidth
+        case "center": alignedX = CGFloat(x) - effectiveWidth / 2
         default: alignedX = CGFloat(x)
         }
         let baseline: CGFloat
@@ -350,16 +386,9 @@ private struct CanvasTextLayout {
         case "ideographic", "bottom": baseline = CGFloat(y) - descent
         default: baseline = CGFloat(y)
         }
-        var glyphs = glyphPath(line, at: CGPoint(x: alignedX, y: baseline))
-        if let maxWidth, maxWidth.isFinite, width > CGFloat(maxWidth), width > 0 {
-            let scale = CGFloat(maxWidth) / width
-            var condense = CGAffineTransform(translationX: alignedX, y: 0)
-                .scaledBy(x: scale, y: 1)
-                .translatedBy(x: -alignedX, y: 0)
-            guard let condensed = glyphs.copy(using: &condense) else { return nil }
-            glyphs = condensed
-        }
-        var transform = state.transform
+        let glyphs = glyphPath(line, at: .zero)
+        var transform = state.transform.translatedBy(x: alignedX, y: baseline)
+        if width > effectiveWidth { transform = transform.scaledBy(x: effectiveWidth / width, y: 1) }
         guard let transformed = glyphs.copy(using: &transform) else { return nil }
         path = transformed
     }
@@ -434,6 +463,39 @@ private final class CanvasContext: CanvasBackingContext, DOMMutationObserver {
         guard let created = CanvasBitmap(width: size.width, height: size.height) else { return nil }
         bitmap = created
         return created
+    }
+
+    func fill(_ path: CGPath, evenOdd: Bool = false) -> Bool {
+        guard !path.isEmpty, let bitmap = ensureBitmap() else { return false }
+        if !state.fillStyle.originClean { originClean = false }
+        return bitmap.fillPath(
+            path,
+            evenOdd: evenOdd,
+            paint: state.fillStyle.paint,
+            transform: state.transform,
+            alpha: state.globalAlpha,
+            blendMode: state.cgBlendMode,
+            clips: state.clips
+        )
+    }
+
+    func stroke(_ path: CGPath) -> Bool {
+        guard !path.isEmpty, let bitmap = ensureBitmap() else { return false }
+        if !state.strokeStyle.originClean { originClean = false }
+        return bitmap.strokePath(
+            path,
+            transform: state.transform,
+            paint: state.strokeStyle.paint,
+            lineWidth: state.lineWidth,
+            lineCap: state.cgLineCap,
+            lineJoin: state.cgLineJoin,
+            miterLimit: state.miterLimit,
+            lineDash: state.lineDash,
+            lineDashOffset: state.lineDashOffset,
+            alpha: state.globalAlpha,
+            blendMode: state.cgBlendMode,
+            clips: state.clips
+        )
     }
 
     static func from(_ receiver: JSValue) throws -> CanvasContext {
@@ -513,11 +575,7 @@ final class CanvasBindings {
                 guard (0...1).contains(offset) else {
                     throw JSHostException("IndexSizeError", "Canvas gradient offset must be between 0 and 1")
                 }
-                // A gradient is independent of the creating canvas, so currentColor resolves to black.
-                let isCurrentColor =
-                    color.trimmingCharacters(in: CharacterSet(charactersIn: " \t\n\r\u{C}")).lowercased()
-                    == "currentcolor"
-                guard let parsed = isCurrentColor ? SIMD4<Float>(0, 0, 0, 1) : parseColor(color) else {
+                guard let parsed = GradientColor(color) else {
                     throw JSHostException("SyntaxError", "Canvas gradient color must be a CSS color")
                 }
                 state.addColorStop(offset: offset, color: parsed)
@@ -902,160 +960,50 @@ final class CanvasBindings {
         counterclockwise: Bool,
         transform: CGAffineTransform
     ) {
-        let twoPi = 2 * Double.pi
-        let requestedSweep = endAngle - startAngle
+        let turn = 2 * Double.pi
+        let direction = counterclockwise ? -1.0 : 1.0
+        let distance = (endAngle - startAngle) * direction
+        let start = atan2(sin(startAngle), cos(startAngle))
         let sweep: Double
-        if (!counterclockwise && requestedSweep >= twoPi) || (counterclockwise && -requestedSweep >= twoPi) {
-            sweep = counterclockwise ? -twoPi : twoPi
+        if distance >= turn || distance == -turn {
+            sweep = direction * turn
+        } else if distance >= 0 {
+            sweep = direction * distance
         } else {
-            let reducedStart = startAngle.remainder(dividingBy: twoPi)
-            let reducedEnd = endAngle.remainder(dividingBy: twoPi)
-            let reducedSweep = reducedEnd - reducedStart
-            if counterclockwise {
-                sweep = reducedSweep > 0 ? reducedSweep - twoPi : reducedSweep
-            } else {
-                sweep = reducedSweep < 0 ? reducedSweep + twoPi : reducedSweep
-            }
-        }
-        // Reduction keeps trigonometric evaluation stable for valid, very large
-        // finite angles without changing the ellipse's geometry.
-        let reducedStart = startAngle.remainder(dividingBy: twoPi)
-
-        let reducedRotation = rotation.remainder(dividingBy: twoPi)
-        let cosine = cos(reducedRotation)
-        let sine = sin(reducedRotation)
-        func point(_ angle: Double) -> CGPoint {
-            let x = radiusX * cos(angle)
-            let y = radiusY * sin(angle)
-            return CGPoint(
-                x: center.x + x * cosine - y * sine,
-                y: center.y + x * sine + y * cosine
-            ).applying(transform)
-        }
-        func derivative(_ angle: Double) -> CGPoint {
-            let x = -radiusX * sin(angle)
-            let y = radiusY * cos(angle)
-            return CGPoint(
-                x: x * cosine - y * sine,
-                y: x * sine + y * cosine
-            ).applying(
-                CGAffineTransform(
-                    a: transform.a,
-                    b: transform.b,
-                    c: transform.c,
-                    d: transform.d,
-                    tx: 0,
-                    ty: 0
-                )
-            )
+            // Reduce endpoints separately: finite inputs can overflow when subtracted.
+            let end = atan2(sin(endAngle), cos(endAngle))
+            let delta = (end - start).truncatingRemainder(dividingBy: turn)
+            sweep = delta * direction < 0 ? delta + direction * turn : delta
         }
 
-        let initial = point(reducedStart)
-        if path.isEmpty {
-            path.move(to: initial)
+        let ellipse = transform.translatedBy(x: center.x, y: center.y)
+            .rotated(by: rotation).scaledBy(x: radiusX, y: radiusY)
+        if sweep == 0 {
+            let point = CGPoint(x: cos(start), y: sin(start)).applying(ellipse)
+            if path.isEmpty { path.move(to: point) } else { path.addLine(to: point) }
         } else {
-            path.addLine(to: initial)
-        }
-        guard sweep != 0 else { return }
-
-        let count = Int(ceil(abs(sweep) / (Double.pi / 2)))
-        for index in 0..<count {
-            let first = reducedStart + sweep * Double(index) / Double(count)
-            let second = reducedStart + sweep * Double(index + 1) / Double(count)
-            let scale = 4.0 / 3.0 * tan((second - first) / 4.0)
-            let firstPoint = point(first)
-            let secondPoint = point(second)
-            let firstDerivative = derivative(first)
-            let secondDerivative = derivative(second)
-            path.addCurve(
-                to: secondPoint,
-                control1: CGPoint(
-                    x: firstPoint.x + firstDerivative.x * scale,
-                    y: firstPoint.y + firstDerivative.y * scale
-                ),
-                control2: CGPoint(
-                    x: secondPoint.x - secondDerivative.x * scale,
-                    y: secondPoint.y - secondDerivative.y * scale
-                )
-            )
+            path.addRelativeArc(center: .zero, radius: 1, startAngle: start, delta: sweep, transform: ellipse)
         }
     }
 
     private static func installTextMethods(on context: JSHostInterface, bridge: ScriptBridge) {
-        context.method("fillText", length: 3) { [weak bridge] receiver, arguments in
-            guard let bridge else { return .undefined }
-            let target = try CanvasContext.from(receiver)
-            guard arguments.count >= 3 else { throw JSError.type("fillText requires text, x, and y") }
-            let text = try bridge.context.string(arguments[0])
-            let x = try bridge.context.number(arguments[1])
-            let y = try bridge.context.number(arguments[2])
-            let maxWidth = try Self.textMaxWidth(arguments, in: bridge.context)
-            guard x.isFinite, y.isFinite,
-                let layout = CanvasTextLayout(
-                    text: text,
-                    state: target.state,
-                    x: x,
-                    y: y,
-                    maxWidth: maxWidth
-                ),
-                let bitmap = target.ensureBitmap()
-            else { return .undefined }
-            if !target.state.fillStyle.originClean { target.originClean = false }
-            if bitmap.fillPath(
-                layout.path,
-                evenOdd: false,
-                paint: target.state.fillStyle.paint,
-                transform: target.state.transform,
-                alpha: target.state.globalAlpha,
-                blendMode: target.state.cgBlendMode,
-                clips: target.state.clips
-            ) {
-                bridge.needsLayout = true
+        for (name, stroke) in [("fillText", false), ("strokeText", true)] {
+            context.method(name, length: 3) { [weak bridge] receiver, arguments in
+                guard let bridge else { return .undefined }
+                let target = try CanvasContext.from(receiver)
+                guard arguments.count >= 3 else { throw JSError.type("\(name) requires text, x, and y") }
+                let text = try bridge.context.string(arguments[0])
+                let x = try bridge.context.number(arguments[1])
+                let y = try bridge.context.number(arguments[2])
+                let maxWidth = arguments.count >= 4 ? try bridge.context.number(arguments[3]) : nil
+                guard x.isFinite, y.isFinite,
+                    let layout = CanvasTextLayout(text: text, state: target.state, x: x, y: y, maxWidth: maxWidth)
+                else { return .undefined }
+                let painted = stroke ? target.stroke(layout.path) : target.fill(layout.path)
+                if painted { bridge.needsLayout = true }
+                return .undefined
             }
-            return .undefined
         }
-        context.method("strokeText", length: 3) { [weak bridge] receiver, arguments in
-            guard let bridge else { return .undefined }
-            let target = try CanvasContext.from(receiver)
-            guard arguments.count >= 3 else { throw JSError.type("strokeText requires text, x, and y") }
-            let text = try bridge.context.string(arguments[0])
-            let x = try bridge.context.number(arguments[1])
-            let y = try bridge.context.number(arguments[2])
-            let maxWidth = try Self.textMaxWidth(arguments, in: bridge.context)
-            guard x.isFinite, y.isFinite,
-                let layout = CanvasTextLayout(
-                    text: text,
-                    state: target.state,
-                    x: x,
-                    y: y,
-                    maxWidth: maxWidth
-                ),
-                let bitmap = target.ensureBitmap()
-            else { return .undefined }
-            if !target.state.strokeStyle.originClean { target.originClean = false }
-            if bitmap.strokePath(
-                layout.path,
-                transform: target.state.transform,
-                paint: target.state.strokeStyle.paint,
-                lineWidth: target.state.lineWidth,
-                lineCap: target.state.cgLineCap,
-                lineJoin: target.state.cgLineJoin,
-                miterLimit: target.state.miterLimit,
-                lineDash: target.state.lineDash,
-                lineDashOffset: target.state.lineDashOffset,
-                alpha: target.state.globalAlpha,
-                blendMode: target.state.cgBlendMode,
-                clips: target.state.clips
-            ) {
-                bridge.needsLayout = true
-            }
-            return .undefined
-        }
-    }
-
-    private static func textMaxWidth(_ arguments: [JSValue], in context: JSContext) throws -> Double? {
-        guard arguments.count >= 4 else { return nil }
-        return try context.number(arguments[3])
     }
 
     private static func installRectAndPathMethods(on context: JSHostInterface, bridge: ScriptBridge) {
@@ -1078,23 +1026,12 @@ final class CanvasBindings {
             guard arguments.count >= 4 else { throw JSError.type("fillRect requires x, y, width, height") }
             let values = try arguments.prefix(4).map { try bridge.context.number($0) }
             guard values.allSatisfy(\.isFinite) else { return .undefined }
-            guard values[2] != 0, values[3] != 0, let bitmap = target.ensureBitmap() else {
+            guard values[2] != 0, values[3] != 0 else {
                 return .undefined
             }
             let rect = CGRect(x: values[0], y: values[1], width: values[2], height: values[3])
             let path = Self.rectPath(rect, transform: target.state.transform)
-            if !target.state.fillStyle.originClean { target.originClean = false }
-            if bitmap.fillPath(
-                path,
-                evenOdd: false,
-                paint: target.state.fillStyle.paint,
-                transform: target.state.transform,
-                alpha: target.state.globalAlpha,
-                blendMode: target.state.cgBlendMode,
-                clips: target.state.clips
-            ) {
-                bridge.needsLayout = true
-            }
+            if target.fill(path) { bridge.needsLayout = true }
             return .undefined
         }
         context.method("strokeRect", length: 4) { [weak bridge] receiver, arguments in
@@ -1103,28 +1040,12 @@ final class CanvasBindings {
             guard arguments.count >= 4 else { throw JSError.type("strokeRect requires x, y, width, height") }
             let values = try arguments.prefix(4).map { try bridge.context.number($0) }
             guard values.allSatisfy(\.isFinite) else { return .undefined }
-            guard values[2] != 0 || values[3] != 0, let bitmap = target.ensureBitmap() else {
+            guard values[2] != 0 || values[3] != 0 else {
                 return .undefined
             }
             let rect = CGRect(x: values[0], y: values[1], width: values[2], height: values[3])
             let path = Self.rectPath(rect, transform: target.state.transform)
-            if !target.state.strokeStyle.originClean { target.originClean = false }
-            if bitmap.strokePath(
-                path,
-                transform: target.state.transform,
-                paint: target.state.strokeStyle.paint,
-                lineWidth: target.state.lineWidth,
-                lineCap: target.state.cgLineCap,
-                lineJoin: target.state.cgLineJoin,
-                miterLimit: target.state.miterLimit,
-                lineDash: target.state.lineDash,
-                lineDashOffset: target.state.lineDashOffset,
-                alpha: target.state.globalAlpha,
-                blendMode: target.state.cgBlendMode,
-                clips: target.state.clips
-            ) {
-                bridge.needsLayout = true
-            }
+            if target.stroke(path) { bridge.needsLayout = true }
             return .undefined
         }
         context.method("beginPath", length: 0) { receiver, _ in
@@ -1266,42 +1187,13 @@ final class CanvasBindings {
             guard let bridge else { return .undefined }
             let target = try CanvasContext.from(receiver)
             let evenOdd = try Self.parseFillRule(arguments.first, in: bridge.context)
-            guard !target.path.isEmpty, let bitmap = target.ensureBitmap() else { return .undefined }
-            if !target.state.fillStyle.originClean { target.originClean = false }
-            if bitmap.fillPath(
-                target.path,
-                evenOdd: evenOdd,
-                paint: target.state.fillStyle.paint,
-                transform: target.state.transform,
-                alpha: target.state.globalAlpha,
-                blendMode: target.state.cgBlendMode,
-                clips: target.state.clips
-            ) {
-                bridge.needsLayout = true
-            }
+            if target.fill(target.path, evenOdd: evenOdd) { bridge.needsLayout = true }
             return .undefined
         }
         context.method("stroke", length: 0) { [weak bridge] receiver, _ in
             guard let bridge else { return .undefined }
             let target = try CanvasContext.from(receiver)
-            guard !target.path.isEmpty, let bitmap = target.ensureBitmap() else { return .undefined }
-            if !target.state.strokeStyle.originClean { target.originClean = false }
-            if bitmap.strokePath(
-                target.path,
-                transform: target.state.transform,
-                paint: target.state.strokeStyle.paint,
-                lineWidth: target.state.lineWidth,
-                lineCap: target.state.cgLineCap,
-                lineJoin: target.state.cgLineJoin,
-                miterLimit: target.state.miterLimit,
-                lineDash: target.state.lineDash,
-                lineDashOffset: target.state.lineDashOffset,
-                alpha: target.state.globalAlpha,
-                blendMode: target.state.cgBlendMode,
-                clips: target.state.clips
-            ) {
-                bridge.needsLayout = true
-            }
+            if target.stroke(target.path) { bridge.needsLayout = true }
             return .undefined
         }
         context.method("clip", length: 0) { [weak bridge] receiver, arguments in
