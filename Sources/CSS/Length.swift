@@ -7,12 +7,45 @@ import Platform
 /// The parser deliberately produces `nil` for a value whose type cannot be
 /// used as a length. This keeps invalid declarations out of the layout code.
 package struct CSSLength {
+    /// CSS Environment Variables resolved by this layout context. A rectangular
+    /// viewport has no unsafe area, so the standard safe-area variables start
+    /// at zero and can be supplied by an embedding surface later.
+    package struct Environment: Sendable {
+        package var safeAreaTop: Double
+        package var safeAreaRight: Double
+        package var safeAreaBottom: Double
+        package var safeAreaLeft: Double
+
+        package init(
+            safeAreaTop: Double = 0,
+            safeAreaRight: Double = 0,
+            safeAreaBottom: Double = 0,
+            safeAreaLeft: Double = 0
+        ) {
+            self.safeAreaTop = safeAreaTop
+            self.safeAreaRight = safeAreaRight
+            self.safeAreaBottom = safeAreaBottom
+            self.safeAreaLeft = safeAreaLeft
+        }
+
+        func value(for name: String) -> Double? {
+            switch name {
+            case "safe-area-inset-top": safeAreaTop
+            case "safe-area-inset-right": safeAreaRight
+            case "safe-area-inset-bottom": safeAreaBottom
+            case "safe-area-inset-left": safeAreaLeft
+            default: nil
+            }
+        }
+    }
+
     private let fontSize: Double
     private let viewport: CGSize
     private let rootFontSize: Double
     private let zeroAdvance: Double?
     private let containerWidth: Double?
     private let containerHeight: Double?
+    private let environment: Environment
 
     package init(
         fontSize: Double,
@@ -20,7 +53,8 @@ package struct CSSLength {
         rootFontSize: Double = 16,
         zeroAdvance: Double? = nil,
         containerWidth: Double? = nil,
-        containerHeight: Double? = nil
+        containerHeight: Double? = nil,
+        environment: Environment = Environment()
     ) {
         self.fontSize = fontSize
         self.viewport = viewport
@@ -28,6 +62,7 @@ package struct CSSLength {
         self.zeroAdvance = zeroAdvance
         self.containerWidth = containerWidth
         self.containerHeight = containerHeight
+        self.environment = environment
     }
 
     package enum Value: Equatable {
@@ -76,7 +111,7 @@ package struct CSSLength {
     }
 
     /// Reject context-dependent units even inside a branch of min(), max() or clamp().
-    static func absoluteValue(_ text: String) -> Value? {
+    package static func absoluteValue(_ text: String) -> Value? {
         guard
             CSSPropertyValue.primitive(text)?.unit.allSatisfy(\.isLetter) == true
                 || CSSPropertyValue.mathFunction(text) != nil
@@ -100,7 +135,16 @@ package struct CSSLength {
         {
             return result.rawValue.isFinite ? result : nil
         }
-        var parser = LengthExpressionParser(value, context: self, percentageBasis: basis)
+        // Raw values from standalone length consumers haven't gone through the cascade yet.
+        let expression: String
+        if containsSubstitutionFunction(value) {
+            var resolver = CustomPropertyResolver(values: [:], environment: environment)
+            guard let substituted = resolver.substituting(value) else { return nil }
+            expression = substituted
+        } else {
+            expression = value
+        }
+        var parser = LengthExpressionParser(expression, context: self, percentageBasis: basis)
         guard let result = parser.parse(), result.rawValue.isFinite else { return nil }
         return result
     }
@@ -145,6 +189,7 @@ package struct CSSLength {
         default: return nil
         }
     }
+
 }
 
 private struct LengthExpressionParser {
@@ -300,6 +345,10 @@ private struct LengthExpressionParser {
         default: return nil
         }
     }
+
+    /// CSS Environment Variables accepts a dashed identifier followed by an
+    /// optional fallback token stream. The length evaluator then validates the
+    /// fallback in the grammar of the property that requested it.
     private func map(_ value: Value, _ transform: (Double) -> Double) -> Value {
         switch value {
         case .number(let raw): return .number(transform(raw))
