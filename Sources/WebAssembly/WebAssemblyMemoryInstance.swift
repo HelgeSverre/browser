@@ -111,13 +111,15 @@ public final class WebAssemblyMemoryInstance {
     func copy(
         to destination: Int,
         from source: Int,
+        sourceMemory: WebAssemblyMemoryInstance,
         count: Int,
         budget: WebAssemblyExecutionBudget
     ) throws {
         try check(destination, count)
-        try check(source, count)
-        try budget.transfer(count, chunkSize: 4096, backwards: destination > source) { range in
-            let chunk = Array(bytes[(source + range.lowerBound)..<(source + range.upperBound)])
+        try sourceMemory.check(source, count)
+        try budget.transfer(count, chunkSize: 4096, backwards: sourceMemory === self && destination > source)
+        { range in
+            let chunk = Array(sourceMemory.bytes[(source + range.lowerBound)..<(source + range.upperBound)])
             bytes.replaceSubrange(
                 (destination + range.lowerBound)..<(destination + range.upperBound),
                 with: chunk

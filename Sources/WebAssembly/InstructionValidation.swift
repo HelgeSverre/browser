@@ -52,10 +52,11 @@ extension InstructionValidator {
             return .tableGet(index)
         case 0x28...0x3e: return try memoryAccess(opcode)
         case 0x3f, 0x40:
-            try context.checkMemory(reader.readUnsignedLEB32())
+            let index = try reader.readUnsignedLEB32()
+            try context.checkMemory(index)
             if opcode == 0x40 { try pop(.i32) }
             try push(.i32)
-            return opcode == 0x40 ? .memoryGrow : .memorySize
+            return opcode == 0x40 ? .memoryGrow(index) : .memorySize(index)
         case 0x23, 0x41...0x44, 0xd0, 0xd2:
             let value = try reader.readConstantOperand(opcode)
             try pushConstant(value)

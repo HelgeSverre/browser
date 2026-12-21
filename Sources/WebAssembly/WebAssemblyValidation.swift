@@ -33,7 +33,7 @@ public enum WebAssemblyValidationError: Error, Sendable, Equatable {
     case invalidElement(UInt32)
     case invalidData(UInt32)
     case missingDataCount
-    case unsupportedTags, unsupportedMultipleMemories
+    case unsupportedTags
     case unsupportedType(WebAssemblyValueType)
     case unsupportedInstruction(opcode: UInt8, offset: Int)
     case unsupportedExtendedInstruction(opcode: UInt32, offset: Int)
@@ -76,13 +76,15 @@ enum WebAssemblyInstruction: Sendable, Equatable {
     case constant(WebAssemblyConstantExpression)
     case numeric(UInt8)
     case vector(VectorInstruction)
-    case vectorMemory(opcode: UInt8, offset: UInt32, lane: Int)
+    case vectorMemory(opcode: UInt8, offset: UInt32, lane: Int, memory: UInt32 = 0)
     case saturatingConversion(UInt32)
-    case memoryAccess(opcode: UInt8, offset: UInt32)
-    case memorySize, memoryGrow
-    case memoryInit(UInt32)
+    case memoryAccess(opcode: UInt8, offset: UInt32, memory: UInt32 = 0)
+    case memorySize(UInt32)
+    case memoryGrow(UInt32)
+    case memoryInit(UInt32, memory: UInt32 = 0)
     case dataDrop(UInt32)
-    case memoryCopy, memoryFill
+    case memoryCopy(destination: UInt32, source: UInt32)
+    case memoryFill(UInt32)
     case tableGet(UInt32)
     case tableSet(UInt32)
     case tableInit(element: UInt32, table: UInt32)
@@ -217,7 +219,7 @@ struct ValidationContext: Sendable {
     let functions: [UInt32]
     let tables: [WebAssemblyTableType]
     let globals: [WebAssemblyGlobalType]
-    let hasMemory: Bool
+    let memoryCount: Int
     let elements: [WebAssemblyElementSegment]
     let dataCount: Int?
     let declaredFunctions: Set<UInt32>
@@ -234,14 +236,12 @@ struct ValidationContext: Sendable {
         guard spaces.importedTagCount == 0, !hasTags else {
             throw WebAssemblyValidationError.unsupportedTags
         }
-        let memoryCount = spaces.importedMemoryCount + segments.memories.count
-        guard memoryCount <= 1 else { throw WebAssemblyValidationError.unsupportedMultipleMemories }
+        memoryCount = spaces.importedMemoryCount + segments.memories.count
         self.limits = limits
         types = declarations.functionTypes
         functions = declarations.functionTypeIndices
         tables = declarations.importedTables + segments.tables
         globals = declarations.importedGlobals + segments.globals.map(\.type)
-        hasMemory = memoryCount == 1
         elements = segments.elements
         dataCount = segments.dataCount.map(Int.init)
 
@@ -284,7 +284,7 @@ struct ValidationContext: Sendable {
     }
 
     func checkMemory(_ index: UInt32) throws {
-        guard hasMemory, index == 0 else { throw WebAssemblyBinaryError.invalidMemoryIndex(index) }
+        guard index < memoryCount else { throw WebAssemblyBinaryError.invalidMemoryIndex(index) }
     }
 }
 
