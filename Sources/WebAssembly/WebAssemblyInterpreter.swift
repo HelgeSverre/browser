@@ -2680,6 +2680,30 @@ struct WebAssemblyInterpreter {
                     fuelRemaining: &fuelRemaining,
                     pollRemaining: &pollRemaining
                 )
+                // Vector arithmetic never calls out or touches linear memory.
+                // Keep the current frame and the memory borrow across these instructions.
+                if instr.opcode == CompiledOpcode.vector.rawValue {
+                    // At least one operand becomes one result. A splat can create
+                    // the side buffer, but the stack cannot grow.
+                    self.sp = sp
+                    let result = try compiled.vectorOps[Int(instr.a)].evaluate { popValue(type: $0) }
+                    pushValue(result)
+                    sp = self.sp
+                    side = self.side
+                    continue
+                }
+                if instr.opcode == CompiledOpcode.constant.rawValue,
+                    case .v128(let value) = compiled.constants[Int(instr.a)]
+                {
+                    guard sp < stackLimit else { throw WebAssemblyTrap.stackOverflow }
+                    self.sp = sp
+                    pushValue(.v128(value))
+                    sp = self.sp
+                    bits = self.bits
+                    side = self.side
+                    stackCapacity = self.stackCapacity
+                    continue
+                }
                 return .cold(
                     Frame(
                         instance: instance,
@@ -3452,9 +3476,6 @@ struct WebAssemblyInterpreter {
             guard sp + tmp.count <= stackLimit else { throw WebAssemblyTrap.stackOverflow }
             for value in tmp { pushValue(value) }
 
-        case .vector:
-            try executeVector(compiled.vectorOps[Int(instr.a)])
-
         case .vectorMemory:
             let raw = compiled.coldInstructions[Int(instr.a)]
             guard case .vectorMemory(let sub, _, _, let memIndex) = raw else {
@@ -3580,37 +3601,6 @@ struct WebAssemblyInterpreter {
             throw WebAssemblyTrap.typeMismatch
         }
         try runStorageWithOperands(instruction, types: types, instance: instance)
-    }
-
-    private mutating func executeVector(_ op: VectorInstruction) throws {
-        let types: [WebAssemblyValueType]
-        switch op {
-        case .splat(_, let type): types = [type]
-        case .extract: types = [.v128]
-        case .replace(_, _, let type): types = [.v128, type]
-        case .shuffle: types = [.v128, .v128]
-        case .multiplyAdd: types = [.v128, .v128, .v128]
-        case .byteDot(let add): types = add ? [.v128, .v128, .v128] : [.v128, .v128]
-        case .select: types = [.v128, .v128, .v128]
-        case .reduction: types = [.v128]
-        case .shift: types = [.v128, .i32]
-        case .unary: types = [.v128]
-        case .binary: types = [.v128, .v128]
-        }
-        var tmp: [WebAssemblyValue] = []
-        tmp.reserveCapacity(types.count)
-        let start = sp - types.count
-        for i in 0..<types.count {
-            tmp.append(readValue(at: start + i, type: types[i]))
-        }
-        if let sideBuffer = side {
-            for i in start..<sp { sideBuffer[i] = nil }
-        }
-        sp = start
-        try tmp.vector(op)
-        guard tmp.count <= stackLimit - sp else { throw WebAssemblyTrap.stackOverflow }
-        ensureStack(sp + tmp.count)
-        for value in tmp { pushValue(value) }
     }
 
     private mutating func executeGC(_ op: GCOperation, instance: WebAssemblyInstance) throws {

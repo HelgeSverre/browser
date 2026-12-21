@@ -162,6 +162,29 @@ struct WebAssemblyExecutionTests {
         #expect(try instance.call("f", arguments: [.i32(255)]) == [.i32(0)])
         #expect(try instance.call("f", arguments: [.i32(127)]) == [.i32(128)])
     }
+
+    @Test("a shuffle reads both operands in lane order and preserves surrounding scalars")
+    func mixedVectorOperands() throws {
+        let module = try function(
+            signature: [0x60, 0, 1, 0x7f],
+            body: [
+                0, 0x41, 3,  // keep an i32 under the vectors
+                0xfd, 12, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+                0x41, 19, 0xfd, 15,  // i8x16.splat 19
+                0xfd, 13, 31, 1, 16, 7, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+                0x41, 1, 0xfd, 0x6b,  // i8x16.shl 1
+                0xfd, 27, 0, 0x6a, 0x0b,  // i32x4.extract_lane 0, add
+            ]
+        )
+        #expect(try WebAssemblyInstance(module: module).call("f") == [.i32(0x0e26_0226 + 3)])
+        #expect(throws: WebAssemblyTrap.fuelExhausted) {
+            try WebAssemblyInstance(module: module, limits: .init(fuel: 4)).call("f")
+        }
+        #expect(throws: WebAssemblyTrap.stackOverflow) {
+            try WebAssemblyInstance(module: module, limits: .init(maximumStackValues: 1)).call("f")
+        }
+    }
+
     @Test("a typed host function checks arguments before entry and results before return")
     func hostTypes() throws {
         var called = false
