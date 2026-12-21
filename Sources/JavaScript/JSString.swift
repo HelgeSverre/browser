@@ -1,11 +1,18 @@
 import Foundation
 
 /// ECMAScript strings are sequences of UTF-16 code units. Keep the ordinary
-/// Swift String fast path, splitting ASCII from non-ASCII in the enum tag so
-/// `JSString` (and therefore `JSValue`) stays 24 bytes wide while preserving
-/// O(1) ASCII length and indexing.
+/// Swift String fast path, splitting short packed ASCII, longer/empty ASCII,
+/// and non-ASCII in the enum tag so `JSString` (and therefore `JSValue`) stays
+/// 24 bytes wide while preserving O(1) ASCII length, indexing, and packed keys.
+///
+/// Disjoint partition invariant:
+/// - ASCII with `1 <= length <= 16` is always `.packed`.
+/// - Empty string (`""`) and ASCII with `length > 16` are always `.ascii`.
+/// - Well-formed non-ASCII strings are always `.unicode`.
+/// - Strings with unpaired surrogates are always `.unpaired`.
 public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomStringConvertible {
     private enum Storage: Sendable {
+        case packed(UInt64, UInt64, UInt8)
         case ascii(String)
         case unicode(String)
         case unpaired([UInt16])
@@ -18,21 +25,84 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
     }
 
     public init(_ text: String) {
+        let utf8 = text.utf8
+        let count = utf8.count
+        if count == 0 {
+            storage = .ascii(text)
+            return
+        }
         var ascii = true
-        let scanned = text.utf8.withContiguousStorageIfAvailable { buffer -> Bool in
-            for byte in buffer where byte >= 128 {
-                ascii = false
-                break
+        var word0: UInt64 = 0
+        var word1: UInt64 = 0
+        let scanned = utf8.withContiguousStorageIfAvailable { buffer -> Bool in
+            if count <= 16 {
+                let base = UnsafeRawPointer(buffer.baseAddress!)
+                if count >= 8 {
+                    word0 = UInt64(littleEndian: base.loadUnaligned(as: UInt64.self))
+                    let remaining = count - 8
+                    if remaining == 8 {
+                        word1 = UInt64(littleEndian: base.loadUnaligned(fromByteOffset: 8, as: UInt64.self))
+                    } else if remaining > 0 {
+                        let offset = base.advanced(by: 8)
+                        var value: UInt64 = 0
+                        if remaining >= 4 {
+                            value = UInt64(UInt32(littleEndian: offset.loadUnaligned(as: UInt32.self)))
+                            for index in 4..<remaining {
+                                value |= UInt64(buffer[8 + index]) << UInt64(index &* 8)
+                            }
+                        } else {
+                            for index in 0..<remaining {
+                                value |= UInt64(buffer[8 + index]) << UInt64(index &* 8)
+                            }
+                        }
+                        word1 = value
+                    }
+                } else if count >= 4 {
+                    word0 = UInt64(UInt32(littleEndian: base.loadUnaligned(as: UInt32.self)))
+                    for index in 4..<count {
+                        word0 |= UInt64(buffer[index]) << UInt64(index &* 8)
+                    }
+                } else {
+                    for index in 0..<count {
+                        word0 |= UInt64(buffer[index]) << UInt64(index &* 8)
+                    }
+                }
+                ascii = (word0 & 0x8080_8080_8080_8080) == 0 && (word1 & 0x8080_8080_8080_8080) == 0
+            } else {
+                for byte in buffer where byte >= 128 {
+                    ascii = false
+                    break
+                }
             }
             return true
         }
         if scanned != true {
-            for byte in text.utf8 where byte >= 128 {
-                ascii = false
-                break
+            if count <= 16 {
+                var index = 0
+                for byte in utf8 {
+                    if byte >= 128 {
+                        ascii = false
+                        break
+                    }
+                    if index < 8 {
+                        word0 |= UInt64(byte) << UInt64(index &* 8)
+                    } else {
+                        word1 |= UInt64(byte) << UInt64((index - 8) &* 8)
+                    }
+                    index += 1
+                }
+            } else {
+                for byte in utf8 where byte >= 128 {
+                    ascii = false
+                    break
+                }
             }
         }
-        storage = ascii ? .ascii(text) : .unicode(text)
+        if ascii {
+            storage = count <= 16 ? .packed(word0, word1, UInt8(count)) : .ascii(text)
+        } else {
+            storage = .unicode(text)
+        }
     }
 
     public init(stringLiteral text: String) { self.init(text) }
@@ -40,9 +110,37 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
     public init(utf16 units: some Collection<UInt16>) {
         // Slices such as capture ranges need their own code-unit buffer
         // only when the code units cannot be represented by a Swift String.
-        if units.allSatisfy({ $0 < 128 }) {
+        let count = units.count
+        if count == 0 {
+            storage = .ascii("")
+            return
+        }
+        if count <= 16 {
+            var word0: UInt64 = 0
+            var word1: UInt64 = 0
+            var ascii = true
+            var index = 0
+            for unit in units {
+                if unit >= 128 {
+                    ascii = false
+                    break
+                }
+                if index < 8 {
+                    word0 |= UInt64(unit) << UInt64(index &* 8)
+                } else {
+                    word1 |= UInt64(unit) << UInt64((index - 8) &* 8)
+                }
+                index += 1
+            }
+            if ascii {
+                storage = .packed(word0, word1, UInt8(count))
+                return
+            }
+        } else if units.allSatisfy({ $0 < 128 }) {
             storage = .ascii(String(decoding: units, as: UTF16.self))
-        } else if let text = String(validating: units, as: UTF16.self) {
+            return
+        }
+        if let text = String(validating: units, as: UTF16.self) {
             storage = .unicode(text)
         } else {
             storage = .unpaired(Array(units))
@@ -52,6 +150,7 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
     /// Use at a scalar-string boundary. Each unpaired surrogate becomes U+FFFD.
     public var text: String {
         switch storage {
+        case .packed(let w0, let w1, let len): PackedASCII.unpackString(word0: w0, word1: w1, length: len)
         case .ascii(let text), .unicode(let text): text
         case .unpaired(let units): String(decoding: units, as: UTF16.self)
         }
@@ -60,7 +159,15 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
     public var description: String { text }
 
     var asciiText: String? {
-        if case .ascii(let text) = storage { return text }
+        switch storage {
+        case .packed(let w0, let w1, let len): PackedASCII.unpackString(word0: w0, word1: w1, length: len)
+        case .ascii(let text): text
+        case .unicode, .unpaired: nil
+        }
+    }
+
+    var packedWords: (word0: UInt64, word1: UInt64, length: UInt8)? {
+        if case .packed(let w0, let w1, let len) = storage { return (w0, w1, len) }
         return nil
     }
 
@@ -71,15 +178,31 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
 
     public var utf16: [UInt16] {
         switch storage {
-        case .ascii(let text): text.utf8.map { UInt16($0) }
-        case .unicode(let text): Array(text.utf16)
-        case .unpaired(let units): units
+        case .packed(let w0, let w1, let len):
+            var result: [UInt16] = []
+            result.reserveCapacity(Int(len))
+            for index in 0..<Int(len) {
+                let word = index < 8 ? w0 : w1
+                result.append(UInt16(UInt8(truncatingIfNeeded: word >> UInt64((index & 7) &* 8))))
+            }
+            return result
+        case .ascii(let text): return text.utf8.map { UInt16($0) }
+        case .unicode(let text): return Array(text.utf16)
+        case .unpaired(let units): return units
         }
     }
 
     /// Iterating a string by code point combines pairs and retains lone surrogates.
     var codePoints: [UInt32] {
         switch storage {
+        case .packed(let w0, let w1, let len):
+            var result: [UInt32] = []
+            result.reserveCapacity(Int(len))
+            for index in 0..<Int(len) {
+                let word = index < 8 ? w0 : w1
+                result.append(UInt32(UInt8(truncatingIfNeeded: word >> UInt64((index & 7) &* 8))))
+            }
+            return result
         case .ascii(let text), .unicode(let text):
             return text.unicodeScalars.map(\.value)
         case .unpaired:
@@ -95,6 +218,7 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
 
     var length: Int {
         switch storage {
+        case .packed(_, _, let len): Int(len)
         case .ascii(let text): text.utf8.count
         case .unicode(let text): text.utf16.count
         case .unpaired(let units): units.count
@@ -103,6 +227,7 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
 
     var isEmpty: Bool {
         switch storage {
+        case .packed: false
         case .ascii(let text), .unicode(let text): text.isEmpty
         case .unpaired(let units): units.isEmpty
         }
@@ -110,18 +235,23 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
 
     var byteCount: Int {
         switch storage {
+        case .packed(_, _, let len): Int(len)
         case .ascii(let text), .unicode(let text): text.utf8.count
         case .unpaired(let units): units.count * MemoryLayout<UInt16>.stride
         }
     }
 
     private static let asciiCharacters: [JSString] = (0..<128).map { code in
-        JSString(storage: .ascii(String(UnicodeScalar(UInt8(code)))))
+        JSString(storage: .packed(UInt64(code), 0, 1))
     }
 
     func codeUnit(at index: Int) -> UInt16? {
         guard index >= 0 else { return nil }
         switch storage {
+        case .packed(let w0, let w1, let len):
+            guard index < Int(len) else { return nil }
+            let word = index < 8 ? w0 : w1
+            return UInt16(UInt8(truncatingIfNeeded: word >> UInt64((index & 7) &* 8)))
         case .ascii(let text):
             let bytes = text.utf8
             guard index < bytes.count else { return nil }
@@ -151,6 +281,8 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
     /// separates runs and survives normalization and case conversion.
     func mapUnicode(_ transform: (String) throws -> String) rethrows -> JSString {
         switch storage {
+        case .packed(let w0, let w1, let len):
+            return Self(try transform(PackedASCII.unpackString(word0: w0, word1: w1, length: len)))
         case .ascii(let text), .unicode(let text):
             return Self(try transform(text))
         case .unpaired:
@@ -213,6 +345,13 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
         mutating func append(contentsOf string: JSString) {
             if units == nil {
                 switch string.storage {
+                case .packed(let w0, let w1, let len):
+                    for index in 0..<Int(len) {
+                        let word = index < 8 ? w0 : w1
+                        let byte = UInt8(truncatingIfNeeded: word >> UInt64((index & 7) &* 8))
+                        scalars.append(Unicode.Scalar(byte))
+                    }
+                    return
                 case .ascii(let text), .unicode(let text):
                     scalars.append(contentsOf: text.unicodeScalars)
                     return
@@ -243,8 +382,44 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
 
     static func + (left: Self, right: Self) -> Self {
         switch (left.storage, right.storage) {
+        case (.packed(let aw0, let aw1, let al), .packed(let bw0, let bw1, let bl)):
+            let total = Int(al) + Int(bl)
+            if total <= 16 {
+                let shift = UInt64(al) &* 8
+                var w0 = aw0
+                var w1 = aw1
+                if al < 8 {
+                    w0 |= bw0 << shift
+                    if total > 8 {
+                        w1 = (bw0 >> (64 - shift)) | (bw1 << shift)
+                    }
+                } else if al == 8 {
+                    w1 = bw0
+                } else {
+                    w1 |= bw0 << (shift - 64)
+                }
+                return Self(storage: .packed(w0, w1, UInt8(total)))
+            }
+            return Self(
+                storage: .ascii(
+                    PackedASCII.unpackString(word0: aw0, word1: aw1, length: al)
+                        + PackedASCII.unpackString(word0: bw0, word1: bw1, length: bl)
+                )
+            )
+        case (.packed(let w0, let w1, let len), .ascii(let b)):
+            if b.isEmpty { return left }
+            return Self(storage: .ascii(PackedASCII.unpackString(word0: w0, word1: w1, length: len) + b))
+        case (.ascii(let a), .packed(let w0, let w1, let len)):
+            if a.isEmpty { return right }
+            return Self(storage: .ascii(a + PackedASCII.unpackString(word0: w0, word1: w1, length: len)))
         case (.ascii(let a), .ascii(let b)):
+            if a.isEmpty { return right }
+            if b.isEmpty { return left }
             return Self(storage: .ascii(a + b))
+        case (.packed(let w0, let w1, let len), .unicode(let b)):
+            return Self(storage: .unicode(PackedASCII.unpackString(word0: w0, word1: w1, length: len) + b))
+        case (.unicode(let a), .packed(let w0, let w1, let len)):
+            return Self(storage: .unicode(a + PackedASCII.unpackString(word0: w0, word1: w1, length: len)))
         case (.ascii(let a), .unicode(let b)),
             (.unicode(let a), .ascii(let b)),
             (.unicode(let a), .unicode(let b)):
@@ -273,6 +448,8 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
 
     public static func == (lhs: Self, rhs: Self) -> Bool {
         switch (lhs.storage, rhs.storage) {
+        case (.packed(let aw0, let aw1, let al), .packed(let bw0, let bw1, let bl)):
+            return al == bl && aw0 == bw0 && aw1 == bw1
         case (.ascii(let a), .ascii(let b)), (.unicode(let a), .unicode(let b)):
             return utf8Equal(a, b)
         case (.unpaired(let a), .unpaired(let b)):
@@ -284,6 +461,10 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
 
     public func hash(into hasher: inout Hasher) {
         switch storage {
+        case .packed(let w0, let w1, let len):
+            hasher.combine(w0)
+            hasher.combine(w1)
+            hasher.combine(len)
         case .ascii(var text), .unicode(var text):
             text.withUTF8 { hasher.combine(bytes: UnsafeRawBufferPointer($0)) }
         case .unpaired(let units):
@@ -303,12 +484,14 @@ extension JSString: FastStringKey {
     @inline(__always)
     var packedASCII: PackedASCII? {
         switch storage {
-        case .ascii(let text): return text.packedASCII
-        case .unicode, .unpaired: return nil
+        case .packed(let w0, let w1, let len):
+            return PackedASCII(word0: w0, word1: w1, length: len, state: 1)
+        case .ascii, .unicode, .unpaired:
+            return nil
         }
     }
 
     static func unpackPackedASCII(_ packed: PackedASCII) -> JSString {
-        JSString(storage: .ascii(String.unpackPackedASCII(packed)))
+        JSString(storage: .packed(packed.word0, packed.word1, packed.length))
     }
 }

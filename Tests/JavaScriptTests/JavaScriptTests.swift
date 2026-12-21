@@ -2384,4 +2384,232 @@ struct JavaScriptTests {
         #expect(boundedCheckpoint.pendingJobs == 1)
         #expect(try bounded.evaluate("count").description == "3")
     }
+
+    @Test("JSString packed ASCII invariant preserves equality, hashing, indexing, and 24-byte layout")
+    func jsStringPackedASCII() {
+        #expect(MemoryLayout<JSString>.stride == 24)
+        #expect(MemoryLayout<JSValue>.stride == 24)
+
+        let empty = JSString("")
+        #expect(empty.packedASCII == nil)
+        #expect(empty.packedWords == nil)
+        #expect(empty.isEmpty)
+        #expect(empty.length == 0)
+
+        let samples = [
+            "a",
+            "xy",
+            "01234567",
+            "012345678",
+            "0123456789abcdef",
+            "a\u{0}b\u{0}c",
+        ]
+        for sample in samples {
+            let js = JSString(sample)
+            let fromUTF16 = JSString(utf16: sample.utf16)
+            #expect(js == fromUTF16)
+            #expect(js.hashValue == fromUTF16.hashValue)
+            #expect(js.text == sample)
+            #expect(js.asciiText == sample)
+            #expect(js.length == sample.utf8.count)
+            #expect(!js.isEmpty)
+            let packed = js.packedASCII
+            #expect(packed != nil)
+            if let packed {
+                #expect(JSString.unpackPackedASCII(packed) == js)
+                #expect(String.unpackPackedASCII(packed) == sample)
+            }
+            for (index, unit) in sample.utf16.enumerated() {
+                #expect(js.codeUnit(at: index) == unit)
+            }
+            #expect(js.codeUnit(at: sample.utf16.count) == nil)
+        }
+
+        // Concatenation stays packed up to 16 bytes and spills cleanly to .ascii at 17 bytes.
+        let left8 = JSString("abcdefgh")
+        let right8 = JSString("01234567")
+        let combined16 = left8 + right8
+        #expect(combined16.packedASCII != nil)
+        #expect(combined16 == JSString("abcdefgh01234567"))
+        #expect(combined16.text == "abcdefgh01234567")
+
+        let combined17 = combined16 + JSString("Z")
+        #expect(combined17.packedASCII == nil)
+        #expect(combined17 == JSString("abcdefgh01234567Z"))
+        #expect(combined17.hashValue == JSString("abcdefgh01234567Z").hashValue)
+
+        let boundary = JSString("a") + JSString("123456789012345")
+        #expect(boundary.packedASCII != nil)
+        #expect(boundary.text == "a123456789012345")
+
+        let nonASCII = JSString("é")
+        #expect(nonASCII.packedASCII == nil)
+        #expect(nonASCII.text == "é")
+        #expect((JSString("x") + nonASCII).text == "xé")
+        #expect((empty + JSString("hello")) == JSString("hello"))
+        #expect((JSString("hello") + empty) == JSString("hello"))
+        #expect(JSString("a\u{0}b") != JSString("a"))
+        #expect(JSString("a\u{0}") != JSString("a"))
+    }
+
+    @Test("FastStringMap preserves COW isolation and tracks structureVersion across mutations")
+    func fastStringMapCOWAndStructureVersion() {
+        var map = FastStringMap<JSString, JSProperty>()
+        let keyA = "alpha".packedASCII!
+        let keyB = "beta".packedASCII!
+        let keyC = "gamma".packedASCII!
+
+        let v0 = map.structureVersion
+        map.setPacked(keyA, JSProperty(slot: .data(.number(1))))
+        let v1 = map.structureVersion
+        #expect(v1 > v0)
+
+        map.setPacked(keyB, JSProperty(slot: .data(.number(2))))
+        let v2 = map.structureVersion
+        #expect(v2 > v1)
+
+        // In-place data update does not bump structureVersion.
+        let updatedA = map.setPackedDataValue(keyA, .number(10))
+        #expect(updatedA)
+        #expect(map.structureVersion == v2)
+        #expect(map.packedDataValue(keyA)?.description == "10")
+
+        // COW snapshot stays isolated across in-place and structural updates.
+        let snapshot = map
+        let updatedSharedA = map.setPackedDataValue(keyA, .number(99))
+        #expect(updatedSharedA)
+        #expect(map.packedDataValue(keyA)?.description == "99")
+        #expect(snapshot.packedDataValue(keyA)?.description == "10")
+
+        map.setPacked(keyC, JSProperty(slot: .data(.number(3))))
+        #expect(map.structureVersion > v2)
+        #expect(snapshot.lookupPacked(keyC) == nil)
+
+        // Slot-index reads/writes reject deleted, non-writable, and accessor entries.
+        let slotA = map.slotIndex(for: keyA)!
+        #expect(map.readDataValue(atSlot: slotA)?.description == "99")
+        let wroteSlotA = map.writeDataValue(atSlot: slotA, .number(42))
+        #expect(wroteSlotA)
+        #expect(map.readDataValue(atSlot: slotA)?.description == "42")
+
+        map.setPacked(keyB, JSProperty(slot: .data(.number(7)), writable: false))
+        let slotB = map.slotIndex(for: keyB)!
+        #expect(map.readDataValue(atSlot: slotB)?.description == "7")
+        let wroteReadOnlyB = map.writeDataValue(atSlot: slotB, .number(8))
+        #expect(!wroteReadOnlyB)
+        #expect(map.readDataValue(atSlot: slotB)?.description == "7")
+
+        map.setPacked(keyB, JSProperty(slot: .accessor(getter: nil, setter: nil)))
+        #expect(map.readDataValue(atSlot: slotB) == nil)
+        let wroteAccessorB = map.writeDataValue(atSlot: slotB, .number(8))
+        #expect(!wroteAccessorB)
+
+        let beforeDelete = map.structureVersion
+        map.setPacked(keyA, nil)
+        #expect(map.structureVersion > beforeDelete)
+        #expect(map.readDataValue(atSlot: slotA) == nil)
+        let wroteDeletedA = map.writeDataValue(atSlot: slotA, .number(1))
+        #expect(!wroteDeletedA)
+    }
+
+    @Test("JSObject shapeID, supportsPackedLookup, and slot helpers track state accurately")
+    func objectShapeAndSlotHelpers() throws {
+        let context = JSContext()
+        let object = JSObject()
+        let keyX = "x".packedASCII!
+        let keyY = "y".packedASCII!
+
+        #expect(object.supportsPackedLookup)
+        let s0 = object.shapeID
+
+        object.defineOwn("x", JSProperty(slot: .data(.number(1))))
+        let s1 = object.shapeID
+        #expect(s1 > s0)
+
+        // In-place writable data overwrite preserves shapeID.
+        #expect(object.setPackedDataValue(keyX, .number(2)))
+        #expect(object.shapeID == s1)
+        #expect(object.packedDataValue(keyX)?.description == "2")
+
+        let slotX = try #require(object.slotIndex(for: keyX))
+        #expect(object.readPlainData(atSlot: slotX)?.description == "2")
+        #expect(object.writePlainData(atSlot: slotX, .number(5)))
+        #expect(object.shapeID == s1)
+        #expect(object.readPlainData(atSlot: slotX)?.description == "5")
+
+        // Adding a property bumps shapeID.
+        object.defineOwn("y", JSProperty(slot: .data(.number(10))))
+        let s2 = object.shapeID
+        #expect(s2 > s1)
+
+        // Reconfiguring to non-writable bumps shapeID and blocks writes.
+        object.defineOwn("y", JSProperty(slot: .data(.number(10)), writable: false))
+        let s3 = object.shapeID
+        #expect(s3 > s2)
+        #expect(!object.setPackedDataValue(keyY, .number(20)))
+        if let slotY = object.slotIndex(for: keyY) {
+            #expect(object.readPlainData(atSlot: slotY)?.description == "10")
+            #expect(!object.writePlainData(atSlot: slotY, .number(20)))
+        }
+
+        // Host properties disable packed lookup and bump shapeID.
+        object.defineLiveProperties(keys: { ["dyn"] }, value: { $0 == "dyn" ? .number(7) : nil })
+        #expect(!object.supportsPackedLookup)
+        #expect(object.shapeID > s3)
+        #expect(object.packedDataValue(keyX) == nil)
+        #expect(!object.setPackedDataValue(keyX, .number(9)))
+        #expect(object.slotIndex(for: keyX) == nil)
+        #expect(object.readPlainData(atSlot: slotX) == nil)
+        #expect(!object.writePlainData(atSlot: slotX, .number(9)))
+
+        // Non-ordinary objects report supportsPackedLookup == false.
+        guard case .object(let typed) = try context.evaluate("new Float32Array(4)") else {
+            Issue.record("expected Float32Array")
+            return
+        }
+        #expect(!typed.supportsPackedLookup)
+        guard case .object(let proxied) = try context.evaluate("new Proxy({}, {})") else {
+            Issue.record("expected Proxy")
+            return
+        }
+        #expect(!proxied.supportsPackedLookup)
+    }
+
+    @Test("TypedArray fast paths preserve numeric edge cases and string-keyed lookups")
+    func typedArrayFastPathEdgeCases() throws {
+        let context = JSContext()
+        let result = try context.evaluate(
+            """
+            const f32 = new Float32Array(4);
+            f32[0] = 1.5; f32[1] = -0; f32[2] = NaN; f32[3] = Infinity;
+            const f64 = new Float64Array(2);
+            f64[0] = 3.25; f64['1'] = -Infinity;
+            const i32 = new Int32Array(3);
+            i32[0] = 2147483647; i32[1] = 2147483648; i32[2] = -2147483649;
+            const u32 = new Uint32Array(2);
+            u32[0] = -1; u32[1] = 4294967296 + 5;
+            const u16 = new Uint16Array(2);
+            u16[0] = -1; u16[1] = 65538;
+            const u8 = new Uint8Array(3);
+            u8[0] = 255; u8[1] = 256; u8[2] = -1;
+            const clamped = new Uint8ClampedArray(6);
+            clamped[0] = -5; clamped[1] = 0.5; clamped[2] = 1.5;
+            clamped[3] = 255.6; clamped[4] = NaN; clamped[5] = Infinity;
+            [
+                f32['0'], Object.is(f32[1], -0), Number.isNaN(f32[2]), f32[3],
+                f64[0], f64['1'],
+                i32[0], i32[1], i32[2],
+                u32[0], u32[1],
+                u16[0], u16[1],
+                u8[0], u8[1], u8[2],
+                clamped.join(','),
+                f32['-0'] === undefined,
+            ].join('|')
+            """
+        )
+        #expect(
+            result.description
+                == "1.5|true|true|Infinity|3.25|-Infinity|2147483647|-2147483648|2147483647|4294967295|5|65535|2|255|0|255|0,0,2,255,0,255|true"
+        )
+    }
 }
