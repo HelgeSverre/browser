@@ -46,6 +46,7 @@ jobs:
             exit 1
           fi
       - run: swift --version
+      - run: Tools/BuildWebRTCOpenSSL.sh
       - name: Build and test the browser
         run: swift test -c "$CONFIGURATION" --no-parallel --skip Test262ConformanceTests
       - run: swift run -c "$CONFIGURATION" --skip-build SpecGen --check
