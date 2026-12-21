@@ -97,10 +97,11 @@ extension ScriptBridge {
             guard let self, case .object(let window) = try view() else { return .null }
             return try context.property("location", of: .object(window))
         }
-        for (name, value) in [
-            ("URL", address), ("documentURI", address), ("readyState", "complete"),
-        ] {
+        for (name, value) in [("URL", address), ("documentURI", address)] {
             object.defineAccessor(name) { .string(value) }
+        }
+        object.defineAccessor("readyState") { [weak framePage] in
+            .string(framePage?.scripts?.readyState.rawValue ?? "complete")
         }
     }
 

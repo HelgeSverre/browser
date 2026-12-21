@@ -1356,6 +1356,9 @@ extension Page {
                 documentID: ObjectIdentifier(document),
                 action: .key(details, down: down)
             )
+            if down, effectiveKey == "Tab", !modifiers.ctrlKey, !modifiers.altKey, !modifiers.metaKey {
+                input.tabTraversal = modifiers.shiftKey ? .backward : .forward
+            }
             // When CDP sends rawKeyDown followed by a separate char event, suppress
             // duplicate text insertion on rawKeyDown when text is empty and key is printable.
             if kind == .rawKeyDown && text.isEmpty && effectiveKey.count == 1,

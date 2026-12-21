@@ -14,7 +14,7 @@ final class ClientGeometry {
         _ = currentLayout()
     }
     func usesStyleAttribute(_ name: String) -> Bool {
-        layout?.usesStyleAttribute(name) ?? true
+        (layout ?? measurement)?.usesStyleAttribute(name) ?? true
     }
     private var measurement: LayoutEngine?
     private var textChange: (parent: Node, previous: [Node])?
@@ -173,9 +173,8 @@ final class ClientGeometry {
         return changed
     }
 
-    private func hitRegions() -> [HitRegion]? {
+    func interactionLayout() -> LayoutResult? {
         guard let viewport, let layout = currentLayout() else { return nil }
-        if let cachedHitRegions { return cachedHitRegions }
         let savedPresent = layout.didPresent
         let savedObserver = layout.paintObserver
         layout.didPresent = nil
@@ -184,9 +183,14 @@ final class ClientGeometry {
             layout.didPresent = savedPresent
             layout.paintObserver = savedObserver
         }
-        let regions = layout.paint(scroll: viewport.scroll).hitRegions
-        cachedHitRegions = regions
-        return regions
+        let result = layout.paint(scroll: viewport.scroll)
+        cachedHitRegions = result.hitRegions
+        return result
+    }
+
+    private func hitRegions() -> [HitRegion]? {
+        if hasCurrentLayout, let cachedHitRegions { return cachedHitRegions }
+        return interactionLayout()?.hitRegions
     }
 
     /// CSSOM View §5 hit-testing in viewport CSS coordinates, retargeted to `scope`.

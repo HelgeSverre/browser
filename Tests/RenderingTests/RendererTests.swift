@@ -516,6 +516,13 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(pixel(image, x: 0, y: 0), [0, 255, 0, 255])
         XCTAssertEqual(pixel(image, x: 10, y: 10), [255, 255, 255, 255])
         XCTAssertEqual(pixel(image, x: 30, y: 10), [255, 0, 0, 255])
+        // Blue isolates the white backing against red ink and lime. Two
+        // coincident edges can leak up to 25% white at half coverage.
+        for scale: CGFloat in [1, 2] {
+            let raster = try SoftwareRenderer.render(list, scale: scale)
+            let edge = (20 * Int(scale)..<40 * Int(scale)).map { pixel(raster, x: $0, y: 0)[2] }
+            XCTAssertLessThan(try XCTUnwrap(edge.max()), 255 / 5)
+        }
         XCTAssertEqual(pixel(image, x: 50, y: 10), [0, 255, 0, 255])
         XCTAssertEqual(pixel(image, x: 70, y: 3), [255, 0, 0, 255])
         XCTAssertEqual(pixel(image, x: 90, y: 3), [255, 0, 0, 255])
