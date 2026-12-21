@@ -390,6 +390,33 @@ import Web
         #expect(page.title == "pass")
     }
 
+    @Test func radialGradientsExtendTheirStopsAndIgnoreIdenticalCircles() async throws {
+        let page = Page(
+            html: """
+                <canvas width=16 height=4></canvas>
+                <script>
+                  const ctx = document.querySelector("canvas").getContext("2d");
+                  const pixel = x => Array.from(ctx.getImageData(x, 1, 1, 1).data).join(",");
+                  const g = ctx.createRadialGradient(2, 1, 1, 3, 1, 4);
+                  g.addColorStop(0, "red");
+                  g.addColorStop(1, "blue");
+                  ctx.translate(2, 0);
+                  ctx.fillStyle = g;
+                  ctx.fillRect(0, 0, 14, 4);
+                  const same = ctx.createRadialGradient(1, 0, 2, 1, 0, 2);
+                  same.addColorStop(0, "lime");
+                  ctx.fillStyle = same;
+                  ctx.fillRect(0, 0, 14, 4);
+                  document.title = [g instanceof CanvasGradient, pixel(0), pixel(4), pixel(11)].join("|");
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true|0,0,0,0|255,0,0,255|0,0,255,255")
+    }
+
     @Test func gradientArgumentConversionsPrecedeStopValidation() async throws {
         let page = Page(
             html: """
@@ -402,6 +429,8 @@ import Web
                     try { action(); } catch (error) { errors.push(error.name); }
                   }
                   check(() => ctx.createLinearGradient(1, 0, 1, Infinity));
+                  check(() => ctx.createRadialGradient(0, 0, -1, 0, 0, NaN));
+                  check(() => ctx.createRadialGradient(0, 0, 1, 0, 0, -2));
                   check(() => g.addColorStop(NaN, "red"));
                   check(() => g.addColorStop(-1, "red"));
                   check(() => g.addColorStop(0, "not-a-color"));
@@ -413,7 +442,9 @@ import Web
         )
         try await page.prepare(session: BrowserSession())
         #expect(page.diagnostics.isEmpty)
-        #expect(page.title == "TypeError,TypeError,IndexSizeError,SyntaxError,RangeError")
+        #expect(
+            page.title == "TypeError,TypeError,IndexSizeError,TypeError,IndexSizeError,SyntaxError,RangeError"
+        )
     }
 
     @Test func patternsAndLineDashesRenderAndRespectStateStack() async throws {

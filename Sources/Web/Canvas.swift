@@ -50,22 +50,46 @@ private final class CanvasPatternState {
     }
 }
 
+private final class CanvasGradient {
+    private let shape: CanvasGradientPaint.Shape
+    private var stops: [(offset: Double, color: SIMD4<Float>)] = []
+    private var cachedPaint: CanvasGradientPaint?
+
+    init(shape: CanvasGradientPaint.Shape) {
+        self.shape = shape
+    }
+
+    func addColorStop(offset: Double, color: SIMD4<Float>) {
+        stops.append((offset, color))
+        cachedPaint = nil
+    }
+
+    var paint: CanvasGradientPaint {
+        if let cachedPaint { return cachedPaint }
+        // Stable ordering preserves the discontinuity between coincident stops.
+        stops.sort { $0.offset < $1.offset }
+        let result = CanvasGradientPaint(shape: shape, stops: stops)
+        cachedPaint = result
+        return result
+    }
+}
+
 private enum CanvasStyle {
     case color(SIMD4<Float>)
     case pattern(JSObject, CanvasPatternState)
-    case linearGradient(JSObject, CanvasLinearGradient)
+    case gradient(JSObject, CanvasGradient)
 
     var paint: CanvasPaint {
         switch self {
         case .color(let color): .color(color)
         case .pattern(_, let pattern): .pattern(pattern.fill)
-        case .linearGradient(_, let gradient): .linearGradient(gradient)
+        case .gradient(_, let gradient): .gradient(gradient.paint)
         }
     }
 
     var originClean: Bool {
         switch self {
-        case .color, .linearGradient: true
+        case .color, .gradient: true
         case .pattern(_, let pattern): pattern.originClean
         }
     }
@@ -73,22 +97,22 @@ private enum CanvasStyle {
     var jsValue: JSValue {
         switch self {
         case .color(let color): .string(CanvasDrawingState.serializeColor(color))
-        case .pattern(let object, _), .linearGradient(let object, _): .object(object)
+        case .pattern(let object, _), .gradient(let object, _): .object(object)
         }
     }
 
     var styleObject: JSObject? {
         switch self {
         case .color: nil
-        case .pattern(let object, _), .linearGradient(let object, _): object
+        case .pattern(let object, _), .gradient(let object, _): object
         }
     }
 
     static func from(_ value: JSValue, in context: JSContext) throws -> CanvasStyle? {
         if case .object(let object) = value {
             if let pattern = object.hostState as? CanvasPatternState { return .pattern(object, pattern) }
-            if let gradient = object.hostState as? CanvasLinearGradient {
-                return .linearGradient(object, gradient)
+            if let gradient = object.hostState as? CanvasGradient {
+                return .gradient(object, gradient)
             }
         }
         return parseColor(try context.string(value)).map(Self.color)
@@ -309,7 +333,7 @@ final class CanvasBindings {
             gradient.method("addColorStop", length: 2) { [weak bridge] receiver, arguments in
                 guard let bridge else { return .undefined }
                 guard case .object(let object) = receiver,
-                    let state = object.hostState as? CanvasLinearGradient
+                    let state = object.hostState as? CanvasGradient
                 else {
                     throw JSError.type("Expected a CanvasGradient")
                 }
@@ -350,7 +374,12 @@ final class CanvasBindings {
             context.method("createLinearGradient", length: 4) { [weak bridge] receiver, arguments in
                 guard let bridge else { return .undefined }
                 _ = try CanvasContext.from(receiver)
-                return try bridge.canvases.createLinearGradient(arguments)
+                return try bridge.canvases.createGradient(arguments, radial: false)
+            }
+            context.method("createRadialGradient", length: 6) { [weak bridge] receiver, arguments in
+                guard let bridge else { return .undefined }
+                _ = try CanvasContext.from(receiver)
+                return try bridge.canvases.createGradient(arguments, radial: true)
             }
             context.method("createImageData", length: 1) { [weak bridge] receiver, arguments in
                 _ = try CanvasContext.from(receiver)
@@ -1102,20 +1131,33 @@ final class CanvasBindings {
         return Int(result)
     }
 
-    private func createLinearGradient(_ arguments: [JSValue]) throws -> JSValue {
-        guard arguments.count >= 4 else {
-            throw JSError.type("createLinearGradient requires four coordinates")
+    private func createGradient(_ arguments: [JSValue], radial: Bool) throws -> JSValue {
+        let count = radial ? 6 : 4
+        guard arguments.count >= count else {
+            throw JSError.type("Gradient requires \(count) coordinates")
         }
-        let values = try arguments.prefix(4).map { argument in
+        let values = try arguments.prefix(count).map { argument in
             let value = try bridge.context.number(argument)
             guard value.isFinite else { throw JSError.type("Canvas gradient coordinates must be finite") }
             return value
         }
+        let start = CGPoint(x: values[0], y: values[1])
+        let shape: CanvasGradientPaint.Shape
+        if radial {
+            guard values[2] >= 0 && values[5] >= 0 else {
+                throw JSHostException("IndexSizeError", "Gradient radii cannot be negative")
+            }
+            shape = .radial(
+                start: start,
+                startRadius: values[2],
+                end: CGPoint(x: values[3], y: values[4]),
+                endRadius: values[5]
+            )
+        } else {
+            shape = .linear(start: start, end: CGPoint(x: values[2], y: values[3]))
+        }
         let object = bridge.context.makeHostObject(prototype: gradientPrototype)
-        object.hostState = CanvasLinearGradient(
-            start: CGPoint(x: values[0], y: values[1]),
-            end: CGPoint(x: values[2], y: values[3])
-        )
+        object.hostState = CanvasGradient(shape: shape)
         return .object(object)
     }
 
