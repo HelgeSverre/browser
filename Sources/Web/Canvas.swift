@@ -245,6 +245,7 @@ private struct CanvasTextState {
     var font = CanvasFont.default
     var align = "start"
     var baseline = "alphabetic"
+    var direction = "inherit"
 }
 
 private struct CanvasFont {
@@ -292,6 +293,96 @@ private struct CanvasFont {
     }
 }
 
+private func canvasTextLine(_ text: String, font: CTFont) -> CTLine {
+    let normalized = String(
+        text.unicodeScalars.map {
+            "\t\n\r\u{C}".unicodeScalars.contains($0) ? " " : Character($0)
+        }
+    )
+    return CTLineCreateWithAttributedString(
+        attributedText(normalized, font: font, spacing: .init())
+    )
+}
+
+private func canvasTextOffset(_ state: CanvasTextState, width: CGFloat) -> CGFloat {
+    let rightToLeft = state.direction == "rtl"
+    return switch state.align {
+    case "right": -width
+    case "center": -width / 2
+    case "end": rightToLeft ? 0 : -width
+    case "start": rightToLeft ? -width : 0
+    default: 0
+    }
+}
+
+private struct CanvasBaselines {
+    let ascent: CGFloat
+    let descent: CGFloat
+    let offset: CGFloat
+    var hanging: CGFloat { ascent * 0.8 }
+
+    init(_ state: CanvasTextState) {
+        // Use the first font's typographic metrics, not the union of all
+        // glyph outlines. Alignment must not change with the measured string.
+        let ascent = CTFontGetAscent(state.font.coreText).rounded()
+        let descent = CTFontGetDescent(state.font.coreText).rounded()
+        self.ascent = ascent
+        self.descent = descent
+        offset =
+            switch state.baseline {
+            case "top": ascent
+            case "hanging": ascent * 0.8
+            case "middle": (ascent - descent) / 2
+            case "ideographic", "bottom": -descent
+            default: 0
+            }
+    }
+}
+
+/// Metrics returned by `CanvasRenderingContext2D.measureText`.
+private final class CanvasTextMetrics {
+    let width: Double
+    let actualBoundingBoxLeft: Double
+    let actualBoundingBoxRight: Double
+    let fontBoundingBoxAscent: Double
+    let fontBoundingBoxDescent: Double
+    let actualBoundingBoxAscent: Double
+    let actualBoundingBoxDescent: Double
+    let emHeightAscent: Double
+    let emHeightDescent: Double
+    let hangingBaseline: Double
+    let alphabeticBaseline: Double
+    let ideographicBaseline: Double
+
+    init?(text: String, state: CanvasTextState) {
+        let font = state.font.coreText
+        let line = canvasTextLine(text, font: font)
+        let advance = CTLineGetTypographicBounds(line, nil, nil, nil)
+        guard advance.isFinite else { return nil }
+
+        let glyphBounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+        let baselines = CanvasBaselines(state)
+        let baseline = baselines.offset
+        let hasInk = !glyphBounds.isNull && !glyphBounds.isEmpty
+        let offset = Double(canvasTextOffset(state, width: CGFloat(advance)))
+
+        width = max(0, advance)
+        actualBoundingBoxLeft = hasInk ? -glyphBounds.minX - offset : 0
+        actualBoundingBoxRight = hasInk ? glyphBounds.maxX + offset : 0
+        fontBoundingBoxAscent = baselines.ascent - baseline
+        fontBoundingBoxDescent = baselines.descent + baseline
+        actualBoundingBoxAscent = (hasInk ? glyphBounds.maxY : 0) - baseline
+        actualBoundingBoxDescent = (hasInk ? -glyphBounds.minY : 0) + baseline
+        let height = CTFontGetAscent(font) + CTFontGetDescent(font)
+        let emAscent = height > 0 ? state.font.size * CTFontGetAscent(font) / height : 0
+        emHeightAscent = emAscent - baseline
+        emHeightDescent = state.font.size - emAscent + baseline
+        hangingBaseline = baselines.hanging - baseline
+        alphabeticBaseline = -baseline
+        ideographicBaseline = -baselines.descent - baseline
+    }
+}
+
 private struct CanvasTextLayout {
     let path: CGPath
 
@@ -303,38 +394,13 @@ private struct CanvasTextLayout {
         maxWidth: Double?
     ) {
         guard !text.isEmpty, state.text.font.size > 0 else { return nil }
-        let line = CTLineCreateWithAttributedString(
-            attributedText(
-                String(
-                    text.unicodeScalars.map {
-                        "\t\n\r\u{C}".unicodeScalars.contains($0) ? " " : Character($0)
-                    }
-                ),
-                font: state.text.font.coreText,
-                spacing: .init()
-            )
-        )
-        var ascent: CGFloat = 0
-        var descent: CGFloat = 0
-        var leading: CGFloat = 0
-        let width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
+        let line = canvasTextLine(text, font: state.text.font.coreText)
+        let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
         guard width.isFinite else { return nil }
         if let maxWidth, !maxWidth.isFinite || maxWidth <= 0 { return nil }
         let effectiveWidth = min(width, maxWidth ?? width)
-        let alignedX: CGFloat
-        switch state.text.align {
-        case "right", "end": alignedX = CGFloat(x) - effectiveWidth
-        case "center": alignedX = CGFloat(x) - effectiveWidth / 2
-        default: alignedX = CGFloat(x)
-        }
-        let baseline: CGFloat
-        switch state.text.baseline {
-        case "top": baseline = CGFloat(y) + ascent
-        case "hanging": baseline = CGFloat(y) + ascent * 0.8
-        case "middle": baseline = CGFloat(y) + (ascent - descent) / 2
-        case "ideographic", "bottom": baseline = CGFloat(y) - descent
-        default: baseline = CGFloat(y)
-        }
+        let alignedX = CGFloat(x) + canvasTextOffset(state.text, width: effectiveWidth)
+        let baseline = CGFloat(y) + CanvasBaselines(state.text).offset
         let glyphs = glyphPath(line, at: .zero)
         var transform = state.transform.translatedBy(x: alignedX, y: baseline)
         if width > effectiveWidth { transform = transform.scaledBy(x: effectiveWidth / width, y: 1) }
@@ -467,6 +533,32 @@ final class CanvasBindings {
         CanvasPath2D.install(in: bridge.context)
         imagePrototype = ImageData.install(in: bridge.context)
         webgl = WebGLBindings(bridge)
+        let textMetricsPrototype = bridge.context.installHostInterface("TextMetrics") { metrics in
+            let properties: [(String, (CanvasTextMetrics) -> Double)] = [
+                ("width", { $0.width }),
+                ("actualBoundingBoxLeft", { $0.actualBoundingBoxLeft }),
+                ("actualBoundingBoxRight", { $0.actualBoundingBoxRight }),
+                ("fontBoundingBoxAscent", { $0.fontBoundingBoxAscent }),
+                ("fontBoundingBoxDescent", { $0.fontBoundingBoxDescent }),
+                ("actualBoundingBoxAscent", { $0.actualBoundingBoxAscent }),
+                ("actualBoundingBoxDescent", { $0.actualBoundingBoxDescent }),
+                ("emHeightAscent", { $0.emHeightAscent }),
+                ("emHeightDescent", { $0.emHeightDescent }),
+                ("hangingBaseline", { $0.hangingBaseline }),
+                ("alphabeticBaseline", { $0.alphabeticBaseline }),
+                ("ideographicBaseline", { $0.ideographicBaseline }),
+            ]
+            for (name, value) in properties {
+                metrics.getter(name) { receiver in
+                    guard case .object(let object) = receiver,
+                        let state = object.hostState as? CanvasTextMetrics
+                    else {
+                        throw JSError.type("TextMetrics.\(name) requires a TextMetrics receiver")
+                    }
+                    return .number(value(state))
+                }
+            }
+        }
         patternPrototype = bridge.context.installHostInterface("CanvasPattern") { pattern in
             pattern.method("setTransform", length: 0) { [weak bridge] receiver, arguments in
                 guard let bridge else { return .undefined }
@@ -514,7 +606,7 @@ final class CanvasBindings {
             Self.installStateMethods(on: context, bridge: bridge)
             Self.installTransformMethods(on: context, bridge: bridge)
             Self.installRectAndPathMethods(on: context, bridge: bridge)
-            Self.installTextMethods(on: context, bridge: bridge)
+            Self.installTextMethods(on: context, bridge: bridge, textMetricsPrototype: textMetricsPrototype)
             context.method("createPattern", length: 2) { [weak bridge] receiver, arguments in
                 _ = try CanvasContext.from(receiver)
                 return try bridge?.canvases.createPattern(arguments) ?? .null
@@ -746,6 +838,18 @@ final class CanvasBindings {
                 }
             }
         )
+        context.accessor(
+            "direction",
+            get: { .string(try CanvasContext.from($0).state.text.direction) },
+            set: { [weak bridge] receiver, value in
+                guard let bridge else { return }
+                let target = try CanvasContext.from(receiver)
+                let direction = try bridge.context.string(value)
+                if ["ltr", "rtl", "inherit"].contains(direction) {
+                    target.state.text.direction = direction
+                }
+            }
+        )
     }
 
     private static func installStateMethods(on context: JSHostInterface, bridge: ScriptBridge) {
@@ -866,7 +970,40 @@ final class CanvasBindings {
         }
     }
 
-    private static func installTextMethods(on context: JSHostInterface, bridge: ScriptBridge) {
+    private static func resolvedTextState(for target: CanvasContext, bridge: ScriptBridge) -> CanvasTextState
+    {
+        var text = target.state.text
+        guard text.direction == "inherit" else { return text }
+        text.direction =
+            target.node.flatMap { bridge.computedStyle($0, nil)["direction"] } == "rtl"
+            ? "rtl" : "ltr"
+        return text
+    }
+
+    private static func installTextMethods(
+        on context: JSHostInterface,
+        bridge: ScriptBridge,
+        textMetricsPrototype: JSObject
+    ) {
+        context.method("measureText", length: 1) { [weak bridge] receiver, arguments in
+            guard let bridge else { return .undefined }
+            let target = try CanvasContext.from(receiver)
+            guard let argument = arguments.first else {
+                throw JSError.type("measureText requires text")
+            }
+            let text = try bridge.context.string(argument)
+            guard
+                let metrics = CanvasTextMetrics(
+                    text: text,
+                    state: resolvedTextState(for: target, bridge: bridge)
+                )
+            else {
+                throw JSError.type("Cannot measure text")
+            }
+            let object = bridge.context.makeHostObject(prototype: textMetricsPrototype)
+            object.hostState = metrics
+            return .object(object)
+        }
         for (name, stroke) in [("fillText", false), ("strokeText", true)] {
             context.method(name, length: 3) { [weak bridge] receiver, arguments in
                 guard let bridge else { return .undefined }
@@ -876,10 +1013,12 @@ final class CanvasBindings {
                 let x = try bridge.context.number(arguments[1])
                 let y = try bridge.context.number(arguments[2])
                 let maxWidth = arguments.count >= 4 ? try bridge.context.number(arguments[3]) : nil
+                var drawing = target.state
+                drawing.text = resolvedTextState(for: target, bridge: bridge)
                 guard x.isFinite, y.isFinite,
                     let layout = CanvasTextLayout(
                         text: text,
-                        state: target.state,
+                        state: drawing,
                         x: x,
                         y: y,
                         maxWidth: maxWidth
