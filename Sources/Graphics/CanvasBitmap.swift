@@ -97,6 +97,114 @@ package enum CanvasPaint {
     case gradient(CanvasGradientPaint)
 }
 
+/// Stroke geometry shared by canvas drawing and path hit testing.
+///
+/// Canvas paths retain the transform that was current when their commands were
+/// added. Reversing the operation before stroking preserves the current
+/// transform's effect on line widths, dashes, joins, and caps.
+package struct CanvasStroke {
+    private let lineWidth: Double
+    private let lineCap: CGLineCap
+    private let lineJoin: CGLineJoin
+    private let miterLimit: Double
+    private let lineDash: [Double]
+    private let lineDashOffset: Double
+
+    package init(
+        lineWidth: Double,
+        lineCap: CGLineCap,
+        lineJoin: CGLineJoin,
+        miterLimit: Double,
+        lineDash: [Double] = [],
+        lineDashOffset: Double = 0
+    ) {
+        self.lineWidth = lineWidth
+        self.lineCap = lineCap
+        self.lineJoin = lineJoin
+        self.miterLimit = miterLimit
+        self.lineDash = lineDash
+        self.lineDashOffset = lineDashOffset
+    }
+
+    /// A zero-length segment does not acquire a cap in HTML. Core Graphics
+    /// can draw a dot for these, including inside a path with other subpaths.
+    fileprivate func removingEmptySegments(from path: CGPath) -> CGPath {
+        guard lineCap != .butt else { return path }
+        let result = CGMutablePath()
+        var hasSegment = false
+        path.applyWithBlock { pointer in
+            let element = pointer.pointee
+            let points = element.points
+            switch element.type {
+            case .moveToPoint:
+                result.move(to: points[0])
+                hasSegment = false
+                return
+            case .addLineToPoint:
+                guard points[0] != result.currentPoint else { return }
+                result.addLine(to: points[0])
+            case .addQuadCurveToPoint:
+                guard points[0] != result.currentPoint || points[1] != points[0] else { return }
+                result.addQuadCurve(to: points[1], control: points[0])
+            case .addCurveToPoint:
+                guard points[0] != result.currentPoint || points[1] != points[0] || points[2] != points[0]
+                else { return }
+                result.addCurve(to: points[2], control1: points[0], control2: points[1])
+            case .closeSubpath:
+                if hasSegment { result.closeSubpath() }
+                hasSegment = false
+                return
+            @unknown default: return
+            }
+            hasSegment = true
+        }
+        return result
+    }
+
+    package func outline(of path: CGPath, transform: CGAffineTransform) -> CGPath {
+        let path = removingEmptySegments(from: path)
+        let determinant = transform.a * transform.d - transform.b * transform.c
+        guard determinant != 0, determinant.isFinite else { return stroking(path) }
+        // Core Graphics flattens curves at the path's own resolution when
+        // measuring dashes. Keep at least bitmap precision under magnification,
+        // leaving any shear and unequal axis scaling for the final transform.
+        let scale = max(1, hypot(transform.a, transform.b), hypot(transform.c, transform.d))
+        var forward = transform.scaledBy(x: 1 / scale, y: 1 / scale)
+        var inverse = forward.inverted()
+        guard let local = path.copy(using: &inverse) else { return stroking(path) }
+        return stroking(local, scale: scale).copy(using: &forward) ?? stroking(path)
+    }
+
+    fileprivate func apply(to context: CGContext) {
+        context.setLineWidth(CGFloat(lineWidth))
+        context.setLineCap(lineCap)
+        context.setLineJoin(lineJoin)
+        context.setMiterLimit(CGFloat(miterLimit))
+        if !lineDash.isEmpty {
+            context.setLineDash(
+                phase: CGFloat(lineDashOffset),
+                lengths: lineDash.map { CGFloat($0) }
+            )
+        }
+    }
+
+    private func stroking(_ path: CGPath, scale: CGFloat = 1) -> CGPath {
+        let dashed =
+            lineDash.isEmpty
+            ? path
+            : path.copy(
+                dashingWithPhase: CGFloat(lineDashOffset) * scale,
+                lengths: lineDash.map { CGFloat($0) * scale }
+            )
+        return dashed.copy(
+            strokingWithWidth: CGFloat(lineWidth) * scale,
+            lineCap: lineCap,
+            lineJoin: lineJoin,
+            miterLimit: CGFloat(miterLimit)
+        )
+    }
+}
+
 /// A canvas stores premultiplied sRGB bytes in row order. Each display list gets
 /// an immutable image, even when a later script overwrites part of the canvas.
 package final class CanvasBitmap {
@@ -184,7 +292,11 @@ package final class CanvasBitmap {
         blendMode: CGBlendMode = .normal,
         _ body: (CGContext) -> Void
     ) -> Bool {
-        guard let space = CGColorSpace(name: CGColorSpace.sRGB) else { return false }
+        // CGContext.clip() ignores a missing path, while clipping the
+        // canvas to the empty set must suppress all subsequent painting.
+        guard !clips.contains(where: { $0.path.isEmpty }),
+            let space = CGColorSpace(name: CGColorSpace.sRGB)
+        else { return false }
         if pixels.isEmpty { pixels = Data(count: width * height * 4) }
         snapshot = nil
         return pixels.withUnsafeMutableBytes { bytes in
@@ -319,29 +431,16 @@ package final class CanvasBitmap {
         _ path: CGPath,
         transform: CGAffineTransform,
         paint: CanvasPaint,
-        lineWidth: Double,
-        lineCap: CGLineCap,
-        lineJoin: CGLineJoin,
-        miterLimit: Double,
-        lineDash: [Double] = [],
-        lineDashOffset: Double = 0,
+        stroke: CanvasStroke,
         alpha: Double,
         blendMode: CGBlendMode,
         clips: [CanvasClipPath]
     ) -> Bool {
         withCanvasContext(clips: clips, alpha: alpha, blendMode: blendMode) { context in
-            context.setLineWidth(CGFloat(lineWidth))
-            context.setLineCap(lineCap)
-            context.setLineJoin(lineJoin)
-            context.setMiterLimit(CGFloat(miterLimit))
-            if !lineDash.isEmpty {
-                context.setLineDash(
-                    phase: CGFloat(lineDashOffset),
-                    lengths: lineDash.map { CGFloat($0) }
-                )
-            }
+            stroke.apply(to: context)
             let determinant = transform.a * transform.d - transform.b * transform.c
             let addPath: () -> Void = {
+                let path = stroke.removingEmptySegments(from: path)
                 if determinant != 0 && determinant.isFinite {
                     var inverse = transform.inverted()
                     if let localPath = path.copy(using: &inverse) {
@@ -353,32 +452,7 @@ package final class CanvasBitmap {
                 context.addPath(path)
             }
             func clipToStroke() {
-                if determinant != 0 && determinant.isFinite {
-                    var inverse = transform.inverted()
-                    if let localPath = path.copy(using: &inverse) {
-                        let dashed: CGPath =
-                            lineDash.isEmpty
-                            ? localPath
-                            : localPath.copy(
-                                dashingWithPhase: CGFloat(lineDashOffset),
-                                lengths: lineDash.map { CGFloat($0) }
-                            )
-                        let stroked = dashed.copy(
-                            strokingWithWidth: CGFloat(lineWidth),
-                            lineCap: lineCap,
-                            lineJoin: lineJoin,
-                            miterLimit: CGFloat(miterLimit)
-                        )
-                        var forward = transform
-                        if let transformed = stroked.copy(using: &forward) {
-                            context.addPath(transformed)
-                            context.clip()
-                            return
-                        }
-                    }
-                }
-                context.addPath(path)
-                context.replacePathWithStrokedPath()
+                context.addPath(stroke.outline(of: path, transform: transform))
                 context.clip()
             }
             switch paint {

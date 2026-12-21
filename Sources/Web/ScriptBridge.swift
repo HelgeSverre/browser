@@ -183,6 +183,7 @@ final class ScriptBridge {
         context.hostState(of: object) as? Node
     }
 
+    let matrixPrototype: JSObject
     let datasetPrototype: JSObject
     lazy var collectionInterfaces = CollectionInterfaces(self)
     var attributeInterfaces: AttributeInterfaces { nodeInterfaces.attributes }
@@ -295,6 +296,7 @@ final class ScriptBridge {
             navigatorOverrides: navigatorOverrides,
             policyAllows: { feature in clientHintPolicy?.allowsFeature(feature) ?? true }
         )
+        matrixPrototype = shared.matrixPrototype
         textEncoding = shared.textEncoding
         webAssembly = shared.webAssembly
         performance = shared.performance

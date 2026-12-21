@@ -9,6 +9,14 @@ import Testing
 
 @Suite("inline SVG rasterization")
 struct SVGImageTests {
+    @Test func sharedPathDataParserPreservesCurrentPointAcrossClosedSubpaths() {
+        let path = svgPathData("M2 3h5v4z l4 0")
+        #expect(path?.currentPoint == CGPoint(x: 6, y: 3))
+        #expect(svgPathData("M1 2H5V7L8")?.currentPoint == CGPoint(x: 5, y: 7))
+        #expect(svgPathData("M1 8A4 4 0 0110 8")?.currentPoint == CGPoint(x: 10, y: 8))
+        #expect(svgPathData("L2 3") == nil)
+    }
+
     @Test func preservesTopLeftViewBoxGeometry() throws {
         let svg = Node(tag: "svg", namespace: .svg, attributes: ["viewBox": "0 0 20 10"])
         svg.append(
