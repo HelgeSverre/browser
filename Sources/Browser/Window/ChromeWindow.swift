@@ -4,6 +4,7 @@ import Interface
 /// A window whose title bar holds the tab strip. The system still owns the traffic lights: an
 /// empty compact toolbar gives the title bar its height and keeps the lights centred in it.
 @MainActor
+@objc(ChromeWindow)
 final class ChromeWindow: NSWindow {
     /// The view in the title bar that receives the pointer events inside its bounds that are not plain
     /// left clicks: right clicks, control-clicks, presses of the other buttons and scrolling. The

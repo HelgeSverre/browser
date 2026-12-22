@@ -33,6 +33,8 @@ public struct Settings: Codable, Sendable, Equatable {
     public var developerPanelDock = DeveloperPanelDock.bottom
     /// The panel's height while it is docked at the bottom, and its width while it is at the side.
     public var developerPanelHeight = 400.0, developerPanelWidth = 480.0
+    /// Whether scripts of other applications may run JavaScript in pages.
+    public var allowsJavaScriptFromAppleEvents = false
     /// The default search address template used for typed queries that are not URLs.
     public static let defaultSearchTemplate = "https://search.brave.com/search?q=%s"
 
@@ -52,6 +54,7 @@ public struct Settings: Codable, Sendable, Equatable {
         case colorMode, accent, bookmarksPosition, showsFullAddress, compactTabs, showsGroupLabels
         case newTabOpensInSameGroup, sidePanelWidth, downloadFolder, developerPanelIsOpen
         case developerPanelDock, developerPanelHeight, developerPanelWidth, searchTemplate
+        case allowsJavaScriptFromAppleEvents
     }
 
     public init() {}
@@ -75,6 +78,10 @@ public struct Settings: Codable, Sendable, Equatable {
         developerPanelDock = value(.developerPanelDock, or: defaults.developerPanelDock)
         developerPanelHeight = value(.developerPanelHeight, or: defaults.developerPanelHeight)
         developerPanelWidth = value(.developerPanelWidth, or: defaults.developerPanelWidth)
+        allowsJavaScriptFromAppleEvents = value(
+            .allowsJavaScriptFromAppleEvents,
+            or: defaults.allowsJavaScriptFromAppleEvents
+        )
         if !container.contains(.searchTemplate) {
             searchTemplate = defaults.searchTemplate
         } else if (try? container.decodeNil(forKey: .searchTemplate)) == true {
@@ -100,6 +107,7 @@ public struct Settings: Codable, Sendable, Equatable {
         try container.encode(developerPanelDock, forKey: .developerPanelDock)
         try container.encode(developerPanelHeight, forKey: .developerPanelHeight)
         try container.encode(developerPanelWidth, forKey: .developerPanelWidth)
+        try container.encode(allowsJavaScriptFromAppleEvents, forKey: .allowsJavaScriptFromAppleEvents)
         try container.encode(searchTemplate, forKey: .searchTemplate)
     }
 }

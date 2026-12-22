@@ -789,6 +789,19 @@ struct JavaScriptTests {
         #expect(object.inspectProperties().last?.name == "item599")
     }
 
+    @Test("inspecting a host exception shows its name and message")
+    func inspectHostException() throws {
+        let context = JSContext()
+        context.installHostException(
+            "HostError",
+            attributes: [("name", { .string($0.name) }), ("message", { .string($0.message) })]
+        ) { _, _ in (JSHostException("LimitError", "too long"), [:]) }
+        guard case .error("LimitError", "too long") = try context.evaluate("new HostError()").inspection else {
+            Issue.record("Expected the exception's own name and message")
+            return
+        }
+    }
+
     @Test("source and token budgets apply when requested")
     func hostileSourceLimits() throws {
         let smallSourceBudget = JSContext(limits: .init(maximumSourceLength: 4))

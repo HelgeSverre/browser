@@ -1,0 +1,255 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE dictionary SYSTEM "file://localhost/System/Library/DTDs/sdef.dtd">
+<!-- Names and codes follow the Chromium dictionary where a feature exists in both. -->
+<dictionary title="Browser Terminology">
+  <suite name="Standard Suite" code="core" description="Common classes and commands for all applications.">
+
+    <class name="application" code="capp" description="The application's top-level scripting object.">
+      <cocoa class="NSApplication"/>
+      <property name="name" code="pnam" type="text" access="r" description="The name of the application."/>
+      <property name="frontmost" code="pisf" type="boolean" access="r" description="Whether this is the active application.">
+        <cocoa key="isActive"/>
+      </property>
+      <property name="version" code="vers" type="text" access="r" description="The version of the application."/>
+      <element type="window" access="r" description="The browser windows, ordered front to back.">
+        <cocoa key="scriptWindows"/>
+      </element>
+    </class>
+
+    <class name="window" code="cwin" description="A browser window.">
+      <cocoa class="ChromeWindow"/>
+      <property name="id" code="ID  " type="integer" access="r" description="The unique identifier of the window.">
+        <cocoa key="uniqueID"/>
+      </property>
+      <property name="name" code="pnam" type="text" access="r" description="The title of the window.">
+        <cocoa key="title"/>
+      </property>
+      <property name="index" code="pidx" type="integer" description="The position of the window, 1 being the frontmost.">
+        <cocoa key="scriptIndex"/>
+      </property>
+      <property name="bounds" code="pbnd" type="rectangle" description="The bounding rectangle of the window.">
+        <cocoa key="boundsAsQDRect"/>
+      </property>
+      <property name="closeable" code="hclb" type="boolean" access="r" description="Whether the window has a close button.">
+        <cocoa key="hasCloseBox"/>
+      </property>
+      <property name="minimizable" code="ismn" type="boolean" access="r" description="Whether the window can be minimized.">
+        <cocoa key="isMiniaturizable"/>
+      </property>
+      <property name="minimized" code="pmnd" type="boolean" description="Whether the window is minimized.">
+        <cocoa key="isMiniaturized"/>
+      </property>
+      <property name="resizable" code="prsz" type="boolean" access="r" description="Whether the window can be resized.">
+        <cocoa key="isResizable"/>
+      </property>
+      <property name="visible" code="pvis" type="boolean" access="r" description="Whether the window is on screen.">
+        <cocoa key="isVisible"/>
+      </property>
+      <property name="zoomable" code="iszm" type="boolean" access="r" description="Whether the window can be zoomed.">
+        <cocoa key="isZoomable"/>
+      </property>
+      <property name="zoomed" code="pzum" type="boolean" description="Whether the window is zoomed.">
+        <cocoa key="isZoomed"/>
+      </property>
+      <property name="active tab" code="acTa" type="tab" description="The selected tab.">
+        <cocoa key="scriptActiveTab"/>
+      </property>
+      <property name="active tab index" code="acTI" type="integer" description="The position of the selected tab, starting at 1.">
+        <cocoa key="scriptActiveTabIndex"/>
+      </property>
+      <element type="tab" description="The tabs of the window, in order.">
+        <cocoa key="scriptTabs"/>
+      </element>
+      <responds-to command="close">
+        <cocoa method="handleCloseScriptCommand:"/>
+      </responds-to>
+    </class>
+
+    <command name="close" code="coreclos" description="Close a window or a tab. Closing the last window quits the application.">
+      <cocoa class="NSCloseCommand"/>
+      <direct-parameter type="specifier" description="The windows or tabs to close."/>
+    </command>
+
+    <command name="count" code="corecnte" description="Return the number of elements of a class within an object.">
+      <cocoa class="NSCountCommand"/>
+      <direct-parameter type="specifier" description="The object whose elements are counted."/>
+      <parameter name="each" code="kocl" type="type" optional="yes" description="The class of objects to count.">
+        <cocoa key="ObjectClass"/>
+      </parameter>
+      <result type="integer" description="The number of elements."/>
+    </command>
+
+    <command name="delete" code="coredelo" description="Close a tab, or delete a bookmark or a bookmark folder with everything in it.">
+      <cocoa class="ScriptDeleteCommand"/>
+      <direct-parameter type="specifier" description="The objects to delete."/>
+    </command>
+
+    <command name="duplicate" code="coreclon" description="Open a copy of a tab after it.">
+      <cocoa class="ScriptDuplicateCommand"/>
+      <direct-parameter type="specifier" description="The tab to copy."/>
+      <result type="specifier" description="The new tab."/>
+    </command>
+
+    <command name="exists" code="coredoex" description="Return whether an object exists.">
+      <cocoa class="NSExistsCommand"/>
+      <direct-parameter type="any" description="The object in question."/>
+      <result type="boolean" description="True if it exists."/>
+    </command>
+
+    <command name="make" code="corecrel" description="Make a window, a tab, a bookmark item or a bookmark folder.">
+      <cocoa class="ScriptMakeCommand"/>
+      <parameter name="new" code="kocl" type="type" description="The class of the new object.">
+        <cocoa key="ObjectClass"/>
+      </parameter>
+      <parameter name="at" code="insh" type="location specifier" optional="yes" description="Where to insert it. A tab goes to the front window and a bookmark to the bookmarks bar by default.">
+        <cocoa key="Location"/>
+      </parameter>
+      <parameter name="with properties" code="prdt" type="record" optional="yes" description="The initial values of its properties.">
+        <cocoa key="KeyDictionary"/>
+      </parameter>
+      <result type="specifier" description="The new object."/>
+    </command>
+
+    <command name="move" code="coremove" description="Move a tab within its window or to another window.">
+      <cocoa class="ScriptMoveCommand"/>
+      <direct-parameter type="specifier" description="The tabs to move."/>
+      <parameter name="to" code="insh" type="location specifier" description="The new location.">
+        <cocoa key="ToLocation"/>
+      </parameter>
+    </command>
+
+    <command name="quit" code="aevtquit" description="Quit the application. The open windows return at the next launch.">
+      <cocoa class="ScriptQuitCommand"/>
+    </command>
+  </suite>
+
+  <suite name="Browser Suite" code="CrSu" description="Tabs, pages and bookmarks.">
+
+    <enumeration name="page content" code="BxKd" description="What to extract from a page.">
+      <enumerator name="links" code="BxLk" description="The address of every link, except javascript: links."/>
+      <enumerator name="web links" code="BxWb" description="The http and https links."/>
+      <enumerator name="email links" code="BxEm" description="The mailto links."/>
+      <enumerator name="phone links" code="BxTl" description="The tel links."/>
+      <enumerator name="email addresses" code="BxEa" description="The addresses in the mailto links."/>
+      <enumerator name="phone numbers" code="BxPn" description="The numbers in the tel links."/>
+      <enumerator name="image URLs" code="BxIm" description="Images, CSS background images and video posters."/>
+      <enumerator name="media URLs" code="BxMd" description="Video and audio files."/>
+      <enumerator name="page text" code="BxTx" description="The visible text."/>
+      <enumerator name="page source" code="BxSr" description="The HTML of the page as it is now."/>
+    </enumeration>
+
+    <class-extension extends="application" description="The bookmarks of the profile.">
+      <element type="bookmark folder" access="r" description="The bookmarks bar and the other bookmarks.">
+        <cocoa key="scriptBookmarkFolders"/>
+      </element>
+      <property name="bookmarks bar" code="ChBB" type="bookmark folder" access="r" description="The bookmarks bar folder.">
+        <cocoa key="scriptBookmarksBar"/>
+      </property>
+      <property name="other bookmarks" code="ChOB" type="bookmark folder" access="r" description="The other bookmarks folder.">
+        <cocoa key="scriptOtherBookmarks"/>
+      </property>
+    </class-extension>
+
+    <class name="tab" code="CrTb" description="A tab.">
+      <cocoa class="ScriptTab"/>
+      <property name="id" code="ID  " type="text" access="r" description="The unique identifier of the tab.">
+        <cocoa key="uniqueID"/>
+      </property>
+      <property name="title" code="pnam" type="text" access="r" description="The title of the page."/>
+      <property name="URL" code="URL " type="text" description="The address of the page. Setting it starts loading and returns at once; use visit to wait for the page.">
+        <cocoa key="address"/>
+      </property>
+      <property name="loading" code="ldng" type="boolean" access="r" description="Whether the tab is loading a page.">
+        <cocoa key="isLoading"/>
+      </property>
+      <property name="index" code="pidx" type="integer" access="r" description="The position of the tab in its window, starting at 1."/>
+      <property name="pinned" code="BrPn" type="boolean" description="Whether the tab is pinned.">
+        <cocoa key="isPinned"/>
+      </property>
+      <property name="zoom" code="BrZm" type="integer" description="The page zoom in percent, from 50 to 300."/>
+      <responds-to command="close">
+        <cocoa method="handleCloseScriptCommand:"/>
+      </responds-to>
+    </class>
+
+    <class name="bookmark folder" code="CrBF" description="A folder of bookmarks and other folders.">
+      <cocoa class="ScriptBookmarkFolder"/>
+      <property name="id" code="ID  " type="text" access="r" description="The unique identifier of the folder.">
+        <cocoa key="uniqueID"/>
+      </property>
+      <property name="title" code="pnam" type="text" description="The title of the folder."/>
+      <property name="index" code="pidx" type="integer" access="r" description="The position in the folder that holds it, starting at 1."/>
+      <element type="bookmark folder" description="The folders in this folder.">
+        <cocoa key="bookmarkFolders"/>
+      </element>
+      <element type="bookmark item" description="The bookmarks in this folder.">
+        <cocoa key="bookmarkItems"/>
+      </element>
+    </class>
+
+    <class name="bookmark item" code="CrBI" description="A bookmark.">
+      <cocoa class="ScriptBookmarkItem"/>
+      <property name="id" code="ID  " type="text" access="r" description="The unique identifier of the bookmark.">
+        <cocoa key="uniqueID"/>
+      </property>
+      <property name="title" code="pnam" type="text" description="The title of the bookmark."/>
+      <property name="URL" code="URL " type="text" description="The address of the bookmark.">
+        <cocoa key="address"/>
+      </property>
+      <property name="index" code="pidx" type="integer" access="r" description="The position in the folder that holds it, starting at 1."/>
+    </class>
+
+    <command name="visit" code="BrwsVist" description="Open an address and return the tab once its page has loaded.">
+      <cocoa class="ScriptVisitCommand"/>
+      <direct-parameter type="text" description="The address to open."/>
+      <parameter name="in" code="BrIn" type="tab" optional="yes" description="The tab to load it in. Without one it opens in a new background tab of the front window.">
+        <cocoa key="Tab"/>
+      </parameter>
+      <result type="tab" description="The tab that shows the page."/>
+    </command>
+
+    <command name="extract" code="BrwsExtr" description="Return links, addresses, images or text from a page. Waits for a page that is still loading.">
+      <cocoa class="ScriptExtractCommand"/>
+      <direct-parameter type="page content" description="What to extract."/>
+      <parameter name="from" code="BxFr" type="tab" optional="yes" description="The tab to read. The active tab of the front window by default.">
+        <cocoa key="Tab"/>
+      </parameter>
+      <parameter name="within" code="BxSe" type="text" optional="yes" description="A CSS selector. Only what is inside the elements it matches is returned.">
+        <cocoa key="Selector"/>
+      </parameter>
+      <parameter name="details" code="BxDt" type="boolean" optional="yes" description="Return records with the URL and the title: the text of a link or the description of an image.">
+        <cocoa key="Details"/>
+      </parameter>
+      <result type="any" description="A list without duplicates, in page order, or text for page text and page source."/>
+    </command>
+
+    <command name="execute" code="CrSuExJa" description="Run JavaScript in a page. Requires View > Allow JavaScript from Apple Events.">
+      <cocoa class="ScriptExecuteCommand"/>
+      <direct-parameter type="specifier" description="The tab to run it in."/>
+      <parameter name="javascript" code="JvSc" type="text" description="The JavaScript to run. The result of a promise is awaited.">
+        <cocoa key="JavaScript"/>
+      </parameter>
+      <result type="any" description="The value of the last expression."/>
+    </command>
+
+    <command name="reload" code="CrSuRlod" description="Reload a tab.">
+      <cocoa class="ScriptReloadCommand"/>
+      <direct-parameter type="specifier" description="The tab to reload."/>
+    </command>
+
+    <command name="go back" code="CrSuBack" description="Go back in the history of a tab, if possible.">
+      <cocoa class="ScriptGoBackCommand"/>
+      <direct-parameter type="specifier" description="The tab to go back in."/>
+    </command>
+
+    <command name="go forward" code="CrSuFwd " description="Go forward in the history of a tab, if possible.">
+      <cocoa class="ScriptGoForwardCommand"/>
+      <direct-parameter type="specifier" description="The tab to go forward in."/>
+    </command>
+
+    <command name="stop" code="CrSustop" description="Stop loading a tab.">
+      <cocoa class="ScriptStopCommand"/>
+      <direct-parameter type="specifier" description="The tab to stop."/>
+    </command>
+  </suite>
+</dictionary>
