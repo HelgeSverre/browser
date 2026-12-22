@@ -426,6 +426,102 @@ struct ScriptWebAudioTests {
         #expect(page.diagnostics.isEmpty)
     }
 
+    /// The frame's inline script runs before the frame joins its parent page.
+    @Test(
+        arguments: [
+            (true, "autoplay"), (false, "autoplay"), (true, "autoplay 'none'"), (false, "autoplay 'none'"),
+        ]
+    )
+    func frameStartsWithItsParentsActivation(clickedBefore: Bool, allow: String) async throws {
+        let page = livePage(
+            """
+            onmessage = event => { document.title = [document.title, event.data].join('|'); };
+            const insert = () => {
+              const frame = document.createElement('iframe');
+              frame.allow = "\(allow)";
+              frame.sandbox = 'allow-scripts';
+              frame.srcdoc = `<script>
+                const context = new AudioContext();
+                parent.postMessage(context.state, '*');
+                context.resume().then(() => parent.postMessage(context.state, '*'));
+              <\\/script>`;
+              document.body.append(frame);
+            };
+            \(clickedBefore ? "unlock = insert" : "insert()");
+            """
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        if clickedBefore { try await click(page, session: session) }
+        try await finishTasks(of: page, session: session) { page.title.contains("suspended") }
+        if !clickedBefore {
+            try await finishTasks(of: page, session: session)
+            #expect(page.title == "|suspended")
+            try await click(page, session: session)
+        }
+        let isDelegated = allow == "autoplay"
+        if isDelegated {
+            try await finishTasks(of: page, session: session) { page.title.contains("running") }
+        }
+        try await finishTasks(of: page, session: session)
+        #expect(page.title == (isDelegated ? "|suspended|running" : "|suspended"))
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func closingSettlesAPendingResumeAndReleasesTheContext() async throws {
+        let page = livePage(
+            """
+            const begin = () => {
+              const context = new AudioContext();
+              context.resume().catch(error => log.push(error.name));
+              context.close().then(() => log.push(context.state));
+              return context;
+            };
+            """
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        weak var graph = try liveGraph(of: page, from: "begin()")
+        try await finishTasks(of: page, session: session)
+        let scripts = try #require(page.scripts)
+        #expect(try scripts.context.evaluate("log.join()").description == "InvalidStateError,closed")
+        scripts.context.collectCycles()
+        #expect(graph == nil)
+    }
+
+    @Test func startedSourceKeepsADroppedContextUntilItEnds() async throws {
+        let page = livePage(
+            """
+            const begin = () => {
+              const context = new AudioContext();
+              const source = context.createConstantSource();
+              source.onended = () => log.push('ended');
+              source.start();
+              source.stop(0.01);
+              return context;
+            };
+            """
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        try await click(page, session: session)
+        try await finishTasks(of: page, session: session)
+        weak var graph = try liveGraph(of: page, from: "begin()")
+        let scripts = try #require(page.scripts)
+        scripts.context.collectCycles()
+        #expect(graph != nil)
+        try await finishTasks(of: page, session: session) {
+            try graph == nil || scripts.context.evaluate("log.length").description == "1"
+        }
+        try await finishTasks(of: page, session: session)
+        #expect(try scripts.context.evaluate("log.join()").description == "ended")
+        scripts.context.collectCycles()
+        #expect(graph == nil)
+    }
+
     @Test func activeCaptureAllowsAContextToStart() async throws {
         let page = livePage("context = new AudioContext(); context.resume().then(() => log.push('resumed'));")
         defer { page.close() }
@@ -663,8 +759,8 @@ struct ScriptWebAudioTests {
         )
     }
 
-    private func liveGraph(of page: Page) throws -> ScriptWebAudioContext {
-        let value = try #require(page.scripts).context.evaluate("context")
+    private func liveGraph(of page: Page, from script: String = "context") throws -> ScriptWebAudioContext {
+        let value = try #require(page.scripts).context.evaluate(script)
         guard case .object(let object) = value else { throw CancellationError() }
         return try #require((object.hostState as? ScriptAudioContextState)?.graph as? ScriptWebAudioContext)
     }

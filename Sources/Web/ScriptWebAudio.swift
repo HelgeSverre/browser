@@ -413,10 +413,8 @@ final class ScriptWebAudio {
             live.start()
         } else if let bridge {
             // An embedding document can delegate its own activation.
-            let parent = bridge.frames?.page?.embeddingFrame?.parent
-            tasks.observeActivation(
-                of: [bridge.windowDocument.activation] + (parent.map { [$0.windowDocument.activation] } ?? [])
-            )
+            let windows = [bridge.windowDocument, bridge.windowDocument.window.embedder]
+            tasks.observeActivation(of: windows.compactMap { $0?.activation })
         }
     }
 
@@ -424,6 +422,15 @@ final class ScriptWebAudio {
     private func sourceStarted(in state: ScriptAudioContextState) {
         guard let live = state.graph as? ScriptWebAudioContext else { return }
         if isAllowedToStart { live.start() } else { live.updateRendering() }
+        updateHold(on: state)
+    }
+
+    /// Keep a live context that script dropped for as long as it can still
+    /// reach script: through a stream, a promise or a source yet to end.
+    private func updateHold(on state: ScriptAudioContextState) {
+        guard let live = state.graph as? ScriptWebAudioContext else { return }
+        let awaitsEnd = live.currentState == "running" && !state.playing.isEmpty
+        tasks.setActive(live.isBusy || awaitsEnd || !state.transitions.isEmpty, state)
     }
 
     private func installOfflineContext(inheriting base: JSObject) {
@@ -498,7 +505,9 @@ final class ScriptWebAudio {
     private func deliver(_ message: ScriptWebAudioTasks.Message, to state: ScriptAudioContextState) {
         do {
             switch message {
-            case .change(.ended(let sources)): try end(sources, in: state)
+            case .change(.ended(let sources)):
+                try end(sources, in: state)
+                updateHold(on: state)
             case .permission:
                 guard isAllowedToStart, state.transitions.contains(where: { $0.state == "running" }),
                     let live = state.graph as? ScriptWebAudioContext
@@ -530,8 +539,17 @@ final class ScriptWebAudio {
         if current == "closed" { state.playing = [] }
         let settled = state.transitions.filter { $0.state == current }
         state.transitions.removeAll { $0.state == current }
-        let isBusy = (state.graph as? ScriptWebAudioContext)?.isBusy == true
-        tasks.setActive(isBusy || !state.transitions.isEmpty, state)
+        // Nothing can settle a resume() that still waits once the context is
+        // closed. Reject it as resume() on a closed context is rejected.
+        let abandoned = current == "closed" ? state.transitions : []
+        if current == "closed" { state.transitions = [] }
+        updateHold(on: state)
+        for (_, promise) in abandoned {
+            try context.reject(
+                promise,
+                because: JSHostException("InvalidStateError", "The AudioContext was closed")
+            )
+        }
         for (_, promise) in settled { try context.resolve(promise, with: .undefined) }
         setState(current, of: state)
     }

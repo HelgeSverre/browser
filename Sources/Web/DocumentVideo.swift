@@ -216,16 +216,16 @@ final class DocumentVideo {
         if bridge.audio.activated || bridge.windowDocument.activation.hasBeenActive { return true }
         // Activation belongs to the embedding document when the click itself
         // creates a player frame. Cross-origin delegation must be explicit.
-        guard let parent = bridge.frames?.page?.embeddingFrame?.parent,
-            parent.windowDocument.activation.hasBeenActive
-        else { return false }
+        // The window knows its embedder before the frame's page is committed,
+        // so this also holds for scripts that run while the frame loads.
+        guard bridge.windowDocument.window.embedder?.activation.hasBeenActive == true else { return false }
         return bridge.policy.network?.clientHints.policy?.allowsFeature("autoplay") == true
     }
 
     /// A stream with no audio is not subject to the audible-autoplay gate, but
     /// an embedded document still needs explicit autoplay delegation.
     func allowsSilentAutoplay(in bridge: ScriptBridge) -> Bool {
-        guard bridge.frames?.page?.embeddingFrame?.parent != nil else { return true }
+        guard bridge.windowDocument.window.embedder != nil else { return true }
         return bridge.policy.network?.clientHints.policy?.allowsFeature("autoplay") == true
     }
 
