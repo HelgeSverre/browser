@@ -300,6 +300,113 @@
       "w": 1280,
       "x": 5600,
       "y": 2600
+    },
+    "Permission.dc.html": {
+      "h": 800,
+      "title": "Camera and microphone prompt \u00b7 dark",
+      "w": 1280,
+      "x": 0,
+      "y": 0,
+      "page": "permissions",
+      "expand": "fill",
+      "radius": 10
+    },
+    "PermissionLight.dc.html": {
+      "h": 800,
+      "title": "Camera and microphone prompt \u00b7 light",
+      "w": 1280,
+      "x": 1360,
+      "y": 0,
+      "page": "permissions",
+      "expand": "fill",
+      "radius": 10
+    },
+    "PermissionLocation.dc.html": {
+      "h": 800,
+      "title": "Location prompt",
+      "w": 1280,
+      "x": 2720,
+      "y": 0,
+      "page": "permissions",
+      "expand": "fill",
+      "radius": 10
+    },
+    "PermissionSystem.dc.html": {
+      "h": 800,
+      "title": "macOS access turned off",
+      "w": 1280,
+      "x": 4080,
+      "y": 0,
+      "page": "permissions",
+      "expand": "fill",
+      "radius": 10
+    },
+    "PermissionInUse.dc.html": {
+      "h": 800,
+      "title": "In use \u00b7 site panel",
+      "w": 1280,
+      "x": 0,
+      "y": 1300,
+      "page": "permissions",
+      "expand": "fill",
+      "radius": 10
+    },
+    "PermissionScreen.dc.html": {
+      "h": 800,
+      "title": "Sharing a window",
+      "w": 1280,
+      "x": 1360,
+      "y": 1300,
+      "page": "permissions",
+      "expand": "fill",
+      "radius": 10
+    },
+    "PermissionBlocked.dc.html": {
+      "h": 800,
+      "title": "Blocked by a remembered answer",
+      "w": 1280,
+      "x": 2720,
+      "y": 1300,
+      "page": "permissions",
+      "expand": "fill",
+      "radius": 10
+    },
+    "PermissionQuiet.dc.html": {
+      "h": 800,
+      "title": "Quiet request \u00b7 background tabs",
+      "w": 1280,
+      "x": 4080,
+      "y": 1300,
+      "page": "permissions",
+      "expand": "fill",
+      "radius": 10
+    },
+    "PermissionOutput.dc.html": {
+      "h": 800,
+      "title": "Sound output picker",
+      "w": 1280,
+      "x": 0,
+      "y": 2600,
+      "page": "permissions",
+      "expand": "fill",
+      "radius": 10
+    },
+    "PermissionSettings.dc.html": {
+      "h": 860,
+      "title": "Settings \u00b7 site permissions",
+      "w": 1280,
+      "x": 1360,
+      "y": 2600,
+      "page": "permissions",
+      "expand": "fill"
+    },
+    "PermissionRules.dc.html": {
+      "h": 880,
+      "title": "Rules",
+      "w": 1360,
+      "x": 2720,
+      "y": 2600,
+      "page": "permissions"
     }
   },
   "createdOnFiles": {
@@ -319,7 +426,10 @@
     "t-console",
     "t-console-states",
     "t-console-kit",
-    "t-network"
+    "t-network",
+    "t-perm-ask",
+    "t-perm-after",
+    "t-perm-kit"
   ],
   "notes": {
     "t-kit": {
@@ -397,6 +507,33 @@
       "x": 0,
       "y": 3680,
       "page": "devtools"
+    },
+    "t-perm-ask": {
+      "kind": "title1",
+      "maxW": 5360,
+      "text": "Asking: one popover under the address field",
+      "w": 240,
+      "x": 0,
+      "y": -300,
+      "page": "permissions"
+    },
+    "t-perm-after": {
+      "kind": "title1",
+      "maxW": 5360,
+      "text": "While in use, and after an answer",
+      "w": 240,
+      "x": 0,
+      "y": 1000,
+      "page": "permissions"
+    },
+    "t-perm-kit": {
+      "kind": "title1",
+      "maxW": 4080,
+      "text": "Pickers, settings and rules",
+      "w": 240,
+      "x": 0,
+      "y": 2300,
+      "page": "permissions"
     }
   },
   "order": [
@@ -433,7 +570,18 @@
     "NetworkHeaders.dc.html",
     "NetworkResponse.dc.html",
     "NetworkTiming.dc.html",
-    "LinkStatus.dc.html"
+    "LinkStatus.dc.html",
+    "Permission.dc.html",
+    "PermissionLight.dc.html",
+    "PermissionLocation.dc.html",
+    "PermissionSystem.dc.html",
+    "PermissionInUse.dc.html",
+    "PermissionScreen.dc.html",
+    "PermissionBlocked.dc.html",
+    "PermissionQuiet.dc.html",
+    "PermissionOutput.dc.html",
+    "PermissionSettings.dc.html",
+    "PermissionRules.dc.html"
   ],
   "pages": [
     {
@@ -443,6 +591,10 @@
     {
       "id": "devtools",
       "name": "Console and developer tools"
+    },
+    {
+      "id": "permissions",
+      "name": "Permissions and device pickers"
     }
   ],
   "title": "Browser shell design kit"
