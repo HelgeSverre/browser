@@ -486,15 +486,12 @@ struct FramePolicyTests {
         defer { wake.finish() }
         let pending = page.observeTasks(wake)
         try #require(pending.fetching || pending.deadline != nil)
-        let end = ContinuousClock.now.advanced(by: .seconds(4))
         // A navigation that never responds must not prevent its sibling from committing.
-        while FramePolicyProtocol.requests.withLock({ $0.count }) < 3, ContinuousClock.now < end {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        try await waitUntil { FramePolicyProtocol.requests.withLock { $0.count } >= 3 }
         try #require(FramePolicyProtocol.requests.withLock { $0.contains("embedder.example.test/held") })
         if pending.deadline != nil { wake.yield() }
         let alarm = Task {
-            try await Task.sleep(until: end, clock: .continuous)
+            try await Task.sleep(for: eventWaitLimit)
             wake.finish()
         }
         defer { alarm.cancel() }
@@ -518,9 +515,7 @@ struct FramePolicyTests {
         #expect(page.url == embedder)
         #expect(page.history.previous == nil)
         #expect(page.title == "loaded")
-        while !FramePolicyProtocol.cancelled.withLock({ $0 }), ContinuousClock.now < end {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        try await waitUntil { FramePolicyProtocol.cancelled.withLock { $0 } }
         #expect(FramePolicyProtocol.cancelled.withLock { $0 })
         #expect(!page.observeTasks(wake).fetching)
     }
@@ -552,10 +547,7 @@ struct FramePolicyTests {
         try await page.prepare(session: session)
         _ = try await page.runDueTask(session: session)
         let frame = try #require(page.inlineFrames.values.first)
-        let deadline = ContinuousClock.now + .seconds(4)
-        while FramePolicyProtocol.paused.withLock({ $0 == nil }), ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        try await waitUntil { FramePolicyProtocol.paused.withLock { $0 != nil } }
         let releaseScript = try #require(FramePolicyProtocol.paused.withLock { $0 })
         // Acknowledge delivery from the listener before unblocking the parser.
         _ = try await page.evaluateConsole(
@@ -566,10 +558,8 @@ struct FramePolicyTests {
             in: page.console,
             session: session
         )
-        while !FramePolicyProtocol.requests.withLock({ $0.contains("child.example.test/received") }),
-            ContinuousClock.now < deadline
-        {
-            try await Task.sleep(for: .milliseconds(5))
+        try await waitUntil {
+            FramePolicyProtocol.requests.withLock { $0.contains("child.example.test/received") }
         }
         releaseScript()
         try await drainImports(on: page, session: session)
@@ -1047,11 +1037,8 @@ struct FramePolicyTests {
         )
         defer { page.close() }
         try await page.prepare(session: session)
-        let end = ContinuousClock.now + .seconds(3)
-        while !FramePolicyProtocol.requests.withLock({ $0.contains("embedder.example.test/held") }),
-            ContinuousClock.now < end
-        {
-            try await Task.sleep(for: .milliseconds(5))
+        try await waitUntil {
+            FramePolicyProtocol.requests.withLock { $0.contains("embedder.example.test/held") }
         }
         try #require(FramePolicyProtocol.requests.withLock { $0.contains("embedder.example.test/held") })
         _ = try await page.evaluateConsole(
@@ -1062,9 +1049,7 @@ struct FramePolicyTests {
         try #require(page.inlineFrameCount == 0)
         try await drainImports(on: page, session: session)
         // URLProtocol.stopLoading runs independently of promise rejection.
-        while !FramePolicyProtocol.cancelled.withLock({ $0 }), ContinuousClock.now < end {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        try await waitUntil { FramePolicyProtocol.cancelled.withLock { $0 } }
         #expect(FramePolicyProtocol.cancelled.withLock { $0 })
         #expect(page.title == "TypeError")
     }
@@ -1222,11 +1207,8 @@ struct FramePolicyTests {
         )
         defer { page.close() }
         try await page.prepare(session: session)
-        let deadline = ContinuousClock.now + .seconds(2)
-        while page.title != "あ", page.diagnostics.isEmpty, ContinuousClock.now < deadline {
-            if try await page.runDueTask(session: session) == nil {
-                try await Task.sleep(for: .milliseconds(5))
-            }
+        try await waitForResult(on: page, session: session) {
+            $0.title == "あ" || !$0.diagnostics.isEmpty
         }
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "あ")
@@ -1595,12 +1577,7 @@ struct FramePolicyTests {
         if event == "message" {
             let update = try await page.runDueTask(session: session)
             #expect(update?.navigation == nil)
-            let end = ContinuousClock.now + .seconds(4)
-            while frame.isLoading, ContinuousClock.now < end {
-                if try await page.runDueTask(session: session) == nil {
-                    try await Task.sleep(for: .milliseconds(5))
-                }
-            }
+            try await waitForResult(on: page, session: session) { _ in !frame.isLoading }
         }
         #expect(page.title == "https://embedder.example.test")
         #expect(page.url == embedder)
@@ -1621,7 +1598,7 @@ struct FramePolicyTests {
         let page = try await Page.load(
             embedder.appendingPathComponent("pending"),
             session: session,
-            waitingFor: .windowLoad(timeout: .seconds(4))
+            waitingFor: .windowLoad(timeout: eventWaitLimit)
         )
         defer { page.close() }
         #expect(page.inlineFrames.values.first?.page.url.path == "/arrived")
@@ -1703,9 +1680,7 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
     }
 
     static func configuration() -> URLSessionConfiguration {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [FramePolicyProtocol.self]
-        return configuration
+        .mocked(by: FramePolicyProtocol.self)
     }
 
     static func reset() {

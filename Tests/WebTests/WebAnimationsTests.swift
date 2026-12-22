@@ -595,7 +595,8 @@ import Testing
             session: session,
             viewport: LayoutViewport(size: CGSize(width: 200, height: 100))
         )
-        for _ in 0..<40 {
+        let limit = ContinuousClock.now + eventWaitLimit
+        while ContinuousClock.now < limit {
             try await page.settle(evaluating: [], for: .milliseconds(50), session: session)
             _ = try await page.evaluateConsole(
                 "document.title = log.join('|')",
@@ -635,7 +636,8 @@ import Testing
             session: session,
             viewport: LayoutViewport(size: CGSize(width: 200, height: 100))
         )
-        for _ in 0..<40 {
+        let limit = ContinuousClock.now + eventWaitLimit
+        while ContinuousClock.now < limit {
             try await page.settle(evaluating: [], for: .milliseconds(50), session: session)
             _ = try await page.evaluateConsole(
                 "document.title = log.join('|')",
