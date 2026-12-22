@@ -2119,6 +2119,90 @@ struct JavaScriptTests {
                 + "changed,changed,changed,undefined;changed,changed,changed,found;"
         )
 
+        // The same read site follows a replaced prototype, including one that lacks the property.
+        let prototypeReplaced = try run(
+            """
+            const object = Object.create({ NAME: 'first' });
+            const next = [{ NAME: 'second' }, Object.create({ NAME: 'distant' }), null];
+            let results = '';
+            for (let i = 0; i < 8; i++) {
+                if (i % 2 === 0 && i > 0) Object.setPrototypeOf(object, next[i / 2 - 1]);
+                if (i === 7) object.NAME = 'own';
+                results += object.NAME + ',';
+            }
+            return results;
+            """
+        )
+        #expect(prototypeReplaced == "first,first,second,second,distant,distant,undefined,own,")
+
+        // Deleting the shadowing property reveals the inherited one until it is added again.
+        let shadowedAgain = try run(
+            """
+            const prototype = { NAME: 'inherited' };
+            const object = Object.create(prototype);
+            let results = '';
+            for (let i = 0; i < 10; i++) {
+                if (i === 2) object.NAME = 'own';
+                if (i === 4) delete object.NAME;
+                if (i === 6) object.NAME = 'again';
+                if (i === 8) { delete object.NAME; prototype.NAME = 'changed'; }
+                results += object.NAME + ',';
+            }
+            return results;
+            """
+        )
+        #expect(
+            shadowedAgain
+                == "inherited,inherited,own,own,inherited,inherited,again,again,changed,changed,"
+        )
+
+        // `super` starts the search at one object and writes to another.
+        let superAssignment = try run(
+            """
+            class Base {}
+            Base.prototype.NAME = 'base';
+            class Derived extends Base { assign(value) { super.NAME = value; } }
+            const object = new Derived();
+            const read = (target) => target.NAME + ',';
+            let results = '';
+            for (let i = 0; i < 6; i++) {
+                if (i === 2) object.assign('own');
+                if (i === 4) object.assign('again');
+                results += object.NAME + ',' + read(object) + read(Base.prototype);
+            }
+            return results + [own(object), own(Derived.prototype)];
+            """
+        )
+        #expect(
+            superAssignment
+                == "base,base,base,base,base,base,own,own,base,own,own,base,"
+                + "again,again,base,again,again,base,true,false"
+        )
+
+        // So does `Reflect.set` with an explicit receiver.
+        let reflectSet = try run(
+            """
+            const target = { NAME: 'target' };
+            const receiver = Object.create(target);
+            const frozen = Object.freeze(Object.create(target));
+            const read = (object) => object.NAME + ',';
+            let results = '';
+            for (let i = 0; i < 6; i++) {
+                if (i === 2) results += Reflect.set(target, 'NAME', 'own', receiver) + ',';
+                if (i === 3) results += Reflect.set({}, 'NAME', 'rejected', frozen) + ',';
+                if (i === 4) results += Reflect.set({}, 'NAME', 'again', receiver) + ',';
+                results += receiver.NAME + ',' + read(receiver) + read(target) + read(frozen);
+            }
+            return results + [own(receiver), own(frozen)];
+            """
+        )
+        #expect(
+            reflectSet
+                == "target,target,target,target,target,target,target,target,"
+                + "true,own,own,target,target,false,own,own,target,target,"
+                + "true,again,again,target,target,again,again,target,target,true,false"
+        )
+
         let orderAndAttributes = try run(
             """
             class Fields { first = 1; NAME = 2; constructor() { this.last = 3; } }
