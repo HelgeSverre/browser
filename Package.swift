@@ -155,6 +155,8 @@ let package = Package(
             dependencies: ["Web", "Layout", "Graphics", "HTML", "DOM", "Networking", "ConformanceSupport"]
         ),
         .testTarget(name: "PixelTestTests", dependencies: ["PixelTest"]),
+        // Reads the sources as text. Without dependencies it runs before anything else is built.
+        .testTarget(name: "SourceIndependenceTests"),
         .testTarget(
             name: "BrowserTests",
             dependencies: [

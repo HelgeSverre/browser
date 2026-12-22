@@ -1,8 +1,6 @@
 import Foundation
 import Testing
 
-@testable import Browser
-
 @Suite("Engine and behavior tests are independent of reference pages")
 struct SourceIndependenceTests {
     @Test(arguments: ["Sources", "Tests"])
@@ -37,14 +35,6 @@ struct SourceIndependenceTests {
         #expect(matches(in: "/* www.Example.Invalid */", markers: markers) == ["example.invalid"])
         #expect(matches(in: #"let selector = ".UNIQUE-test-id""#, markers: markers) == [".unique-test-id"])
         #expect(matches(in: "node.matches(selector)", markers: markers).isEmpty)
-    }
-
-    @Test func startupOnlyOpensAnExplicitAddress() {
-        #expect(Browser.initialAddress(in: ["Browser"]) == nil)
-        #expect(Browser.initialAddress(in: ["Browser", "-psn_0_123", ""]) == nil)
-        for address in ["example.org", "https://example.net/docs?x=3#part"] {
-            #expect(Browser.initialAddress(in: ["Browser", address]) == address)
-        }
     }
 
     @Test func shellModulesStayOutOfTheEngine() throws {
@@ -94,11 +84,11 @@ struct SourceIndependenceTests {
         let source = """
             import Foundation
             @testable import Browser
-            public import struct Interface.Theme
+            public import struct Graphics.Color
             // import Profile
             let text = "import Workspace"
             """
-        #expect(imports(in: source) == ["Foundation", "Browser", "Interface"])
+        #expect(imports(in: source) == ["Foundation", "Browser", "Graphics"])
     }
 
     private func imports(in source: String) -> [String] {

@@ -108,6 +108,14 @@ struct AutomationLaunchTests {
         )
     }
 
+    @Test func startupOnlyOpensAnExplicitAddress() {
+        #expect(Browser.initialAddress(in: ["Browser"]) == nil)
+        #expect(Browser.initialAddress(in: ["Browser", "-psn_0_123", ""]) == nil)
+        for address in ["example.org", "https://example.net/docs?x=3#part"] {
+            #expect(Browser.initialAddress(in: ["Browser", address]) == address)
+        }
+    }
+
     @Test func parsesProfileAppearanceEndOfOptionsAndMacOSLaunchTokens() {
         let parsed = AutomationLaunchOptions.parse([
             "Browser",
