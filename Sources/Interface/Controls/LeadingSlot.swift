@@ -3,11 +3,11 @@ import AppKit
 /// Hosts an item's leading mark at a fixed side. A spinner replaces the mark while loading.
 final class LeadingSlot: NSView {
     var leading: Leading = .none {
-        didSet { if leading != oldValue { rebuild() } }
+        didSet { if !isLoading, leading != oldValue { updateContent() } }
     }
 
     var isLoading = false {
-        didSet { if isLoading != oldValue { rebuild() } }
+        didSet { if isLoading != oldValue { updateContent() } }
     }
 
     /// Colour of an icon mark.
@@ -36,9 +36,7 @@ final class LeadingSlot: NSView {
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    private func rebuild() {
-        content?.removeFromSuperview()
-        content = nil
+    private func updateContent() {
         let view: NSView?
         if isLoading {
             view = Spinner()
@@ -51,6 +49,12 @@ final class LeadingSlot: NSView {
                 glyph.ink = ink
                 view = glyph
             case .letter(let text, let hue):
+                // Replacing the text field on each title change accumulates AppKit layout observations.
+                if let current = content as? LetterTile {
+                    current.text = text
+                    current.hue = hue
+                    return
+                }
                 view = LetterTile(text, hue: hue, size: tile)
             case .image(let image):
                 let picture = NSImageView(image: image)
@@ -59,11 +63,12 @@ final class LeadingSlot: NSView {
                 view = picture
             }
         }
+        content?.removeFromSuperview()
+        content = view
         if let view {
             view.frame = bounds
             view.autoresizingMask = [.width, .height]
             addSubview(view)
         }
-        content = view
     }
 }

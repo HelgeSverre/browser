@@ -353,6 +353,24 @@ struct ComponentTests {
         #expect(!turns())
     }
 
+    @Test func changingTheLeadingMarkReusesTheTileAndDoesNotRestartLoading() throws {
+        let slot = LeadingSlot(side: 16, tile: .regular)
+        slot.leading = .letter("Notes", .blue)
+        let tile = try #require(slot.subviews.first as? LetterTile)
+        slot.leading = .letter("draft", .green)
+        #expect(slot.subviews.first === tile)
+        #expect(tile.subviews.compactMap { $0 as? Label }.first?.text == "D")
+        #expect(tile.hue == .green)
+
+        slot.isLoading = true
+        let spinner = try #require(slot.spinner)
+        let image = NSImage(size: slot.bounds.size)
+        slot.leading = .image(image)
+        #expect(slot.spinner === spinner)
+        slot.isLoading = false
+        #expect((slot.subviews.first as? NSImageView)?.image === image)
+    }
+
     @Test func tabItemRoutesPressesToSelectAndClose() {
         let tab = TabItem("Notes", leading: .letter("Notes", .green))
         tab.frame = NSRect(x: 0, y: 0, width: 168, height: 28)
