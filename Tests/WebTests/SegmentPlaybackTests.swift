@@ -27,22 +27,8 @@ import VideoToolbox
     @Test(arguments: [(8_000, 0), (44_100, 19)])
     func playbackStartsAtTheFirstSampleAndWaitsAtTheBufferEnd(rate: Int, offset: Int) throws {
         let sampleCount = 4_000
-        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: 1))
         func silence(at start: Int) throws -> CMSampleBuffer {
-            let bytes = try CMBlockBuffer(length: sampleCount * MemoryLayout<Float>.size)
-            try bytes.fillDataBytes(with: 0)
-            let timing = CMSampleTimingInfo(
-                duration: CMTime(value: 1, timescale: Int32(rate)),
-                presentationTimeStamp: CMTime(value: Int64(start), timescale: Int32(rate)),
-                decodeTimeStamp: .invalid
-            )
-            return try CMSampleBuffer(
-                dataBuffer: bytes,
-                formatDescription: format.formatDescription,
-                numSamples: sampleCount,
-                sampleTimings: [timing],
-                sampleSizes: [MemoryLayout<Float>.size]
-            )
+            try silentSamples(rate: rate, start: start, count: sampleCount)
         }
         let playback = SegmentPlayback { _ in }
         defer { playback.stop() }
@@ -63,6 +49,36 @@ import VideoToolbox
         try playback.append([silence(at: next)])
         #expect(playback.playing)
         #expect(abs(playback.currentTime - end) < 1 / Double(rate))
+    }
+
+    @Test func returningToTheDefaultOutputKeepsSettingsAndPlayback() async throws {
+        let rate = 44_100
+        let playback = SegmentPlayback { _ in }
+        defer { playback.stop() }
+        try playback.setOutputDevice(nil)
+        playback.muted = true
+        playback.volume = 0.25
+        playback.setActiveStreams([.audio])
+        try playback.append((0..<20).map { try silentSamples(rate: rate, start: $0 * rate, count: rate) })
+        #expect(playback.play())
+        try playback.setOutputDevice("another-output")
+        try playback.setOutputDevice(nil)
+
+        #expect(playback.playing && playback.muted && playback.volume == 0.25)
+        let start = playback.currentTime
+        let deadline = ContinuousClock.now + .seconds(10)
+        while playback.currentTime < start + 0.1, .now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(playback.playing && playback.currentTime >= start + 0.1)
+
+        playback.pause()
+        try playback.setOutputDevice("another-output")
+        let paused = playback.currentTime
+        try playback.setOutputDevice(nil)
+        #expect(!playback.playing && playback.currentTime == paused)
+        playback.stop()
+        try playback.setOutputDevice(nil)
     }
 
     @Test func decodesTimestampedAppendsInMediaOrder() throws {
@@ -112,6 +128,24 @@ import VideoToolbox
         #expect(playback.playing == (gapTicks < 2))
         #expect(playback.buffered.count == (gapTicks < 2 ? 1 : 2))
     }
+}
+
+private func silentSamples(rate: Int, start: Int, count: Int) throws -> CMSampleBuffer {
+    let format = try #require(AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: 1))
+    let bytes = try CMBlockBuffer(length: count * MemoryLayout<Float>.size)
+    try bytes.fillDataBytes(with: 0)
+    let timing = CMSampleTimingInfo(
+        duration: CMTime(value: 1, timescale: Int32(rate)),
+        presentationTimeStamp: CMTime(value: Int64(start), timescale: Int32(rate)),
+        decodeTimeStamp: .invalid
+    )
+    return try CMSampleBuffer(
+        dataBuffer: bytes,
+        formatDescription: format.formatDescription,
+        numSamples: count,
+        sampleTimings: [timing],
+        sampleSizes: [MemoryLayout<Float>.size]
+    )
 }
 
 private final class CompressedFrames {
