@@ -363,6 +363,16 @@ struct ComponentTests {
         #expect(tile.hue == .green)
 
         slot.isLoading = true
+        #expect(tile.isHiddenOrHasHiddenAncestor || tile.superview == nil)
+        slot.leading = .letter("Welcome", .teal)
+        slot.isLoading = false
+        #expect(slot.spinner == nil)
+        #expect(slot.subviews.first === tile)
+        #expect(!tile.isHidden)
+        #expect(tile.text == "Welcome")
+        #expect(tile.hue == .teal)
+
+        slot.isLoading = true
         let spinner = try #require(slot.spinner)
         let image = NSImage(size: slot.bounds.size)
         slot.leading = .image(image)
