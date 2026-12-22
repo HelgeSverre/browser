@@ -1183,6 +1183,32 @@ struct FramePolicyTests {
         #expect(colors["new"] == Color(0, 0, 1, 1))
     }
 
+    @Test func elementsNameTheDestinationOfTheirRequests() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <link rel="stylesheet" href="/parent.css">
+                <script src="/script.js"></script>
+                <img src="/pixel.png">
+                <iframe src="/note.txt"></iframe>
+                <object data="/vector.svg"></object>
+                <script>fetch("/data.xml")</script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        let expected = [
+            "/parent.css": "style", "/script.js": "script", "/pixel.png": "image", "/note.txt": "iframe",
+            "/vector.svg": "object", "/data.xml": "empty",
+        ]
+        try await waitUntil { FramePolicyProtocol.destinations.withLock { $0.count == expected.count } }
+        #expect(FramePolicyProtocol.destinations.withLock { $0 } == expected)
+        let referrers = FramePolicyProtocol.headers.withLock { $0 }
+        for path in expected.keys { #expect(referrers[path] == embedder.absoluteString, "\(path)") }
+    }
+
     @Test func lastModifiedIsTheResponseTimeInLocalTime() async throws {
         FramePolicyProtocol.reset()
         let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
@@ -1749,6 +1775,7 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
     static let referrers = Mutex<[String?]>([])
     static let cookies = Mutex<[String?]>([])
     static let headers = Mutex<[String: String]>([:])
+    static let destinations = Mutex<[String: String]>([:])
     static let cancelled = Mutex(false)
     static let paused = Mutex<(@Sendable () -> Void)?>(nil)
 
@@ -1768,6 +1795,7 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
         referrers.withLock { $0.removeAll() }
         cookies.withLock { $0.removeAll() }
         headers.withLock { $0.removeAll() }
+        destinations.withLock { $0.removeAll() }
         cancelled.withLock { $0 = false }
     }
 
@@ -1788,6 +1816,9 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
         Self.referrers.withLock { $0.append(request.value(forHTTPHeaderField: "Referer")) }
         Self.cookies.withLock { $0.append(request.value(forHTTPHeaderField: "Cookie")) }
         Self.headers.withLock { $0[url.path] = request.value(forHTTPHeaderField: "Referer") ?? "" }
+        Self.destinations.withLock {
+            $0[url.path] = request.value(forHTTPHeaderField: "Sec-Fetch-Dest")
+        }
         guard url.path != "/held" else { return }
         let response: HTTPURLResponse
         switch (url.host, url.path) {

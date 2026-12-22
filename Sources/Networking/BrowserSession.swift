@@ -21,6 +21,15 @@ public enum NavigationSource: Sendable, Equatable {
         case .userReload, .scriptReload: .reloadRevalidatingCacheData
         }
     }
+
+    /// The document a request to `url` comes from; nil when the user asked for it.
+    fileprivate func initiator(of url: URL) -> URL? {
+        switch self {
+        case .direct, .userReload: nil
+        case .initiatedBy(let document): document
+        case .scriptReload: url
+        }
+    }
 }
 
 public struct Response: Sendable {
@@ -426,7 +435,7 @@ public actor BrowserSession {
         referrerPolicy: ReferrerPolicy = .strictOriginWhenCrossOrigin,
         secureContext: URL? = nil,
         maxBytes: Int = .max,
-        defaultAccept: String? = nil,
+        destination: RequestDestination? = nil,
         inspector: NetworkLog.Source? = nil,
         formPost: FormPost? = nil,
         opaqueInitiator: Bool = false,
@@ -459,7 +468,9 @@ public actor BrowserSession {
                 requestPolicy: requestPolicy,
                 form: formPost.map { FormRequest($0, from: initiator) },
                 referrer: initiator.map { RequestReferrer($0, policy: referrerPolicy) },
-                defaultAccept: defaultAccept,
+                destination: destination ?? (topLevel == nil ? .document : .empty),
+                initiator: secureContext ?? referrer ?? topLevel,
+                opaqueInitiator: opaqueInitiator,
                 downloadFolder: downloadFolder,
                 maxBytes: maxBytes,
                 inspector: inspector,
@@ -507,6 +518,9 @@ public actor BrowserSession {
                 requestPolicy: requestPolicy,
                 form: formPost.map { FormRequest($0, from: provenance.initiator) },
                 referrer: referrer,
+                destination: .document,
+                initiator: source.initiator(of: url),
+                opaqueInitiator: opaqueInitiator,
                 downloadFolder: downloadFolder,
                 inspector: inspector,
                 clientHints: clientHints
@@ -548,7 +562,7 @@ public actor BrowserSession {
         requestPolicy: ResourceRequestPolicy?,
         opaqueImport: Bool = false,
         method: FetchMethod = .get,
-        defaultAccept: String? = nil,
+        destination: RequestDestination = .empty,
         inspector: NetworkLog.Source? = nil,
         clientHints: ClientHintContext? = nil
     ) async throws -> Response {
@@ -563,7 +577,7 @@ public actor BrowserSession {
                 requestPolicy: requestPolicy,
                 opaqueImport: opaqueImport,
                 method: method,
-                defaultAccept: defaultAccept,
+                destination: destination,
                 inspector: inspector,
                 clientHints: clientHints
             )
@@ -641,6 +655,8 @@ public actor BrowserSession {
                 requestPolicy: requestPolicy,
                 referrer: RequestReferrer(documentURL, policy: .strictOriginWhenCrossOrigin),
                 requestHeaders: headers,
+                destination: .video,
+                initiator: documentURL,
                 streaming: true,
                 inspector: inspector,
                 clientHints: nil
@@ -671,7 +687,7 @@ public actor BrowserSession {
         var opaqueImport: Bool = false
         var method: FetchMethod = .get
         var headers: AuthorRequestHeaders = .init()
-        var defaultAccept: String? = nil
+        var destination = RequestDestination.empty
         var cacheMode: FetchCacheMode = .default
         var inspector: NetworkLog.Source? = nil
         var streaming: Bool = false
@@ -690,7 +706,10 @@ public actor BrowserSession {
         var form: FormRequest? = nil
         var referrer: RequestReferrer? = nil
         var requestHeaders: [String: String] = [:]
-        var defaultAccept: String? = nil
+        var destination = RequestDestination.empty
+        /// The document that made the request; nil when the user did.
+        var initiator: URL? = nil
+        var opaqueInitiator = false
         var opaqueImport: Bool = false
         var downloadFolder: URL? = nil
         var streaming: Bool = false
@@ -731,13 +750,37 @@ public actor BrowserSession {
                 requestPolicy: options.requestPolicy,
                 script: script,
                 referrer: options.referrer,
-                defaultAccept: options.defaultAccept,
+                destination: options.destination,
+                initiator: options.owner,
+                opaqueInitiator: options.opaqueOrigin,
                 opaqueImport: options.opaqueImport,
                 streaming: options.streaming,
                 maxBytes: options.maxBytes,
                 inspector: options.inspector,
                 clientHints: options.clientHints
             )
+        )
+    }
+
+    /// Fetch Metadata §2 leaves out requests to URLs that are not potentially trustworthy.
+    private static func metadata(for url: URL, site: FetchMetadata.Site, options: RequestOptions)
+        -> FetchMetadata?
+    {
+        guard url.scheme?.lowercased() == "https" || url.isLoopbackAddress else { return nil }
+        let destination = options.destination
+        let mode =
+            if destination.isNavigation {
+                "navigate"
+            } else if let script = options.script, !options.opaqueImport {
+                (script.fetchMode ?? (destination == .worker ? .sameOrigin : .cors)).rawValue
+            } else {
+                ScriptFetchMode.noCORS.rawValue
+            }
+        return FetchMetadata(
+            destination: destination,
+            mode: mode,
+            site: site,
+            isUserActivated: destination == .document && options.initiator == nil
         )
     }
 
@@ -752,7 +795,6 @@ public actor BrowserSession {
         let cachePolicy = options.cachePolicy
         let requestPolicy = options.requestPolicy
         let requestHeaders = options.requestHeaders
-        let defaultAccept = options.defaultAccept
         let opaqueImport = options.opaqueImport
         let downloadFolder = options.downloadFolder
         let streaming = options.streaming
@@ -772,6 +814,8 @@ public actor BrowserSession {
         var crossedSite = cookieSite == nil
         var redirects = 0
         var crossedOrigin = false
+        // A redirect back to the initiator's site does not make the chain closer again.
+        var fetchSite = FetchMetadata.Site.none
         var timingAllowPassed = true
         let clientOrigin = (options.script == nil ? secureContext : site).flatMap(HTTPOrigin.init)
         let checkTimingAccess = (options.script != nil && !opaqueImport) || timingForDocument
@@ -795,7 +839,13 @@ public actor BrowserSession {
                 // Once a hop crosses sites, returning to the original site cannot
                 // restore stricter cookies for the remainder of this chain.
                 crossedSite = crossedSite || schemefulSite(current) != cookieSite
-                let metadata = script?.metadata(for: current, crossedSite: crossedSite)
+                if let initiator = options.initiator {
+                    fetchSite = max(
+                        fetchSite,
+                        options.opaqueInitiator ? .crossSite : .init(from: initiator, to: current)
+                    )
+                }
+                let metadata = Self.metadata(for: current, site: fetchSite, options: options)
                 let cookieContext: CookieContext =
                     crossedSite ? kind.crossSiteContext(for: method) : .sameSite
                 guard requestPolicy?.allows(current) ?? true else { throw BrowserSessionError.policyRejected }
@@ -805,19 +855,24 @@ public actor BrowserSession {
                     forHTTPHeaderField: "User-Agent"
                 )
                 request.httpShouldHandleCookies = false
-                if let defaultAccept {
-                    request.setValue(defaultAccept, forHTTPHeaderField: "Accept")
+                request.setValue(
+                    PreferredLanguages.header(for: PreferredLanguages.current),
+                    forHTTPHeaderField: "Accept-Language"
+                )
+                request.setValue(options.destination.accept, forHTTPHeaderField: "Accept")
+                if options.destination.isNavigation {
+                    request.setValue("1", forHTTPHeaderField: "Upgrade-Insecure-Requests")
                 }
                 if !opaqueImport, let script {
                     script.apply(
                         to: &request,
                         referrerPolicy: currentReferrer?.policy ?? .strictOriginWhenCrossOrigin
                     )
-                    metadata?.apply(to: &request)
                     // Foundation can uppercase additional methods. Never send a different
                     // method from the one the caller requested and the server authorized.
                     guard request.httpMethod == method else { throw BrowserSessionError.policyRejected }
                 }
+                metadata?.apply(to: &request)
                 for (name, value) in requestHeaders { request.setValue(value, forHTTPHeaderField: name) }
                 let referer = currentReferrer?.header(for: current)
                 if let script, let check {

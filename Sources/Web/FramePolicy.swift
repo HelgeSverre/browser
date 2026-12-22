@@ -75,6 +75,7 @@ struct FramePolicy: Sendable {
     let referrerPolicy: ReferrerPolicy
     private let sourceLists: [CSPSourceList]
     let network: DocumentNetwork?
+    private let destination: RequestDestination
     let submission: FormNavigation?
     /// A link may load an embedding page's address, and shows an error document when it fails.
     let followsLink: Bool
@@ -120,6 +121,7 @@ struct FramePolicy: Sendable {
             ?? referrerPolicy
             ?? policy?.referrerPolicy
             ?? .strictOriginWhenCrossOrigin
+        destination = isObject ? .object : .iframe
         network = policy?.network
         sourceLists = (isObject ? policy?.objectSources : policy?.frameSources) ?? []
     }
@@ -133,6 +135,7 @@ struct FramePolicy: Sendable {
             referrer: source,
             referrerPolicy: referrerPolicy,
             secureContext: source,
+            destination: destination,
             inspector: inspector,
             formPost: submission?.post,
             opaqueInitiator: opaqueInitiator,

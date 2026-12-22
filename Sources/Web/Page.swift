@@ -2661,7 +2661,7 @@ public final class Page {
             policy: policy
         )
         let sources = Set(elements).union(cssImages.map { ImageResource($0) })
-        async let imageFiles = resources.fetchImages(sources)
+        async let imageFiles = resources.fetchImages(sources, referrerPolicy: policy.referrerPolicy)
         guard let fonts = documentFonts else { throw CancellationError() }
         fonts.policy = policy
         let target = viewport ?? LayoutViewport(size: .zero)
