@@ -5,8 +5,9 @@ import Synchronization
 
 struct InlineFrameContext: Sendable {
     let ancestorURLs: [URL]
-    let sandboxedOrigin: Bool
+    var sandboxedOrigin: Bool
     var allowsForms = true
+    var allowedNavigation = FrameSandbox.Navigation.unrestricted
     var name = ""
     var sessionStorage: LocalStorage?
     var window: WindowIdentity?
@@ -27,6 +28,7 @@ struct InlineFrameContext: Sendable {
         embeddedBy url: URL,
         sandboxedOrigin: Bool,
         allowsForms: Bool,
+        allowedNavigation: FrameSandbox.Navigation,
         name: String,
         sessionStorage: LocalStorage
     ) -> Self {
@@ -34,6 +36,7 @@ struct InlineFrameContext: Sendable {
             ancestorURLs: [url] + ancestorURLs,
             sandboxedOrigin: sandboxedOrigin,
             allowsForms: allowsForms,
+            allowedNavigation: allowedNavigation,
             name: name,
             sessionStorage: sessionStorage
         )
@@ -56,23 +59,52 @@ final class FrameNavigation {
             weak var parsing: WindowDocument?
         }
         let state = Mutex(State())
+
+        func takeResult() -> Prepared? {
+            state.withLock {
+                let result = $0.result
+                $0.result = nil
+                return result
+            }
+        }
     }
 
     final class Prepared: Sendable {
+        /// A response that leaves the frame's document in place.
+        enum Transfer: Sendable {
+            case download(Download)
+            case blocked
+        }
+
         let image: Response?
         let timing: PerformanceTimeline.ResourceTiming?
+        let transfer: Transfer?
+        /// Why the page is an error document instead of the one requested.
+        let failure: PageDiagnostic?
         private let page: Mutex<Page?>
 
-        fileprivate init(_ child: sending Page, timing: PerformanceTimeline.ResourceTiming?) {
+        fileprivate init(
+            _ child: sending Page,
+            timing: PerformanceTimeline.ResourceTiming? = nil,
+            failure: PageDiagnostic? = nil
+        ) {
             self.timing = timing
+            self.failure = failure
             image = nil
+            transfer = nil
             page = Mutex(child)
         }
 
-        fileprivate init(image: Response) {
+        fileprivate init(image: Response? = nil, transfer: Transfer? = nil) {
             self.image = image
+            self.transfer = transfer
             timing = nil
+            failure = nil
             page = Mutex(nil)
+        }
+
+        fileprivate func cancelDownload() {
+            if case .download(let download) = transfer { download.cancel() }
         }
 
         func takePage() -> sending Page? {
@@ -108,62 +140,21 @@ final class FrameNavigation {
         let timeOrigin = now()
         task = Task { [delivery] in
             let prepared: Prepared?
-            func load() async throws -> Prepared {
-                let response: Response
-                let inheritedPolicy: ScriptPolicy?
-                let baseURL: URL?
-                switch source {
-                case .network(let url):
-                    response = try await policy.load(url, using: session)
-                    guard
-                        policy.submission != nil
-                            || !context.ancestorURLs.contains(where: {
-                                $0.hasSameDocumentURL(as: response.url)
-                            })
-                    else { throw URLError(.cannotLoadFromNetwork) }
-                    inheritedPolicy = nil
-                    baseURL = nil
-                case .inline(let html, let base, let parentPolicy, let navigation):
-                    response = Response(
-                        data: Data(html.utf8),
-                        url: policy.embedderURL,
-                        status: 200,
-                        mimeType: "text/html",
-                        navigationContext: navigation
-                    )
-                    inheritedPolicy = parentPolicy.inheritedByFrame(ancestors: context.ancestorURLs)
-                    baseURL = base
-                }
-                try Task.checkCancellation()
-                if isObject {
-                    guard (200..<300).contains(response.status), ![204, 205].contains(response.status)
-                    else { throw URLError(.badServerResponse) }
-                    if let type = response.mimeType?.lowercased(), type.hasPrefix("image/"),
-                        type != "image/svg+xml"
-                    {
-                        return Prepared(image: response)
-                    }
-                }
-                let allowScripts = scripting && policy.sandbox.allowsScripts
-
-                let content: NavigatedDocument.Content
-                if case .inline(let html, _, _, _) = source {
-                    // srcdoc is already a string. A meta declaration cannot reinterpret its code points.
-                    content = .init(html: html, document: nil, charset: nil)
-                } else {
-                    content = NavigatedDocument.content(for: response)
-                }
-                if isObject, content.document == nil, let type = response.mimeType,
-                    type.lowercased() != "text/html"
-                {
-                    throw URLError(.cannotDecodeContentData)
-                }
+            func prepare(
+                _ response: Response,
+                content: sending NavigatedDocument.Content,
+                context: InlineFrameContext,
+                scripting: Bool,
+                inheriting inheritedPolicy: ScriptPolicy? = nil,
+                baseURL: URL? = nil,
+                failure: PageDiagnostic? = nil
+            ) async throws -> Prepared {
                 var childContext = context
                 childContext.delivery = delivery
                 let child = Page(
                     html: content.html,
                     url: response.url,
-                    scripting: allowScripts,
+                    scripting: scripting,
                     navigationContext: response.navigationContext,
                     inlineFrameContext: childContext,
                     visibility: visibility,
@@ -203,25 +194,118 @@ final class FrameNavigation {
                         opaqueClient: policy.opaqueEmbedder
                     )
                 }
-                return Prepared(child, timing: timing)
+                return Prepared(child, timing: timing, failure: failure)
+            }
+            /// HTML §7.4.5 replaces the document with one that reports the error. Its opaque
+            /// origin keeps the embedding page from reading it.
+            func errorDocument(for error: any Error) async throws -> Prepared {
+                var context = context
+                context.sandboxedOrigin = true
+                let rejected = if case BrowserSessionError.policyRejected = error { true } else { false }
+                let html = "<title>Error</title><p>This page could not be loaded.</p>"
+                return try await prepare(
+                    Response(
+                        data: Data(html.utf8),
+                        url: URL(string: "about:error")!,
+                        status: 200,
+                        mimeType: "text/html"
+                    ),
+                    content: .init(html: html, document: nil, charset: nil),
+                    context: context,
+                    scripting: false,
+                    failure: rejected ? .navigationPolicyRejected : .resourceLoadFailure
+                )
+            }
+            func load() async throws -> Prepared {
+                let response: Response
+                let inheritedPolicy: ScriptPolicy?
+                let baseURL: URL?
+                switch source {
+                case .network(let url):
+                    response = try await policy.load(url, using: session)
+                    if let download = response.download {
+                        // HTML §7.4.5: both the link's document and the frame must allow it.
+                        guard policy.allowsDownloads, context.allowedNavigation.contains(.downloads) else {
+                            download.cancel()
+                            return Prepared(transfer: .blocked)
+                        }
+                        return Prepared(transfer: .download(download))
+                    }
+                    guard
+                        policy.submission != nil || policy.followsLink
+                            || !context.ancestorURLs.contains(where: {
+                                $0.hasSameDocumentURL(as: response.url)
+                            })
+                    else { throw URLError(.cannotLoadFromNetwork) }
+                    inheritedPolicy = nil
+                    baseURL = nil
+                case .inline(let html, let base, let parentPolicy, let navigation):
+                    response = Response(
+                        data: Data(html.utf8),
+                        url: policy.embedderURL,
+                        status: 200,
+                        mimeType: "text/html",
+                        navigationContext: navigation
+                    )
+                    inheritedPolicy = parentPolicy.inheritedByFrame(ancestors: context.ancestorURLs)
+                    baseURL = base
+                }
+                try Task.checkCancellation()
+                if isObject {
+                    guard (200..<300).contains(response.status), ![204, 205].contains(response.status)
+                    else { throw URLError(.badServerResponse) }
+                    if let type = response.mimeType?.lowercased(), type.hasPrefix("image/"),
+                        type != "image/svg+xml"
+                    {
+                        return Prepared(image: response)
+                    }
+                }
+                let content: NavigatedDocument.Content
+                if case .inline(let html, _, _, _) = source {
+                    // srcdoc is already a string. A meta declaration cannot reinterpret its code points.
+                    content = .init(html: html, document: nil, charset: nil)
+                } else {
+                    content = NavigatedDocument.content(for: response)
+                }
+                if isObject, content.document == nil, let type = response.mimeType,
+                    type.lowercased() != "text/html"
+                {
+                    throw URLError(.cannotDecodeContentData)
+                }
+                return try await prepare(
+                    response,
+                    content: content,
+                    context: context,
+                    scripting: scripting && policy.sandbox.allowsScripts,
+                    inheriting: inheritedPolicy,
+                    baseURL: baseURL
+                )
             }
             do {
                 prepared = try await load()
             } catch {
-                prepared = nil
+                prepared =
+                    policy.followsLink && !Task.isCancelled ? try? await errorDocument(for: error) : nil
             }
-            guard !Task.isCancelled else { return }
             let ready = now()
             let wake = delivery.state.withLock {
                 $0.result = prepared
                 $0.ready = ready
                 return $0.wake
             }
+            // Check after storing the result, so that either this task or deinit cancels its download.
+            guard !Task.isCancelled else {
+                delivery.takeResult()?.cancelDownload()
+                return
+            }
             wake?.yield()
         }
     }
 
-    deinit { task.cancel() }
+    deinit {
+        task.cancel()
+        delivery.takeResult()?.cancelDownload()
+    }
 
     func observe(_ wake: AsyncStream<Void>.Continuation) {
         delivery.state.withLock { $0.wake = wake }
@@ -230,11 +314,5 @@ final class FrameNavigation {
     var ready: ContinuousClock.Instant? { delivery.state.withLock { $0.ready } }
     var messageDestination: WindowDocument? { delivery.state.withLock { $0.parsing } }
 
-    func takeResult() -> Prepared? {
-        delivery.state.withLock {
-            let result = $0.result
-            $0.result = nil
-            return result
-        }
-    }
+    func takeResult() -> Prepared? { delivery.takeResult() }
 }

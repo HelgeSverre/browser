@@ -58,6 +58,33 @@ extension ViewportTests {
         #expect(tab.page == .start)
     }
 
+    @Test func aFileLinkedFromAFrameIsSavedAndLeavesTheFrameInPlace() async throws {
+        let browser = makeBrowser()
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let tab = browser.openTab()
+        defer { tab.close() }
+        await load("/framed-file", in: tab)
+        // The folder is read when the link is followed, not when the page loads.
+        browser.profile.settings.update { $0.downloadFolder = folder.path }
+        let viewport = tab.viewport
+        func links() -> [String] { viewport.frameData?.focusTargets.compactMap(\.href) ?? [] }
+        try await waitFor { links() == ["/bytes-data"] }
+        try click(viewport, at: CGRect(x: 10, y: 10, width: 0, height: 0))
+        try await waitFor { !browser.downloads.entries.isEmpty }
+        let entry = try #require(browser.downloads.entries.first)
+        await browser.downloads.waitForCompletion(of: entry.id)
+        guard case .saved(let url) = browser.downloads.entries.first?.state else {
+            Issue.record("Expected a saved response")
+            return
+        }
+        #expect(url.deletingLastPathComponent().lastPathComponent == folder.lastPathComponent)
+        #expect(try Data(contentsOf: url) == Data([0, 1, 127, 255]))
+        #expect(tab.current?.path == "/framed-file")
+        #expect(links() == ["/bytes-data"])
+    }
+
     @Test(arguments: [false, true])
     func downloadsOutliveTheirTabUntilCancelledInAnotherWindowOrAtQuit(quitting: Bool) async throws {
         _ = NSApplication.shared
