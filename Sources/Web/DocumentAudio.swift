@@ -117,6 +117,11 @@ final class DocumentAudio {
         setTabMuted(!muted)
     }
 
+    /// A loading frame can already play, but the tab cannot mute it or show
+    /// that it plays. Keep it silent until `attachDescendant` applies the
+    /// tab's own mute state.
+    func muteUntilAttached() { setTabMuted(true) }
+
     /// Add a committed child document to this document's tab-audio tree.
     func attachDescendant(_ audio: DocumentAudio) {
         guard audio !== self else { return }

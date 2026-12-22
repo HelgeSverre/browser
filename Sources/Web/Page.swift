@@ -1223,6 +1223,7 @@ public final class Page {
         now: @escaping @Sendable () -> ContinuousClock.Instant
     ) async throws {
         close()
+        if windowDocument.window.embedder != nil { audio.muteUntilAttached() }
         documentNetwork = network
         documentReferrer = policies.referrer
         // Headless renders use the initial output canvas as a fixed virtual display.
