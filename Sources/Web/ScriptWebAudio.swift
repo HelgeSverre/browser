@@ -1,413 +1,526 @@
+import DOM
 import Foundation
 import JavaScript
-import WebRTC
 
-/// A small, document-owned Web Audio graph. Its destination source is kept
-/// independent of JavaScript so it can be consumed by the WebRTC media queue.
-/// The render cadence is ten milliseconds, which is the native frame duration
-/// accepted by the RTP audio packetizer at the context sample rate.
-final class ScriptWebAudioContext: @unchecked Sendable {
-    static let sampleRate = 48_000
-    static let framesPerRender = 480
+/// Script-visible state of an AudioContext or OfflineAudioContext.
+final class ScriptAudioContextState: ScriptEventTarget {
+    let graph: ScriptAudioGraph
+    let target = DOMEventTarget()
+    let listeners: ScriptEventListeners
+    fileprivate(set) weak var object: JSObject?
+    fileprivate var destination: JSObject?
+    /// Started sources stay alive until they finish, so that `ended` can fire.
+    fileprivate var playing: [(id: AudioGraph.NodeID, node: JSObject)] = []
+    /// The state script sees. Changes made by rendering arrive in a document task.
+    fileprivate var state = "suspended"
+    /// Promises that settle once the context reaches the given state.
+    fileprivate var transitions: [(state: String, promise: JSHostPromise)] = []
 
-    private let lock = NSLock()
-    private var oscillators: [ObjectIdentifier: ScriptWebAudioOscillator] = [:]
-    private var destinations: [ObjectIdentifier: ScriptWebAudioDestinationSource] = [:]
-    private var timer: DispatchSourceTimer?
-    private var timestamp: UInt32 = 0
-    private var state = "running"
-    private let automaticallyRenders: Bool
-
-    init(automaticallyRenders: Bool = true) {
-        self.automaticallyRenders = automaticallyRenders
+    fileprivate init(graph: ScriptAudioGraph, object: JSObject, events: EventInterfaces) {
+        self.graph = graph
+        self.object = object
+        listeners = events.listeners.forSingleTarget()
     }
 
-    deinit { timer?.cancel() }
-
-    var currentState: String { lock.withLock { state } }
-
-    func makeDestination() -> ScriptWebAudioDestinationSource {
-        let destination = ScriptWebAudioDestinationSource(context: self)
-        lock.withLock { destinations[ObjectIdentifier(destination)] = destination }
-        return destination
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        listeners.visitReferences(&graph)
+        graph.visit(destination.map(JSValue.object))
+        playing.claimStorage()
+        for (_, node) in playing { graph.visit(.object(node)) }
+        transitions.claimStorage()
+        for (_, promise) in transitions { graph.visit(promise) }
     }
 
-    func add(_ oscillator: ScriptWebAudioOscillator) {
-        lock.withLock { oscillators[ObjectIdentifier(oscillator)] = oscillator }
+    func releaseReferences() {
+        listeners.removeAll()
+        destination = nil
+        playing = []
+        transitions = []
+    }
+}
+
+/// Brings results of the rendering threads back to the document thread.
+final class ScriptWebAudioTasks: ScriptMediaRequestQueue {
+    fileprivate enum Message: Sendable {
+        case change(ScriptWebAudioContext.Change)
+        case rendered(ScriptOfflineAudioGraph.Result)
     }
 
-    func remove(_ oscillator: ScriptWebAudioOscillator) {
-        _ = lock.withLock { oscillators.removeValue(forKey: ObjectIdentifier(oscillator)) }
-    }
+    private struct WeakState { weak var state: ScriptAudioContextState? }
 
-    func updateRendering() {
-        guard automaticallyRenders else { return }
-        let shouldRender = lock.withLock {
-            state == "running" && destinations.values.contains(where: \.hasHandlers)
+    private let inbox = DocumentInbox<(context: UUID, message: Message)>()
+    private var contexts: [UUID: WeakState] = [:]
+    /// Contexts that must reach script even if it dropped them: offline ones
+    /// being rendered and live ones being consumed.
+    private var active: [UUID: JSObject] = [:]
+    private var rendering = Set<UUID>()
+    private var isClosed = false
+    fileprivate var handle: ((ScriptAudioContextState, Message) -> Void)?
+
+    /// A document is not settled while it waits for an offline result.
+    var hasPending: Bool { !rendering.isEmpty }
+    var nextDeadline: ContinuousClock.Instant? { inbox.nextDeadline }
+
+    func observe(_ wake: @escaping @Sendable () -> Void) { inbox.observe(wake) }
+
+    func deliver(before deadline: ContinuousClock.Instant?) {
+        guard let (context, message) = inbox.take(before: deadline)?.message,
+            let state = contexts[context]?.state
+        else { return }
+        // Finishing gives up the only reference to a context that script dropped.
+        withExtendedLifetime(state.object) {
+            if case .rendered = message {
+                rendering.remove(context)
+                active[context] = nil
+            }
+            handle?(state, message)
         }
-        if shouldRender {
-            startTimerIfNeeded()
-        } else {
-            stopTimer()
-        }
     }
 
-    func close() {
-        let destinations = lock.withLock { () -> [ScriptWebAudioDestinationSource] in
-            guard state != "closed" else { return [] }
-            state = "closed"
-            let output = Array(self.destinations.values)
-            self.destinations.removeAll()
-            self.oscillators.removeAll()
-            return output
-        }
-        stopTimer()
-        destinations.forEach { $0.suspendOutput() }
-    }
-
-    private func startTimerIfNeeded() {
-        let timer = lock.withLock { () -> DispatchSourceTimer? in
-            guard state == "running", self.timer == nil else { return nil }
-            let timer = DispatchSource.makeTimerSource(queue: .global(qos: .userInitiated))
-            self.timer = timer
-            return timer
-        }
-        guard let timer else { return }
-        timer.schedule(deadline: .now(), repeating: .milliseconds(10))
-        timer.setEventHandler { [weak self] in self?.render() }
-        timer.resume()
-    }
-
-    private func stopTimer() {
-        let timer = lock.withLock { () -> DispatchSourceTimer? in
-            defer { self.timer = nil }
-            return self.timer
-        }
-        timer?.setEventHandler {}
-        timer?.cancel()
-    }
-
-    func render() {
-        let state = lock.withLock {
-            () -> (UInt32, [ScriptWebAudioOscillator], [ScriptWebAudioDestinationSource])? in
-            guard self.state == "running" else { return nil }
-            let oscillators = oscillators.values.filter(\.started)
-            let destinations = destinations.values.filter(\.hasHandlers)
-            guard !destinations.isEmpty else { return nil }
-            let timestamp = self.timestamp
-            self.timestamp &+= UInt32(Self.framesPerRender)
-            return (timestamp, oscillators, destinations)
-        }
-        guard let state else {
-            updateRendering()
+    fileprivate func register(_ state: ScriptAudioContextState) {
+        guard !isClosed else {
+            state.graph.close()
             return
         }
-        var mixed = Dictionary(
-            uniqueKeysWithValues: state.2.map {
-                (ObjectIdentifier($0), Array(repeating: Double.zero, count: Self.framesPerRender))
-            }
-        )
-        for oscillator in state.1 {
-            let rendered = oscillator.render(sampleCount: Self.framesPerRender, sampleRate: Self.sampleRate)
-            for destination in state.2 where rendered.destinations.contains(ObjectIdentifier(destination)) {
-                guard var output = mixed[ObjectIdentifier(destination)] else { continue }
-                for index in output.indices { output[index] += rendered.samples[index] }
-                mixed[ObjectIdentifier(destination)] = output
-            }
+        contexts = contexts.filter { $0.value.state != nil }
+        contexts[state.graph.identifier] = WeakState(state: state)
+        guard let live = state.graph as? ScriptWebAudioContext else { return }
+        let context = live.identifier
+        live.observe { [inbox] in inbox.post((context, .change($0)), at: .now) }
+    }
+
+    fileprivate func setActive(_ isActive: Bool, _ state: ScriptAudioContextState) {
+        active[state.graph.identifier] = isActive ? state.object : nil
+    }
+
+    fileprivate func render(_ graph: ScriptOfflineAudioGraph, for state: ScriptAudioContextState) {
+        guard !isClosed, let destination = state.destination?.hostState as? ScriptAudioNodeState else {
+            return
         }
-        for destination in state.2 {
-            guard let output = mixed[ObjectIdentifier(destination)] else { continue }
-            let samples = output.map {
-                Int16((min(max($0, -1), 1) * Double(Int16.max)).rounded())
-            }
-            guard let pcm = try? RTCPCMFrame(samples: samples, sampleRate: Self.sampleRate, channelCount: 1)
-            else { continue }
-            destination.deliver(.audio(pcm, timestamp: state.0))
-        }
+        let context = graph.identifier
+        rendering.insert(context)
+        setActive(true, state)
+        graph.render(destination.node.id) { [inbox] in inbox.post((context, .rendered($0)), at: .now) }
+    }
+
+    func cancelAll() {
+        isClosed = true
+        for context in contexts.values { context.state?.graph.close() }
+        contexts = [:]
+        active = [:]
+        rendering = []
+        handle = nil
+        inbox.removeAll { _ in true }
     }
 }
 
-final class ScriptWebAudioDestinationSource: ScriptMediaRawFrameSource, @unchecked Sendable {
-    private weak var context: ScriptWebAudioContext?
-    private let lock = NSLock()
-    private var handlers: [UUID: (RTCTrackRawFrame) -> Void] = [:]
-    private var outputSuspended = false
-    private var stopped = false
-
-    init(context: ScriptWebAudioContext) { self.context = context }
-
-    var audioSettings: ScriptAudioSettings? {
-        .init(
-            sampleRate: Double(ScriptWebAudioContext.sampleRate),
-            sampleSize: Int(MemoryLayout<Int16>.size * 8),
-            channelCount: 1,
-            latency: Double(ScriptWebAudioContext.framesPerRender) / Double(ScriptWebAudioContext.sampleRate)
-        )
-    }
-
-    var hasHandlers: Bool { lock.withLock { !handlers.isEmpty && !outputSuspended && !stopped } }
-
-    func addRawFrameHandler(_ handler: @escaping (RTCTrackRawFrame) -> Void) -> UUID {
-        let identifier = UUID()
-        lock.withLock { handlers[identifier] = handler }
-        context?.updateRendering()
-        return identifier
-    }
-
-    func removeRawFrameHandler(_ identifier: UUID) {
-        _ = lock.withLock { handlers.removeValue(forKey: identifier) }
-        context?.updateRendering()
-    }
-
-    func deliver(_ frame: RTCTrackRawFrame) {
-        let handlers = lock.withLock { stopped || outputSuspended ? [] : Array(handlers.values) }
-        handlers.forEach { $0(frame) }
-    }
-
-    func suspendOutput() {
-        lock.withLock { outputSuspended = true }
-        context?.updateRendering()
-    }
-
-    func stop() {
-        let didStop = lock.withLock { () -> Bool in
-            guard !stopped else { return false }
-            stopped = true
-            handlers.removeAll()
-            return true
-        }
-        if didStop { context?.updateRendering() }
-    }
-}
-
-final class ScriptWebAudioOscillator: @unchecked Sendable {
-    private let lock = NSLock()
-    private weak var context: ScriptWebAudioContext?
-    private var phase = 0.0
-    private var frequency = 440.0
-    private var isStarted = false
-    private var hasStarted = false
-    private var destinations = Set<ObjectIdentifier>()
-
-    init(context: ScriptWebAudioContext) {
-        self.context = context
-        context.add(self)
-    }
-
-    func setFrequency(_ frequency: Double) {
-        lock.withLock { self.frequency = frequency.isFinite && frequency >= 0 ? frequency : 440 }
-    }
-
-    var currentFrequency: Double { lock.withLock { frequency } }
-    var started: Bool { lock.withLock { isStarted } }
-
-    func connect(to destination: ScriptWebAudioDestinationSource) {
-        _ = lock.withLock { destinations.insert(ObjectIdentifier(destination)) }
-    }
-
-    func start() throws {
-        try lock.withLock {
-            guard !hasStarted else {
-                throw JSHostException("InvalidStateError", "Oscillator already started")
-            }
-            isStarted = true
-            hasStarted = true
-        }
-    }
-
-    func stop() throws {
-        try lock.withLock {
-            guard hasStarted else { throw JSHostException("InvalidStateError", "Oscillator has not started") }
-            isStarted = false
-        }
-        context?.remove(self)
-    }
-
-    func render(sampleCount: Int, sampleRate: Int) -> (samples: [Double], destinations: Set<ObjectIdentifier>)
-    {
-        let parameters = lock.withLock { (phase, frequency, isStarted, destinations) }
-        guard parameters.2, !parameters.3.isEmpty else { return ([], []) }
-        var phase = parameters.0
-        let frequency = min(parameters.1, Double(sampleRate) / 2)
-        let step = 2 * Double.pi * (frequency / Double(sampleRate))
-        var samples: [Double] = []
-        samples.reserveCapacity(sampleCount)
-        for _ in 0..<sampleCount {
-            samples.append(sin(phase))
-            phase += step
-            if phase >= 2 * Double.pi { phase.formTruncatingRemainder(dividingBy: 2 * Double.pi) }
-        }
-        lock.withLock { self.phase = phase }
-        return (samples, parameters.3)
-    }
-}
-
-private final class ScriptWebAudioDestinationNode {
-    let source: ScriptWebAudioDestinationSource
-
-    init(source: ScriptWebAudioDestinationSource) { self.source = source }
-}
-
-private final class ScriptWebAudioOscillatorNode {
-    let oscillator: ScriptWebAudioOscillator
-    let frequency: ScriptWebAudioParam
-
-    init(_ oscillator: ScriptWebAudioOscillator) {
-        self.oscillator = oscillator
-        frequency = ScriptWebAudioParam(
-            get: { oscillator.currentFrequency },
-            set: { oscillator.setFrequency($0) }
-        )
-    }
-}
-
-private final class ScriptWebAudioParam {
-    private let setter: (Double) -> Void
-    private let getter: () -> Double
-
-    init(get: @escaping () -> Double, set: @escaping (Double) -> Void) {
-        getter = get
-        setter = set
-    }
-
-    var value: Double { getter() }
-    func update(_ value: Double) { setter(value) }
-}
-
-enum ScriptWebAudio {
-    private static let destinationStreamSlot = JSHostSlot("webAudioDestinationStream")
-    private static let oscillatorFrequencySlot = JSHostSlot("webAudioOscillatorFrequency")
-    private static let ownerContextSlot = JSHostSlot("webAudioOwnerContext")
+/// Web Audio bindings for one realm. Speaker output is not implemented, so an
+/// AudioContext reports "running" only while a MediaStream consumer drives it.
+final class ScriptWebAudio {
+    private weak var bridge: ScriptBridge?
+    private weak var realm: JSContext?
+    private weak var events: EventInterfaces?
+    private let tasks: ScriptWebAudioTasks
+    private let bufferPrototype: JSObject
+    private let completionPrototype: JSObject
+    private let destinationPrototype: JSObject
+    private let nodes: ScriptAudioNodes
+    private static let renderedBuffer = JSHostSlot("renderedBuffer")
 
     static func install(in bridge: ScriptBridge) {
-        let context = bridge.context
-        let destination = context.installHostInterface("MediaStreamAudioDestinationNode") { interface in
-            interface.getter("stream") { receiver in
-                guard case .object(let object) = receiver,
-                    object.hostState is ScriptWebAudioDestinationNode
-                else {
-                    throw JSError.type(
-                        "MediaStreamAudioDestinationNode stream requires a destination receiver"
-                    )
-                }
-                guard let stream = destinationStreamSlot[object] else {
-                    throw JSError.host("MediaStreamAudioDestinationNode stream is unavailable")
-                }
-                return stream
-            }
-        }
+        let audio = ScriptWebAudio(bridge)
+        let base = audio.installBaseContext()
+        audio.installContext(inheriting: base)
+        audio.installOfflineContext(inheriting: base)
+        bridge.webAudio.handle = { [audio] in audio.deliver($1, to: $0) }
+    }
 
-        let parameter = context.installHostInterface("AudioParam") { interface in
-            interface.accessor(
-                "value",
-                get: { receiver in
-                    guard case .object(let object) = receiver,
-                        let parameter = object.hostState as? ScriptWebAudioParam
-                    else { throw JSError.type("AudioParam value requires an AudioParam receiver") }
-                    return .number(parameter.value)
-                },
-                set: { [weak context] receiver, value in
-                    guard case .object(let object) = receiver,
-                        let parameter = object.hostState as? ScriptWebAudioParam
-                    else { throw JSError.type("AudioParam value requires an AudioParam receiver") }
-                    guard let context else { throw JSError.host("AudioParam realm closed") }
-                    parameter.update(try context.number(value))
-                }
+    private init(_ bridge: ScriptBridge) {
+        self.bridge = bridge
+        realm = bridge.context
+        events = bridge.events
+        tasks = bridge.webAudio
+        bufferPrototype = Self.installBuffer(in: bridge.context)
+        completionPrototype = Self.installCompletionEvent(in: bridge.context, events: bridge.events)
+        nodes = ScriptAudioNodes(in: bridge)
+        destinationPrototype = nodes.destinationPrototype
+    }
+
+    private func context() throws -> JSContext {
+        guard let realm else { throw JSError.host("AudioContext realm closed") }
+        return realm
+    }
+
+    // MARK: AudioBuffer
+
+    private static func installBuffer(in context: JSContext) -> JSObject {
+        let interface = context.installHostInterface("AudioBuffer", length: 1) {
+            [weak context] object, arguments in
+            guard let context else { throw JSError.host("AudioBuffer realm closed") }
+            let options = try ScriptAudioOptions(arguments.first, in: context)
+            guard let length = try options.unsignedLong("length") else {
+                throw JSError.type("AudioBufferOptions.length is required")
+            }
+            let channelCount = try options.unsignedLong("numberOfChannels") ?? 1
+            guard let sampleRate = try options.float("sampleRate") else {
+                throw JSError.type("AudioBufferOptions.sampleRate is required")
+            }
+            object.hostState = try ScriptAudioBuffer(
+                channelCount: channelCount,
+                length: length,
+                sampleRate: sampleRate
             )
         }
-
-        let oscillator = context.installHostInterface("OscillatorNode") { interface in
-            interface.getter("frequency") { [weak context] receiver in
-                guard case .object(let object) = receiver,
-                    let node = object.hostState as? ScriptWebAudioOscillatorNode
-                else { throw JSError.type("OscillatorNode frequency requires an OscillatorNode receiver") }
-                if let parameterObject = oscillatorFrequencySlot[object] { return parameterObject }
-                guard let context else { throw JSError.host("OscillatorNode realm closed") }
-                let parameterObject = context.makeHostObject(prototype: parameter)
-                parameterObject.hostState = node.frequency
-                oscillatorFrequencySlot[object] = .object(parameterObject)
-                return .object(parameterObject)
-            }
-            interface.method("connect", length: 1) { receiver, arguments in
-                guard case .object(let object) = receiver,
-                    let node = object.hostState as? ScriptWebAudioOscillatorNode,
-                    case .object(let target) = arguments.first,
-                    let destinationNode = target.hostState as? ScriptWebAudioDestinationNode
-                else {
-                    throw JSError.type("OscillatorNode connect requires a MediaStreamAudioDestinationNode")
+        interface.getter("sampleRate") { .number(Double(try ScriptAudioBuffer.require($0).sampleRate)) }
+        interface.getter("length") { .number(Double(try ScriptAudioBuffer.require($0).length)) }
+        interface.getter("duration") { .number(try ScriptAudioBuffer.require($0).duration) }
+        interface.getter("numberOfChannels") {
+            .number(Double(try ScriptAudioBuffer.require($0).channelCount))
+        }
+        interface.method("getChannelData", length: 1) { [weak context] receiver, arguments in
+            let buffer = try ScriptAudioBuffer.require(receiver)
+            guard let context else { throw JSError.host("AudioBuffer realm closed") }
+            let channel = try context.audioUnsignedLong(try arguments.required(0))
+            return try buffer.channelData(channel, in: context)
+        }
+        for (name, copiesOut) in [("copyFromChannel", true), ("copyToChannel", false)] {
+            interface.method(name, length: 2) { [weak context] receiver, arguments in
+                let buffer = try ScriptAudioBuffer.require(receiver)
+                guard let context else { throw JSError.host("AudioBuffer realm closed") }
+                let samples = try arguments.required(0)
+                let channel = try context.audioUnsignedLong(try arguments.required(1))
+                let offset = try arguments.optional(2).map(context.audioUnsignedLong) ?? 0
+                if copiesOut {
+                    try buffer.copy(from: channel, offset: offset, to: samples, in: context)
+                } else {
+                    try buffer.copy(samples, to: channel, offset: offset, in: context)
                 }
-                guard case .object(let from)? = ownerContextSlot[object],
-                    case .object(let to)? = ownerContextSlot[target], from === to
-                else {
-                    throw JSHostException("InvalidAccessError", "Audio nodes belong to different contexts")
-                }
-                node.oscillator.connect(to: destinationNode.source)
-                return .object(target)
-            }
-            interface.method("start", length: 0) { receiver, _ in
-                guard case .object(let object) = receiver,
-                    let node = object.hostState as? ScriptWebAudioOscillatorNode
-                else { throw JSError.type("OscillatorNode start requires an OscillatorNode receiver") }
-                try node.oscillator.start()
-                return .undefined
-            }
-            interface.method("stop", length: 0) { receiver, _ in
-                guard case .object(let object) = receiver,
-                    let node = object.hostState as? ScriptWebAudioOscillatorNode
-                else { throw JSError.type("OscillatorNode stop requires an OscillatorNode receiver") }
-                try node.oscillator.stop()
                 return .undefined
             }
         }
+        return interface.prototype
+    }
 
-        let audioContext = context.installHostInterface("AudioContext", length: 0) { object, _ in
-            object.hostState = ScriptWebAudioContext()
-        }
-        audioContext.getter("sampleRate") { receiver in
-            _ = try requireAudioContext(receiver)
-            return .number(Double(ScriptWebAudioContext.sampleRate))
-        }
-        audioContext.getter("state") { receiver in .string(try requireAudioContext(receiver).currentState) }
-        audioContext.method("createMediaStreamDestination", length: 0) {
-            [weak bridge, weak context] receiver, _ in
-            guard let bridge, let context else { throw JSError.host("AudioContext realm closed") }
-            let audioContext = try requireAudioContext(receiver)
-            guard audioContext.currentState != "closed" else {
-                throw JSHostException("InvalidStateError", "AudioContext is closed")
+    private func wrap(_ buffer: ScriptAudioBuffer, in context: JSContext) -> JSObject {
+        let object = context.makeHostObject(prototype: bufferPrototype)
+        object.hostState = buffer
+        return object
+    }
+
+    private static func installCompletionEvent(in context: JSContext, events: EventInterfaces) -> JSObject {
+        let interface = context.installHostInterface(
+            "OfflineAudioCompletionEvent",
+            length: 2,
+            inheriting: events.eventPrototype
+        ) { [weak context, weak events] object, arguments in
+            guard let context, let events else { throw JSError.host("Event realm closed") }
+            let options = try events.initializeConstructedEvent(object, arguments: arguments)
+            guard case .object = options else {
+                throw JSError.type("OfflineAudioCompletionEventInit.renderedBuffer is required")
             }
-            let source = audioContext.makeDestination()
-            let stream = try ScriptMedia.makeLocalStream(kind: .audio, source: source, in: bridge)
-            let object = context.makeHostObject(prototype: destination)
-            object.hostState = ScriptWebAudioDestinationNode(source: source)
-            destinationStreamSlot[object] = .object(stream)
-            if case .object(let owner) = receiver { ownerContextSlot[object] = .object(owner) }
-            return .object(object)
+            let buffer = try context.property("renderedBuffer", of: options)
+            _ = try ScriptAudioBuffer.require(buffer)
+            renderedBuffer[object] = buffer
         }
-        audioContext.method("createOscillator", length: 0) { [weak context] receiver, _ in
-            guard let context else { throw JSError.host("AudioContext realm closed") }
-            let state = try requireAudioContext(receiver)
-            guard state.currentState != "closed" else {
-                throw JSHostException("InvalidStateError", "AudioContext is closed")
+        interface.getter("renderedBuffer") { receiver in
+            guard case .object(let object) = receiver, let buffer = renderedBuffer[object] else {
+                throw JSError.type("Expected an OfflineAudioCompletionEvent")
             }
-            let object = context.makeHostObject(prototype: oscillator)
-            object.hostState = ScriptWebAudioOscillatorNode(.init(context: state))
-            if case .object(let owner) = receiver { ownerContextSlot[object] = .object(owner) }
-            return .object(object)
+            return buffer
         }
-        audioContext.method("close", length: 0) { [weak context] receiver, _ in
-            guard let context else { throw JSError.host("AudioContext realm closed") }
-            let audioContext = try requireAudioContext(receiver)
-            audioContext.close()
-            let promise = try context.makePromise()
-            try context.resolve(promise, with: .undefined)
-            return promise.value
+        return interface.prototype
+    }
+
+    // MARK: Contexts
+
+    private static func require(_ receiver: JSValue) throws -> (JSObject, ScriptAudioContextState) {
+        guard case .object(let object) = receiver,
+            let state = object.hostState as? ScriptAudioContextState
+        else { throw JSError.type("Expected a BaseAudioContext receiver") }
+        return (object, state)
+    }
+
+    private static func requireLive(
+        _ receiver: JSValue
+    ) throws -> (object: JSObject, state: ScriptAudioContextState, live: ScriptWebAudioContext) {
+        let (object, state) = try require(receiver)
+        guard let live = state.graph as? ScriptWebAudioContext else {
+            throw JSError.type("Expected an AudioContext receiver")
+        }
+        return (object, state, live)
+    }
+
+    private static func requireOffline(
+        _ receiver: JSValue
+    ) throws -> (state: ScriptAudioContextState, graph: ScriptOfflineAudioGraph) {
+        let (_, state) = try require(receiver)
+        guard let graph = state.graph as? ScriptOfflineAudioGraph else {
+            throw JSError.type("Expected an OfflineAudioContext receiver")
+        }
+        return (state, graph)
+    }
+
+    private func installBaseContext() -> JSObject {
+        guard let bridge else { preconditionFailure("The bridge outlives its installation") }
+        return bridge.context.installHostInterface(
+            "BaseAudioContext",
+            inheriting: bridge.events.targetPrototype
+        ) { interface in
+            interface.getter("destination") { receiver in
+                try Self.require(receiver).1.destination.map(JSValue.object) ?? .undefined
+            }
+            interface.getter("sampleRate") { .number(try Self.require($0).1.graph.sampleRate) }
+            interface.getter("currentTime") { .number(try Self.require($0).1.graph.currentTime) }
+            interface.getter("state") { .string(try Self.require($0).1.state) }
+            interface.getter("renderQuantumSize") { receiver in
+                _ = try Self.require(receiver)
+                return .number(Double(AudioGraph.quantum))
+            }
+            Self.installHandler("statechange", on: interface)
+            interface.method("createBuffer", length: 3) { [self] receiver, arguments in
+                _ = try Self.require(receiver)
+                let context = try context()
+                let channelCount = try context.audioUnsignedLong(try arguments.required(0))
+                let length = try context.audioUnsignedLong(try arguments.required(1))
+                let sampleRate = try context.audioFloat(try arguments.required(2))
+                let buffer = try ScriptAudioBuffer(
+                    channelCount: channelCount,
+                    length: length,
+                    sampleRate: sampleRate
+                )
+                return .object(wrap(buffer, in: context))
+            }
+            for (name, kind) in ScriptAudioNodes.factories {
+                interface.method(name, length: 0) { [nodes] receiver, arguments in
+                    .object(try nodes.make(kind, in: Self.require(receiver).0, arguments: arguments))
+                }
+            }
+        }
+    }
+
+    private static func installHandler(_ type: String, on interface: JSHostInterface) {
+        interface.accessor(
+            "on" + type,
+            get: { receiver in
+                let (_, state) = try require(receiver)
+                return state.listeners.handler(type, on: state.target)
+            },
+            set: { receiver, value in
+                let (_, state) = try require(receiver)
+                state.listeners.setHandler(type, on: state.target, to: value)
+            }
+        )
+    }
+
+    private func initialize(
+        _ object: JSObject,
+        graph: ScriptAudioGraph,
+        channelCount: Int,
+        isOffline: Bool
+    ) throws {
+        guard let events else { throw JSError.host("AudioContext realm closed") }
+        let state = ScriptAudioContextState(graph: graph, object: object, events: events)
+        object.hostState = state
+        let destination = try context().makeHostObject(prototype: destinationPrototype)
+        destination.hostState = ScriptAudioNodeState(
+            .destination(limit: channelCount, isFixed: isOffline),
+            node: ScriptAudioNode(
+                .destination,
+                in: graph,
+                inputs: 1,
+                channels: .init(count: channelCount, mode: .explicit)
+            ),
+            context: object,
+            inputs: 1,
+            outputs: 1,
+            events: events
+        )
+        state.destination = destination
+        tasks.register(state)
+    }
+
+    private func installContext(inheriting base: JSObject) {
+        guard let context = realm else { return }
+        let interface = context.installHostInterface("AudioContext", length: 0, inheriting: base) {
+            [self] object, arguments in
+            let options = try ScriptAudioOptions(arguments.first, in: self.context())
+            let sampleRate = try options.float("sampleRate") ?? Float(ScriptWebAudioContext.sampleRate)
+            guard ScriptAudioBuffer.sampleRates.contains(sampleRate) else {
+                throw JSHostException("NotSupportedError", "The sample rate is outside the supported range")
+            }
+            try initialize(
+                object,
+                graph: ScriptWebAudioContext(sampleRate: Double(sampleRate)),
+                channelCount: 2,
+                isOffline: false
+            )
+        }
+        interface.method("createMediaStreamDestination", length: 0) { [nodes] receiver, arguments in
+            .object(try nodes.make(.stream, in: Self.requireLive(receiver).object, arguments: arguments))
+        }
+        for (name, state) in [("resume", "running"), ("suspend", "suspended"), ("close", "closed")] {
+            interface.method(name, length: 0) { [self] receiver, _ in
+                try promise { context, promise in
+                    let (_, audio, live) = try Self.requireLive(receiver)
+                    guard live.currentState != "closed" else {
+                        throw JSHostException("InvalidStateError", "The AudioContext is closed")
+                    }
+                    if state == "closed" { live.close() } else { live.setSuspended(state == "suspended") }
+                    // Without a consumer the context is not allowed to start,
+                    // and resume() stays pending until one appears.
+                    audio.transitions.append((state, promise))
+                    try settle(audio, as: live.currentState)
+                }
+            }
+        }
+    }
+
+    private func installOfflineContext(inheriting base: JSObject) {
+        guard let context = realm else { return }
+        let interface = context.installHostInterface("OfflineAudioContext", length: 1, inheriting: base) {
+            [self] object, arguments in
+            let context = try self.context()
+            let channelCount: Int
+            let length: Int
+            let sampleRate: Float
+            if arguments.count > 1 {
+                channelCount = try context.audioUnsignedLong(arguments[0])
+                length = try context.audioUnsignedLong(arguments[1])
+                sampleRate = try context.audioFloat(try arguments.required(2))
+            } else {
+                let options = try ScriptAudioOptions(try arguments.required(0), in: context)
+                guard let requested = try options.unsignedLong("length") else {
+                    throw JSError.type("OfflineAudioContextOptions.length is required")
+                }
+                length = requested
+                channelCount = try options.unsignedLong("numberOfChannels") ?? 1
+                guard let rate = try options.float("sampleRate") else {
+                    throw JSError.type("OfflineAudioContextOptions.sampleRate is required")
+                }
+                sampleRate = rate
+            }
+            try ScriptAudioBuffer.validate(channelCount: channelCount, length: length, sampleRate: sampleRate)
+            try initialize(
+                object,
+                graph: ScriptOfflineAudioGraph(
+                    channelCount: channelCount,
+                    length: length,
+                    sampleRate: Double(sampleRate)
+                ),
+                channelCount: channelCount,
+                isOffline: true
+            )
+        }
+        interface.getter("length") { .number(Double(try Self.requireOffline($0).graph.length)) }
+        Self.installHandler("complete", on: interface)
+        interface.method("startRendering", length: 0) { [self] receiver, _ in
+            try promise { _, promise in
+                let (state, graph) = try Self.requireOffline(receiver)
+                guard state.state == "suspended", state.transitions.isEmpty else {
+                    throw JSHostException("InvalidStateError", "Rendering has already started")
+                }
+                try ScriptAudioBuffer.requireMemory(channelCount: graph.channelCount, length: graph.length)
+                state.transitions.append(("closed", promise))
+                setState("running", of: state)
+                tasks.render(graph, for: state)
+            }
+        }
+    }
+
+    /// Runs a promise-returning operation, whose failures become rejections.
+    private func promise(_ body: (JSContext, JSHostPromise) throws -> Void) throws -> JSValue {
+        let context = try context()
+        let promise = try context.makePromise()
+        try context.withExceptionCapture { take in
+            do {
+                try body(context, promise)
+            } catch {
+                let reason = try take().map(context.rejectionReason) ?? error
+                try context.reject(promise, because: reason)
+            }
+        }
+        return promise.value
+    }
+
+    // MARK: Delivery
+
+    private func deliver(_ message: ScriptWebAudioTasks.Message, to state: ScriptAudioContextState) {
+        do {
+            switch message {
+            case .change(.ended(let sources)): try end(sources, in: state)
+            case .change(.state):
+                if let live = state.graph as? ScriptWebAudioContext {
+                    try settle(state, as: live.currentState)
+                }
+            case .rendered(let result): try finish(result, for: state)
+            }
+        } catch {
+            bridge?.reportException(error)
+        }
+    }
+
+    private func end(_ sources: [AudioGraph.NodeID], in state: ScriptAudioContextState) throws {
+        for id in sources {
+            guard let index = state.playing.firstIndex(where: { $0.id == id }) else { continue }
+            let node = state.playing.remove(at: index).node
+            try events?.dispatch(DOMEvent(type: "ended"), on: node)
+        }
+    }
+
+    /// Match a live context to the state that its graph reached.
+    private func settle(_ state: ScriptAudioContextState, as current: String) throws {
+        let context = try context()
+        tasks.setActive(current == "running", state)
+        if current == "closed" { state.playing = [] }
+        let settled = state.transitions.filter { $0.state == current }
+        state.transitions.removeAll { $0.state == current }
+        for (_, promise) in settled { try context.resolve(promise, with: .undefined) }
+        setState(current, of: state)
+    }
+
+    private func setState(_ value: String, of state: ScriptAudioContextState) {
+        guard state.state != value, let object = state.object else { return }
+        state.state = value
+        bridge?.timers.queueTask(for: object) { [weak events] _ in
+            try events?.dispatch(DOMEvent(type: "statechange"), on: object)
+        }
+    }
+
+    private func finish(_ result: ScriptOfflineAudioGraph.Result, for state: ScriptAudioContextState) throws {
+        guard let object = state.object, let graph = state.graph as? ScriptOfflineAudioGraph else { return }
+        let context = try context()
+        graph.adopt(result)
+        try end(result.ended, in: state)
+        state.playing = []
+        let buffer = ScriptAudioBuffer(channels: result.channels, sampleRate: Float(graph.sampleRate))
+        let rendered = JSValue.object(wrap(buffer, in: context))
+        for (_, promise) in state.transitions { try context.resolve(promise, with: rendered) }
+        state.transitions = []
+        setState("closed", of: state)
+        bridge?.timers.queueTask(for: object) { [weak self] _ in
+            guard let self else { return }
+            try events?.dispatch(DOMEvent(type: "complete"), on: object, prototype: completionPrototype) {
+                Self.renderedBuffer[$0] = rendered
+            }
         }
     }
 }
 
-private func requireAudioContext(_ receiver: JSValue) throws -> ScriptWebAudioContext {
-    guard case .object(let object) = receiver, let context = object.hostState as? ScriptWebAudioContext else {
-        throw JSError.type("AudioContext operation requires an AudioContext receiver")
+extension ScriptAudioContextState {
+    func didStart(_ id: AudioGraph.NodeID, _ node: JSObject) { playing.append((id, node)) }
+}
+
+extension [JSValue] {
+    func required(_ index: Int) throws -> JSValue {
+        guard indices.contains(index) else {
+            throw JSError.type("\(index + 1) arguments required, but only \(count) present")
+        }
+        return self[index]
     }
-    return context
+
+    func optional(_ index: Int) -> JSValue? {
+        guard indices.contains(index) else { return nil }
+        if case .undefined = self[index] { return nil }
+        return self[index]
+    }
 }
