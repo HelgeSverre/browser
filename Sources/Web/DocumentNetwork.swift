@@ -28,10 +28,21 @@ struct DocumentNetwork: Sendable {
         return copy
     }
 
-    init(navigation: NetworkLog.Navigation?, hints: ClientHintContext = .navigation) {
+    /// A nested document keeps its own console state and reports to the same tab.
+    func nested() -> Self {
+        var copy = Self(navigation: navigation, hints: clientHints, parentConsole: console)
+        copy.timing = timing
+        return copy
+    }
+
+    init(
+        navigation: NetworkLog.Navigation?,
+        hints: ClientHintContext = .navigation,
+        parentConsole: PageConsole? = nil
+    ) {
         self.navigation = navigation
         settings = Settings(hints)
-        console = PageConsole(start: navigation?.start ?? .now)
+        console = PageConsole(start: navigation?.start ?? .now, parent: parentConsole)
     }
 
     func source(
