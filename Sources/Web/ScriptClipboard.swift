@@ -227,6 +227,31 @@ enum ScriptClipboard {
         }
     }
 
+    /// Runs `read` once the document may read the clipboard: at once when the
+    /// host has allowed it or has no opinion, otherwise after the host's reply.
+    private static func withReadAccess(
+        in bridge: ScriptBridge,
+        settling promise: JSHostPromise,
+        _ read: @escaping (ScriptBridge) throws -> Void
+    ) throws {
+        try checkAccess(in: bridge, feature: "clipboard-read")
+        let denied = JSHostException("NotAllowedError", "Clipboard read permission was denied")
+        let state = bridge.permissionGate.resolve("clipboard-read") { [weak bridge] state in
+            guard let bridge, !bridge.isClosed else { return }
+            do {
+                guard state == .granted else { throw denied }
+                try read(bridge)
+            } catch {
+                try? bridge.context.reject(promise, because: error)
+            }
+        }
+        switch state {
+        case nil, .granted: try read(bridge)
+        case .denied: throw denied
+        case .prompt: break
+        }
+    }
+
     static func install(in bridge: ScriptBridge) -> JSObject {
         let context = bridge.context
         let freeze = context.objectFreeze()
@@ -496,9 +521,10 @@ enum ScriptClipboard {
                 let promise = try context.makePromise()
                 do {
                     try requireClipboard(receiver)
-                    try Self.checkAccess(in: bridge, feature: "clipboard-read")
-                    let text = bridge.clipboard.readText()
-                    try context.resolve(promise, with: .string(text))
+                    try Self.withReadAccess(in: bridge, settling: promise) { bridge in
+                        let text = bridge.clipboard.readText()
+                        try bridge.context.resolve(promise, with: .string(text))
+                    }
                 } catch {
                     try context.reject(promise, because: error)
                 }
@@ -569,57 +595,62 @@ enum ScriptClipboard {
                             throw JSError.type("Invalid ClipboardUnsanitizedFormats")
                         }
                     }
-                    try Self.checkAccess(in: bridge, feature: "clipboard-read")
-                    let records = bridge.clipboard.read()
-                    guard let blobPrototype = bridge.fetches.bodyPrototypes?.blob else {
-                        throw JSError.host("Blob prototype unavailable")
-                    }
-                    var resultItems: [JSValue] = []
-                    for record in records {
-                        let entries: [(type: String, value: JSValue)] = record.representations.compactMap {
-                            guard Self.supports($0.type) else { return nil }
-                            let data: Data
-                            switch $0.type {
-                            case "text/html":
-                                data =
-                                    unsanitizedFormats.contains("text/html")
-                                    ? $0.data
-                                    : ClipboardSanitizer.sanitizeHTML($0.data)
-                            case "image/svg+xml":
-                                data =
-                                    unsanitizedFormats.contains("image/svg+xml")
-                                    ? $0.data
-                                    : ClipboardSanitizer.sanitizeSVG($0.data)
-                            case "image/png":
-                                if unsanitizedFormats.contains("image/png") {
-                                    data = $0.data
-                                } else {
-                                    guard let clean = ClipboardSanitizer.reencodePNG($0.data) else {
-                                        return nil
-                                    }
-                                    data = clean
-                                }
-                            default:
-                                data = $0.data
-                            }
-                            let blob = ScriptBlob.value(
-                                bytes: data,
-                                type: $0.type,
-                                prototype: blobPrototype,
-                                in: context
-                            )
-                            return ($0.type, blob)
+                    try Self.withReadAccess(in: bridge, settling: promise) {
+                        [weak itemPrototype] bridge in
+                        let context = bridge.context
+                        guard let itemPrototype else { throw JSError.host("Realm closed") }
+                        let records = bridge.clipboard.read()
+                        guard let blobPrototype = bridge.fetches.bodyPrototypes?.blob else {
+                            throw JSError.host("Blob prototype unavailable")
                         }
-                        guard !entries.isEmpty else { continue }
-                        let itemObject = context.makeHostObject(prototype: itemPrototype)
-                        itemObject.hostState = ItemState(
-                            entries: entries,
-                            presentationStyle: record.presentationStyle
-                        )
-                        resultItems.append(.object(itemObject))
+                        var resultItems: [JSValue] = []
+                        for record in records {
+                            let entries: [(type: String, value: JSValue)] = record.representations.compactMap
+                            {
+                                guard Self.supports($0.type) else { return nil }
+                                let data: Data
+                                switch $0.type {
+                                case "text/html":
+                                    data =
+                                        unsanitizedFormats.contains("text/html")
+                                        ? $0.data
+                                        : ClipboardSanitizer.sanitizeHTML($0.data)
+                                case "image/svg+xml":
+                                    data =
+                                        unsanitizedFormats.contains("image/svg+xml")
+                                        ? $0.data
+                                        : ClipboardSanitizer.sanitizeSVG($0.data)
+                                case "image/png":
+                                    if unsanitizedFormats.contains("image/png") {
+                                        data = $0.data
+                                    } else {
+                                        guard let clean = ClipboardSanitizer.reencodePNG($0.data) else {
+                                            return nil
+                                        }
+                                        data = clean
+                                    }
+                                default:
+                                    data = $0.data
+                                }
+                                let blob = ScriptBlob.value(
+                                    bytes: data,
+                                    type: $0.type,
+                                    prototype: blobPrototype,
+                                    in: context
+                                )
+                                return ($0.type, blob)
+                            }
+                            guard !entries.isEmpty else { continue }
+                            let itemObject = context.makeHostObject(prototype: itemPrototype)
+                            itemObject.hostState = ItemState(
+                                entries: entries,
+                                presentationStyle: record.presentationStyle
+                            )
+                            resultItems.append(.object(itemObject))
+                        }
+                        let array = try context.makeArray(resultItems)
+                        try context.resolve(promise, with: array)
                     }
-                    let array = try context.makeArray(resultItems)
-                    try context.resolve(promise, with: array)
                 } catch {
                     try context.reject(promise, because: error)
                 }

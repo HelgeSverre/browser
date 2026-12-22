@@ -28,6 +28,9 @@ enum ScriptPermissions {
         "local-fonts": "denied",
     ]
 
+    /// Capabilities whose state the host permission provider answers in a Window.
+    private static let hostAnswered: Set<String> = ["geolocation", "notifications", "clipboard-read"]
+
     private final class StatusState: ScriptEventTarget {
         let name: String
         let state: String
@@ -81,7 +84,8 @@ enum ScriptPermissions {
         in context: JSContext,
         events: EventInterfaces,
         policyAllows: @escaping (String) -> Bool = { _ in true },
-        stateOverride: @escaping (String) -> String? = { _ in nil }
+        stateOverride: @escaping (String) -> String? = { _ in nil },
+        host: ScriptPermissionGate? = nil
     ) -> JSObject {
         let marker = PermissionsMarker(stateOverride: stateOverride)
         let statusPrototype = context.installHostInterface(
@@ -144,6 +148,8 @@ enum ScriptPermissions {
                             && !policyAllows(name)
                         {
                             permissionState = "denied"
+                        } else if hostAnswered.contains(name), let state = host?.state(for: name) {
+                            permissionState = state.rawValue
                         } else {
                             permissionState = defaultState
                         }

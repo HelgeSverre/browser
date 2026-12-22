@@ -31,7 +31,8 @@ enum Navigator: String {
         isSecureContext: Bool,
         allowsHighEntropyValues: Bool,
         overrides: NavigatorOverrides? = nil,
-        policyAllows: @escaping (String) -> Bool = { _ in true }
+        policyAllows: @escaping (String) -> Bool = { _ in true },
+        permissions gate: ScriptPermissionGate? = nil
     ) -> Installed {
         let preferred = Locale.preferredLanguages
         let languages = preferred.isEmpty ? [Locale.current.identifier(.bcp47)] : preferred
@@ -100,7 +101,8 @@ enum Navigator: String {
             let permissions = ScriptPermissions.install(
                 in: context,
                 events: events,
-                policyAllows: policyAllows
+                policyAllows: policyAllows,
+                host: self == .window ? gate : nil
             )
             attribute("permissions") { .object(permissions) }
             if isSecureContext {
@@ -133,7 +135,8 @@ enum Navigator: String {
             let geolocation = Self.installGeolocationInterfaces(
                 in: context,
                 timers: timers,
-                overrides: overrides
+                overrides: overrides,
+                permissions: gate
             )
             attribute("geolocation") { .object(geolocation) }
             // [Replaceable] shadows only the global property; window.navigator keeps the interface object.
@@ -274,7 +277,8 @@ enum Navigator: String {
     private static func installGeolocationInterfaces(
         in context: JSContext,
         timers: ScriptTimers,
-        overrides: NavigatorOverrides? = nil
+        overrides: NavigatorOverrides? = nil,
+        permissions gate: ScriptPermissionGate? = nil
     ) -> JSObject {
         let errorPrototype = context.installHostInterface("GeolocationPositionError") { interface in
             interface.defineConstants([
@@ -338,13 +342,52 @@ enum Navigator: String {
                 return position
             }
 
-            func makeUnavailableError(in context: JSContext) -> JSObject {
+            func makeError(code: UInt16, _ message: String, in context: JSContext) -> JSObject {
                 let error = context.makeHostObject(prototype: errorPrototype)
-                error.hostState = GeolocationPositionErrorState(
-                    code: 2,
-                    message: "Geolocation is unavailable"
-                )
+                error.hostState = GeolocationPositionErrorState(code: code, message: message)
                 return error
+            }
+
+            /// Acquires a position once the host allows it. Every callback runs
+            /// in its own task, and only while `isCurrent` still holds.
+            func acquire(
+                success: JSCallback,
+                failure: JSCallback?,
+                owner: JSObject,
+                timers: ScriptTimers,
+                isCurrent: @escaping () -> Bool = { true }
+            ) {
+                func fail(code: UInt16, _ message: String) {
+                    guard let failure else { return }
+                    timers.queueTask(for: owner) { context in
+                        guard isCurrent() else { return }
+                        let error = makeError(code: code, message, in: context)
+                        _ = try context.invoke(failure, arguments: [.object(error)])
+                    }
+                }
+                func locate() {
+                    guard let geo = overrides?.geolocation else {
+                        return fail(code: 2, "Geolocation is unavailable")
+                    }
+                    timers.queueTask(for: owner) { context in
+                        guard isCurrent() else { return }
+                        let position = try makePosition(geo, in: context)
+                        _ = try context.invoke(success, arguments: [.object(position)])
+                    }
+                }
+                func settle(_ state: ScriptPermissionState) {
+                    // A dismissed prompt leaves the request without permission.
+                    if state == .granted {
+                        locate()
+                    } else {
+                        fail(code: 1, "Geolocation permission was denied")
+                    }
+                }
+                switch gate?.resolve("geolocation", whenAsked: settle) {
+                case nil: locate()
+                case .prompt: break
+                case let state?: settle(state)
+                }
             }
 
             interface.method("getCurrentPosition", length: 1) {
@@ -354,16 +397,8 @@ enum Navigator: String {
                 }
                 guard let context else { return .undefined }
                 let (successCallback, errorCallback) = try parseArguments(arguments, in: context)
-                if let geo = overrides?.geolocation, let timers, let owner = geolocation {
-                    timers.queueTask(for: owner) { context in
-                        let position = try makePosition(geo, in: context)
-                        _ = try context.invoke(successCallback, arguments: [.object(position)])
-                    }
-                } else if let errorCallback, let timers, let owner = geolocation {
-                    timers.queueTask(for: owner) { context in
-                        let error = makeUnavailableError(in: context)
-                        _ = try context.invoke(errorCallback, arguments: [.object(error)])
-                    }
+                if let timers, let owner = geolocation {
+                    acquire(success: successCallback, failure: errorCallback, owner: owner, timers: timers)
                 }
                 return .undefined
             }
@@ -378,18 +413,14 @@ enum Navigator: String {
                 let id = state.nextWatchID
                 state.nextWatchID = id == .max ? 1 : id + 1
                 state.activeWatches.insert(id)
-                if let geo = overrides?.geolocation, let timers, let owner = geolocation {
-                    timers.queueTask(for: owner) { context in
-                        guard state.activeWatches.contains(id) else { return }
-                        let position = try makePosition(geo, in: context)
-                        _ = try context.invoke(successCallback, arguments: [.object(position)])
-                    }
-                } else if let errorCallback, let timers, let owner = geolocation {
-                    timers.queueTask(for: owner) { context in
-                        guard state.activeWatches.contains(id) else { return }
-                        let error = makeUnavailableError(in: context)
-                        _ = try context.invoke(errorCallback, arguments: [.object(error)])
-                    }
+                if let timers, let owner = geolocation {
+                    acquire(
+                        success: successCallback,
+                        failure: errorCallback,
+                        owner: owner,
+                        timers: timers,
+                        isCurrent: { state.activeWatches.contains(id) }
+                    )
                 }
                 return .number(Double(id))
             }

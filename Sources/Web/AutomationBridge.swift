@@ -1614,6 +1614,7 @@ extension Page {
         visibility: Visibility = Visibility(),
         networkLog: NetworkLog? = nil,
         mediaCapture: (any ScriptMediaCaptureProvider)? = nil,
+        permissions: (any ScriptPermissionProvider)? = nil,
         waitingFor completion: LoadCompletion = .windowLoad(),
         automation: PageAutomationOptions = PageAutomationOptions(),
         isolation: isolated (any Actor)? = #isolation
@@ -1636,6 +1637,7 @@ extension Page {
                 visibility: visibility
             )
             page.mediaCapture = mediaCapture
+            page.permissions = permissions
             page.applyAutomationOptions(automation)
             var hints = ClientHintContext.navigation
             hints.preferences =
@@ -1662,7 +1664,8 @@ extension Page {
                 screen: ScreenMetrics(size: viewport.size),
                 preferences: preferences,
                 visibility: visibility,
-                mediaCapture: mediaCapture
+                mediaCapture: mediaCapture,
+                permissions: permissions
             ),
             options: Page.LoadOptions(
                 scripting: true,

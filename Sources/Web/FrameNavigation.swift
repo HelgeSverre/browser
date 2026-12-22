@@ -103,6 +103,7 @@ final class FrameNavigation {
         windowMetricsFromHost: Bool,
         visibility: Page.Visibility,
         mediaCapture: (any ScriptMediaCaptureProvider)?,
+        permissions: (any ScriptPermissionProvider)?,
         now: @escaping @Sendable () -> ContinuousClock.Instant
     ) {
         let timeOrigin = now()
@@ -171,6 +172,7 @@ final class FrameNavigation {
                     document: content.document
                 )
                 child.mediaCapture = mediaCapture
+                child.permissions = permissions
                 child.setWindowMetrics(windowMetrics, fromHost: windowMetricsFromHost)
                 if let charset = content.charset { child.document.documentCharset = charset }
                 let hints = policy.network?.clientHints ?? .navigation

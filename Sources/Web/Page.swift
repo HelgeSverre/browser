@@ -39,6 +39,9 @@ public final class Page {
     /// Supplied by the browser shell for a top-level tab. Frames retain the
     /// same gate while resolving permission against their own origin.
     package var mediaCapture: (any ScriptMediaCaptureProvider)?
+    /// Supplied by the browser shell beside `mediaCapture` and inherited the
+    /// same way; each document asks with its own origin.
+    package var permissions: (any ScriptPermissionProvider)?
     private var requestedHidden = false
     public let document: Node
     let location: DocumentLocation
@@ -591,6 +594,7 @@ public final class Page {
             initialHref: request.initialHref
         )
         page.mediaCapture = opener?.mediaCapture
+        page.permissions = opener?.permissions
         page.location.windowDocument = page.windowDocument
         if let opener, let base {
             page.windowDocument.fetchClient.update(url: request.source, base: base, policy: opener.policy)
@@ -838,6 +842,7 @@ public final class Page {
         package var clipboard: ClipboardBackend
         package var downloadFolder: URL?
         package var mediaCapture: (any ScriptMediaCaptureProvider)?
+        package var permissions: (any ScriptPermissionProvider)?
 
         package init(
             viewport: LayoutViewport? = nil,
@@ -847,7 +852,8 @@ public final class Page {
             visibility: Visibility = Visibility(),
             clipboard: ClipboardBackend = ClipboardBackend(),
             downloadFolder: URL? = nil,
-            mediaCapture: (any ScriptMediaCaptureProvider)? = nil
+            mediaCapture: (any ScriptMediaCaptureProvider)? = nil,
+            permissions: (any ScriptPermissionProvider)? = nil
         ) {
             self.viewport = viewport
             self.screen = screen
@@ -857,6 +863,7 @@ public final class Page {
             self.clipboard = clipboard
             self.downloadFolder = downloadFolder
             self.mediaCapture = mediaCapture
+            self.permissions = permissions
         }
     }
 
@@ -1113,6 +1120,7 @@ public final class Page {
             document: content.document
         )
         page.mediaCapture = environment.mediaCapture
+        page.permissions = environment.permissions
         if let windowMetrics = environment.windowMetrics { page.updateWindowMetrics(windowMetrics) }
         if let charset = content.charset { page.document.documentCharset = charset }
         var provisional = options.history
@@ -1698,6 +1706,7 @@ public final class Page {
             navigatorOverrides: navigatorOverrides
         )
         bridge.mediaCapture = mediaCapture
+        bridge.permissions = permissions
         bridge.dialogHandler = { [weak self] request in
             self?.automationOptions.dialogHandler?(request) ?? PageDialogResponse(accept: false)
         }
