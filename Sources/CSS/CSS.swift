@@ -1899,7 +1899,8 @@ private struct Candidate {
     func rollsBack(to other: Candidate, by keyword: CSSWideKeyword) -> Bool {
         switch keyword {
         case .revert:
-            return other.origin.rawValue < origin.rawValue
+            // CSS Cascade 5 §6.5. Only for this keyword, presentational hints belong to the author origin.
+            return other.origin == .userAgent && origin != .userAgent
         case .revertLayer:
             if other.origin != origin { return other.origin.rawValue < origin.rawValue }
             // The outer context falls between the inner context's

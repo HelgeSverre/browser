@@ -1226,6 +1226,23 @@ struct StyleSheetTests {
         )
         let paragraph = Node(tag: "p", attributes: ["class": "reset"])
         #expect(noUA.style(for: paragraph, inheriting: ["color": "teal"])["color"] == "teal")
+
+        // CSS Cascade 5 §6.5. Only revert counts SVG presentation attributes as author declarations.
+        for (keyword, fill, stroke) in [
+            ("revert", "navy", nil), ("revert-layer", "red", "red"), ("revert-rule", "red", "red"),
+        ] as [(String, String, String?)] {
+            for value in [keyword, "var(--none, \(keyword))"] {
+                let shapes = StyleSheet(
+                    author: "rect { fill: \(value); stroke: \(value) }",
+                    userAgent: "rect { fill: navy }",
+                    viewportWidth: 800
+                )
+                let rect = Node(tag: "rect", namespace: .svg, attributes: ["fill": "red", "stroke": "red"])
+                let style = shapes.style(for: rect)
+                #expect(style["fill"] == fill, "\(value)")
+                #expect(style["stroke"] == stroke, "\(value)")
+            }
+        }
     }
 
     @Test(
