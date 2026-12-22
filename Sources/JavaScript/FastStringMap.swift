@@ -67,6 +67,10 @@ extension PackedASCII {
     }
 
     static let length: PackedASCII = "length".packedASCII!
+
+    /// Whether the text could be an array index.
+    @inline(__always)
+    var startsWithDigit: Bool { 48...57 ~= word0 & 0xFF }
 }
 
 extension String: FastStringKey {
@@ -273,7 +277,7 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
     }
 
     private var table: ShortTable?
-    private var long: [Key: Value] = [:]
+    private var long = [Key: Value]()
     /// Monotonic counter bumped on structural mutations (insert, delete, rehash,
     /// full-value replacement, `removeAll`). Not bumped by in-place data updates.
     private(set) var structureVersion: UInt64 = 0
@@ -612,6 +616,18 @@ extension FastStringMap where Value == JSProperty {
         return nil
     }
 
+    /// The `.data` property value at a resolved slot, if the slot still holds `packed`.
+    @inline(__always)
+    func dataValue(slot: Int, expecting packed: PackedASCII) -> JSValue? {
+        guard let table, slot >= 0, slot < table.capacity else { return nil }
+        let entry = table.slots + slot
+        guard entry.pointee.state == 1, entry.pointee.length == packed.length,
+            entry.pointee.word0 == packed.word0, entry.pointee.word1 == packed.word1,
+            case .data(let value) = table.values[slot].slot
+        else { return nil }
+        return value
+    }
+
     /// Writes a writable `.data` property value at a previously resolved slot index.
     @inline(__always)
     mutating func writeDataValue(atSlot slot: Int, _ value: JSValue) -> Bool {
@@ -757,6 +773,25 @@ extension FastStringMap where Key == JSString, Value == JSScope.Binding {
         let binding = table.values.advanced(by: slot)
         guard binding.pointee.imported == nil, binding.pointee.initialized else { return nil }
         return body(binding)
+    }
+
+    /// The initialized binding at a resolved slot, or nil when the slot holds something else.
+    /// Writing through the pointer requires a table that no other map shares.
+    @inline(__always)
+    func bindingPointer(slot: Int, expecting packed: PackedASCII) -> UnsafeMutablePointer<
+        JSScope.Binding
+    >? {
+        guard let table = table.map(Unmanaged.passUnretained) else { return nil }
+        return table._withUnsafeGuaranteedRef { table in
+            guard slot >= 0, slot < table.capacity else { return nil }
+            let entry = table.slots + slot
+            guard entry.pointee.state == 1, entry.pointee.length == packed.length,
+                entry.pointee.word0 == packed.word0, entry.pointee.word1 == packed.word1
+            else { return nil }
+            let binding = table.values + slot
+            guard binding.pointee.initialized, binding.pointee.imported == nil else { return nil }
+            return binding
+        }
     }
 
     @inline(__always)

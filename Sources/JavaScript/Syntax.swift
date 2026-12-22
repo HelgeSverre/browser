@@ -112,6 +112,15 @@ final class JSFunctionNode {
     /// One scope whose bindings layout matches this function and whose call has
     /// completed without escaping. Reusing it avoids rebuilding the table.
     var reusableScope: JSScope?
+    /// How the names of this function relate to the code around and inside it, once analyzed.
+    var names: JSFunctionNames?
+    var compiled: JSCompiledFunction? {
+        didSet { compiledRaw = compiled.map { Unmanaged.passUnretained($0).toOpaque() } }
+    }
+    /// Raw, non-owning pointer mirroring `compiled` so calls do not retain/release.
+    private(set) var compiledRaw: UnsafeMutableRawPointer?
+    /// Cleared when the syntax-tree evaluator has to run this function.
+    var canCompile = true
     /// Cached call-shape flags computed when parsing finishes.
     var isDirectCallable = false
     var isReceiverIndependent = false

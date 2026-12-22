@@ -16,7 +16,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Array/prototype/Symbol.iterator` | 1 | 2 | 0 | 0 |
 | `built-ins/Array/prototype/Symbol.unscopables` | 5 | 10 | 0 | 0 |
 | `built-ins/Array/prototype/at` | 13 | 22 | 4 | 0 |
-| `built-ins/Array/prototype/concat` | 69 | 131 | 4 | 2 |
+| `built-ins/Array/prototype/concat` | 69 | 133 | 4 | 0 |
 | `built-ins/Array/prototype/copyWithin` | 39 | 76 | 2 | 0 |
 | `built-ins/Array/prototype/entries` | 12 | 18 | 6 | 0 |
 | `built-ins/Array/prototype/every` | 218 | 423 | 8 | 2 |
@@ -741,7 +741,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 134 | 0 | 0 |
-| **Total** | 32537 | 54437 | 8390 | 103 |
+| **Total** | 32537 | 54439 | 8390 | 101 |
 
 ## Skipped
 
@@ -772,7 +772,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 
 | Category | Scenarios |
 | --- | ---: |
-| limit | 94 |
+| limit | 92 |
 | assertion | 5 |
 | exception: SyntaxError | 2 |
 | exception: TypeError | 2 |

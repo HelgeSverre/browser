@@ -25,6 +25,22 @@ package struct JSSourcePosition: Sendable {
     }
 }
 
+extension JSFrame {
+    var sourceFrame: JSSourceFrame {
+        JSSourceFrame(
+            functionName: function.takeUnretainedValue().name,
+            position: site?.takeUnretainedValue().position
+        )
+    }
+}
+
+/// The position of a statement or call in a compiled function.
+final class JSSourceSite {
+    let position: JSSourcePosition
+
+    init(_ position: JSSourcePosition) { self.position = position }
+}
+
 package struct JSSourceFrame: Sendable {
     package var functionName: String?
     package var position: JSSourcePosition?
@@ -39,51 +55,102 @@ package struct JSExceptionDetails: Sendable {
 /// Track source sites only when requested by the embedder. Snapshot on the
 /// first unwind, before returning from the innermost JavaScript function.
 final class JSSourceStack {
-    var current = JSSourceFrame(functionName: nil)
+    private let state: UnsafeMutablePointer<JSInterpreter.ExecutionState>
+    /// The innermost evaluated function. Compiled functions link their own frames.
+    private var evaluated = JSSourceFrame(functionName: nil)
     private var callers: [JSSourceFrame] = []
-    private var depth = 0
-    var unwinding: [JSSourceFrame]?
+    var unwinding: [JSSourceFrame]? {
+        didSet { state.pointee.hasUnwinding = unwinding != nil }
+    }
     var lastException: JSExceptionDetails?
 
-    func push(_ name: String?) {
-        if depth < callers.count {
-            swap(&current, &callers[depth])
-        } else {
-            callers.append(current)
-            current = JSSourceFrame(functionName: nil)
+    init(state: UnsafeMutablePointer<JSInterpreter.ExecutionState>) { self.state = state }
+
+    /// The running compiled function, or nil when an evaluated function runs.
+    private var compiled: JSFramePointer? {
+        guard let frame = state.pointee.frame, frame.pointee.sourceDepth == state.pointee.sourceDepth else {
+            return nil
         }
-        depth += 1
-        current.functionName = name
-        current.position = nil
+        return frame
+    }
+
+    var current: JSSourceFrame { compiled.map(\.pointee.sourceFrame) ?? evaluated }
+
+    func push(_ name: String?) {
+        let depth = state.pointee.sourceDepth
+        if depth < callers.count {
+            swap(&evaluated, &callers[depth])
+        } else {
+            callers.append(evaluated)
+            evaluated = JSSourceFrame(functionName: nil)
+        }
+        state.pointee.sourceDepth = depth + 1
+        evaluated.functionName = name
+        evaluated.position = nil
     }
 
     func pop() {
-        depth -= 1
-        swap(&current, &callers[depth])
+        let depth = state.pointee.sourceDepth - 1
+        state.pointee.sourceDepth = depth
+        swap(&evaluated, &callers[depth])
         callers[depth] = JSSourceFrame(functionName: nil)
     }
 
     var frames: [JSSourceFrame] {
-        var result = [current]
-        for caller in callers[..<depth].reversed() where caller.position != nil || caller.functionName != nil
-        {
-            result.append(caller)
+        var result: [JSSourceFrame] = []
+        func append(_ frame: JSSourceFrame) {
+            if result.isEmpty || frame.position != nil || frame.functionName != nil { result.append(frame) }
+        }
+        let depth = state.pointee.sourceDepth
+        var next = state.pointee.frame
+        for level in stride(from: depth, through: 0, by: -1) {
+            // Compiled functions that this evaluated function called.
+            while let frame = next, frame.pointee.sourceDepth == level {
+                append(frame.pointee.sourceFrame)
+                next = frame.pointee.caller
+            }
+            append(level == depth ? evaluated : callers[level])
         }
         return result
     }
 
+    /// Keeps the frames of the first unwind.
+    func snapshotUnwinding() {
+        if unwinding == nil { unwinding = frames }
+    }
+
     @inline(__always)
     func at<T>(_ position: JSSourcePosition, _ operation: () throws -> T) rethrows -> T {
-        let saved = current.position
-        current.position = position
+        if let compiled { return try at(position, in: compiled, operation) }
+        let saved = evaluated.position
+        evaluated.position = position
         unwinding = nil
-        defer { current.position = saved }
+        defer { evaluated.position = saved }
+        return try tracked(operation)
+    }
+
+    /// Runs syntax that a compiled function leaves to the evaluator.
+    private func at<T>(
+        _ position: JSSourcePosition,
+        in frame: JSFramePointer,
+        _ operation: () throws -> T
+    ) rethrows -> T {
+        let site = JSSourceSite(position)
+        let saved = frame.pointee.site
+        frame.pointee.site = Unmanaged.passUnretained(site)
+        unwinding = nil
+        defer { frame.pointee.site = saved }
+        return try withExtendedLifetime(site) { try tracked(operation) }
+    }
+
+    @inline(__always)
+    private func tracked<T>(_ operation: () throws -> T) rethrows -> T {
         do {
             let result = try operation()
             unwinding = nil
             return result
         } catch {
-            if unwinding == nil { unwinding = frames }
+            snapshotUnwinding()
             throw error
         }
     }
@@ -122,7 +189,7 @@ final class JSSourceStack {
 
 extension JSContext {
     package func enableSourceTracking() {
-        interpreter.sourceStack = JSSourceStack()
+        interpreter.sourceStack = JSSourceStack(state: interpreter.executionState)
     }
 
     package var sourceFrames: [JSSourceFrame] { interpreter.sourceStack?.frames ?? [] }
@@ -160,6 +227,12 @@ extension JSInterpreter {
             }
         }
         error.defineOwn("stack", .hidden(.string(text)))
+    }
+
+    /// Records the frames of an error before a compiled function handles it or returns.
+    @inline(__always)
+    func snapshotUnwinding() {
+        if executionState.pointee.hasSourceStack { sourceStack?.snapshotUnwinding() }
     }
 
     @inline(__always)
