@@ -117,5 +117,5 @@ try {
 ## Tests
 
 ```sh
-swift test --filter "AutomationTests|AutomationBridgeTests|AutomationLaunchTests|SourceIndependenceTests"
+agent/test AutomationTests AutomationBridgeTests AutomationLaunchTests SourceIndependenceTests
 ```

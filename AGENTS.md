@@ -2,7 +2,8 @@
 
 ## Commands
 
-- Default to the smallest relevant checks with `swift test --filter <SuiteOrTest>` or `swift run js --test path/to/test.js`. Include `SourceIndependenceTests` when touching engine code, behavior tests or target markers.
+- Work in a pool worktree: `cd "$(agent/worktree new <branch>)"`. It starts from the current `origin/main` and keeps earlier build output, so the first build is incremental. A plain `git worktree add` starts with a full build of several minutes. If your tool already placed you in its own worktree, stay there.
+- Default to the smallest relevant checks with `agent/test <Suite or test>...` or `swift run js --test path/to/test.js`. `agent/test` builds only the test bundles that declare those names and fails when no test ran. Avoid `swift test --filter` alone: it builds all test bundles and executables first. Include `SourceIndependenceTests` when touching engine code, behavior tests or target markers.
 - Agents report the tested commit and results. The integrator reuses that evidence and checks interactions and conflict resolutions. Avoid repeating suites for unchanged code.
 - Reserve `swift test` for changes with broad impact, release candidates or failures that need a whole-suite run. Coordinate one such run on the integrated revision when justified.
 - For Flexbox, Grid, text or paint changes compare the affected [Layout Atlas](agent/fixtures/layout/README.md) pages before and after on the same Mac (`agent/layout-atlas F06 G04`). Use the full atlas when shared sizing or rendering changes warrant it. Report new or changed differences separately and check geometry even when clipping hides pixel changes.
@@ -35,9 +36,9 @@ Every agent keeps the [Browser project board](https://github.com/users/HelgeSver
 - Review **In progress** and **In review** at the start of a session, after a merge or handoff, and before stopping. Judge activity by the branch, latest commit, CI and owner; a status alone is insufficient evidence.
 - Finish or unblock existing work before opening more tasks in the same area.
 - For an umbrella issue, link the sub-issue being worked on. Update the evidence and next step at meaningful checkpoints.
-- When stopping unfinished work, record what changed, how to reproduce the remaining gap, the dependencies and the next action. Then release the claim to **Ready**, or move blocked work to **Backlog**. An issue whose agent has stopped has no Agent value. Preserve another active contributor's claim.
+- When stopping unfinished work, commit it to its branch and release the pool slot. Record what changed, how to reproduce the remaining gap, the dependencies and the next action. Then release the claim to **Ready**, or move blocked work to **Backlog**. An issue whose agent has stopped has no Agent value. Preserve another active contributor's claim.
 - The integrator owns the review queue: review handoffs, resolve conflicts, test the combined work and reconcile each issue with the default branch. Record a failed check and follow through. Reconcile all delegated work and verify the board before finishing.
-- After integration, verify the reviewed changes reached the default branch. Then remove the clean task worktree and its local and remote source branches. Preserve unmerged commits, active work and unrelated files.
+- After integration, verify the reviewed changes reached the default branch. Then release the pool slot with `agent/worktree release <path>`, or remove a clean worktree from outside the pool, and delete the local and remote source branches. Preserve unmerged commits, active work and unrelated files.
 
 ## Keep the engine independent of test sites
 
