@@ -54,6 +54,102 @@ struct InlineTests {
         }
     }
 
+    /// Items are 20px wide and each side of a box adds 10px. A rect lists its x, y and width.
+    @Test(arguments: [
+        // The end edge takes the room of a fourth item, which fits in the sliced box.
+        ("<b>.....</b>", 90, [[0, 0, 80], [0, 20, 60]], 40),
+        ("<b class=slice>.....</b>", 90, [[0, 0, 90], [0, 20, 30]], 40),
+        ("<b>..<br>.</b>", 90, [[0, 0, 60], [0, 20, 40]], 40),
+        ("<b class=slice>..<br>.</b>", 90, [[0, 0, 50], [0, 20, 30]], 40),
+        // An empty line between breaks has a fragment, unlike one after the last break.
+        ("<b>.<br><br>.</b>", 90, [[0, 0, 40], [0, 20, 20], [0, 40, 40]], 60),
+        ("<b>.<br></b>", 90, [[0, 0, 40]], 20),
+        ("<b>.<br></b>.", 90, [[0, 0, 40]], 40),
+        ("<b>.<div></div>.</b>", 90, [[0, 0, 40], [0, 30, 40]], 50),
+        // Nested boxes, outermost first.
+        ("<b class=slice><b>....</b></b>", 90, [[0, 0, 90], [0, 20, 50], [10, 0, 80], [0, 20, 40]], 40),
+        ("<b><b class=slice>....</b></b>", 90, [[0, 0, 90], [0, 20, 50], [10, 0, 70], [10, 20, 30]], 40),
+        ("<b><b>.<br>.</b></b>", 90, [[0, 0, 60], [0, 20, 60], [10, 0, 40], [10, 20, 40]], 40),
+        // Margins repeat outside the border box.
+        ("<b style='margin:0 7px'>....</b>", 90, [[7, 0, 60], [7, 20, 60]], 40),
+        // Decoration wider than the line leaves one item on each.
+        ("<b>...</b>", 15, [[0, 0, 40], [0, 20, 40], [0, 40, 40]], 60),
+        // A float fits beside the content and its closing edge, or waits for the next line.
+        ("<b>..<i style='float:left;width:30px'></i>.</b>", 90, [[30, 0, 60], [0, 20, 40]], 40),
+        ("<b>..<i style='float:left;width:31px'></i>.</b>", 90, [[0, 0, 80]], 20),
+        ("<b>.<br><i style='float:left;width:60px'></i>.</b>", 90, [[0, 0, 40], [0, 30, 40]], 50),
+        ("<b style='box-decoration-break:clones'>.<br>.</b>", 90, [[0, 0, 40], [0, 20, 40]], 40),
+    ])
+    func clonedDecorationSurroundsEveryInlineFragment(
+        content: String,
+        width: Double,
+        expected: [[Double]],
+        height: Double
+    ) throws {
+        let result = try inlineFragments(content, style: "width:\(width)px")
+        #expect(result.rects.map { [$0.minX, $0.minY, $0.width].map(Double.init) } == expected)
+        #expect(Double(result.container.height) == height)
+    }
+
+    @Test(arguments: [
+        ("<b>..<br>.</b>", 60), ("<b class=slice>..<br>.</b>", 50), ("<b>.<br>...</b>", 80),
+        ("<b>.<br></b>", 40), ("<b><b>.<br>.</b></b>", 60), ("<b>.<div></div>..</b>", 60),
+    ])
+    func shrinkToFitWidthIncludesClonedDecoration(content: String, width: Double) throws {
+        for sizing in ["max-content", "fit-content"] {
+            let result = try inlineFragments(content, style: "width:\(sizing)")
+            #expect(Double(result.container.width) == width)
+        }
+    }
+
+    /// Lines have room for `columns` characters and one pair of edges.
+    @Test(arguments: [
+        ("<b>xx xx xx</b>", "", 5, [5, 2]),
+        ("<b>xx xx </b>xx xx", "", 5, [5]),
+        ("<b>xxxxxxx</b>", "overflow-wrap:anywhere", 3, [3, 3, 1]),
+        ("<b>xx-xx-xx</b>", "", 3, [3, 3, 2]),
+        ("<b>xx xx xx xx xx xx</b>", "", 14, [14, 2]),
+        ("<b>xx xx xx xx xx xx</b>", "text-wrap:balance", 14, [8, 8]),
+        ("xx <b>xx xx xx xx</b> xx xx", "text-wrap:balance", 14, [8, 2]),
+        ("xx <b>xx xx </b>xx xx xx xx", "text-wrap:balance", 14, [5]),
+        ("<b>xx xx </b>xx", "text-wrap:balance", 5, [2, 3]),
+    ])
+    func clonedEdgesReserveSpaceWhenBreakingText(
+        content: String,
+        style: String,
+        columns: Double,
+        expected: [Double]
+    ) throws {
+        let font = "font:16px/20px Menlo"
+        let character = try #require(try inlineFragments("<b>x</b>", style: font).rects.first).width - 20
+        let width = columns * character + 20.5
+        let result = try inlineFragments(content, style: "\(font); \(style); width:\(width)px")
+        try #require(result.rects.count == expected.count)
+        for (rect, count) in zip(result.rects, expected) {
+            #expect(abs(rect.width - (count * character + 20)) < 0.1)
+            #expect(rect.maxX <= width)
+        }
+    }
+
+    /// Corner radii run clockwise from the top left.
+    @Test(arguments: [
+        ("clone", [[4, 4, 4, 4], [4, 4, 4, 4]]),
+        ("slice", [[4, 0, 0, 4], [0, 4, 4, 0]]),
+    ])
+    func clonedBackgroundsRoundEveryFragment(mode: String, expected: [[Float]]) {
+        let document = HTMLParser.parse("<b>xx<br>xx</b>")
+        let result = LayoutEngine.render(
+            document,
+            css: "b { background:red; border-radius:4px; box-decoration-break:\(mode) }",
+            viewport: CGSize(width: 200, height: 100)
+        )
+        let radii = result.displayList.commands.compactMap { command -> [Float]? in
+            guard case .fill(_, SIMD4(1, 0, 0, 1), let radii) = command else { return nil }
+            return [radii.x.x, radii.x.y, radii.x.z, radii.x.w]
+        }
+        #expect(radii == expected)
+    }
+
     @Test(arguments: [42, 160])
     func nestedInlineEdgesSurroundAtomicContentAndExcludeMarginsFromHits(width: Int) throws {
         let document = HTMLParser.parse("<a href='#target'><span><i></i></span></a>")
@@ -795,6 +891,36 @@ struct InlineTests {
         #expect(classic == [22, 2])
         layout.resize(to: viewport, scrollbarStyle: .overlay)
         #expect(widths() == overlay)
+    }
+
+    /// Border boxes of each `b`, from the top of the first line's border, and of their container.
+    private func inlineFragments(
+        _ content: String,
+        style: String
+    ) throws -> (rects: [CGRect], container: CGRect) {
+        let content = content.replacingOccurrences(of: ".", with: "<i></i>")
+        let document = HTMLParser.parse("<!doctype html><section style='\(style)'>\(content)</section>")
+        let layout = LayoutEngine(
+            document,
+            css: """
+                body { margin:0 }
+                section { font:0/20px Menlo }
+                b { font-weight:400; border:5px solid; padding:0 5px; box-decoration-break:clone }
+                .slice { box-decoration-break:slice }
+                i { display:inline-block; width:20px; height:10px }
+                div { height:10px }
+                """,
+            viewport: CGSize(width: 400, height: 200),
+            images: [:],
+            fonts: [:]
+        )
+        let boxes = layout.clientBoxes(scroll: 0)
+        let section = try #require(document.descendants.first { $0.tag == "section" })
+        let container = try #require(boxes[ObjectIdentifier(section)]?.rects.first)
+        let rects = document.descendants.filter { $0.tag == "b" }
+            .flatMap { boxes[ObjectIdentifier($0)]?.rects ?? [] }
+        let top = rects.first?.minY ?? 0
+        return (rects.map { $0.offsetBy(dx: 0, dy: -top) }, container)
     }
 
     private typealias Run = (text: String, font: CTFont, origin: CGPoint, spacing: TextSpacing)

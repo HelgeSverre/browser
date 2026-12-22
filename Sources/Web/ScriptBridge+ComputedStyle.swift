@@ -143,6 +143,7 @@ private let cssOMInitialValues = [
     "backdrop-filter": "none",
     "backface-visibility": "visible",
     "background-image": "none",
+    "box-decoration-break": "slice",
     "box-shadow": "none",
     "clip-path": "none",
     "filter": "none",
