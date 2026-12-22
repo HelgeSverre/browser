@@ -891,9 +891,10 @@ private struct InlineLineAccumulator {
         }
     }
 
-    /// Break the line after the content of `context`, including an empty line.
+    /// Break the line after the content of `context`. An empty line has cloned
+    /// edges, unless only a collapsed space moved the break past the last line.
     mutating func forceBreak(in context: InlineContext?) {
-        if items.isEmpty { openClones(in: context) }
+        if items.isEmpty, separator != .space { openClones(in: context) }
         flush(.forced)
     }
 
@@ -983,7 +984,8 @@ private struct InlineLineAccumulator {
             }
             return
         }
-        if doesWrap, !items.isEmpty, used + kern + itemWidth + reserve > width {
+        // Repeated edges alone do not make a line to break.
+        if doesWrap, used + kern + itemWidth + reserve > width, !items.allSatisfy(\.isClonedEdge) {
             if item.isSpace {
                 // A collapsed space at the beginning of a wrapped line is
                 // discarded by CSS whitespace processing.

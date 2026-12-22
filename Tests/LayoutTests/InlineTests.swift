@@ -113,6 +113,9 @@ struct InlineTests {
         ("xx <b>xx xx xx xx</b> xx xx", "text-wrap:balance", 14, [8, 2]),
         ("xx <b>xx xx </b>xx xx xx xx", "text-wrap:balance", 14, [5]),
         ("<b>xx xx </b>xx", "text-wrap:balance", 5, [2, 3]),
+        // A float that leaves no room moves the word down with its opening edges.
+        ("<b>x<br><i style='float:left;width:100%'></i>xx</b>", "overflow-wrap:anywhere", 3, [1, 2]),
+        ("<b>x<br><i style='float:left;width:100%'></i>xx xx</b>", "overflow-wrap:anywhere", 3, [1, 2, 2]),
     ])
     func clonedEdgesReserveSpaceWhenBreakingText(
         content: String,
@@ -129,6 +132,22 @@ struct InlineTests {
             #expect(abs(rect.width - (count * character + 20)) < 0.1)
             #expect(rect.maxX <= width)
         }
+    }
+
+    /// The space before the break has no room but collapses, so it holds no fragment.
+    @Test(arguments: [("auto", [8, 2, 8, 2]), ("pretty", [8, 2, 8, 2]), ("balance", [5, 5, 8, 2])])
+    func collapsedSpaceBeforeForcedBreakAddsNoClonedFragment(wrap: String, expected: [Double]) throws {
+        let font = "font:16px/20px Menlo"
+        func fragments(_ text: String, style: String = "") throws -> [CGRect] {
+            try inlineFragments("<b style='border:0; padding:0 2px'>\(text)</b>", style: "\(font); \(style)")
+                .rects
+        }
+        let character = Double(try #require(try fragments("x").first).width) - 4
+        let rects = try fragments(
+            "xx xx xx xx xxxxxxxx <br>xx",
+            style: "text-wrap:\(wrap); width:\(8 * character + 4.5)px"
+        )
+        #expect(rects.map { ((Double($0.width) - 4) / character).rounded() } == expected)
     }
 
     /// Corner radii run clockwise from the top left.
