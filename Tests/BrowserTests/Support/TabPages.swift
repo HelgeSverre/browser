@@ -121,6 +121,34 @@ final class TabPages: URLProtocol, @unchecked Sendable {
                 <a href="next" target="_blank"><span>Next</span></a>
                 <a href="javascript:void(0)">Action</a>
                 """
+            case "/framed":
+                """
+                <title>Framed</title>
+                <style>body{margin:0} iframe{display:block;width:120px;height:60px;border:0}</style>
+                <iframe src="/framed-links"></iframe>
+                """
+            case "/framed-file":
+                """
+                <style>body{margin:0} iframe{display:block;width:120px;height:60px;border:0}</style>
+                <iframe src="/file-link"></iframe>
+                """
+            case "/file-link":
+                "<style>body{margin:0} a{display:block;height:20px}</style><a href='/bytes-data'>File</a>"
+            case "/strict":
+                """
+                <style>body{margin:0} iframe{display:block;width:120px;height:60px;border:0}</style>
+                <iframe src="https://other.test/strict-link"></iframe>
+                """
+            case "/strict-link":
+                """
+                <style>body{margin:0} a{display:block;height:20px}</style>
+                <a href="https://example.test/cookies" target="_top">Cookies</a>
+                """
+            case "/framed-links":
+                """
+                <style>body{margin:0} a{display:block;height:20px}</style>
+                <a href="/next">Frame</a><a href="/two" target="_top">Tab</a>
+                """
             case "/two":
                 "<script>document.title = 'reload:' + history.state + ':' + history.length</script>"
             case "/return":
@@ -483,6 +511,7 @@ final class TabPages: URLProtocol, @unchecked Sendable {
         guard let url = request.url, let client else { return }
         var headers = ["Content-Type": contentType]
         if url.path == "/start" { headers["Set-Cookie"] = "session=shared; Path=/" }
+        if url.path == "/strict" { headers["Set-Cookie"] = "strict=1; Path=/; SameSite=Strict" }
         switch url.path {
         case "/answer":
             headers["Set-Cookie"] = "received=1; Path=/"

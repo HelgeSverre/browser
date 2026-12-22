@@ -12,13 +12,17 @@ package struct ImportSequence: Hashable, Sendable {
 
 /// Sheets and the sheets they import.
 ///
-/// Repeated imports would make a complete expansion grow exponentially. Of the
+/// A complete expansion of repeated imports grows exponentially. Of the
 /// occurrences of one sheet in the same layer under equal conditions, only the
 /// last can win, and the first determines the order of the layers inside it.
-/// Every anonymous layer is distinct, but those with equal contents either all
-/// decide a property or all leave it to the other layers. The last one can win
-/// for normal declarations and the first one for important declarations.
-/// The sequence therefore omits the occurrences between the first and the last.
+///
+/// Every anonymous layer is distinct. Of those with equal contents, the sequence
+/// keeps the first, which normally decides important declarations, and the last,
+/// which normally decides normal ones. A layer between them can still win when an
+/// important `revert-layer` rolls back the last one. The sequence omits it anyway.
+///
+/// Occurrences under different layer names or conditions are never combined, so
+/// a chain of imports that varies them can still grow exponentially.
 package struct ImportGraph: Sendable {
     package struct Sheet: Sendable {
         let prelude: ImportPrelude

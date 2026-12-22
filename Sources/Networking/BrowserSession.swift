@@ -430,7 +430,8 @@ public actor BrowserSession {
         opaqueInitiator: Bool = false,
         clientHints: ClientHintContext? = nil,
         timingForDocument: Bool = false,
-        credentialless: Bool = false
+        credentialless: Bool = false,
+        downloadFolder: URL? = nil
     ) async throws -> Response {
         // An off-site child cannot submit with the top-level document's
         // SameSite privileges, even when the action points back to that site.
@@ -457,6 +458,7 @@ public actor BrowserSession {
                 form: formPost.map { FormRequest($0, from: initiator) },
                 referrer: initiator.map { RequestReferrer($0, policy: referrerPolicy) },
                 defaultAccept: defaultAccept,
+                downloadFolder: downloadFolder,
                 maxBytes: maxBytes,
                 inspector: inspector,
                 clientHints: clientHints,

@@ -131,6 +131,7 @@ public final class Page {
     private(set) var framePolicy: ScriptPolicy?
     private(set) var permitsScripting = false
     private(set) var permitsForms = true
+    private(set) var allowedNavigation: FrameSandbox.Navigation
     var plannedSubmissions = [PlannedSubmission]()
     var firingSubmissionEvents = Set<ObjectIdentifier>()
     private(set) var sandboxedOrigin = false
@@ -469,6 +470,7 @@ public final class Page {
         location = DocumentLocation(url: url, inheritedBaseURL: inheritedBaseURL, initialBlank: initialBlank)
         self.navigationContext = navigationContext
         self.inlineFrameContext = inlineFrameContext
+        allowedNavigation = inlineFrameContext.allowedNavigation
         windowDocument = WindowDocument(
             window: inlineFrameContext.window ?? WindowIdentity(),
             origin: inlineFrameContext.origin(
@@ -1244,6 +1246,9 @@ public final class Page {
             scriptingEnabled && scripting && sandboxPolicies.allSatisfy(\.allowsScripts)
         permitsForms =
             inlineFrameContext.allowsForms && sandboxPolicies.allSatisfy(\.allowsForms)
+        allowedNavigation = sandboxPolicies.reduce(inlineFrameContext.allowedNavigation) {
+            $0.intersection($1.navigation)
+        }
         document.submitForm = { [weak self] form, trigger in
             guard let self else { return }
             performScriptOperation { try planSubmission(form, trigger: trigger) }
@@ -1689,6 +1694,7 @@ public final class Page {
     /// child can defer creating a realm until another window uses it.
     func inheritFramePolicy(_ policy: ScriptPolicy, from parent: Page, element: Node) {
         framePolicy = policy
+        if let network = policy.network { console = network.console }
         permitsScripting =
             parent.permitsScripting && FrameSandbox.parse(element["sandbox"]).allowsScripts
         frameClock = parent.frameClock
@@ -1809,6 +1815,8 @@ public final class Page {
         package var history: NavigationHistory?
         package var hasWheelListeners = false
         package var hasNonPassiveWheelListeners = false
+        /// A file that a link in a frame led to, for the host to track.
+        package var download: Download?
 
         /// Apply document changes to the retained layout and report whether the frame needs painting.
         package func applyLayout(to layout: inout LayoutEngine?) -> Bool {
@@ -2433,6 +2441,7 @@ public final class Page {
         var focus: FocusChange?
         var refreshedLayout: ObjectIdentifier?
         var imagesNeedLayout = false
+        var download: Download?
         let wasFullscreen = isFullscreen
         func runDirectTask() throws {
             if let input {
@@ -2449,7 +2458,7 @@ public final class Page {
             } else if let arrival {
                 preparedLayout = nil
                 clientGeometry?.invalidate()
-                try arrival.finishNavigation(parent: self, session: session)
+                download = try arrival.finishNavigation(parent: self, session: session)
             } else if let preload {
                 try preload.node.dispatchEvent(DOMEvent(type: preload.success ? "load" : "error"))
             }
@@ -2510,6 +2519,7 @@ public final class Page {
         if scripts?.needsLayout == true || !plannedSubmissions.isEmpty {
             startFrameNavigations(using: session)
         }
+        let followed = outcome.link.map { follow($0, from: input, session: session) }
         outcome.changes.formUnion(interaction.takePendingChanges())
         if focus != nil { outcome.changes.formUnion([.focus, .focusVisible, .focusWithin]) }
         let styleAttributesChanged = scripts?.styleAttributesChanged == true
@@ -2525,7 +2535,8 @@ public final class Page {
             needsLayout: wasFullscreen != isFullscreen || arrival != nil || scripts?.needsLayout == true
                 || formControlsChanged
                 || imagesNeedLayout
-                || measuredScroll,
+                || measuredScroll
+                || followed?.scrolledFrame == true,
             needsPaint: scrolled || scripts?.needsPaint == true || refreshedLayout != nil
                 || location.pendingScroll != nil,
             animatedStylesChanged: scripts?.animatedStylesChanged == true,
@@ -2539,18 +2550,12 @@ public final class Page {
             clipboardText: outcome.clipboardText,
             title: scripts?.titleChanged == true ? title : nil,
             navigation: location.takeRequest(),
-            link: outcome.link.map {
-                DocumentLink(
-                    href: $0.href,
-                    target: $0.target,
-                    base: linkBaseURL,
-                    opensWithOpener: $0.opener && !sandboxedOrigin
-                )
-            },
+            link: followed?.link,
             sourceEntry: sourceEntry,
             history: revision == history.revision ? nil : history,
             hasWheelListeners: hasWheelListeners,
-            hasNonPassiveWheelListeners: hasNonPassiveWheelListeners
+            hasNonPassiveWheelListeners: hasNonPassiveWheelListeners,
+            download: download
         )
     }
 
@@ -2585,7 +2590,8 @@ public final class Page {
             navigation: nil,
             link: update.link,
             hasWheelListeners: hasWheelListeners,
-            hasNonPassiveWheelListeners: hasNonPassiveWheelListeners
+            hasNonPassiveWheelListeners: hasNonPassiveWheelListeners,
+            download: update.download
         )
     }
 
@@ -3306,7 +3312,7 @@ public final class Page {
         if !runtimeFailures.contains(failure) { runtimeFailures.append(failure) }
     }
 
-    private func record(
+    func record(
         _ diagnostic: PageDiagnostic,
         syntax: JSSyntaxDiagnostic? = nil,
         details: JSExceptionDetails? = nil

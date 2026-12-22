@@ -5,8 +5,9 @@ import Synchronization
 
 struct InlineFrameContext: Sendable {
     let ancestorURLs: [URL]
-    let sandboxedOrigin: Bool
+    var sandboxedOrigin: Bool
     var allowsForms = true
+    var allowedNavigation = FrameSandbox.Navigation.unrestricted
     var name = ""
     var sessionStorage: LocalStorage?
     var window: WindowIdentity?
@@ -27,6 +28,7 @@ struct InlineFrameContext: Sendable {
         embeddedBy url: URL,
         sandboxedOrigin: Bool,
         allowsForms: Bool,
+        allowedNavigation: FrameSandbox.Navigation,
         name: String,
         sessionStorage: LocalStorage
     ) -> Self {
@@ -34,6 +36,7 @@ struct InlineFrameContext: Sendable {
             ancestorURLs: [url] + ancestorURLs,
             sandboxedOrigin: sandboxedOrigin,
             allowsForms: allowsForms,
+            allowedNavigation: allowedNavigation,
             name: name,
             sessionStorage: sessionStorage
         )
@@ -56,23 +59,52 @@ final class FrameNavigation {
             weak var parsing: WindowDocument?
         }
         let state = Mutex(State())
+
+        func takeResult() -> Prepared? {
+            state.withLock {
+                let result = $0.result
+                $0.result = nil
+                return result
+            }
+        }
     }
 
     final class Prepared: Sendable {
+        /// A response that leaves the frame's document in place.
+        enum Transfer: Sendable {
+            case download(Download)
+            case blocked
+        }
+
         let image: Response?
         let timing: PerformanceTimeline.ResourceTiming?
+        let transfer: Transfer?
+        /// Why the page is an error document instead of the one requested.
+        let failure: PageDiagnostic?
         private let page: Mutex<Page?>
 
-        fileprivate init(_ child: sending Page, timing: PerformanceTimeline.ResourceTiming?) {
+        fileprivate init(
+            _ child: sending Page,
+            timing: PerformanceTimeline.ResourceTiming? = nil,
+            failure: PageDiagnostic? = nil
+        ) {
             self.timing = timing
+            self.failure = failure
             image = nil
+            transfer = nil
             page = Mutex(child)
         }
 
-        fileprivate init(image: Response) {
+        fileprivate init(image: Response? = nil, transfer: Transfer? = nil) {
             self.image = image
+            self.transfer = transfer
             timing = nil
+            failure = nil
             page = Mutex(nil)
+        }
+
+        fileprivate func cancelDownload() {
+            if case .download(let download) = transfer { download.cancel() }
         }
 
         func takePage() -> sending Page? {
@@ -108,6 +140,82 @@ final class FrameNavigation {
         let timeOrigin = now()
         task = Task { [delivery] in
             let prepared: Prepared?
+            func prepare(
+                _ response: Response,
+                content: sending NavigatedDocument.Content,
+                context: InlineFrameContext,
+                scripting: Bool,
+                inheriting inheritedPolicy: ScriptPolicy? = nil,
+                baseURL: URL? = nil,
+                failure: PageDiagnostic? = nil
+            ) async throws -> Prepared {
+                var childContext = context
+                childContext.delivery = delivery
+                let child = Page(
+                    html: content.html,
+                    url: response.url,
+                    scripting: scripting,
+                    navigationContext: response.navigationContext,
+                    inlineFrameContext: childContext,
+                    visibility: visibility,
+                    inheritedBaseURL: baseURL,
+                    document: content.document
+                )
+                child.mediaCapture = mediaCapture
+                child.setWindowMetrics(windowMetrics, fromHost: windowMetricsFromHost)
+                if let charset = content.charset { child.document.documentCharset = charset }
+                let hints = policy.network?.clientHints ?? .navigation
+                let hintContainer = hints.policy?.container(
+                    allow: allow,
+                    src: declaredSource,
+                    sandboxed: context.sandboxedOrigin
+                )
+                try await child.prepare(
+                    response: response,
+                    inheritedPolicy: inheritedPolicy,
+                    hintContainer: hintContainer,
+                    session: session,
+                    viewport: viewport,
+                    screen: screen,
+                    network: DocumentNetwork(
+                        navigation: policy.network?.navigation,
+                        hints: hints,
+                        parentConsole: policy.network?.console
+                    ),
+                    timeOrigin: timeOrigin,
+                    now: now
+                )
+                let timing = timingClock.flatMap {
+                    PerformanceTimeline.ResourceTiming(
+                        element: "iframe",
+                        response: response,
+                        client: policy.embedderURL,
+                        clock: $0,
+                        opaqueClient: policy.opaqueEmbedder
+                    )
+                }
+                return Prepared(child, timing: timing, failure: failure)
+            }
+            /// HTML §7.4.5 replaces the document with one that reports the error. Its opaque
+            /// origin keeps the embedding page from reading it.
+            func errorDocument(for error: any Error) async throws -> Prepared {
+                var context = context
+                context.sandboxedOrigin = true
+                let rejected = if case BrowserSessionError.policyRejected = error { true } else { false }
+                let html = "<title>Error</title><p>This page could not be loaded.</p>"
+                return try await prepare(
+                    Response(
+                        data: Data(html.utf8),
+                        url: URL(string: "about:error")!,
+                        status: 200,
+                        mimeType: "text/html"
+                    ),
+                    content: .init(html: html, document: nil, charset: nil),
+                    context: context,
+                    scripting: false,
+                    failure: rejected ? .navigationPolicyRejected : .resourceLoadFailure
+                )
+            }
             func load() async throws -> Prepared {
                 let response: Response
                 let inheritedPolicy: ScriptPolicy?
@@ -115,8 +223,16 @@ final class FrameNavigation {
                 switch source {
                 case .network(let url):
                     response = try await policy.load(url, using: session)
+                    if let download = response.download {
+                        // HTML §7.4.5: both the link's document and the frame must allow it.
+                        guard policy.allowsDownloads, context.allowedNavigation.contains(.downloads) else {
+                            download.cancel()
+                            return Prepared(transfer: .blocked)
+                        }
+                        return Prepared(transfer: .download(download))
+                    }
                     guard
-                        policy.submission != nil
+                        policy.submission != nil || policy.followsLink
                             || !context.ancestorURLs.contains(where: {
                                 $0.hasSameDocumentURL(as: response.url)
                             })
@@ -144,8 +260,6 @@ final class FrameNavigation {
                         return Prepared(image: response)
                     }
                 }
-                let allowScripts = scripting && policy.sandbox.allowsScripts
-
                 let content: NavigatedDocument.Content
                 if case .inline(let html, _, _, _) = source {
                     // srcdoc is already a string. A meta declaration cannot reinterpret its code points.
@@ -158,66 +272,40 @@ final class FrameNavigation {
                 {
                     throw URLError(.cannotDecodeContentData)
                 }
-                var childContext = context
-                childContext.delivery = delivery
-                let child = Page(
-                    html: content.html,
-                    url: response.url,
-                    scripting: allowScripts,
-                    navigationContext: response.navigationContext,
-                    inlineFrameContext: childContext,
-                    visibility: visibility,
-                    inheritedBaseURL: baseURL,
-                    document: content.document
+                return try await prepare(
+                    response,
+                    content: content,
+                    context: context,
+                    scripting: scripting && policy.sandbox.allowsScripts,
+                    inheriting: inheritedPolicy,
+                    baseURL: baseURL
                 )
-                child.mediaCapture = mediaCapture
-                child.setWindowMetrics(windowMetrics, fromHost: windowMetricsFromHost)
-                if let charset = content.charset { child.document.documentCharset = charset }
-                let hints = policy.network?.clientHints ?? .navigation
-                let hintContainer = hints.policy?.container(
-                    allow: allow,
-                    src: declaredSource,
-                    sandboxed: context.sandboxedOrigin
-                )
-                try await child.prepare(
-                    response: response,
-                    inheritedPolicy: inheritedPolicy,
-                    hintContainer: hintContainer,
-                    session: session,
-                    viewport: viewport,
-                    screen: screen,
-                    network: DocumentNetwork(navigation: policy.network?.navigation, hints: hints),
-                    timeOrigin: timeOrigin,
-                    now: now
-                )
-                let timing = timingClock.flatMap {
-                    PerformanceTimeline.ResourceTiming(
-                        element: "iframe",
-                        response: response,
-                        client: policy.embedderURL,
-                        clock: $0,
-                        opaqueClient: policy.opaqueEmbedder
-                    )
-                }
-                return Prepared(child, timing: timing)
             }
             do {
                 prepared = try await load()
             } catch {
-                prepared = nil
+                prepared =
+                    policy.followsLink && !Task.isCancelled ? try? await errorDocument(for: error) : nil
             }
-            guard !Task.isCancelled else { return }
             let ready = now()
             let wake = delivery.state.withLock {
                 $0.result = prepared
                 $0.ready = ready
                 return $0.wake
             }
+            // Check after storing the result, so that either this task or deinit cancels its download.
+            guard !Task.isCancelled else {
+                delivery.takeResult()?.cancelDownload()
+                return
+            }
             wake?.yield()
         }
     }
 
-    deinit { task.cancel() }
+    deinit {
+        task.cancel()
+        delivery.takeResult()?.cancelDownload()
+    }
 
     func observe(_ wake: AsyncStream<Void>.Continuation) {
         delivery.state.withLock { $0.wake = wake }
@@ -226,11 +314,5 @@ final class FrameNavigation {
     var ready: ContinuousClock.Instant? { delivery.state.withLock { $0.ready } }
     var messageDestination: WindowDocument? { delivery.state.withLock { $0.parsing } }
 
-    func takeResult() -> Prepared? {
-        delivery.state.withLock {
-            let result = $0.result
-            $0.result = nil
-            return result
-        }
-    }
+    func takeResult() -> Prepared? { delivery.takeResult() }
 }

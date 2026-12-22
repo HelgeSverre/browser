@@ -187,6 +187,16 @@ struct StyleSheetTests {
         #expect(!StyleSheet.supports("overflow-y: visible hidden"))
     }
 
+    @Test func boxDecorationBreakAcceptsOneKeyword() {
+        let sheet = StyleSheet(
+            "p { box-decoration-break: CLONE; box-decoration-break: clone slice }",
+            viewportWidth: 100
+        )
+        #expect(sheet.style(for: Node(tag: "p"))["box-decoration-break"] == "clone")
+        #expect(StyleSheet.supports("box-decoration-break: slice"))
+        #expect(!StyleSheet.supports("box-decoration-break: none"))
+    }
+
     @Test func insetClipPathRejectsUnsupportedAndMalformedValues() {
         let sheet = StyleSheet(
             """
