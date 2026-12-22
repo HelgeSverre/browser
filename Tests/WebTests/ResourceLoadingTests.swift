@@ -230,7 +230,7 @@ struct ResourceLoadingTests {
         }
         defer { task.cancel() }
         try await ResourceWindowProtocol.waitForRequests(1)
-        let deadline = ContinuousClock.now + .seconds(3)
+        let deadline = ContinuousClock.now + eventWaitLimit
         while await session.documentCookie(for: url) != "phase=timer", ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(2))
         }
@@ -274,10 +274,7 @@ struct ResourceLoadingTests {
         for path in ["/b.js", "/c.js"] {
             let request = try #require(requests.first { $0.path == path })
             request.finish()
-            let limit = ContinuousClock.now + .seconds(3)
-            while page.nextTaskDeadline == nil, ContinuousClock.now < limit {
-                try await Task.sleep(for: .milliseconds(2))
-            }
+            try await waitUntil { page.nextTaskDeadline != nil }
             _ = try #require(try await page.runDueTask(session: session))
         }
         #expect(page.title == "startc.")
@@ -1315,9 +1312,13 @@ struct ResourceLoadingTests {
         // Console mutations settled via Page.settle also fetch and paint newly matched CSS images.
         try await page.settle(
             evaluating: ["document.body.style.backgroundImage = 'url(/console.svg)'"],
-            for: .milliseconds(200),
+            for: .milliseconds(10),
             session: session
         )
+        let limit = ContinuousClock.now + eventWaitLimit
+        while page.images["/console.svg"] == nil, .now < limit {
+            try await page.settle(evaluating: [], for: .milliseconds(10), session: session)
+        }
         #expect(page.images["/console.svg"] != nil)
         #expect(DynamicCSSImageProtocol.paths.filter { $0 == "/console.svg" }.count == 1)
     }
@@ -2192,11 +2193,10 @@ struct ResourceLoadingTests {
             }
 
             // Wait until /mid-b.svg is requested (confirming /mid-a.svg was mutated mid-flight).
-            let deadline = ContinuousClock.now + .seconds(3)
             var midB: ResourceWindowProtocol.Request?
-            while midB == nil, ContinuousClock.now < deadline {
+            try await waitUntil {
                 midB = ResourceWindowProtocol.pending.withLock { $0.first { $0.path == "/mid-b.svg" } }
-                if midB == nil { try await Task.sleep(for: .milliseconds(2)) }
+                return midB != nil
             }
             try #require(midB != nil, "Expected /mid-b.svg request after mutating src mid-decode")
             midB?.finish(source: "<svg xmlns='http://www.w3.org/2000/svg' width='12' height='5'></svg>")
@@ -2412,10 +2412,7 @@ private final class ResourceWindowProtocol: URLProtocol, @unchecked Sendable {
     static func reset() { pending.withLock { $0.removeAll() } }
 
     static func waitForRequests(_ count: Int) async throws {
-        let deadline = ContinuousClock.now + .seconds(3)
-        while pending.withLock({ $0.count }) != count, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(2))
-        }
+        try await waitUntil { pending.withLock { $0.count } == count }
         try #require(pending.withLock { $0.count } == count)
     }
 
@@ -2539,28 +2536,47 @@ private final class DynamicCSSImageProtocol: URLProtocol, @unchecked Sendable {
     }
 }
 
-/// Runs page tasks until script replaces the title "pending". `drainImports`
-/// stops once no task is due and nothing is being fetched, so it does not wait
-/// for a peer connection, whose events come from a background task.
-func waitForResult(on page: Page, session: BrowserSession) async throws {
-    let deadline = ContinuousClock.now + .seconds(20)
+/// How long a test waits for an event before it counts as lost. Tests continue
+/// as soon as the event arrives, so only a hang reaches the limit. It is this
+/// long because a busy Mac can hold back a thread for several seconds.
+let eventWaitLimit = Duration.seconds(60)
+
+/// Polls for state that has no wake-up to observe, such as a request reaching
+/// a mock transport. The caller checks the state afterwards.
+func waitUntil(_ condition: () throws -> Bool) async throws {
+    let limit = ContinuousClock.now + eventWaitLimit
+    while try !condition(), .now < limit { try await Task.sleep(for: .milliseconds(1)) }
+}
+
+/// Runs page tasks until `isDone`, by default until script replaces the title
+/// "pending". It sleeps until the page wakes it, so a missed wake-up fails the
+/// test. `drainImports` stops once no task is due and nothing is being fetched,
+/// so it does not wait for a peer connection, whose events come from a
+/// background task.
+func waitForResult(
+    on page: Page,
+    session: BrowserSession,
+    until isDone: (Page) throws -> Bool = { $0.title != "pending" }
+) async throws {
+    let limit = ContinuousClock.now + eventWaitLimit
     let (signals, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
     defer { wake.finish() }
     var iterator = signals.makeAsyncIterator()
 
-    while page.title == "pending", ContinuousClock.now < deadline {
+    while try !isDone(page), .now < limit {
         let (nextDeadline, _) = page.observeTasks(wake)
         if let nextDeadline, nextDeadline <= .now {
             _ = try await page.runDueTask(session: session)
             continue
         }
-        let target = min(nextDeadline ?? deadline, deadline)
+        let target = min(nextDeadline ?? limit, limit)
         let alarm = Task {
-            try? await Task.sleep(until: target, clock: .continuous)
+            // A canceled alarm must not wake the next iteration.
+            try await Task.sleep(until: target, clock: .continuous)
             wake.yield()
         }
-        _ = await iterator.next()
-        alarm.cancel()
+        defer { alarm.cancel() }
+        guard await iterator.next() != nil else { throw CancellationError() }
     }
 }
 
@@ -2572,7 +2588,7 @@ func drainImports(on page: Page, session: BrowserSession, onUpdate: (Page.TaskUp
     var invalidated = false
     let (signals, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
     let timeout = Task {
-        try await Task.sleep(for: .seconds(3))
+        try await Task.sleep(for: eventWaitLimit)
         wake.finish()
     }
     defer {

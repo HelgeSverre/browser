@@ -17,11 +17,8 @@ struct StreamsAndResponseFactoryTests {
         )
         defer { page.close() }
         try await page.prepare(session: session)
-        let deadline = ContinuousClock.now + .seconds(2)
-        while page.title == url, ContinuousClock.now < deadline, page.diagnostics.isEmpty {
-            if try await page.runDueTask(session: session) == nil {
-                try await Task.sleep(for: .milliseconds(1))
-            }
+        try await waitForResult(on: page, session: session) {
+            $0.title != url || !$0.diagnostics.isEmpty
         }
         #expect(page.detailedDiagnosticSummary == nil)
         return page.title

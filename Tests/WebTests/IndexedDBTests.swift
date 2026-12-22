@@ -12,8 +12,7 @@ struct IndexedDBTests {
     private func runPage(
         _ script: String,
         url: URL,
-        session: BrowserSession = BrowserSession(),
-        maxTicks: Int = 200
+        session: BrowserSession = BrowserSession()
     ) async throws -> String {
         let page = Page(
             html: """
@@ -31,13 +30,7 @@ struct IndexedDBTests {
         )
         defer { page.close() }
         try await page.prepare(session: session)
-        for _ in 0..<maxTicks {
-            if page.title != "pending" { break }
-            let ran = try await page.runDueTask(session: session)
-            if ran == nil {
-                try await Task.sleep(for: .milliseconds(5))
-            }
-        }
+        try await waitForResult(on: page, session: session)
         #expect(page.diagnostics.isEmpty, Comment(rawValue: "diagnostics: \(page.diagnostics)"))
         return page.title
     }
@@ -56,13 +49,7 @@ struct IndexedDBTests {
         defer { page.close() }
 
         try await page.prepare(session: session)
-        for _ in 0..<5000 {
-            if page.title.hasPrefix("idb-harness:") { break }
-            let ran = try await page.runDueTask(session: session)
-            if ran == nil {
-                try await Task.sleep(for: .milliseconds(2))
-            }
-        }
+        try await waitForResult(on: page, session: session) { $0.title.hasPrefix("idb-harness:") }
 
         #expect(
             page.title == "idb-harness:PASS:36/36",
@@ -246,8 +233,7 @@ struct IndexedDBTests {
             if (!rec || rec.v !== 20) throw new Error("expected 20, got " + JSON.stringify(rec));
             """,
             url: origin,
-            session: session,
-            maxTicks: 400
+            session: session
         )
         #expect(result == "ok")
     }
@@ -404,8 +390,7 @@ struct IndexedDBTests {
             }
             """,
             url: origin,
-            session: session,
-            maxTicks: 400
+            session: session
         )
         #expect(result == "ok")
     }

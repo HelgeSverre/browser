@@ -270,7 +270,7 @@ struct FrameLinkTests {
             page.inlineFrames.values.contains { $0.isLoading || isLoading($0.page) }
         }
         var download: Download?
-        let end = ContinuousClock.now + .seconds(5)
+        let end = ContinuousClock.now + eventWaitLimit
         while isLoading(page) {
             try #require(ContinuousClock.now < end)
             if let update = try await page.runDueTask(session: session) {

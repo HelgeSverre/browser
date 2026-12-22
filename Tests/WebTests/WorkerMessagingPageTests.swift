@@ -304,11 +304,8 @@ struct WorkerMessagingPageTests {
     private func run(_ page: Page, until title: String) async throws {
         let session = BrowserSession()
         try await page.prepare(session: session)
-        let end = ContinuousClock.now + .seconds(2)
-        while page.title != title, ContinuousClock.now < end {
-            if try await page.runDueTask(session: session) == nil {
-                try await Task.sleep(for: .milliseconds(1))
-            }
+        try await waitForResult(on: page, session: session) {
+            $0.title == title || !$0.diagnostics.isEmpty
         }
         #expect(page.title == title)
         #expect(page.diagnostics.isEmpty)
@@ -687,11 +684,8 @@ struct WorkerMessagingPageTests {
         gate.continuation.yield()
         gate.continuation.finish()
 
-        let end = ContinuousClock.now + .seconds(2)
-        while page.title != "ready,first!,second!", ContinuousClock.now < end {
-            if try await page.runDueTask(session: session) == nil {
-                try await Task.sleep(for: .milliseconds(1))
-            }
+        try await waitForResult(on: page, session: session) {
+            $0.title == "ready,first!,second!" || !$0.diagnostics.isEmpty
         }
 
         #expect(page.title == "ready,first!,second!")

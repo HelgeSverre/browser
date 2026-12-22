@@ -46,7 +46,7 @@ struct CanvasCaptureTests {
         _ = try bridge.context.evaluate("track.requestFrame(); paint('blue')")
         bridge.canvases.didPresentFrame()
         let timeout = Task {
-            try await Task.sleep(for: .seconds(5))
+            try await Task.sleep(for: eventWaitLimit)
             signal.finish()
         }
         defer { timeout.cancel() }
