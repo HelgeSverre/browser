@@ -97,7 +97,7 @@ struct FramePolicyTests {
         let navigations: [(String, FrameSandbox.Navigation)] = [
             ("allow-popups", .newWindows),
             ("allow-modals", []),
-            ("allow-top-navigation allow-downloads", [.activatedTop, .unactivatedTop]),
+            ("allow-top-navigation allow-downloads", [.activatedTop, .unactivatedTop, .downloads]),
             ("allow-top-navigation-by-user-activation", .activatedTop),
         ]
         for (restricted, navigation) in navigations {

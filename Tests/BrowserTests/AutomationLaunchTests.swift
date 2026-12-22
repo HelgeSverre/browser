@@ -216,6 +216,41 @@ struct AutomationLaunchTests {
             #expect(tab.current?.path == "/framed")
         }
 
+        @Test func aLinkFromAnotherSitesFrameSendsNoStrictCookies() async throws {
+            let browser = AutomationLaunchTests.makeTestBrowser()
+            defer { for tab in browser.tabs { tab.close() } }
+            let tab = browser.openTab()
+            let targetId = tab.id.raw.uuidString
+            let adapter = BrowserAutomationAdapter(browser: browser)
+            func open(_ path: String) async throws {
+                _ = try await adapter.navigate(
+                    targetId: targetId,
+                    url: "https://example.test" + path,
+                    frameId: nil,
+                    waitUntil: .complete
+                )
+            }
+            try await open("/strict")
+            try await open("/cookies")
+            #expect(tab.title == "strict=1")
+            try await open("/strict")
+            let deadline = ContinuousClock.now + .seconds(5)
+            while try await adapter.frameTree(targetId: targetId).children.first?.url
+                != "https://other.test/strict-link"
+            {
+                try #require(ContinuousClock.now < deadline)
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            for kind in [AutomationMouseEvent.Kind.pressed, .released] {
+                try await adapter.dispatchMouseEvent(
+                    targetId: targetId,
+                    event: AutomationMouseEvent(kind: kind, x: 10, y: 10, button: "left")
+                )
+            }
+            #expect(tab.current?.path == "/cookies")
+            #expect(tab.title == "missing")
+        }
+
         @Test func evaluatesJSInspectsDOMAccessibilityAndCapturesScreenshot() async throws {
             let browser = AutomationLaunchTests.makeTestBrowser()
             defer { for tab in browser.tabs { tab.close() } }

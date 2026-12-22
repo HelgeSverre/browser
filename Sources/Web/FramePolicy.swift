@@ -8,7 +8,7 @@ struct FrameSandbox: Equatable, Sendable {
     let allowsForms: Bool
     let navigation: Navigation
 
-    /// The navigations a sandboxed document can still start outside its own subtree.
+    /// What a sandboxed document's navigations can still reach beyond its own subtree.
     struct Navigation: OptionSet, Sendable {
         let rawValue: UInt8
 
@@ -17,7 +17,10 @@ struct FrameSandbox: Equatable, Sendable {
         static let newWindows = Self(rawValue: 1 << 1)
         static let activatedTop = Self(rawValue: 1 << 2)
         static let unactivatedTop = Self(rawValue: 1 << 3)
-        static let unrestricted: Self = [.otherFrames, .newWindows, .activatedTop, .unactivatedTop]
+        static let downloads = Self(rawValue: 1 << 4)
+        static let unrestricted: Self = [
+            .otherFrames, .newWindows, .activatedTop, .unactivatedTop, .downloads,
+        ]
     }
 
     /// Parses a sandboxing directive per HTML §7.1.4. All sandboxing flags
@@ -39,6 +42,7 @@ struct FrameSandbox: Equatable, Sendable {
         let flags = Set(tokens.map(\.asciiLowercased))
         var navigation: Navigation = []
         if flags.contains("allow-popups") { navigation.insert(.newWindows) }
+        if flags.contains("allow-downloads") { navigation.insert(.downloads) }
         if flags.contains("allow-top-navigation-by-user-activation") { navigation.insert(.activatedTop) }
         if flags.contains("allow-top-navigation") {
             navigation.formUnion([.activatedTop, .unactivatedTop])
@@ -50,6 +54,14 @@ struct FrameSandbox: Equatable, Sendable {
             navigation: navigation
         )
     }
+}
+
+/// A link followed into a frame, with what its own document contributes to the request.
+struct FrameLink {
+    let url: URL
+    let initiator: Page
+    let referrerPolicy: ReferrerPolicy?
+    let downloadFolder: URL?
 }
 
 /// Applies the embedder's request policy and the child response's embedding policy.
@@ -64,6 +76,10 @@ struct FramePolicy: Sendable {
     private let sourceLists: [CSPSourceList]
     let network: DocumentNetwork?
     let submission: FormNavigation?
+    /// A link may load an embedding page's address, and shows an error document when it fails.
+    let followsLink: Bool
+    let allowsDownloads: Bool
+    private let downloadFolder: URL?
     private let source: URL
     private let opaqueInitiator: Bool
     private let initiatingHints: ClientHintContext?
@@ -78,8 +94,12 @@ struct FramePolicy: Sendable {
         referrerPolicy: ReferrerPolicy? = nil,
         submission: FormNavigation? = nil,
         initiator: Page? = nil,
-        linkReferrerPolicy: ReferrerPolicy? = nil
+        link: FrameLink? = nil
     ) {
+        let initiator = link?.initiator ?? initiator
+        followsLink = link != nil
+        allowsDownloads = link?.initiator.allowedNavigation.contains(.downloads) ?? false
+        downloadFolder = link?.downloadFolder
         self.embedderURL = embedderURL
         opaqueEmbedder = policy?.opaqueOrigin ?? false
         self.ancestorURLs = ancestorURLs
@@ -95,7 +115,7 @@ struct FramePolicy: Sendable {
         initiatingHints = initiator?.framePolicy?.network?.clientHints
         self.referrerPolicy =
             submission?.referrerPolicy
-            ?? linkReferrerPolicy
+            ?? link?.referrerPolicy
             ?? initiator?.framePolicy?.referrerPolicy
             ?? referrerPolicy
             ?? policy?.referrerPolicy
@@ -117,7 +137,8 @@ struct FramePolicy: Sendable {
             formPost: submission?.post,
             opaqueInitiator: opaqueInitiator,
             clientHints: initiatingHints ?? network?.clientHints,
-            timingForDocument: true
+            timingForDocument: true,
+            downloadFolder: downloadFolder
         )
     }
 

@@ -133,6 +133,72 @@ struct FrameLinkTests {
         #expect(tree(page) == intact)
     }
 
+    @Test(arguments: ["/", "/home"])
+    func aLinkCanLoadTheAddressOfAnEmbeddingPageInItsFrame(href: String) async throws {
+        let page = try await load(menu: "")
+        defer { page.close() }
+        #expect(try await click("/menu", href: href, in: page) == "none")
+        #expect(tree(page) == "/[/ /content]")
+    }
+
+    @Test(
+        arguments: [
+            ("/denied", PageDiagnostic.navigationPolicyRejected),
+            ("/unreachable", .resourceLoadFailure),
+        ]
+    )
+    func aLinkThatCannotLoadShowsAnOpaqueErrorDocument(href: String, reason: PageDiagnostic) async throws {
+        let page = try await load(menu: "")
+        defer { page.close() }
+        let menu = try #require(document("/menu", in: page))
+        let element = try #require(menu.embeddingFrame?.element)
+        #expect(try await click(menu, href: href, in: page) == "none")
+        let shown = try #require(page.inlineFrames[ObjectIdentifier(element)]).page
+        #expect(shown !== menu)
+        #expect(shown.document.textContent.contains("could not be loaded"))
+        #expect(shown.windowDocument.origin != page.windowDocument.origin)
+        #expect(page.diagnostics == [reason])
+        // The frame stays usable.
+        #expect(try await click("/", target: "menu", in: page) == "none")
+        #expect(tree(page) == "/[/next /content]")
+    }
+
+    @Test func aFrameKeepsTheNameItWasCreatedWith() async throws {
+        let page = try await load(menu: "")
+        defer { page.close() }
+        let frame = try #require(document("/content", in: page)?.embeddingFrame)
+        frame.element.setAttribute("name", value: "preview")
+        for href in ["/next", "/last"] {
+            #expect(try await click("/menu", target: "content", href: href, in: page) == "none")
+            #expect(tree(page) == "/[/menu[/inner] \(href)]")
+            #expect(try await click("/menu", target: "preview", in: page) == "new")
+        }
+    }
+
+    @Test(
+        arguments: [
+            ("", "/menu", "", "download"),
+            ("sandbox=allow-same-origin", "/menu", "", "none"),
+            ("sandbox='allow-same-origin allow-downloads'", "/menu", "", "download"),
+            // The document of the link and the frame it targets must both allow the download.
+            ("sandbox=allow-same-origin", "/", "menu", "none"),
+            ("sandbox=allow-same-origin", "/menu", "inner", "none"),
+        ]
+    )
+    func aFileLeavesTheFramesDocumentInPlace(
+        attributes: String,
+        source: String,
+        target: String,
+        result: String
+    ) async throws {
+        let page = try await load(menu: attributes)
+        defer { page.close() }
+        let embedder = try #require(document(target == "inner" ? "/menu" : "/", in: page))
+        #expect(try await click(source, target: target, href: "/file", in: page) == result)
+        #expect(tree(page) == intact)
+        #expect(embedder.diagnostics == (result == "none" ? [.navigationPolicyRejected] : []))
+    }
+
     @Test(arguments: ["/long", "/"])
     func aFragmentScrollsTheFrameWithoutLoadingIt(source: String) async throws {
         let page = try await load(
@@ -198,17 +264,22 @@ struct FrameLinkTests {
     }
 
     /// Run document tasks until every frame has committed its document.
-    private func settle(_ page: Page) async throws {
+    @discardableResult
+    private func settle(_ page: Page) async throws -> Download? {
         func isLoading(_ page: Page) -> Bool {
             page.inlineFrames.values.contains { $0.isLoading || isLoading($0.page) }
         }
+        var download: Download?
         let end = ContinuousClock.now + .seconds(5)
         while isLoading(page) {
             try #require(ContinuousClock.now < end)
-            if try await page.runDueTask(session: session) == nil {
+            if let update = try await page.runDueTask(session: session) {
+                download = update.download ?? download
+            } else {
                 try await Task.sleep(for: .milliseconds(2))
             }
         }
+        return download
     }
 
     /// The path of each document, with the documents its frames show in brackets.
@@ -226,35 +297,50 @@ struct FrameLinkTests {
     private func click(
         _ path: String,
         target: String? = nil,
+        href: String? = nil,
         mouse: MouseEventDetails = MouseEventDetails(),
         in page: Page,
         whilePressed: () -> Void = {}
     ) async throws -> String {
         let source = try #require(document(path, in: page))
-        return try await click(source, target: target, mouse: mouse, in: page, whilePressed: whilePressed)
+        return try await click(
+            source,
+            target: target,
+            href: href,
+            mouse: mouse,
+            in: page,
+            whilePressed: whilePressed
+        )
     }
 
     /// Click the first link of `source` and describe what is left for the host to open.
     private func click(
         _ source: Page,
         target: String? = nil,
+        href: String? = nil,
         mouse: MouseEventDetails = MouseEventDetails(),
         in page: Page,
         whilePressed: () -> Void = {}
     ) async throws -> String {
         let link = try #require(source.document.descendants.first { $0.tag == "a" })
         if let target { link.setAttribute("target", value: target) }
+        if let href { link.setAttribute("href", value: href) }
         func send(_ phase: DocumentInput.PointerPhase) async throws -> Page.TaskUpdate? {
-            let input = DocumentInput(
+            var input = DocumentInput(
                 documentID: ObjectIdentifier(source.document),
                 action: .pointer(phase, target: ObjectIdentifier(link), focus: nil, mouse: mouse)
             )
+            input.downloadFolder = FileManager.default.temporaryDirectory
             return try await page.runDueTask(session: session, input: input)
         }
         _ = try await send(.down)
         whilePressed()
         let update = try await send(.up)
-        try await settle(page)
+        if let download = try await settle(page) {
+            #expect(update?.link == nil)
+            download.cancel()
+            return "download"
+        }
         guard let request = update?.link else { return "none" }
         #expect(request.source == source.url)
         return request.opensNewTab ? "new" : "top"
@@ -285,10 +371,20 @@ private final class FrameLinkPages: URLProtocol, @unchecked Sendable {
         let url = request.url!
         let referrer = request.value(forHTTPHeaderField: "Referer") ?? "none"
         Self.requests.withLock { $0.append(url.path + " from " + referrer) }
+        if url.path == "/unreachable" {
+            client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
+            return
+        }
+        var status = 200
         var headers = ["Content-Type": "text/html"]
         var body = "<a href=/next>Next</a>"
         switch url.path {
         case "/menu": body += "<iframe name=inner src=/inner></iframe>"
+        case "/file": headers["Content-Disposition"] = "attachment; filename=file.html"
+        case "/denied": headers["X-Frame-Options"] = "DENY"
+        case "/home":
+            status = 302
+            headers["Location"] = "/"
         case "/based": body = "<base target=content>" + body
         case "/sandboxed": headers["Content-Security-Policy"] = "sandbox allow-same-origin"
         case "/long":
@@ -300,7 +396,7 @@ private final class FrameLinkPages: URLProtocol, @unchecked Sendable {
         }
         let response = HTTPURLResponse(
             url: url,
-            statusCode: 200,
+            statusCode: status,
             httpVersion: "HTTP/1.1",
             headerFields: headers
         )!

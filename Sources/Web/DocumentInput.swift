@@ -70,6 +70,8 @@ package struct DocumentInput: Sendable {
     var tabTraversal: FocusTraversal?
     package var suppressesClick = false
     package var selectionStartTarget: ObjectIdentifier?
+    /// Where to save a file that a frame's link leads to. Without one it loads as a document.
+    package var downloadFolder: URL?
 
     package init(documentID: ObjectIdentifier, action: Action) {
         self.documentID = documentID

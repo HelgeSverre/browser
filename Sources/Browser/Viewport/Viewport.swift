@@ -45,6 +45,9 @@ final class Viewport: NSView, NSMenuItemValidation {
 
     /// Receives the destination, its placement and the document containing the link.
     var onLink: (URL, LinkDisposition, URL?) -> Void = { _, _, _ in }
+    /// Where a file linked from a frame is saved, read when the link is followed.
+    var downloadFolder: () -> URL? = { nil }
+    var onDownload: (Download) -> Void = { $0.cancel() }
     var onDocumentUpdate: (Page.TaskUpdate) -> Void = { _ in }
     var onFullscreenChange: (Bool) -> Void = { _ in }
     var changingFullscreen = false {
@@ -390,7 +393,7 @@ final class Viewport: NSView, NSMenuItemValidation {
             do {
                 while let self, await self.waitForTask(&iterator, wake: wake) {
                     let event = inputs.isEmpty ? nil : inputs.removeFirst()
-                    let input: DocumentInput?
+                    var input: DocumentInput?
                     let selection: ViewportSelection.Pointer?
                     var visibilityChange: Bool?
                     switch event?.action {
@@ -440,11 +443,14 @@ final class Viewport: NSView, NSMenuItemValidation {
                     case nil:
                         (input, selection) = (nil, nil)
                     }
+                    input?.downloadFolder = downloadFolder()
                     let update = try await content.nextTask(
                         input: input,
                         selection: selection,
                         visibilityChange: visibilityChange
                     )
+                    // The transfer has started, so hand it over even if a new load just paused these tasks.
+                    if let download = update?.download { onDownload(download) }
                     guard !Task.isCancelled else { return }
                     guard let update else { continue }
                     if let text = update.clipboardText, let writeSelectionToPasteboard {
