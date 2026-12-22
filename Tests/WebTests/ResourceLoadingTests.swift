@@ -209,8 +209,7 @@ struct ResourceLoadingTests {
     @Test(arguments: [false, true])
     func frameLoadWaitsForChildScriptsWithoutBlockingTimers(cancel: Bool) async throws {
         ResourceWindowProtocol.reset()
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [ResourceWindowProtocol.self]
+        let configuration = URLSessionConfiguration.mocked(by: ResourceWindowProtocol.self)
         let session = BrowserSession(configuration: configuration)
         let url = URL(string: "https://example.test/")!
         let task = Task {
@@ -248,8 +247,7 @@ struct ResourceLoadingTests {
 
     @Test func orderedScriptsWaitForPredecessorsWhileAsyncScriptsRun() async throws {
         ResourceWindowProtocol.reset()
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [ResourceWindowProtocol.self]
+        let configuration = URLSessionConfiguration.mocked(by: ResourceWindowProtocol.self)
         let session = BrowserSession(configuration: configuration)
         let page = Page(
             html: """
@@ -1066,8 +1064,7 @@ struct ResourceLoadingTests {
     @Test(arguments: ["/child", "/with-frame"])
     func loadDeadlineCancelsHeldScript(path: String) async throws {
         ResourceWindowProtocol.reset()
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [ResourceWindowProtocol.self]
+        let configuration = URLSessionConfiguration.mocked(by: ResourceWindowProtocol.self)
         let session = BrowserSession(configuration: configuration)
         let url = try #require(URL(string: "https://resources.example.test" + path))
         do {
@@ -1086,8 +1083,7 @@ struct ResourceLoadingTests {
     @Test("Closing the document cancels dynamic scripts and detached images without blocking a timer")
     func closingCancelsDynamicResources() async throws {
         ResourceWindowProtocol.reset()
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [ResourceWindowProtocol.self]
+        let configuration = URLSessionConfiguration.mocked(by: ResourceWindowProtocol.self)
         let session = BrowserSession(configuration: configuration)
         let page = Page(
             html: """
@@ -1140,8 +1136,7 @@ struct ResourceLoadingTests {
     )
     func concurrentSiblingImports(_ outcome: ModuleOutcome) async throws {
         ResourceWindowProtocol.reset()
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [ResourceWindowProtocol.self]
+        let configuration = URLSessionConfiguration.mocked(by: ResourceWindowProtocol.self)
         configuration.httpMaximumConnectionsPerHost = 2
         let log = NetworkLog()
         log.isRecording = true
@@ -1310,17 +1305,22 @@ struct ResourceLoadingTests {
         #expect(drewMask)
 
         // Console mutations settled via Page.settle also fetch and paint newly matched CSS images.
-        try await page.settle(
-            evaluating: ["document.body.style.backgroundImage = 'url(/console.svg)'"],
-            for: .milliseconds(10),
-            session: session
-        )
-        let limit = ContinuousClock.now + eventWaitLimit
-        while page.images["/console.svg"] == nil, .now < limit {
-            try await page.settle(evaluating: [], for: .milliseconds(10), session: session)
+        // One call must pick up a reply that arrives while it sleeps. A busy Mac gets a new image
+        // and more time.
+        for (attempt, duration) in [Duration.milliseconds(200), .seconds(2), .seconds(20)].enumerated() {
+            let path = "/delayed-\(attempt).svg"
+            try await page.settle(
+                evaluating: ["document.body.style.backgroundImage = 'url(\(path))'"],
+                for: duration,
+                session: session
+            )
+            let isDelivered = page.images[path] != nil
+            // The next call must not wake for this reply.
+            if !isDelivered { try await drainImports(on: page, session: session) }
+            #expect(DynamicCSSImageProtocol.paths.filter { $0 == path }.count == 1)
+            if isDelivered { return }
         }
-        #expect(page.images["/console.svg"] != nil)
-        #expect(DynamicCSSImageProtocol.paths.filter { $0 == "/console.svg" }.count == 1)
+        Issue.record("Page.settle did not pick up the reply")
     }
 
     @Test("Dynamic stylesheets, CSP img-src, and failed CSS images are handled without retrying")
@@ -1562,8 +1562,7 @@ struct ResourceLoadingTests {
     @Test("Preloads start before a blocking sheet, do not delay load, and cancel on close")
     func fontPreloadLifetime() async throws {
         ResourceWindowProtocol.reset()
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [ResourceWindowProtocol.self]
+        let configuration = URLSessionConfiguration.mocked(by: ResourceWindowProtocol.self)
         let session = BrowserSession(configuration: configuration)
         let task = Task {
             let page = Page(
@@ -1589,8 +1588,7 @@ struct ResourceLoadingTests {
     @Test("Layout waits for a matching in-flight preload and cancels it with preparation")
     func fontPreloadCancellation() async throws {
         ResourceWindowProtocol.reset()
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [ResourceWindowProtocol.self]
+        let configuration = URLSessionConfiguration.mocked(by: ResourceWindowProtocol.self)
         let session = BrowserSession(configuration: configuration)
         let task = Task {
             let page = Page(
@@ -1727,8 +1725,7 @@ struct ResourceLoadingTests {
     @Test("Late font requests respect CSP and are cancelled on close", arguments: [false, true])
     func lateFontLifetime(blocked: Bool) async throws {
         ResourceWindowProtocol.reset()
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [ResourceWindowProtocol.self]
+        let configuration = URLSessionConfiguration.mocked(by: ResourceWindowProtocol.self)
         let session = BrowserSession(configuration: configuration)
         let page = Page(
             html: """
@@ -1763,10 +1760,9 @@ struct ResourceLoadingTests {
 
     @Test("Each free slot admits a request even while earlier ones are pending", arguments: [false, true])
     func rollingRequests(cancel: Bool) async throws {
-        let configuration = URLSessionConfiguration.ephemeral
+        let configuration = URLSessionConfiguration.mocked(by: ResourceWindowProtocol.self)
         let slots = 2
         configuration.httpMaximumConnectionsPerHost = slots
-        configuration.protocolClasses = [ResourceWindowProtocol.self]
         let session = BrowserSession(configuration: configuration)
         let task = Task {
             let links = (0...slots).map { "<link rel=stylesheet href='/style-\($0).css'>" }.joined()
@@ -1793,10 +1789,9 @@ struct ResourceLoadingTests {
     @Test("Deferred scripts prefetch concurrently within the connection budget and run in document order")
     func deferredScriptsPrefetchConcurrentlyInDocumentOrder() async throws {
         ResourceWindowProtocol.reset()
-        let configuration = URLSessionConfiguration.ephemeral
+        let configuration = URLSessionConfiguration.mocked(by: ResourceWindowProtocol.self)
         let slots = 2
         configuration.httpMaximumConnectionsPerHost = slots
-        configuration.protocolClasses = [ResourceWindowProtocol.self]
         let session = BrowserSession(configuration: configuration)
         let task = Task {
             let page = Page(
@@ -1833,9 +1828,8 @@ struct ResourceLoadingTests {
     @Test("Initial asset loading fetches fonts concurrently with images")
     func fontsLoadConcurrentlyWithImages() async throws {
         ResourceWindowProtocol.reset()
-        let configuration = URLSessionConfiguration.ephemeral
+        let configuration = URLSessionConfiguration.mocked(by: ResourceWindowProtocol.self)
         configuration.httpMaximumConnectionsPerHost = 4
-        configuration.protocolClasses = [ResourceWindowProtocol.self]
         let session = BrowserSession(configuration: configuration)
         let task = Task {
             let page = Page(
@@ -2058,8 +2052,7 @@ struct ResourceLoadingTests {
     @Test func imageDecodeHandlesInFlightNetworkConcurrencyAndSourceMutation() async throws {
         ResourceWindowProtocol.reset()
         defer { ResourceWindowProtocol.reset() }
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [ResourceWindowProtocol.self]
+        let configuration = URLSessionConfiguration.mocked(by: ResourceWindowProtocol.self)
         let session = BrowserSession(configuration: configuration)
 
         let page = Page(
@@ -2530,9 +2523,16 @@ private final class DynamicCSSImageProtocol: URLProtocol, @unchecked Sendable {
             httpVersion: nil,
             headerFields: ["Content-Type": mime]
         )!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(body.utf8))
-        client?.urlProtocolDidFinishLoading(self)
+        let reply: @Sendable () -> Void = { [self] in
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(body.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+        }
+        if url.path.hasPrefix("/delayed-") {
+            DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(50), execute: reply)
+        } else {
+            reply()
+        }
     }
 }
 
@@ -2540,6 +2540,18 @@ private final class DynamicCSSImageProtocol: URLProtocol, @unchecked Sendable {
 /// as soon as the event arrives, so only a hang reaches the limit. It is this
 /// long because a busy Mac can hold back a thread for several seconds.
 let eventWaitLimit = Duration.seconds(60)
+
+extension URLSessionConfiguration {
+    /// Sends requests to a mock transport and lets them outlast `eventWaitLimit`.
+    /// The default timeout is just as long and also stops the request, which a
+    /// test that waits for a cancellation could mistake for one.
+    static func mocked(by transport: URLProtocol.Type) -> URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [transport]
+        configuration.timeoutIntervalForRequest = 600
+        return configuration
+    }
+}
 
 /// Polls for state that has no wake-up to observe, such as a request reaching
 /// a mock transport. The caller checks the state afterwards.

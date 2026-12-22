@@ -1597,9 +1597,7 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
         held.withLock { $0 = nil }
         requests.withLock { $0.removeAll() }
         cancelled.withLock { $0 = false }
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [WorkerTransport.self]
-        return BrowserSession(configuration: configuration)
+        return BrowserSession(configuration: .mocked(by: WorkerTransport.self))
     }
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }

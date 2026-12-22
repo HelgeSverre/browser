@@ -1680,9 +1680,7 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
     }
 
     static func configuration() -> URLSessionConfiguration {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [FramePolicyProtocol.self]
-        return configuration
+        .mocked(by: FramePolicyProtocol.self)
     }
 
     static func reset() {
