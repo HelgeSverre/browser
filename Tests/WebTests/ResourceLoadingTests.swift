@@ -2566,7 +2566,10 @@ func waitForResult(
     while try !isDone(page), .now < limit {
         let (nextDeadline, _) = page.observeTasks(wake)
         if let nextDeadline, nextDeadline <= .now {
-            _ = try await page.runDueTask(session: session)
+            // Nothing runs while a test holds the page's own clock back.
+            if try await page.runDueTask(session: session) == nil {
+                try await Task.sleep(for: .milliseconds(1))
+            }
             continue
         }
         let target = min(nextDeadline ?? limit, limit)
