@@ -251,6 +251,9 @@ struct ControlStyleTests {
         #expect(tooltip == PanelSurfaceAppearance(fill: palette.raised, shadow: Elevation.tooltip(theme)))
         #expect(PanelSurface.Kind.menu.radius == 10)
         #expect(PanelSurface.Kind.tooltip.radius == 6)
+        // A panel of controls has the popover's shadow and a rounder corner than a menu.
+        #expect(PanelSurfaceStyle.resolve(.popover, theme) == menu)
+        #expect(PanelSurface.Kind.popover.radius == 12)
 
         #expect(CardStyle.resolve(theme) == CardAppearance(fill: palette.card, outline: palette.border))
         #expect(

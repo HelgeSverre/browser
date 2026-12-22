@@ -10,7 +10,7 @@ public enum PanelSurfaceStyle {
     public static func resolve(_ kind: PanelSurface.Kind, _ theme: Theme) -> PanelSurfaceAppearance {
         PanelSurfaceAppearance(
             fill: theme.palette.raised,
-            shadow: kind == .menu ? Elevation.popover(theme) : Elevation.tooltip(theme)
+            shadow: kind == .tooltip ? Elevation.tooltip(theme) : Elevation.popover(theme)
         )
     }
 }
@@ -19,9 +19,16 @@ public enum PanelSurfaceStyle {
 /// a window of its own; a gallery board shows one in place.
 public final class PanelSurface: KitView {
     public enum Kind: Sendable, CaseIterable {
-        case menu, tooltip
+        /// A list of commands or options, a tooltip, and a panel of controls such as a prompt.
+        case menu, tooltip, popover
 
-        public var radius: CGFloat { self == .menu ? Radius.menu : Radius.item }
+        public var radius: CGFloat {
+            switch self {
+            case .menu: Radius.menu
+            case .tooltip: Radius.item
+            case .popover: Radius.card
+            }
+        }
     }
 
     public let kind: Kind

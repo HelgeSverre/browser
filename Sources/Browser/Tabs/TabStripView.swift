@@ -12,6 +12,7 @@ final class TabStripView: NSView {
         var progress: Double?
         var icon: NSImage?
         var audio: TabAudio = .silent
+        var indicator: TabIndicator = .none
     }
 
     var onSelect: (TabID) -> Void = { _ in }
@@ -254,6 +255,7 @@ final class TabStripView: NSView {
             item.progress = content[id]?.progress
             item.isAudible = content[id]?.audio == .playing
             item.isMuted = content[id]?.audio == .muted
+            item.indicator = content[id]?.indicator ?? .none
             item.isSelected = id == selected
             item.isWindowActive = isWindowActive
             item.setAccessibilityParent(self)

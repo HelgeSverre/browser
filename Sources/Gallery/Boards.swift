@@ -170,7 +170,10 @@ extension Board {
         )
 
         canvas.section("Icons")
-        for chunk in [Icon.allCases.prefix(10), Icon.allCases.dropFirst(10)] {
+        // As many to a row as the board is wide.
+        let perRow = Int((canvas.contentWidth + 18) / (17 + 18))
+        for start in stride(from: 0, to: Icon.allCases.count, by: perRow) {
+            let chunk = Icon.allCases.dropFirst(start).prefix(perRow)
             canvas.row(chunk.map { IconView($0, side: 17) }, gap: 18, below: 14)
         }
         canvas.space(6)

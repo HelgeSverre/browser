@@ -235,6 +235,56 @@ struct NotificationsTests {
         #expect(page.title == "sync|r1:default|cb:default|r2:default|bad:TypeError")
     }
 
+    @Test(arguments: [
+        (ScriptPermissionState.granted, "granted", "silent"),
+        (.denied, "denied", "error"),
+        (.prompt, "default", "error"),
+    ])
+    func requestPermissionAsksTheHostAndReflectsItsAnswer(
+        reply: ScriptPermissionState,
+        permission: String,
+        shown: String
+    ) async throws {
+        let provider = TestPermissionProvider(
+            ["notifications": .prompt],
+            reply: reply,
+            repliesOnBackgroundQueue: true
+        )
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <script>
+                  (async () => {
+                    const log = [Notification.permission];
+                    log.push(await Notification.requestPermission());
+                    log.push(await new Promise(resolve => Notification.requestPermission(resolve)));
+                    log.push(Notification.permission);
+                    log.push((await navigator.permissions.query({ name: "notifications" })).state);
+                    const note = new Notification("note");
+                    let outcome = "silent";
+                    note.onerror = () => { outcome = "error"; };
+                    await new Promise(resolve => setTimeout(resolve, 0));
+                    log.push(outcome);
+                    document.title = log.join("|");
+                  })();
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        page.permissions = provider
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await waitForResult(on: page, session: session) { $0.title.hasPrefix("default|") }
+        #expect(page.diagnostics.isEmpty)
+        let state = reply == .prompt ? "prompt" : permission
+        #expect(page.title == "default|\(permission)|\(permission)|\(permission)|\(state)|\(shown)")
+        // Only an undecided permission is asked for again.
+        let requests = provider.requests
+        #expect(requests.count == (reply == .prompt ? 2 : 1))
+        #expect(requests.allSatisfy { $0.name == "notifications" && $0.origin == "https://example.test" })
+        #expect(requests.allSatisfy { !$0.hasTransientActivation })
+    }
+
     @Test func dedicatedWorkerExposesNotificationWithoutRequestPermission() async {
         let worker = DedicatedWorkerRuntime()
         defer { worker.terminate() }

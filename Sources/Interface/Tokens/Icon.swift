@@ -6,6 +6,7 @@ public enum Icon: CaseIterable, Sendable {
     case search, globe, star, close, plus, check, chevronRight, chevronDown
     case folder, audio, muted, appearance, tabs, bookmark, shield, history, sliders
     case terminal, errorMark, warningMark, infoMark, chevronLeft, clear, filter, dockSide, dockBottom
+    case camera, microphone, screen, bell, location, speaker, cameraOff, microphoneOff, clipboard
 
     /// The side of the box the paths are drawn in.
     public static let box: CGFloat = 24
@@ -61,8 +62,27 @@ public enum Icon: CaseIterable, Sendable {
         case .filter: PathData.path("M4 6h16M7 12h10M10 18h4")
         case .dockSide: PathData.path("M4 5h16v14H4zM14 5v14")
         case .dockBottom: PathData.path("M4 5h16v14H4zM4 14h16")
+        case .camera: PathData.path(Self.cameraData)
+        case .microphone: PathData.path(Self.microphoneData)
+        case .screen: PathData.path("M3 5h18v11H3zM8 20h8M12 16v4")
+        case .bell: PathData.path("M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20a2 2 0 0 0 4 0")
+        // The design's smooth curve, written as the plain curve it stands for.
+        case .location:
+            PathData.path(
+                "M12 21c0 0-6-5.6-6-10a6 6 0 0 1 12 0c0 4.4-6 10-6 10zM12 9a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"
+            )
+        case .speaker: PathData.path("M4 9h4l5-4v14l-5-4H4zM16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11")
+        case .clipboard: PathData.path("M8 5h8v3H8zM8 6H6v14h12V6h-2")
+        case .cameraOff: PathData.path(Self.cameraData + Self.slashData)
+        case .microphoneOff: PathData.path(Self.microphoneData + Self.slashData)
         }
     }
+
+    private static let cameraData = "M3 7h11v10H3zM14 10.5l7-3.5v10l-7-3.5"
+    private static let microphoneData =
+        "M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM6 11a6 6 0 0 0 12 0M12 17v4"
+    /// The stroke across a device that is turned off or blocked.
+    private static let slashData = "M4 4l16 16"
 
     /// The outline scaled to a square of `side` points for a layer whose y axis points up.
     public func path(side: CGFloat) -> CGPath {

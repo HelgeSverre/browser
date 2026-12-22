@@ -19,6 +19,8 @@ public enum ProfileLocation: Sendable, Equatable {
     public let favorites: Store<Favorites>
     public let settings: Store<Settings>
     public var history: Store<BrowsingHistory> { store("history", default: BrowsingHistory()) }
+    /// Remembered answers to site permission requests, saved as `permissions.json`.
+    public var permissions: Store<SitePermissions> { store("permissions", default: SitePermissions()) }
     let files: ProfileFiles?
     private let scheduler: any WriteScheduler
     private var stores: [String: any FlushableStore]
@@ -30,8 +32,10 @@ public enum ProfileLocation: Sendable, Equatable {
         let files: ProfileFiles? =
             switch location {
             case .memory: nil
-            // Retention and clearing apply to every copy of history and cookies.
-            case .directory(let url): ProfileFiles(directory: url, unarchived: ["history", "cookies"])
+            // Retention and clearing apply to every copy of history and cookies, and a withdrawn
+            // permission must not return from a backup.
+            case .directory(let url):
+                ProfileFiles(directory: url, unarchived: ["history", "cookies", "permissions"])
             }
         let bookmarks = Self.open("bookmarks", default: BookmarkTree(), migrations: [], files, scheduler)
         let favorites = Self.open("favorites", default: Favorites(), migrations: [], files, scheduler)

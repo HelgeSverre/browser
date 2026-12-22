@@ -1,4 +1,5 @@
 import Foundation
+import Web
 
 /// Browser-agnostic automation contract implemented by both `HeadlessBrowserHost`
 /// (in `Sources/Automation/Core/`) and the live AppKit `BrowserAutomationAdapter`
@@ -147,6 +148,10 @@ public protocol AutomationBackend: Sendable {
         async throws
     func setTouchEnabled(targetId: String, enabled: Bool) async throws
     func setGeolocation(targetId: String, geolocation: AutomationGeolocation?) async throws
+    /// Answers a permission for `origin`, or for every origin when it is nil, in place of a prompt.
+    func setPermission(_ name: String, to state: ScriptPermissionState, origin: String?) async throws
+    /// Forgets every answer set through `setPermission`.
+    func resetPermissions() async throws
     func setOffline(targetId: String, offline: Bool) async throws
     func setCacheDisabled(targetId: String, disabled: Bool) async throws
     func setExtraHTTPHeaders(targetId: String, headers: [String: String]) async throws
@@ -196,4 +201,7 @@ extension AutomationBackend {
 
     public func setTouchEnabled(targetId: String, enabled: Bool) async throws {}
     public func setGeolocation(targetId: String, geolocation: AutomationGeolocation?) async throws {}
+    public func setPermission(_ name: String, to state: ScriptPermissionState, origin: String?) async throws {
+    }
+    public func resetPermissions() async throws {}
 }

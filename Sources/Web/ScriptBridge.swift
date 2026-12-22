@@ -30,17 +30,25 @@ final class ScriptBridge {
     let audio: DocumentAudio
     let mediaPresentation: ScriptMediaPresentation
     let mediaCapturePermissions = ScriptMediaRequests<Bool>()
+    let permissionGate: ScriptPermissionGate
     let activeInputLeases = NSHashTable<ScriptMediaCaptureLease>.weakObjects()
     let mediaEndRequests = ScriptMediaRequests<Void>()
     let displayCaptureRequests = ScriptMediaRequests<Result<ScriptDisplayCaptureResult, any Error>>()
     let audioOutputRequests = ScriptMediaRequests<Result<ScriptAudioOutputDevice, any Error>>()
     let webAudio = ScriptWebAudioTasks()
     lazy var mediaRequests: [any ScriptMediaRequestQueue] = [
-        mediaCapturePermissions, displayCaptureRequests, audioOutputRequests, mediaEndRequests, webAudio,
+        mediaCapturePermissions, displayCaptureRequests, audioOutputRequests, mediaEndRequests,
+        permissionGate, webAudio,
     ]
     /// Set by the browser shell after it has recorded a per-origin media grant.
     /// It remains nil for every document until that explicit decision is made.
     var mediaCapture: (any ScriptMediaCaptureProvider)?
+    /// The shell's answers for geolocation, notifications and clipboard reads.
+    /// Nil keeps each capability's engine default.
+    var permissions: (any ScriptPermissionProvider)? {
+        get { permissionGate.provider }
+        set { permissionGate.provider = newValue }
+    }
     let video = DocumentVideo()
     let mediaSources = ScriptMediaSource()
     let fullscreen: DocumentFullscreen
@@ -278,6 +286,23 @@ final class ScriptBridge {
                 origin: WindowOrigin(url, sandboxed: policy.opaqueOrigin)
             )
         if windowDocument == nil { self.windowDocument.window.activate(self.windowDocument) }
+        let clientHintPolicy = policy.network?.clientHints.policy
+        permissionGate = ScriptPermissionGate(
+            origin: { [document = self.windowDocument] in document.origin.serialized },
+            isAllowed: { name in
+                guard policy.isSecureContext else { return false }
+                // Notifications have no Permissions Policy feature that could delegate them to a frame
+                // from another origin.
+                if name == "notifications" {
+                    return policy.ancestorURLs.isEmpty || clientHintPolicy?.isFirstParty != false
+                }
+                return clientHintPolicy?.allowsFeature(name) ?? true
+            },
+            hasTransientActivation: { [activation = self.windowDocument.activation, now] in
+                activation.isActive(at: now())
+            },
+            now: now
+        )
 
         events = EventInterfaces(context: context, clock: clock)
         rtcConnections = ScriptRTCConnections(events: events, now: now)
@@ -290,7 +315,6 @@ final class ScriptBridge {
             timeline: timeline
         )
         history = ScriptHistory(location: location, context: context, events: events, now: now)
-        let clientHintPolicy = policy.network?.clientHints.policy
         let shared = WebGlobals.installShared(
             in: context,
             rectanglePrototype: rectangles.mutable,
@@ -304,7 +328,8 @@ final class ScriptBridge {
             isSecureContext: policy.isSecureContext,
             allowsHighEntropyValues: clientHintPolicy?.allowsHighEntropyValues ?? true,
             navigatorOverrides: navigatorOverrides,
-            policyAllows: { feature in clientHintPolicy?.allowsFeature(feature) ?? true }
+            policyAllows: { feature in clientHintPolicy?.allowsFeature(feature) ?? true },
+            permissions: permissionGate
         )
         matrixPrototype = shared.matrixPrototype
         textEncoding = shared.textEncoding

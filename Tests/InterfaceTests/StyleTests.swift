@@ -108,7 +108,9 @@ struct StyleTests {
                     ink: palette.text2,
                     outline: nil,
                     showsClose: false,
-                    closeFill: .clear
+                    closeFill: .clear,
+                    capture: palette.danger,
+                    waiting: palette.accent
                 )
         )
         #expect(
@@ -118,7 +120,9 @@ struct StyleTests {
                     ink: palette.text,
                     outline: nil,
                     showsClose: true,
-                    closeFill: .clear
+                    closeFill: .clear,
+                    capture: palette.danger,
+                    waiting: palette.accent
                 )
         )
         #expect(
@@ -128,7 +132,9 @@ struct StyleTests {
                     ink: palette.text,
                     outline: palette.border,
                     showsClose: true,
-                    closeFill: .clear
+                    closeFill: .clear,
+                    capture: palette.danger,
+                    waiting: palette.accent
                 )
         )
         // The selected look does not change under the pointer.
@@ -147,7 +153,9 @@ struct StyleTests {
                     ink: palette.text2,
                     outline: palette.border,
                     showsClose: true,
-                    closeFill: .clear
+                    closeFill: .clear,
+                    capture: palette.danger,
+                    waiting: palette.accent
                 )
         )
         #expect(inactive(selected: false) == look())

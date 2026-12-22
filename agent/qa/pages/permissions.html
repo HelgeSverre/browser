@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Permissions</title>
+<style>
+  body { font: 15px system-ui; margin: 32px; }
+  button { font: inherit; margin: 0 8px 8px 0; padding: 6px 12px; }
+  pre { background: #f2f2f2; padding: 12px; min-height: 8em; }
+</style>
+<h1>Permissions</h1>
+<p>
+  <button id="location">Location</button>
+  <button id="notify">Notifications</button>
+  <button id="clipboard">Read clipboard</button>
+  <button id="camera">Camera and microphone</button>
+  <button id="stop">Stop capture</button>
+  <button id="output">Sound output</button>
+  <button id="states">States</button>
+</p>
+<pre id="log"></pre>
+<script>
+  const log = (text) => {
+    document.getElementById('log').textContent += text + '\n';
+    document.title = text;
+  };
+  let stream = null;
+  const on = (id, run) => document.getElementById(id).addEventListener('click', () => {
+    Promise.resolve().then(run).then((value) => log(id + ': ' + value), (error) => log(id + ': ' + error.name));
+  });
+  on('location', () => new Promise((resolve) => navigator.geolocation.getCurrentPosition(
+    () => resolve('position'), (error) => resolve('error ' + error.code))));
+  on('notify', () => Notification.requestPermission());
+  on('clipboard', () => navigator.clipboard.readText().then((text) => 'read ' + text.length));
+  on('camera', async () => {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
+    return stream.getTracks().map((track) => track.kind).join(' ');
+  });
+  on('stop', () => { stream?.getTracks().forEach((track) => track.stop()); return 'stopped'; });
+  on('output', () => navigator.mediaDevices.selectAudioOutput().then((device) => device.label));
+  on('states', () => Promise.all(
+    ['geolocation', 'notifications', 'clipboard-read', 'camera', 'microphone'].map(
+      (name) => navigator.permissions.query({ name }).then((status) => name + '=' + status.state))
+  ).then((states) => states.join(' ') + ' Notification=' + Notification.permission));
+  // A fragment naming a button presses it on load, without a click. `#notify` must stay quiet.
+  if (location.hash) document.getElementById(location.hash.slice(1))?.click();
+</script>

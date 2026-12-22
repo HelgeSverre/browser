@@ -29,6 +29,8 @@ public struct TabItemAppearance: Hashable, Sendable {
     /// The close mark shows on the selected item and under the pointer.
     public let showsClose: Bool
     public let closeFill: RGBA
+    /// The icon of a device in use, and the dot of a request that waits.
+    public let capture, waiting: RGBA
 }
 
 public enum TabItemStyle {
@@ -46,6 +48,12 @@ public enum TabItemStyle {
     public static let audio: CGFloat = 14
     public static let close = Height.mini
     public static let closeIcon: CGFloat = 12
+    /// The icon of a device in use, drawn heavier than a toolbar's to stay clear at this size.
+    public static let capture: CGFloat = 14
+    public static let captureLineWidth: CGFloat = 2
+    /// The dot of a request that waits, and the room after it.
+    public static let waiting: CGFloat = 8
+    public static let waitingTrailing: CGFloat = 3
     public static let text = TextStyle.compact
 
     public static func resolve(_ state: TabItemState, _ theme: Theme) -> TabItemAppearance {
@@ -57,7 +65,9 @@ public enum TabItemStyle {
                 ink: state.isWindowActive ? palette.text : palette.text2,
                 outline: palette.border,
                 showsClose: true,
-                closeFill: state.closeHovered ? palette.hover : .clear
+                closeFill: state.closeHovered ? palette.hover : .clear,
+                capture: palette.danger,
+                waiting: palette.accent
             )
         }
         if hovered {
@@ -66,7 +76,9 @@ public enum TabItemStyle {
                 ink: palette.text,
                 outline: nil,
                 showsClose: true,
-                closeFill: state.closeHovered ? palette.border : .clear
+                closeFill: state.closeHovered ? palette.border : .clear,
+                capture: palette.danger,
+                waiting: palette.accent
             )
         }
         return TabItemAppearance(
@@ -74,7 +86,9 @@ public enum TabItemStyle {
             ink: palette.text2,
             outline: nil,
             showsClose: false,
-            closeFill: .clear
+            closeFill: .clear,
+            capture: palette.danger,
+            waiting: palette.accent
         )
     }
 }
@@ -128,6 +142,16 @@ public final class TabItem: InteractiveView, TooltipOwner {
     }
 
     private var showsAudio: Bool { isAudible || isMuted }
+
+    /// Shows a mark after the title while the page uses a device or waits for an answer. An item
+    /// that shows only its leading mark shows a device in its place, and the dot on its corner.
+    public var indicator = TabIndicator.none {
+        didSet {
+            guard indicator != oldValue else { return }
+            mark.indicator = indicator
+            update()
+        }
+    }
     public var onToggleMute: (() -> Void)? {
         didSet { audio.onPress = onToggleMute }
     }
@@ -140,6 +164,7 @@ public final class TabItem: InteractiveView, TooltipOwner {
     private let label = Label(style: TabItemStyle.text)
     private let slot = LeadingSlot(side: TabItemStyle.leading, tile: .regular)
     private let audio = IconButton(.audio, label: "Mute Tab", size: .small)
+    private let mark = IndicatorMark()
     private let closeBacking = NSView()
     private let closeGlyph = IconView(.close, side: TabItemStyle.closeIcon)
     private var closeHovered = false {
@@ -155,7 +180,7 @@ public final class TabItem: InteractiveView, TooltipOwner {
         closeBacking.wantsLayer = true
         closeBacking.layer?.cornerRadius = Radius.mini
         closeBacking.addSubview(closeGlyph)
-        for view in [slot, label, audio, closeBacking] { addSubview(view) }
+        for view in [slot, label, audio, mark, closeBacking] { addSubview(view) }
         update()
     }
 
@@ -174,6 +199,7 @@ public final class TabItem: InteractiveView, TooltipOwner {
         slot.isLoading = isLoading
         slot.spinner?.progress = progress
         audio.isHidden = !showsAudio
+        mark.isHidden = indicator == .none
         invalidateIntrinsicContentSize()
         needsLayout = true
         needsDisplay = true
@@ -195,20 +221,37 @@ public final class TabItem: InteractiveView, TooltipOwner {
         var width = TabItemStyle.leadingPadding + label.textWidth
         if slot.isOccupied { width += TabItemStyle.leading + TabItemStyle.gap }
         if showsAudio { width += TabItemStyle.gap + TabItemStyle.audio }
+        if indicator != .none { width += TabItemStyle.gap + markWidth }
         width += TabItemStyle.closeGap + TabItemStyle.close + TabItemStyle.trailingPadding
         return NSSize(width: min(width, TabItemStyle.maxWidth), height: TabItemStyle.height)
+    }
+
+    /// The room the indicator takes after the title: the dot keeps a little space after it.
+    private var markWidth: CGFloat {
+        switch indicator {
+        case .none: 0
+        case .waiting: TabItemStyle.waiting + TabItemStyle.waitingTrailing
+        case .capture: TabItemStyle.capture
+        }
+    }
+
+    /// Whether the indicator stands in place of the leading mark, in an item that shows only that.
+    private var captureReplacesMark: Bool {
+        guard isPinned, case .capture = indicator else { return false }
+        return true
     }
 
     public override func layout() {
         super.layout()
         var titleRoom: CGFloat = 0
         defer {
-            tooltipText = !title.isEmpty && (isPinned || label.textWidth > titleRoom) ? title : nil
+            titleTooltip = !title.isEmpty && (isPinned || label.textWidth > titleRoom) ? title : nil
             refreshTooltip()
         }
         let slotY = ((bounds.height - slot.side) / 2).rounded()
-        slot.isHidden = !slot.isOccupied || (isPinned && showsAudio)
+        slot.isHidden = !slot.isOccupied || (isPinned && (showsAudio || captureReplacesMark))
         label.isHidden = isPinned
+        audio.isHidden = !showsAudio || captureReplacesMark
         if isPinned {
             slot.frame = NSRect(
                 x: ((bounds.width - slot.side) / 2).rounded(),
@@ -218,6 +261,25 @@ public final class TabItem: InteractiveView, TooltipOwner {
             )
             closeBacking.frame = .zero
             audio.frame = slot.frame
+            switch indicator {
+            case .none: mark.frame = .zero
+            case .capture:
+                // A device in use matters more than the page's mark or its sound.
+                mark.frame = NSRect(
+                    x: ((bounds.width - TabItemStyle.capture) / 2).rounded(),
+                    y: ((bounds.height - TabItemStyle.capture) / 2).rounded(),
+                    width: TabItemStyle.capture,
+                    height: TabItemStyle.capture
+                )
+            case .waiting:
+                // The dot sits on the upper trailing corner of the mark.
+                mark.frame = NSRect(
+                    x: slot.frame.maxX - TabItemStyle.waiting / 2,
+                    y: slot.frame.maxY - TabItemStyle.waiting / 2,
+                    width: TabItemStyle.waiting,
+                    height: TabItemStyle.waiting
+                )
+            }
             return
         }
         slot.frame = NSRect(x: TabItemStyle.leadingPadding, y: slotY, width: slot.side, height: slot.side)
@@ -226,6 +288,18 @@ public final class TabItem: InteractiveView, TooltipOwner {
         var textX = TabItemStyle.leadingPadding
         if slot.isOccupied { textX += TabItemStyle.leading + TabItemStyle.gap }
         var textEnd = closeRect.minX - TabItemStyle.closeGap
+        if indicator != .none {
+            // The indicator keeps its place before the close mark, whatever the title's length.
+            let side = mark.side
+            let markX = max(textX, textEnd - markWidth)
+            mark.frame = NSRect(
+                x: markX,
+                y: ((bounds.height - side) / 2).rounded(),
+                width: side,
+                height: side
+            )
+            textEnd = markX - TabItemStyle.gap
+        }
         if showsAudio {
             let audioX = max(
                 textX,
@@ -255,6 +329,7 @@ public final class TabItem: InteractiveView, TooltipOwner {
         closeGlyph.ink = appearance.ink
         closeBacking.isHidden = isPinned || !appearance.showsClose
         closeBacking.layer?.backgroundColor = appearance.closeFill.cgColor
+        mark.ink = indicator == .waiting ? appearance.waiting : appearance.capture
     }
 
     // MARK: Pointer
@@ -289,7 +364,11 @@ public final class TabItem: InteractiveView, TooltipOwner {
     /// The tooltip the title shows in. Items share the kit's one with every control.
     var tooltip = Tooltip.shared
 
-    private(set) var tooltipText: String?
+    /// The title while the item cuts it off or shows only its mark.
+    private var titleTooltip: String?
+
+    /// Over the indicator the tooltip says what it means; elsewhere it shows a title that is cut off.
+    var tooltipText: String? { isPointerOnIndicator ? indicator.label : titleTooltip }
     var tooltipShortcut: String? { nil }
 
     private var pointerInWindow: NSPoint?
@@ -301,7 +380,13 @@ public final class TabItem: InteractiveView, TooltipOwner {
         let point = convert(pointerInWindow, from: nil)
         return visibleRect.contains(point)
             && (isPinned || !closeRect.contains(point))
-            && !(showsAudio && audio.frame.contains(point))
+            && !(!audio.isHidden && audio.frame.contains(point))
+    }
+
+    private var isPointerOnIndicator: Bool {
+        guard let pointerInWindow, indicator != .none else { return false }
+        // The mark is small, so a few points around it count.
+        return mark.frame.insetBy(dx: -3, dy: -3).contains(convert(pointerInWindow, from: nil))
     }
 
     /// Only a new offer starts the delay. A title change updates an existing tooltip without
@@ -356,13 +441,17 @@ public final class TabItem: InteractiveView, TooltipOwner {
 
     public override func accessibilityChildren() -> [Any]? {
         var children: [NSView] = []
-        if let spinner = slot.spinner, !(isPinned && showsAudio) {
+        if let spinner = slot.spinner, !(isPinned && (showsAudio || captureReplacesMark)) {
             spinner.automationIdentifier = automationIdentifier(suffix: "progress")
             children.append(spinner)
         }
-        if showsAudio {
+        if showsAudio, !captureReplacesMark {
             audio.automationIdentifier = automationIdentifier(suffix: "audio")
             children.append(audio)
+        }
+        if let suffix = indicator.identifierSuffix {
+            mark.automationIdentifier = automationIdentifier(suffix: suffix)
+            children.append(mark)
         }
         return children
     }
@@ -392,5 +481,52 @@ public final class TabItem: InteractiveView, TooltipOwner {
             actions.insert(close, at: 0)
         }
         return actions.isEmpty ? nil : actions
+    }
+
+    /// The mark after the title: the icon of a device in use, or the dot of a request that waits.
+    /// It is an image with a name of its own, so assistive technology reads it with the item.
+    private final class IndicatorMark: NSView {
+        var indicator = TabIndicator.none {
+            didSet {
+                if case .capture(let icon, _) = indicator { glyph.icon = icon }
+                glyph.isHidden = indicator == .waiting
+                needsLayout = true
+            }
+        }
+
+        var ink: RGBA? {
+            didSet {
+                glyph.ink = ink
+                layer?.backgroundColor = indicator == .waiting ? ink?.cgColor : nil
+            }
+        }
+
+        private let glyph = IconView(.camera, side: TabItemStyle.capture)
+
+        init() {
+            super.init(frame: .zero)
+            wantsLayer = true
+            glyph.lineWidth = TabItemStyle.captureLineWidth
+            addSubview(glyph)
+            isHidden = true
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+        var side: CGFloat { indicator == .waiting ? TabItemStyle.waiting : TabItemStyle.capture }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func layout() {
+            super.layout()
+            glyph.frame = bounds
+            layer?.cornerRadius = indicator == .waiting ? bounds.height / 2 : 0
+        }
+
+        override func isAccessibilityElement() -> Bool { true }
+        override func accessibilityRole() -> NSAccessibility.Role? { .image }
+        override func accessibilityLabel() -> String? { indicator.label }
+        override func accessibilityChildren() -> [Any]? { [] }
     }
 }
