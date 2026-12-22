@@ -1527,13 +1527,18 @@ struct ResourceLoadingTests {
         #expect(ModuleLoadingProtocol.paths.sorted() == ["/move-away", "/text", "/text"])
     }
 
-    @Test("An external sheet supplies its final referrer and policy while the document supplies the origin")
-    func fontSheetReferrer() async throws {
+    @Test(
+        "An external sheet supplies its final referrer and policy while the document supplies the origin",
+        arguments: [
+            "<link rel=stylesheet href='/start.css'><link rel=stylesheet href='/plain.css'>",
+            "<style>@import '/start.css'; @import '/plain.css';</style>",
+        ]
+    )
+    func fontSheetReferrer(sheets: String) async throws {
         let session = moduleSession()
         let page = Page(
             html: """
-                <link rel=stylesheet href="/start.css">
-                <link rel=stylesheet href="/plain.css">
+                \(sheets)
                 <base href="/assets/">
                 <style>@font-face { font-family: Inline; src:url(local) } i { font-family: Inline }</style>
                 <p>A</p><i>B</i><b>C</b>

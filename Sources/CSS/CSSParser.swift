@@ -33,12 +33,22 @@ final class CSSParser {
         let depth: Int
     }
 
-    func parse(origin: Origin = .author, layers: inout LayerRegistry) -> ParsedStyleSheet {
+    /// Imported rules precede the sheet's own. The parser ignores the statements.
+    func parse(
+        origin: Origin = .author,
+        layers: inout LayerRegistry,
+        media: String = "",
+        imports: (sequence: ImportSequence, sheets: [ParsedAuthorStyleSheet])? = nil
+    ) -> ParsedStyleSheet {
         var parsed = ParsedStyleSheet()
+        let media = mediaQuery(media)
+        if let imports {
+            compose(imports.sequence, sheets: imports.sheets, media: media, layers: &layers, into: &parsed)
+        }
         parseRules(
             input[...],
             layer: .unlayered,
-            media: nil,
+            media: media,
             containers: [],
             layers: &layers,
             origin: origin,
@@ -46,6 +56,63 @@ final class CSSParser {
             into: &parsed
         )
         return parsed
+    }
+
+    private func mediaQuery(_ list: String) -> MediaQuery? {
+        let text = CSSComponentScanner.strippingComments(list).trimmingCSSWhitespace()
+        guard !text.isEmpty, text.asciiLowercased != "all" else { return nil }
+        let query = MediaQuery(text, preferences: preferences)
+        usesDisplayMode = usesDisplayMode || query.usesDisplayMode
+        return query
+    }
+
+    /// Replays the layers and sheets of an import sequence in the owner's layer order.
+    private func compose(
+        _ sequence: ImportSequence,
+        sheets: [ParsedAuthorStyleSheet],
+        media: MediaQuery?,
+        layers: inout LayerRegistry,
+        into parsed: inout ParsedStyleSheet
+    ) {
+        var opened: [Layer] = []
+        var queries: [String: MediaQuery?] = [:]
+        for step in sequence.steps {
+            switch step {
+            case .layer(let name, let parent):
+                let outer = parent.map { opened[$0] } ?? .unlayered
+                opened.append(layers.resolve(name, in: outer) ?? outer)
+            case .sheet(let index, let layer, let conditions):
+                let sheet = sheets[index]
+                usesDisplayMode = usesDisplayMode || sheet.usesDisplayMode
+                parsed += sheet.imported(
+                    as: index,
+                    into: layer.map { opened[$0] } ?? .unlayered,
+                    media: conditions.reduce(media) { outer, condition in
+                        let query = queries[condition] ?? mediaQuery(condition)
+                        queries[condition] = .some(query)
+                        return MediaQuery.combining(outer, query)
+                    },
+                    layers: &layers
+                )
+            }
+        }
+    }
+
+    static func topLevelPrelude(_ source: Substring) -> String {
+        var prelude = CSSComponentScanner.strippingComments(source).trimmingCSSWhitespace()
+        while prelude.hasPrefix("<!--") || prelude.hasPrefix("-->") {
+            prelude = prelude.dropFirst(prelude.hasPrefix("<!--") ? 4 : 3).trimmingCSSWhitespace()
+        }
+        return prelude
+    }
+
+    /// The names of an `@layer` statement, or nil if any of them is invalid.
+    static func layerNames(_ list: String) -> [String]? {
+        let names = splitTopLevel(list, separator: ",")
+        guard !names.isEmpty, !list.hasSuffix(","),
+            names.allSatisfy({ !$0.isEmpty && LayerRegistry.validName($0) })
+        else { return nil }
+        return names
     }
 
     private func parseRules(
@@ -77,14 +144,11 @@ final class CSSParser {
                 frames.removeLast()
                 continue
             }
-            var prelude = CSSComponentScanner.strippingComments(source[frame.index..<boundary])
-                .trimmingCSSWhitespace()
-            if frame.depth == 0 {
-                while prelude.hasPrefix("<!--") || prelude.hasPrefix("-->") {
-                    prelude = prelude.dropFirst(prelude.hasPrefix("<!--") ? 4 : 3)
-                        .trimmingCSSWhitespace()
-                }
-            }
+            let text = source[frame.index..<boundary]
+            let prelude =
+                frame.depth == 0
+                ? Self.topLevelPrelude(text)
+                : CSSComponentScanner.strippingComments(text).trimmingCSSWhitespace()
             var nextIndex = source.index(after: boundary)
             let isAtRule = prelude.utf8.first == 0x40
             let keyword = isAtRule ? String(prelude.prefix(6)).asciiLowercased : ""
@@ -94,10 +158,7 @@ final class CSSParser {
             if source.utf8[boundary] == 0x3B {
                 // Statements and blocks establish order at their first appearance.
                 if isLayer {
-                    let names = splitTopLevel(String(suffix), separator: ",")
-                    if !names.isEmpty, !suffix.hasSuffix(","),
-                        names.allSatisfy({ !$0.isEmpty && LayerRegistry.validName($0) })
-                    {
+                    if let names = Self.layerNames(String(suffix)) {
                         if purpose == .cssOM {
                             let statement = "@layer " + names.joined(separator: ", ") + ";"
                             parsed.styleRules.append(
@@ -695,7 +756,7 @@ private func matching(
     CSSComponentScanner.matching(in: source, from: open, open: openCharacter, close: closeCharacter)
 }
 
-private func nextBlockBoundary(in source: Substring, from start: String.Index) -> String.Index? {
+func nextBlockBoundary(in source: Substring, from start: String.Index) -> String.Index? {
     var index = start
     while let boundary = CSSComponentScanner.ruleBoundary(in: source, from: index) {
         if source.utf8[boundary] == 0x7B { return boundary }

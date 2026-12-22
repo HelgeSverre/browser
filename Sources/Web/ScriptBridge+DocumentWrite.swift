@@ -51,17 +51,23 @@ private final class DocumentWriteBuffers: Sendable {
 }
 
 extension ScriptPolicy {
-    mutating func applyParserPolicy(_ node: Node) {
+    /// Returns whether the element changed the policy for later requests.
+    @discardableResult
+    mutating func applyParserPolicy(_ node: Node) -> Bool {
+        var changed = false
         if node["name"]?.lowercased() == "referrer", let content = node["content"],
             let referrer = ReferrerPolicy(rawValue: content.trimmingCharacters(in: .whitespaces).lowercased())
         {
             referrerPolicy = referrer
+            changed = true
         }
         if node.parent?.tag == "head", node["http-equiv"]?.lowercased() == "content-security-policy",
             let content = node["content"]
         {
             enforce(meta: content)
+            changed = true
         }
+        return changed
     }
 }
 

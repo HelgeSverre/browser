@@ -4,7 +4,9 @@ import Foundation
 package struct FontFaceRule: Sendable {
     package let family: String
     package internal(set) var source: String
-    package let media: MediaQuery?
+    package internal(set) var media: MediaQuery?
+    /// The number of the imported sheet that declares the font.
+    package internal(set) var importedSheet: Int?
     package private(set) var unicodeRange: RangeSet<UInt32>?
     // An omitted or auto descriptor matches normal but does not constrain
     // the variation coordinate in the chosen font (CSS Fonts §4.4).
