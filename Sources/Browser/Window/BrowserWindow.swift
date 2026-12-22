@@ -76,6 +76,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     /// The panel that lists this window's tabs.
     let tabSearch = TabSearch()
     let downloadsPanel: DownloadsPanel
+    /// The popover for the permission requests and site panel of the tab in front.
+    let permissionPanel = PermissionPanel()
     private let downloads: DownloadList
 
     init(browser: Browser, session: BrowserSession, profile: UserProfile) {
@@ -108,6 +110,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     required init?(coder: NSCoder) { nil }
 
     private func configureControls(in window: ChromeWindow) {
+        configurePermissions()
         for button in [
             toolbar.back, toolbar.forward, toolbar.reload, toolbar.downloads, toolbar.bookmarksPanel,
             tabStrip.newTab,
@@ -304,7 +307,12 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     private func showContent(of tab: BrowserTab) {
         internalViews.removeValue(forKey: tab.id)?.removeFromSuperview()
         if let page = tab.page {
-            let view = InternalPageView.make(page, settings: profile.settings, history: history) {
+            let view = InternalPageView.make(
+                page,
+                settings: profile.settings,
+                permissions: profile.permissions,
+                history: history
+            ) {
                 [weak tab] in tab?.show($0)
             }
             internalViews[tab.id] = view
@@ -351,12 +359,16 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         refreshControls()
         applyFocus(of: next)
         next.loadRestored()
+        // A request that arrived while the tab was behind another opens now.
+        presentWaitingRequest()
     }
 
     /// Hiding a document preserves its focused element.
     private func conceal(_ tab: BrowserTab) {
         tab.viewport.setDocumentHidden(true)
         dismissFindBar()
+        // The popover belongs to this tab. Its request keeps waiting behind the tab's dot.
+        permissionPanel.close()
         if let responder = window?.firstResponder as? NSView, responder.isDescendant(of: content(of: tab)) {
             tab.focus = .page
         } else if address.isEditing {
@@ -400,7 +412,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
                     isLoading: tab.load == .loading,
                     progress: tab.load == .loading ? tab.progress.fraction : nil,
                     icon: tab.icon,
-                    audio: tab.audio
+                    audio: tab.audio,
+                    indicator: PermissionCopy.indicator(for: tab.permissions, isShown: tab === shown)
                 )
             }
         )
@@ -413,6 +426,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         toolbar.reload.isEnabled = shown?.canReload == true
         bookmarks.refreshStar()
         developer.refreshPrompt()
+        refreshPermissionControls()
     }
 
     // MARK: - TabHost
@@ -431,7 +445,11 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
                 for case let page as StartPage in window.internalViews.values { page.refreshIcons() }
             }
         }
-        if change == .title || change == .load || change == .audio || change == .icon { refreshStrip() }
+        if change == .title || change == .load || change == .audio || change == .icon
+            || change == .permissions
+        {
+            refreshStrip()
+        }
         if change == .load { developer.network.updateRecording(for: tab) }
         if change == .page { showContent(of: tab) }
         if change == .fullscreen, tab === shown { updateFullscreenPresentation() }
@@ -450,6 +468,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         case .history: refreshControls()
         case .console: developer.follow(tab)
         case .page, .network: developer.followNetwork(of: tab)
+        case .permissions: permissionsChanged(in: tab)
         case .audio, .icon, .fullscreen: break
         }
     }
@@ -479,6 +498,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         developer.close()
         bookmarks.close()
         downloadsPanel.panel.dismiss()
+        permissionPanel.close()
         for tab in closing {
             tab.host = nil
             tab.close()

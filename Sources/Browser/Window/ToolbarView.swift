@@ -52,7 +52,9 @@ final class ToolbarView: NSView {
     /// Kit buttons answer canBecomeKeyView using the current Full Keyboard Access
     /// preference, visibility and enabled state. The address field always participates.
     private func moveFocus(from view: NSView, direction: KeyboardNavigation.FocusDirection) -> Bool {
-        var order = ordered.flatMap { $0 === address ? [address.keyView, address.star] : [$0] }
+        var order = ordered.flatMap {
+            $0 === address ? address.leadingControls + [address.keyView, address.star] : [$0]
+        }
         if direction == .backward { order.reverse() }
         guard let window, let index = order.firstIndex(of: view) else { return false }
         if let next = order[(index + 1)...].first(where: { $0 === address.keyView || $0.canBecomeKeyView }) {

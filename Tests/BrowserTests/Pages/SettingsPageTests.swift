@@ -13,6 +13,7 @@ extension ViewportTests {
     private func hostedPage(
         _ section: InternalPage.SettingsSection,
         settings store: Store<Settings>,
+        permissions: Store<SitePermissions> = UserProfile().permissions,
         width: CGFloat = 1280,
         show: @escaping @MainActor (InternalPage) -> Void = { _ in }
     ) throws -> (page: SettingsPage, window: NSWindow) {
@@ -27,7 +28,13 @@ extension ViewportTests {
         let root = ThemeBridge.installRoot(in: window)
         let history = HistoryController(store: UserProfile().history)
         history.store.record(url: URL(string: "https://example.test/")!, title: "Page")
-        let made = InternalPageView.make(.settings(section), settings: store, history: history, show: show)
+        let made = InternalPageView.make(
+            .settings(section),
+            settings: store,
+            permissions: permissions,
+            history: history,
+            show: show
+        )
         let page = try #require(made as? SettingsPage)
         page.frame = root.bounds
         root.addSubview(page)
@@ -40,7 +47,12 @@ extension ViewportTests {
     private func installedPage(for tab: BrowserTab, settings store: Store<Settings>) throws -> SettingsPage {
         let window = try #require(tab.host as? BrowserWindow)
         let page = try #require(tab.page)
-        let made = InternalPageView.make(page, settings: store, history: window.history) { [weak tab] in
+        let made = InternalPageView.make(
+            page,
+            settings: store,
+            permissions: UserProfile().permissions,
+            history: window.history
+        ) { [weak tab] in
             tab?.show($0)
         }
         let view = try #require(made as? SettingsPage)
@@ -323,7 +335,8 @@ extension ViewportTests {
             (.tabs, kVK_UpArrow, .appearance), (.tabs, kVK_LeftArrow, .appearance),
             (.tabs, kVK_RightArrow, .bookmarks), (.bookmarks, kVK_DownArrow, .search),
             (.bookmarks, kVK_RightArrow, .search), (.search, kVK_UpArrow, .bookmarks),
-            (.search, kVK_DownArrow, .history), (.history, kVK_UpArrow, .search),
+            (.search, kVK_DownArrow, .privacy), (.privacy, kVK_UpArrow, .search),
+            (.privacy, kVK_RightArrow, .history), (.history, kVK_UpArrow, .privacy),
             (.history, kVK_RightArrow, .downloads), (.downloads, kVK_LeftArrow, .history),
             (.downloads, kVK_RightArrow, nil), (.downloads, kVK_DownArrow, nil),
         ]
@@ -376,8 +389,9 @@ extension ViewportTests {
             "  RadioButton settings-nav-tabs 'Tabs' = \(selected[1])",
             "  RadioButton settings-nav-bookmarks 'Bookmarks' = \(selected[2])",
             "  RadioButton settings-nav-search 'Search' = \(selected[3])",
-            "  RadioButton settings-nav-history 'History' = \(selected[4])",
-            "  RadioButton settings-nav-downloads 'Downloads' = \(selected[5])",
+            "  RadioButton settings-nav-privacy 'Privacy' = \(selected[4])",
+            "  RadioButton settings-nav-history 'History' = \(selected[5])",
+            "  RadioButton settings-nav-downloads 'Downloads' = \(selected[6])",
             "ScrollArea settings-content '\(section.title)'",
             "  StaticText settings-title = \(section.title)",
         ]
@@ -437,6 +451,24 @@ extension ViewportTests {
                     "      PopUpButton setting-search-engine 'Search engine' = \(SearchPreset.defaults[0].name)",
                     "    Group setting-search-address-row 'Search address'",
                     "      TextField setting-search-address 'Search address' = \(Settings.defaultSearchTemplate)",
+                ]
+            case .privacy:
+                [
+                    "  StaticText settings-group-when-a-site-asks-heading 'When a site asks' = When a site asks",
+                    "  Group settings-group-when-a-site-asks 'When a site asks'",
+                    "    Group setting-permission-camera-row 'Camera'",
+                    "      PopUpButton setting-permission-camera 'Camera' = Ask",
+                    "    Group setting-permission-microphone-row 'Microphone'",
+                    "      PopUpButton setting-permission-microphone 'Microphone' = Ask",
+                    "    Group setting-permission-location-row 'Location'",
+                    "      PopUpButton setting-permission-location 'Location' = Ask",
+                    "    Group setting-permission-notifications-row 'Notifications'",
+                    "      PopUpButton setting-permission-notifications 'Notifications' = Ask",
+                    "    Group setting-permission-clipboard-read-row 'Clipboard'",
+                    "      PopUpButton setting-permission-clipboard-read 'Clipboard' = Ask",
+                    "  StaticText settings-group-remembered-sites-heading 'Remembered sites' = Remembered sites",
+                    "  Group settings-group-remembered-sites 'Remembered sites'",
+                    "    Group setting-remembered-none-row 'No remembered sites'",
                 ]
             case .history:
                 [
@@ -501,6 +533,12 @@ extension ViewportTests {
             case .tabs: ["setting-compact-tabs", "setting-group-labels", "setting-new-tab-group"]
             case .bookmarks: ["setting-bookmarks-position", "setting-full-address"]
             case .search: ["setting-search-engine", "setting-search-address"]
+            case .privacy:
+                [
+                    "setting-permission-camera", "setting-permission-microphone",
+                    "setting-permission-location", "setting-permission-notifications",
+                    "setting-permission-clipboard-read",
+                ]
             case .history: ["setting-clear-history"]
             case .downloads: ["setting-download-folder"]
             }

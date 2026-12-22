@@ -1003,7 +1003,7 @@ extension ViewportTests {
             view.items.filter { !$0.isHidden }.map(\.title)
                 == [
                     "Full Screen Video", "", "Show Console", "Dock Console at the Side", "Clear Console",
-                    "Zoom In", "Zoom Out",
+                    "", "Site Settings…", "Zoom In", "Zoom Out",
                     "Actual Size",
                 ]
         )

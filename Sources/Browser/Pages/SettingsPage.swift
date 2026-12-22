@@ -10,6 +10,7 @@ extension InternalPage.SettingsSection {
         case .tabs: .tabs
         case .bookmarks: .bookmark
         case .search: .search
+        case .privacy: .shield
         case .history: .history
         case .downloads: .download
         }
@@ -24,6 +25,8 @@ final class SettingsPage: NSView {
     let section: InternalPage.SettingsSection
     let navigation: SettingsNavigation
     private let store: Store<Settings>
+    let permissions: Store<SitePermissions>
+    private let history: HistoryController
     private let scroll = NSScrollView()
     private let column: SettingsColumn
     /// The controls in the order Tab visits them, after the navigation.
@@ -32,16 +35,20 @@ final class SettingsPage: NSView {
     private var updates: [(Settings) -> Void] = []
     private var observation: Profile.Observation?
     private var historyObservation: Profile.Observation?
+    private var permissionsObservation: Profile.Observation?
 
     /// - Parameter show: Shows another internal page in the tab, as choosing a section does.
     init(
         section: InternalPage.SettingsSection,
         settings: Store<Settings>,
+        permissions: Store<SitePermissions>,
         history: HistoryController,
         show: @escaping @MainActor (InternalPage) -> Void
     ) {
         self.section = section
         store = settings
+        self.permissions = permissions
+        self.history = history
         navigation = SettingsNavigation(selected: section)
         column = SettingsColumn(title: section.title)
         super.init(frame: .zero)
@@ -63,6 +70,28 @@ final class SettingsPage: NSView {
         addSubview(scroll)
 
         column.title.automationIdentifier = "settings-title"
+        build()
+        observation = settings.observe { [weak self] _, new in self?.update(from: new) }
+        if section == .privacy {
+            // The list of remembered sites grows and shrinks; an answer that only changes moves its control.
+            permissionsObservation = permissions.observe { [weak self] old, new in
+                guard let self else { return }
+                if old.entries.map(\.site) != new.entries.map(\.site)
+                    || old.entries.map(\.capability) != new.entries.map(\.capability)
+                {
+                    build()
+                    needsLayout = true
+                } else {
+                    update(from: store.value)
+                }
+            }
+        }
+    }
+
+    /// Builds the section's groups and the Tab order through their controls.
+    private func build() {
+        controls = []
+        updates = []
         column.setGroups(groups(of: section, history: history).map { (name: $0, rows: $1 as [NSView]) })
         for (header, card) in column.groups {
             // A group is named after its title, as a menu item is, and its heading after the group.
@@ -71,7 +100,6 @@ final class SettingsPage: NSView {
             header.automationIdentifier = identifier + "-heading"
         }
         linkKeyLoop()
-        observation = settings.observe { [weak self] _, new in self?.update(from: new) }
     }
 
     required init?(coder: NSCoder) { nil }
@@ -179,6 +207,8 @@ final class SettingsPage: NSView {
             ]
         case .search:
             [("Search engine", searchRows())]
+        case .privacy:
+            privacyGroups()
         case .history:
             [("Saved visits", [historyRow(history)])]
         }
@@ -211,16 +241,18 @@ final class SettingsPage: NSView {
 
     /// A row whose control Tab reaches, and that shows the stored value through `update`.
     /// - Parameter keyView: Where Tab stops in the control, when that is a view inside it.
-    private func row(
+    func row(
         _ title: String,
         help: String,
         identifier: String,
         control: NSView,
         keyView: NSView? = nil,
+        also keyViews: [NSView] = [],
         update: ((Settings) -> Void)? = nil
     ) -> SettingsRow {
         control.automationIdentifier = identifier
         controls.append(keyView ?? control)
+        controls += keyViews
         if let update { updates.append(update) }
         let row = SettingsRow(title, help: help, accessory: control)
         row.automationIdentifier = identifier + "-row"

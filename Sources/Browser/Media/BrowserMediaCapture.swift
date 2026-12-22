@@ -5,13 +5,11 @@ import Foundation
 import Web
 import WebRTC
 
-/// A per-tab, per-origin gate between the Media Capture API and macOS devices.
-/// Grants last only while a capture source remains live. Stopping every track,
-/// or navigating the tab, revokes the tab's grant and stops its hardware input.
+/// The tab's bridge between the Media Capture API and macOS devices. The tab's
+/// permission service decides whether an origin may capture; macOS then decides
+/// whether the browser may use the device at all.
 final class BrowserMediaCapture: @unchecked Sendable, ScriptMediaCaptureProvider, ScriptDisplayCaptureProvider
 {
-    private enum Decision { case prompt, granted, denied }
-
     private final class PermissionResult: @unchecked Sendable {
         private let lock = NSLock()
         private var allowed = true
@@ -37,18 +35,17 @@ final class BrowserMediaCapture: @unchecked Sendable, ScriptMediaCaptureProvider
         }
     }
 
-    private let display = BrowserDisplayCapture()
+    private let display: BrowserDisplayCapture
     private let audioOutput: BrowserAudioOutput
-    private weak var tab: BrowserTab?
+    private let permissions: TabPermissions
     private let lock = NSLock()
-    private var decisions: [String: [ScriptMediaCaptureKind: Decision]] = [:]
-    private var activeCaptures: [String: [ScriptMediaCaptureKind: Int]] = [:]
-    private var sources: [UUID: NativeCaptureSource] = [:]
+    private var sources: [UUID: (kind: ScriptMediaCaptureKind, source: NativeCaptureSource)] = [:]
     private var inputIDs: [String: [String: String]] = [:]
 
-    @MainActor init(tab: BrowserTab) {
-        self.tab = tab
-        audioOutput = BrowserAudioOutput(tab: tab)
+    @MainActor init(permissions: TabPermissions) {
+        self.permissions = permissions
+        display = BrowserDisplayCapture(permissions: permissions)
+        audioOutput = BrowserAudioOutput(permissions: permissions)
     }
 
     func requestDisplayCapture(
@@ -59,11 +56,10 @@ final class BrowserMediaCapture: @unchecked Sendable, ScriptMediaCaptureProvider
     }
 
     func permissionState(for kind: ScriptMediaCaptureKind, origin: String) -> String {
-        let decision = lock.withLock { decisions[origin]?[kind] ?? .prompt }
-        return switch decision {
-        case .granted where systemAuthorization(for: kind) == .authorized: "granted"
+        switch permissions.state(of: Self.capability(for: kind), origin: origin) {
+        case .granted: Self.systemAuthorization(for: kind) == .authorized ? "granted" : "prompt"
         case .denied: "denied"
-        case .prompt, .granted: "prompt"
+        case .prompt: "prompt"
         }
     }
 
@@ -102,39 +98,24 @@ final class BrowserMediaCapture: @unchecked Sendable, ScriptMediaCaptureProvider
         completion: @escaping (Bool) -> Void
     ) {
         let completion = PermissionCompletion(completion)
-        Task { @MainActor [weak self] in
-            guard let self else {
+        // getUserMedia does not need a click, so the request counts as one the user can see.
+        permissions.request(Self.capabilities(for: kinds), origin: origin, hasActivation: true) {
+            [weak self] state in
+            guard let self, state == .granted else {
                 completion.call(false)
                 return
             }
-            self.presentPermissionRequest(for: kinds, origin: origin, completion: completion)
+            // macOS asks about the browser only after the user allowed the site.
+            self.requestSystemAuthorization(for: kinds, origin: origin, completion: completion)
         }
     }
 
-    @MainActor
-    private func presentPermissionRequest(
-        for kinds: Set<ScriptMediaCaptureKind>,
-        origin: String,
-        completion: PermissionCompletion
-    ) {
-        let window = (tab?.host as? BrowserWindow)?.window
-        guard let window else {
-            completion.call(false)
-            return
-        }
-        let alert = NSAlert()
-        alert.messageText = "Allow \(origin) to use your \(inputNames(for: kinds))?"
-        alert.informativeText = "This tab can use these inputs until you stop sharing or leave the page."
-        alert.addButton(withTitle: "Allow")
-        alert.addButton(withTitle: "Don’t Allow")
-        alert.beginSheetModal(for: window) { [weak self] response in
-            guard let self, response == .alertFirstButtonReturn else {
-                self?.record(.denied, for: kinds, origin: origin)
-                completion.call(false)
-                return
-            }
-            self.requestSystemAuthorization(for: kinds, origin: origin, completion: completion)
-        }
+    static func capability(for kind: ScriptMediaCaptureKind) -> SiteCapability {
+        kind == .audio ? .microphone : .camera
+    }
+
+    private static func capabilities(for kinds: Set<ScriptMediaCaptureKind>) -> [SiteCapability] {
+        ScriptMediaCaptureKind.allCases.reversed().filter(kinds.contains).map(capability)
     }
 
     func startCapture(
@@ -177,55 +158,47 @@ final class BrowserMediaCapture: @unchecked Sendable, ScriptMediaCaptureProvider
             throw error
         }
         lock.withLock {
-            for entry in created {
-                sources[entry.identifier] = entry.source
-                activeCaptures[origin, default: [:]][entry.kind, default: 0] += 1
-            }
+            for entry in created { sources[entry.identifier] = (entry.kind, entry.source) }
         }
+        for entry in created { permissions.began(Self.capability(for: entry.kind), origin: origin) }
         return created.map {
             ($0.kind, inputID(for: $0.device, origin: origin), $0.device.localizedName, $0.source)
         }
     }
 
-    /// Ends any active source and forgets the tab-local decisions. The tab calls
-    /// this before a document is replaced so a later origin always asks again.
+    /// Ends every source, picker and granted output of the tab. The tab calls this when its
+    /// document goes away or it leaves the site.
     func revokeAll() {
         display.cancelAll()
         audioOutput.revokeAll()
         let live = lock.withLock { () -> [NativeCaptureSource] in
-            let live = Array(sources.values)
-            sources.removeAll()
-            decisions.removeAll()
+            let live = sources.values.map(\.source)
             inputIDs.removeAll()
-            activeCaptures.removeAll()
             return live
         }
         for source in live { source.stop() }
     }
 
-    private func sourceStopped(_ identifier: UUID, kind: ScriptMediaCaptureKind, origin: String) {
-        lock.withLock {
-            guard sources.removeValue(forKey: identifier) != nil,
-                var active = activeCaptures[origin], let count = active[kind]
-            else { return }
-            if count == 1 {
-                active.removeValue(forKey: kind)
-                decisions[origin]?[kind] = .prompt
-            } else {
-                active[kind] = count - 1
-            }
-            if active.isEmpty {
-                activeCaptures.removeValue(forKey: origin)
-            } else {
-                activeCaptures[origin] = active
-            }
-        }
+    /// The name of the window or screen being shared.
+    var sharedSurface: String? { display.shared }
+
+    /// The tab committed a document of `origin`. Outputs granted to other origins end.
+    func left(keeping origin: String?) {
+        audioOutput.revoke(keeping: origin)
     }
 
-    private func record(_ decision: Decision, for kinds: Set<ScriptMediaCaptureKind>, origin: String) {
-        lock.withLock {
-            for kind in kinds { decisions[origin, default: [:]][kind] = decision }
+    /// Ends the running sources of `capabilities`, as the site panel's Stop button asks.
+    func stop(_ capabilities: Set<SiteCapability>) {
+        if capabilities.contains(.screen) { display.stopSources() }
+        let live = lock.withLock {
+            sources.values.filter { capabilities.contains(Self.capability(for: $0.kind)) }.map(\.source)
         }
+        for source in live { source.stop() }
+    }
+
+    private func sourceStopped(_ identifier: UUID, kind: ScriptMediaCaptureKind, origin: String) {
+        guard lock.withLock({ sources.removeValue(forKey: identifier) }) != nil else { return }
+        permissions.ended(Self.capability(for: kind), origin: origin)
     }
 
     private func requestSystemAuthorization(
@@ -233,31 +206,41 @@ final class BrowserMediaCapture: @unchecked Sendable, ScriptMediaCaptureProvider
         origin: String,
         completion: PermissionCompletion
     ) {
-        let unresolved = kinds.filter { systemAuthorization(for: $0) == .notDetermined }
-        guard !unresolved.isEmpty else {
-            let granted = kinds.allSatisfy { systemAuthorization(for: $0) == .authorized }
-            record(granted ? .granted : .denied, for: kinds, origin: origin)
+        let unresolved = kinds.filter { Self.systemAuthorization(for: $0) == .notDetermined }
+        let settle: @Sendable (Bool) -> Void = { [permissions] granted in
+            // The site keeps no answer for a device macOS withholds from the browser.
+            if !granted { permissions.withdraw(Self.capabilities(for: kinds), origin: origin) }
             completion.call(granted)
+        }
+        guard !unresolved.isEmpty else {
+            settle(kinds.allSatisfy { Self.systemAuthorization(for: $0) == .authorized })
             return
         }
         let group = DispatchGroup()
         let result = PermissionResult()
         for kind in unresolved {
             group.enter()
-            AVCaptureDevice.requestAccess(for: mediaType(for: kind)) { access in
+            AVCaptureDevice.requestAccess(for: Self.mediaType(for: kind)) { access in
                 result.combine(access)
                 group.leave()
             }
         }
         group.notify(queue: .main) {
-            let granted =
-                result.value && kinds.allSatisfy { self.systemAuthorization(for: $0) == .authorized }
-            self.record(granted ? .granted : .denied, for: kinds, origin: origin)
-            completion.call(granted)
+            settle(result.value && kinds.allSatisfy { Self.systemAuthorization(for: $0) == .authorized })
         }
     }
 
+    /// The inputs of `kind`, with the one the user picked in a prompt first, so a request that
+    /// names no device gets it.
     private func devices(for kind: ScriptMediaCaptureKind) -> [AVCaptureDevice] {
+        let devices = Self.connectedDevices(for: kind)
+        guard let preferred = permissions.preferredDevice(for: Self.capability(for: kind)),
+            let index = devices.firstIndex(where: { $0.uniqueID == preferred })
+        else { return devices }
+        return [devices[index]] + devices[..<index] + devices[(index + 1)...]
+    }
+
+    static func connectedDevices(for kind: ScriptMediaCaptureKind) -> [AVCaptureDevice] {
         switch kind {
         case .audio:
             AVCaptureDevice.DiscoverySession(
@@ -305,21 +288,12 @@ final class BrowserMediaCapture: @unchecked Sendable, ScriptMediaCaptureProvider
         return modes
     }
 
-    private func systemAuthorization(for kind: ScriptMediaCaptureKind) -> AVAuthorizationStatus {
+    static func systemAuthorization(for kind: ScriptMediaCaptureKind) -> AVAuthorizationStatus {
         AVCaptureDevice.authorizationStatus(for: mediaType(for: kind))
     }
 
-    private func mediaType(for kind: ScriptMediaCaptureKind) -> AVMediaType {
+    private static func mediaType(for kind: ScriptMediaCaptureKind) -> AVMediaType {
         kind == .audio ? .audio : .video
-    }
-
-    private func inputNames(for kinds: Set<ScriptMediaCaptureKind>) -> String {
-        switch (kinds.contains(.audio), kinds.contains(.video)) {
-        case (true, true): "microphone and camera"
-        case (true, false): "microphone"
-        case (false, true): "camera"
-        case (false, false): "media inputs"
-        }
     }
 }
 

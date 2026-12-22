@@ -20,14 +20,17 @@ final class BrowserTab: Hashable {
     }
 
     enum Change: Equatable {
-        case title, load, address, history, focus, page, icon, audio, fullscreen, console, network
+        case title, load, address, history, focus, page, icon, audio, fullscreen, console, network,
+            permissions
     }
 
     let id: TabID
     let viewport: Viewport
     weak var host: (any TabHost)?
     private let profile: UserProfile
-    private lazy var mediaCapture = BrowserMediaCapture(tab: self)
+    /// Answers every permission question a page in this tab asks.
+    let permissions: TabPermissions
+    private lazy var mediaCapture = BrowserMediaCapture(permissions: permissions)
     #if DEBUG
         private lazy var testMediaCapture: BrowserTestMediaCapture? =
             BrowserTestMediaCapture.isEnabled ? BrowserTestMediaCapture() : nil
@@ -51,6 +54,20 @@ final class BrowserTab: Hashable {
         }
     }
     var current: URL? { history.current?.url }
+
+    /// The origin of the web page the tab shows, which names the site in permission prompts.
+    var site: String? {
+        guard page == nil, let current else { return nil }
+        return HTTPOrigin(current)?.serialized
+    }
+
+    /// The name of the window or screen a page in this tab shares.
+    var sharedSurface: String? { mediaCapture.sharedSurface }
+
+    /// Ends running capture, as the site panel's Stop button asks.
+    func stopCapture(_ capabilities: Set<SiteCapability>) {
+        mediaCapture.stop(capabilities)
+    }
 
     /// The tab-local capture gate used by normal and automation navigation.
     var automationMediaCapture: any ScriptMediaCaptureProvider { captureProvider }
@@ -128,6 +145,7 @@ final class BrowserTab: Hashable {
         self.downloads = downloads
         self.id = id
         self.profile = profile
+        permissions = TabPermissions(remembered: profile.permissions)
         viewport = Viewport(session: session)
         networkFeed = NetworkFeed(viewport.networkLog)
         // A document that was unloaded for an internal page may still report; it no longer owns the tab.
@@ -136,6 +154,10 @@ final class BrowserTab: Hashable {
         }
         viewport.onLink = { [weak self] url, disposition in
             self?.follow(url, disposition: disposition)
+        }
+        permissions.onChange = { [weak self] in
+            guard let self else { return }
+            host?.tab(self, changed: .permissions)
         }
         viewport.onDocumentUpdate = { [weak self] update in
             if let self, page == nil { apply(update) }
@@ -200,6 +222,7 @@ final class BrowserTab: Hashable {
         context?.close()
         context = nil
         mediaCapture.revokeAll()
+        permissions.reset()
         #if DEBUG
             testMediaCapture?.revokeAll()
         #endif
@@ -420,6 +443,10 @@ final class BrowserTab: Hashable {
 
     private func commit(_ document: Content.Navigation, requested: String?, focusPage: Bool = false) {
         history = document.history
+        // Answers for one visit and granted outputs end when the tab leaves the origin.
+        let origin = HTTPOrigin(document.url)?.serialized
+        mediaCapture.left(keeping: origin)
+        permissions.committed(origin: origin)
         observeDocument(document)
         showConsole(of: document.console)
         page = nil
@@ -439,6 +466,7 @@ final class BrowserTab: Hashable {
         dismissPreview()
         awaitsRestoredLoad = false
         viewport.pausePageTasks()
+        permissions.navigationBegan()
         progress = .requesting
         load = .loading
         addressText = address
@@ -496,6 +524,7 @@ final class BrowserTab: Hashable {
         // Transfer focus from an internal page only after a successful load.
         let startedOnInternalPage = page != nil
         if !startedOnInternalPage, pendingAddress != nil { request(.page) }
+        permissions.navigationBegan()
         progress = .requesting
         load = .loading
         let folder = profile.settings.value.downloadDirectory
@@ -507,6 +536,7 @@ final class BrowserTab: Hashable {
         let preferences = viewport.clientHintPreferences
         let preview = loadingPreview(for: url)
         let captureProvider = self.captureProvider
+        let permissions = self.permissions
         loading = Task { [weak self, content = viewport.content, history, context] in
             do {
                 let page = try await content.navigate(
@@ -518,7 +548,8 @@ final class BrowserTab: Hashable {
                         windowMetrics: initialWindowMetrics,
                         preferences: preferences,
                         downloadFolder: folder,
-                        mediaCapture: captureProvider
+                        mediaCapture: captureProvider,
+                        permissions: permissions
                     ),
                     history: history,
                     context: context,
