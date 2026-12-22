@@ -180,6 +180,8 @@ struct ScriptRTCTransportObjects {
     let dtlsState: ScriptRTCDTLSTransport
     let dtlsObject: JSObject
 
+    var isObserved: Bool { iceState.listeners.hasAny || dtlsState.listeners.hasAny }
+
     func visitReferences(_ graph: inout JSReferenceGraph) {
         graph.visit(.object(iceObject))
         graph.visit(.object(dtlsObject))
