@@ -30,6 +30,7 @@ final class Browser: NSObject, NSApplicationDelegate {
     /// Web addresses the system sent before the first windows opened. Nil once they have opened.
     private var addressesBeforeLaunch: [URL]? = []
     private var themeObservation: Profile.Observation?
+    private var userAgentObservation: Profile.Observation?
     private var reportedProfileProblems: Set<StoreFailure> = []
     /// How the user learns that the profile is not saving normally. Called once per kind of problem.
     var onProfileProblem: @MainActor (StoreFailure, NSWindow) -> Void = {
@@ -66,6 +67,7 @@ final class Browser: NSObject, NSApplicationDelegate {
         themeObservation = ThemeBridge.follow(profile.settings, override: appearance) { [weak self] in
             self?.windows.compactMap(\.window) ?? []
         }
+        userAgentObservation = UserAgentSetting.follow(profile.settings)
     }
 
     deinit { auxiliaryCommands.continuation.finish() }

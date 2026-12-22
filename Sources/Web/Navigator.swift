@@ -32,7 +32,8 @@ enum Navigator: String {
         allowsHighEntropyValues: Bool,
         overrides: NavigatorOverrides? = nil,
         policyAllows: @escaping (String) -> Bool = { _ in true },
-        permissions gate: ScriptPermissionGate? = nil
+        permissions gate: ScriptPermissionGate? = nil,
+        identity: UserAgentIdentity = .current
     ) -> Installed {
         let preferred = Locale.preferredLanguages
         let languages = preferred.isEmpty ? [Locale.current.identifier(.bcp47)] : preferred
@@ -73,12 +74,11 @@ enum Navigator: String {
 
             attribute("appCodeName") { .string("Mozilla") }
             attribute("appName") { .string("Netscape") }
-            attribute("appVersion") {
-                .string(Self.appVersion(for: overrides?.userAgent ?? BrowserSession.userAgent))
-            }
-            attribute("platform") { .string(overrides?.platform ?? BrowserSession.platform) }
+            func userAgent() -> String { overrides?.userAgent ?? identity.userAgent }
+            attribute("appVersion") { .string(NavigatorMode(userAgent()).appVersion(for: userAgent())) }
+            attribute("platform") { .string(overrides?.platform ?? identity.navigatorPlatform) }
             attribute("product") { .string("Gecko") }
-            attribute("userAgent") { .string(overrides?.userAgent ?? BrowserSession.userAgent) }
+            attribute("userAgent") { .string(userAgent()) }
             attribute("language") { .string(overrides?.languages?.first ?? languages[0]) }
             attribute("languages") { [weak context] in
                 if let custom = overrides?.languages, let context {
@@ -93,11 +93,15 @@ enum Navigator: String {
             attribute("hardwareConcurrency") {
                 .number(Double(max(1, ProcessInfo.processInfo.processorCount)))
             }
-            let data = NavigatorUAData.install(
-                in: context,
-                timers: timers,
-                allowsHighEntropyValues: allowsHighEntropyValues
-            )
+            if identity.hasClientHints {
+                let data = NavigatorUAData.install(
+                    identity,
+                    in: context,
+                    timers: timers,
+                    allowsHighEntropyValues: allowsHighEntropyValues
+                )
+                if isSecureContext { attribute("userAgentData") { try data.get() } }
+            }
             let permissions = ScriptPermissions.install(
                 in: context,
                 events: events,
@@ -106,7 +110,6 @@ enum Navigator: String {
             )
             attribute("permissions") { .object(permissions) }
             if isSecureContext {
-                attribute("userAgentData") { try data.get() }
                 attribute("deviceMemory") { .number(ClientHintPreferences.deviceMemory) }
                 let locks = ScriptLocks.install(in: context, events: events, timers: timers)
                 attribute("locks") { .object(locks) }
@@ -118,12 +121,13 @@ enum Navigator: String {
                 attribute("storage") { .object(storage) }
             }
             guard self == .window else { return }
-            // Gecko navigator compatibility mode matches the empty vendor and product token.
-            attribute("productSub") { .string("20100101") }
-            attribute("vendor") { .string("") }
+            attribute("productSub") { .string(NavigatorMode(userAgent()).productSub) }
+            attribute("vendor") { .string(NavigatorMode(userAgent()).vendor) }
             attribute("vendorSub") { .string("") }
-            attribute("oscpu") { .string(overrides?.platform ?? BrowserSession.platform) }
-            method("taintEnabled") { _ in .boolean(false) }
+            if NavigatorMode(userAgent()) == .gecko {
+                attribute("oscpu") { .string(overrides?.platform ?? identity.platform) }
+                method("taintEnabled") { _ in .boolean(false) }
+            }
             attribute("cookieEnabled") { .boolean(true) }
             attribute("webdriver") { .boolean(false) }
             attribute("maxTouchPoints") { .number(0) }
@@ -164,16 +168,6 @@ enum Navigator: String {
             }
         }
         return installed
-    }
-
-    /// HTML defines this legacy value from the active user-agent value. Browser's
-    /// own product token does not use the historical Mozilla compatibility prefix.
-    private static func appVersion(for userAgent: String) -> String {
-        guard userAgent.hasPrefix("Mozilla/5.0 (") else { return "" }
-        let trail = String(userAgent.dropFirst("Mozilla/".count))
-        if trail.hasPrefix("5.0 (Windows") { return "5.0 (Windows)" }
-        guard let separator = trail.firstIndex(of: ";") else { return trail }
-        return String(trail[..<separator]) + ")"
     }
 
     private static func installPluginInterfaces(in context: JSContext) -> (JSObject, JSObject) {
@@ -439,5 +433,34 @@ enum Navigator: String {
             }
         }
         return geolocationInstance
+    }
+}
+
+/// HTML §8.10.1.1: the navigator compatibility mode, which a page can tell from the user agent.
+private enum NavigatorMode {
+    case chrome, gecko, webkit
+
+    init(_ userAgent: String) {
+        self =
+            userAgent.contains("Chrome/") ? .chrome : userAgent.contains("AppleWebKit/") ? .webkit : .gecko
+    }
+
+    var productSub: String { self == .gecko ? "20100101" : "20030107" }
+
+    var vendor: String {
+        switch self {
+        case .chrome: "Google Inc."
+        case .gecko: ""
+        case .webkit: "Apple Computer, Inc."
+        }
+    }
+
+    func appVersion(for userAgent: String) -> String {
+        guard userAgent.hasPrefix("Mozilla/5.0 (") else { return "" }
+        let trail = String(userAgent.dropFirst("Mozilla/".count))
+        guard self == .gecko else { return trail }
+        if trail.hasPrefix("5.0 (Windows") { return "5.0 (Windows)" }
+        guard let separator = trail.firstIndex(of: ";") else { return trail }
+        return String(trail[..<separator]) + ")"
     }
 }

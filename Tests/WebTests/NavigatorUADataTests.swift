@@ -1,7 +1,9 @@
 import Foundation
+import JavaScript
 import Networking
 import Testing
-import Web
+
+@testable import Web
 
 @Suite struct NavigatorUADataTests {
     @Test(arguments: [false, true])
@@ -17,7 +19,7 @@ import Web
               copy.brands[0].version = "changed";
               return data instanceof NavigatorUAData && data.brands === brands && Object.isFrozen(brands)
                 && brands[0].version !== "changed" && !Object.isFrozen(copy.brands)
-                && JSON.stringify(data) === JSON.stringify({brands, mobile: false, platform: navigator.platform})
+                && JSON.stringify(data) === JSON.stringify({brands, mobile: false, platform: "macOS"})
                 && navigator.deviceMemory === \(ClientHintPreferences.deviceMemory);
             })()
             """
@@ -94,5 +96,35 @@ import Web
             _ = try await page.runDueTask(session: session)
         }
         #expect(page.title == "converted rejected resolved")
+    }
+
+    /// HTML §8.10.1.1 ties these members to the navigator compatibility mode.
+    @Test(arguments: [
+        (UserAgentIdentity.Product.chrome, "20030107|Google Inc.|false|false|true"),
+        (.firefox, "20100101||true|true|false"),
+        (.safari, "20030107|Apple Computer, Inc.|false|false|false"),
+    ])
+    func navigatorAgreesWithTheChosenIdentity(product: UserAgentIdentity.Product, expected: String) throws {
+        let identity = UserAgentIdentity(product)
+        let context = JSContext()
+        defer { context.invalidate() }
+        Navigator.window.install(
+            in: context,
+            events: EventInterfaces(context: context),
+            timers: ScriptTimers(now: { .now }),
+            activation: nil,
+            isSecureContext: true,
+            allowsHighEntropyValues: true,
+            identity: identity
+        )
+        func string(_ script: String) throws -> String { try context.string(context.evaluate(script)) }
+        let members = """
+            [navigator.productSub, navigator.vendor, "oscpu" in navigator, "taintEnabled" in navigator,
+              "userAgentData" in navigator].join("|")
+            """
+        #expect(try string(members) == expected)
+        #expect(try string("navigator.userAgent") == identity.userAgent)
+        let version = String(identity.userAgent.dropFirst("Mozilla/".count))
+        #expect(try string("navigator.appVersion") == (product == .firefox ? "5.0 (Macintosh)" : version))
     }
 }

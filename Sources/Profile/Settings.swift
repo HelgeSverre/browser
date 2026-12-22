@@ -23,6 +23,11 @@ public struct Settings: Codable, Sendable, Equatable {
         case blue, orange, green, purple, pink, teal
     }
 
+    /// What the browser tells websites it is.
+    public enum UserAgent: String, Codable, Sendable, CaseIterable {
+        case browser, chrome, firefox, safari, custom
+    }
+
     public var colorMode = ColorMode.system
     public var accent = Accent.blue
     public var bookmarksPosition = BookmarksPosition.hidden
@@ -40,6 +45,9 @@ public struct Settings: Codable, Sendable, Equatable {
 
     /// A search address for typed text that is not a URL; `nil` turns the search fallback off.
     public var searchTemplate: String? = defaultSearchTemplate
+    public var userAgent = UserAgent.browser
+    /// What `UserAgent.custom` sends.
+    public var customUserAgent = ""
     /// A custom absolute directory. Nil uses the system Downloads directory.
     public var downloadFolder: String?
 
@@ -54,7 +62,7 @@ public struct Settings: Codable, Sendable, Equatable {
         case colorMode, accent, bookmarksPosition, showsFullAddress, compactTabs, showsGroupLabels
         case newTabOpensInSameGroup, sidePanelWidth, downloadFolder, developerPanelIsOpen
         case developerPanelDock, developerPanelHeight, developerPanelWidth, searchTemplate
-        case allowsJavaScriptFromAppleEvents
+        case allowsJavaScriptFromAppleEvents, userAgent, customUserAgent
     }
 
     public init() {}
@@ -82,6 +90,8 @@ public struct Settings: Codable, Sendable, Equatable {
             .allowsJavaScriptFromAppleEvents,
             or: defaults.allowsJavaScriptFromAppleEvents
         )
+        userAgent = value(.userAgent, or: defaults.userAgent)
+        customUserAgent = value(.customUserAgent, or: defaults.customUserAgent)
         if !container.contains(.searchTemplate) {
             searchTemplate = defaults.searchTemplate
         } else if (try? container.decodeNil(forKey: .searchTemplate)) == true {
@@ -108,6 +118,8 @@ public struct Settings: Codable, Sendable, Equatable {
         try container.encode(developerPanelHeight, forKey: .developerPanelHeight)
         try container.encode(developerPanelWidth, forKey: .developerPanelWidth)
         try container.encode(allowsJavaScriptFromAppleEvents, forKey: .allowsJavaScriptFromAppleEvents)
+        try container.encode(userAgent, forKey: .userAgent)
+        try container.encode(customUserAgent, forKey: .customUserAgent)
         try container.encode(searchTemplate, forKey: .searchTemplate)
     }
 }

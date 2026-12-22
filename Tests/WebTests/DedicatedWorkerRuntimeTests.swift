@@ -50,7 +50,7 @@ struct DedicatedWorkerRuntimeTests {
               typeof PluginArray === "undefined" && typeof MimeTypeArray === "undefined" &&
               windowOnlyAbsent &&
               n.appCodeName === "Mozilla" && n.appName === "Netscape" &&
-              n.appVersion === "" &&
+              n.appVersion === "5.0 (Macintosh)" && n.platform === "MacIntel" &&
               n.product === "Gecko" &&
               Number.isInteger(n.hardwareConcurrency) && n.hardwareConcurrency >= 1 &&
               n.onLine && n.language === n.languages[0] && Object.isFrozen(n.languages)
