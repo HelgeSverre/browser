@@ -14,6 +14,7 @@ struct TokenTests {
         "onAccent": RGBA(0x0E1220),
         "glow": RGBA(0x7C9CFF, alpha: 0.3), "danger": RGBA(0xFF8A80), "onDanger": RGBA(0x2A0B09),
         "track": RGBA(0x4A4E57), "disabled": RGBA(0x5C606A),
+        "accentText": RGBA(0xB4C6FF), "dangerText": RGBA(0xFFB4AD), "button": RGBA(0x383B43),
         "error": RGBA(0xFF8A80), "errorRow": RGBA(0xFF6B6B, alpha: Double(0x14) / 255),
         "warning": RGBA(0xF2C46D), "warningRow": RGBA(0xF2C46D, alpha: Double(0x12) / 255),
         "string": RGBA(0x7DD3A0), "number": RGBA(0xB79CFF), "keyword": RGBA(0x8AB4FF), "rule": RGBA(0x202226),
@@ -26,6 +27,7 @@ struct TokenTests {
         "onAccent": RGBA(0xFFFFFF),
         "glow": RGBA(0x3457D5, alpha: 0.25), "danger": RGBA(0xB3261E), "onDanger": RGBA(0xFFFFFF),
         "track": RGBA(0xB4B8C1), "disabled": RGBA(0x9A9EA7),
+        "accentText": RGBA(0x1B3A85), "dangerText": RGBA(0x8C1D18), "button": RGBA(0xF3F4F6),
         "error": RGBA(0xB3261E), "errorRow": RGBA(0xB3261E, alpha: Double(0x0F) / 255),
         "warning": RGBA(0x8A5A00), "warningRow": RGBA(0x8A5A00, alpha: Double(0x12) / 255),
         "string": RGBA(0x1F7A46), "number": RGBA(0x7445C7), "keyword": RGBA(0x2F5FD0), "rule": RGBA(0xECEDF0),
@@ -49,7 +51,7 @@ struct TokenTests {
     func paletteMatchesTheDesign(scheme: Scheme) {
         let expected = scheme == .dark ? Self.dark : Self.light
         let named = Theme.resolve(scheme: scheme, accent: .blue).palette.named
-        #expect(named.count == 29)
+        #expect(named.count == 32)
         #expect(Set(named.map(\.name)) == Set(expected.keys))
         for token in named {
             #expect(token.color == expected[token.name], "\(scheme) \(token.name)")
@@ -75,17 +77,21 @@ struct TokenTests {
     }
 
     @Test(arguments: Scheme.allCases, Hue.allCases)
-    func accentChangesOnlyAccentAndGlow(scheme: Scheme, accent: Hue) {
+    func accentChangesOnlyAccentGlowAndAccentText(scheme: Scheme, accent: Hue) {
         let base = Theme.resolve(scheme: scheme, accent: .blue)
         let theme = Theme.resolve(scheme: scheme, accent: accent)
         #expect(theme.accent == accent)
         for (token, original) in zip(theme.palette.named, base.palette.named)
-        where token.name != "accent" && token.name != "glow" {
+        where !["accent", "glow", "accentText"].contains(token.name) {
             #expect(token.color == original.color, "\(token.name)")
         }
         let expected = accent == .blue ? base.palette.accent : base.hue(accent).solid
         #expect(theme.palette.accent == expected)
         #expect(theme.palette.glow == expected.withAlpha(scheme == .dark ? 0.3 : 0.25))
+        // Text on a tint of the accent is the hue's ink; blue keeps the design's own.
+        #expect(
+            theme.palette.accentText == (accent == .blue ? base.palette.accentText : base.hue(accent).ink)
+        )
         // Group hues never follow the accent.
         for hue in Hue.allCases { #expect(theme.hue(hue) == base.hue(hue)) }
     }
@@ -112,7 +118,7 @@ struct TokenTests {
 
     @Test(arguments: [
         (TextStyle.title, CGFloat(28), NSFont.Weight.semibold), (.heading, 15, .semibold),
-        (.large, 14, .regular),
+        (.large, 14, .regular), (.subheading, 13.5, .semibold),
         (.body, 13, .regular), (.bodyStrong, 13, .medium), (.compact, 12.5, .regular),
         (.compactStrong, 12.5, .medium), (.label, 12, .regular), (.labelStrong, 12, .semibold),
         (.caption, 11.5, .regular), (.captionStrong, 11.5, .semibold),
