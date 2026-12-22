@@ -145,9 +145,7 @@ public final class Page {
     private(set) var windowDocument: WindowDocument
     weak var embeddingFrame: InlineFrameDocument?
     var inlineFrames: [ObjectIdentifier: InlineFrameDocument] = [:]
-    /// Set once a script gets access to this and another document of the frame tree.
-    /// It may keep nodes of either one, so this never returns to false.
-    var scriptsReachOtherDocuments = false
+    let scriptAccess = ScriptAccess()
 
     // Scope visits to this embedding document. Do not import profile history
     // or share URLs with unrelated top-level documents.
@@ -2610,7 +2608,7 @@ public final class Page {
         // documents can also have changed this one.
         let childChanged = child.updateAfterTask(update)
         return TaskUpdate(
-            needsLayout: wasFullscreen != isFullscreen || (childChanged && scriptsReachOtherDocuments),
+            needsLayout: wasFullscreen != isFullscreen || (childChanged && canBeChanged(from: child)),
             needsPaint: childChanged,
             styleAttributesChanged: false,
             userActions: [],

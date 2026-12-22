@@ -428,6 +428,7 @@ struct FramePolicyTests {
 
     /// The parent repaints a frame's new picture from its retained layout. It rebuilds
     /// when scripts have access to both documents, because they can change either.
+    /// Access to another frame makes no difference.
     @Test(arguments: [
         ("document.body.textContent = 'after'", false, true),
         ("frameElement.nextSibling.data = 'after'", true, true),
@@ -438,13 +439,14 @@ struct FramePolicyTests {
     func frameChangesRepaintTheParent(script: String, rebuilds: Bool, paints: Bool) async throws {
         for nested in [false, true] {
             let inner = "<body>before<script>onmessage = () => { \(script) }</script>"
-            let holder = "<iframe srcdoc=\"\(inner)\"></iframe>before"
+            let other = "<iframe hidden></iframe><script>frames[0].document.title = 'other'</script>"
+            let holder = "\(other)<iframe srcdoc=\"\(inner)\"></iframe>before"
             let escaped = holder.replacingOccurrences(of: "\"", with: "&quot;")
             let page = Page(html: nested ? "<iframe srcdoc=\"\(escaped)\"></iframe>" : holder, url: embedder)
             let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
             try await page.prepare(session: session)
             let owner = nested ? try #require(page.inlineFrames.values.first).page : page
-            let frame = try #require(owner.inlineFrames.values.first)
+            let frame = try #require(owner.inlineFrames.values.first { $0.element["srcdoc"] != nil })
             var layout: LayoutEngine? = page.makeLayout(viewport: CGSize(width: 400, height: 300), scale: 1)
             _ = layout?.paint(scroll: 0)
             while let update = try await page.runDueTask(session: session) {
