@@ -92,6 +92,140 @@ extension Page {
     }
 }
 
+/// An existing navigable that a link can address: a frame or the page holding all of them.
+private enum Navigable {
+    case frame(InlineFrameDocument)
+    case top(Page)
+
+    var page: Page {
+        switch self {
+        case .frame(let frame): frame.page
+        case .top(let page): page
+        }
+    }
+
+    /// This navigable and those nested inside it, in tree order.
+    var inclusiveDescendants: [Navigable] {
+        let children = Dictionary(
+            uniqueKeysWithValues: page.inlineFrames.values.map {
+                (ObjectIdentifier($0.page.windowDocument.window), $0)
+            }
+        )
+        return [self]
+            + page.windowDocument.frames.flatMap { window in
+                children[ObjectIdentifier(window)].map { Navigable.frame($0).inclusiveDescendants } ?? []
+            }
+    }
+}
+
+extension Page {
+    private enum NavigableChoice {
+        case existing(Navigable)
+        case new
+        case blocked
+    }
+
+    /// The navigables from this document's own up to the top, or nil once the document is detached.
+    private var inclusiveAncestorNavigables: [Navigable]? {
+        var result: [Navigable] = []
+        var page = self
+        while let frame = page.embeddingFrame {
+            guard frame.page === page, let parent = frame.parent,
+                parent.inlineFrames[ObjectIdentifier(frame.element)] === frame
+            else { return nil }
+            result.append(.frame(frame))
+            page = parent
+        }
+        guard page.inlineFrameContext.ancestorURLs.isEmpty else { return nil }
+        return result + [.top(page)]
+    }
+
+    /// HTML §7.3.1.7, the rules for choosing a navigable.
+    private func chooseNavigable(named name: String) -> NavigableChoice {
+        guard let ancestors = inclusiveAncestorNavigables, let own = ancestors.first,
+            let top = ancestors.last
+        else { return .blocked }
+        let chosen: Navigable
+        switch name.asciiLowercased {
+        case "", "_self": chosen = own
+        case "_parent": chosen = ancestors.dropFirst().first ?? own
+        case "_top": chosen = top
+        case "_blank": return .new
+        default:
+            // A name inside the link's own subtree wins over the same name elsewhere.
+            for subtree in [own, top] {
+                let match = subtree.inclusiveDescendants.first {
+                    $0.page.inlineFrameContext.name == name && canNavigate($0)
+                }
+                if let match { return .existing(match) }
+            }
+            return allowedNavigation.contains(.newWindows) ? .new : .blocked
+        }
+        return canNavigate(chosen) ? .existing(chosen) : .blocked
+    }
+
+    /// The sandboxing checks of HTML §7.4.2.4. Like other engines, also require a user activation
+    /// or the same origin for the top, and an origin shared with the target or one of its ancestors
+    /// for a frame outside this document's subtree.
+    private func canNavigate(_ target: Navigable) -> Bool {
+        if target.page === self { return true }
+        switch target {
+        case .top(let page):
+            let activated = windowDocument.activation.isActive(at: frameClock())
+            return allowedNavigation.contains(activated ? .activatedTop : .unactivatedTop)
+                && (activated || page.windowDocument.origin == windowDocument.origin)
+        case .frame(let frame):
+            guard let ancestors = frame.page.inclusiveAncestorNavigables else { return false }
+            return ancestors.contains { $0.page === self }
+                || allowedNavigation.contains(.otherFrames)
+                    && ancestors.contains { $0.page.windowDocument.origin == windowDocument.origin }
+        }
+    }
+
+    /// Follow an activated link within the frame tree. A link that replaces the top document
+    /// or opens a new one is returned for the host, which owns both.
+    func follow(
+        _ link: DocumentInteraction.ActivatedLink,
+        from input: DocumentInput?,
+        session: BrowserSession
+    ) -> (link: DocumentLink?, scrolledFrame: Bool) {
+        var request = DocumentLink(
+            href: link.href,
+            target: link.target,
+            base: linkBaseURL,
+            opensWithOpener: link.opener && !sandboxedOrigin,
+            source: url
+        )
+        // The user's choice of a new tab overrides the author's target.
+        if case .pointer(_, _, _, let mouse) = input?.action, mouse.opensLinkInNewTab {
+            return (request, false)
+        }
+        switch chooseNavigable(named: link.target) {
+        case .blocked: return (nil, false)
+        case .existing(.top): return (request, false)
+        case .new:
+            request.opensNewTab = true
+            return (request, false)
+        case .existing(.frame(let frame)):
+            guard let destination = request.destination, let parent = frame.parent else {
+                return (nil, false)
+            }
+            if destination.fragment != nil, destination.hasSameDocumentURL(as: frame.page.url) {
+                frame.page.updateFragment(to: destination)
+                return (nil, true)
+            }
+            let followed = FrameLink(
+                url: destination,
+                initiator: self,
+                referrerPolicy: link.referrerPolicy,
+                downloadFolder: input?.downloadFolder
+            )
+            frame.follow(followed, parent: parent, session: session)
+            return (nil, false)
+        }
+    }
+}
+
 final class InlineFrameDocument {
     let source: InlineFrameSource
     let element: Node
@@ -123,6 +257,7 @@ final class InlineFrameDocument {
             embeddedBy: parent.url,
             sandboxedOrigin: parent.sandboxedOrigin || !sandbox.preservesOrigin,
             allowsForms: parent.permitsForms && sandbox.allowsForms,
+            allowedNavigation: parent.allowedNavigation.intersection(sandbox.navigation),
             name: element["name"] ?? "",
             sessionStorage: parent.sessionStorage
         )
@@ -183,18 +318,26 @@ final class InlineFrameDocument {
         return true
     }
 
+    /// Unlike the frame's attributes, a link may lead to the address of an embedding page.
+    fileprivate func follow(_ link: FrameLink, parent: Page, session: BrowserSession) {
+        guard !closed, link.url.isWebAddress else { return }
+        start(parent: parent, session: session, link: link, initialViewport: nil)
+    }
+
     func start(
         parent: Page,
         session: BrowserSession,
         submission: FormNavigation? = nil,
         location: URL? = nil,
+        link: FrameLink? = nil,
         initialViewport: @autoclosure () -> LayoutViewport?
     ) {
-        guard !closed, !started || submission != nil || location != nil else { return }
+        let destination = submission?.url ?? link?.url ?? location
+        guard !closed, !started || destination != nil else { return }
         started = true
         let declared = source.declaredURL(relativeTo: parent.linkBaseURL, inheriting: parent.url)
         let destinationSource: FrameNavigation.Source
-        if let destination = submission?.url ?? location {
+        if let destination {
             inlineLoad = nil
             destinationSource = .network(destination)
         } else if case .external = source, canLoad(declared) {
@@ -227,17 +370,21 @@ final class InlineFrameDocument {
             isObject: element.tag == "object",
             referrerPolicy: referrer,
             submission: submission,
-            initiator: location == nil ? nil : page
+            initiator: location == nil ? nil : page,
+            link: link
         )
+        // Changing the attribute does not rename a navigable that exists.
+        var context = Self.context(for: element, parent: parent, window: page.windowDocument.window)
+        context.name = page.inlineFrameContext.name
         navigation = FrameNavigation(
             source: destinationSource,
             declaredSource: declared,
-            timingClock: element.tag == "iframe" && submission == nil && location == nil
+            timingClock: element.tag == "iframe" && destination == nil
                 ? parent.scripts?.performance.clock : nil,
             isObject: element.tag == "object",
             allow: element.framePermissions,
             policy: policy,
-            context: Self.context(for: element, parent: parent, window: page.windowDocument.window),
+            context: context,
             session: session,
             scripting: parent.permitsScripting,
             viewport: viewport ?? initialViewport(),
@@ -250,11 +397,20 @@ final class InlineFrameDocument {
         )
     }
 
-    func finishNavigation(parent: Page, session: BrowserSession) throws {
-        guard !closed, ready != nil else { return }
+    /// Returns the download when the response was a file instead of a document.
+    func finishNavigation(parent: Page, session: BrowserSession) throws -> Download? {
+        guard !closed, ready != nil else { return nil }
         let prepared = navigation?.takeResult()
         navigation = nil
         inlineLoad = nil
+        switch prepared?.transfer {
+        case .download(let download): return download
+        case .blocked:
+            parent.record(.navigationPolicyRejected)
+            return nil
+        case nil: break
+        }
+        if let failure = prepared?.failure { parent.record(failure) }
         if element.tag == "object", element.objectRepresentation == .pending {
             image = prepared?.image.flatMap { parent.decodedImage($0, width: nil, crop: true) }
             if image != nil {
@@ -273,7 +429,7 @@ final class InlineFrameDocument {
             page.embeddingFrame = self
             page.clipboard = parent.clipboard
             page.activateWindow()
-            if case .external = source { parent.recordFrameVisit(child.url) }
+            if case .external = source, prepared.failure == nil { parent.recordFrameVisit(child.url) }
             page.updateScreen(parent.screenMetrics)
             page.setWindowMetrics(parent.windowMetrics, fromHost: parent.hasHostWindowMetrics)
             page.updatePreferences(parent.displayPreferences)
@@ -283,16 +439,19 @@ final class InlineFrameDocument {
             layout = nil
             painted = nil
             scroll = 0
-            if let request = child.navigation, navigate(request, parent: parent, session: session) { return }
+            if let request = child.navigation, navigate(request, parent: parent, session: session) {
+                return nil
+            }
             // Commit the interactive page now so its timers and script replies
             // can run. Keep the frame load queued until the child's window load.
             if page.isLoadPending {
                 inlineLoad = page.frameClock()
-                return
+                return nil
             }
         }
         let failed = element.tag == "object" && element.objectRepresentation == .fallback
         try element.dispatchEvent(DOMEvent(type: failed ? "error" : "load"))
+        return nil
     }
 
     func updateAfterTask(_ update: Page.TaskUpdate) -> Bool {

@@ -137,6 +137,7 @@ import Testing
             embeddedBy: url,
             sandboxedOrigin: false,
             allowsForms: true,
+            allowedNavigation: .unrestricted,
             name: "",
             sessionStorage: page.sessionStorage
         )

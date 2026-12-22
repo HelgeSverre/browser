@@ -1003,6 +1003,7 @@ extension ViewportTests {
             view.items.filter { !$0.isHidden }.map(\.title)
                 == [
                     "Full Screen Video", "", "Show Console", "Dock Console at the Side", "Clear Console",
+                    "Allow JavaScript from Apple Events",
                     "Zoom In", "Zoom Out",
                     "Actual Size",
                 ]

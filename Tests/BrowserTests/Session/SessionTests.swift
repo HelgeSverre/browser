@@ -93,6 +93,81 @@ extension ViewportTests {
         }
     }
 
+    // MARK: - Addresses the system sends
+
+    @Test func anAddressSentDuringLaunchOpensInPlaceOfTheStartTab() async throws {
+        let browser = browser(in: nil)
+        defer { quit(browser) }
+        browser.application(
+            NSApplication.shared,
+            open: [
+                try #require(URL(string: "https://example.test/start")),
+                try #require(URL(string: "file:///etc/hosts")),
+            ]
+        )
+        #expect(browser.windows.isEmpty)
+
+        browser.openInitialWindows(address: nil)
+        let window = try #require(browser.windows.first)
+        let tab = try #require(window.selectedTab)
+        await settle(tab)
+        #expect(browser.windows.count == 1)
+        #expect(window.tabs.count == 1)
+        #expect(tab.current?.absoluteString == "https://example.test/start")
+    }
+
+    @Test func anAddressSentDuringLaunchJoinsTheRestoredWindow() async throws {
+        let directory = profileDirectory("session")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var kept: [TabID] = []
+        autoreleasepool {
+            let first = launch(in: directory)
+            first.windows.first?.openTab()
+            kept = first.windows.first?.strip.tabs.map(\.id) ?? []
+            quit(first)
+        }
+        await released(directory)
+
+        let second = browser(in: directory)
+        defer { quit(second) }
+        second.application(
+            NSApplication.shared,
+            open: [try #require(URL(string: "https://example.test/next"))]
+        )
+        second.openInitialWindows(address: nil)
+        let window = try #require(second.windows.first)
+        let tab = try #require(window.selectedTab)
+        await settle(tab)
+        #expect(second.windows.count == 1)
+        #expect(window.strip.tabs.map(\.id).filter { $0 != tab.id } == kept)
+        #expect(!kept.contains(tab.id))
+        #expect(tab.current?.absoluteString == "https://example.test/next")
+    }
+
+    @Test func addressesSentWhileRunningOpenInNewTabsWithTheFirstSelected() async throws {
+        let browser = launch(in: nil)
+        defer { quit(browser) }
+        let window = try #require(browser.windows.first)
+        let start = try #require(window.selectedTab)
+        browser.application(NSApplication.shared, open: [try #require(URL(string: "about:settings"))])
+        #expect(window.tabs.count == 1)
+
+        browser.application(
+            NSApplication.shared,
+            open: [
+                try #require(URL(string: "https://example.test/start")),
+                try #require(URL(string: "https://example.test/next")),
+            ]
+        )
+        #expect(window.tabs.count == 3)
+        let selected = try #require(window.selectedTab)
+        let other = try #require(window.tabs.values.first { $0 !== start && $0 !== selected })
+        await settle(selected)
+        await settle(other)
+        #expect(selected.current?.path() == "/start")
+        #expect(other.current?.path() == "/next")
+    }
+
     // MARK: - Which windows are saved
 
     @Test func aWindowClosedWhileAnotherStaysOpenIsNotRestored() throws {

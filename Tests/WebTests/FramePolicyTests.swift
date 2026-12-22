@@ -81,7 +81,12 @@ struct FramePolicyTests {
         let bareSandbox = FramePolicy(embedderURL: embedder, sandbox: "")
         #expect(
             bareSandbox.sandbox
-                == FrameSandbox(allowsScripts: false, preservesOrigin: false, allowsForms: false)
+                == FrameSandbox(
+                    allowsScripts: false,
+                    preservesOrigin: false,
+                    allowsForms: false,
+                    navigation: []
+                )
         )
         let loadedBare = try await bareSandbox.load(
             URL(string: "https://child.example.test/allowed")!,
@@ -89,9 +94,23 @@ struct FramePolicyTests {
         )
         #expect(loadedBare.status == 200)
 
-        for restricted in ["allow-popups", "allow-modals", "allow-top-navigation allow-downloads"] {
+        let navigations: [(String, FrameSandbox.Navigation)] = [
+            ("allow-popups", .newWindows),
+            ("allow-modals", []),
+            ("allow-top-navigation allow-downloads", [.activatedTop, .unactivatedTop, .downloads]),
+            ("allow-top-navigation-by-user-activation", .activatedTop),
+        ]
+        for (restricted, navigation) in navigations {
             let restrictedPolicy = FramePolicy(embedderURL: embedder, sandbox: restricted)
-            #expect(restrictedPolicy.sandbox == bareSandbox.sandbox)
+            #expect(
+                restrictedPolicy.sandbox
+                    == FrameSandbox(
+                        allowsScripts: false,
+                        preservesOrigin: false,
+                        allowsForms: false,
+                        navigation: navigation
+                    )
+            )
             let loaded = try await restrictedPolicy.load(
                 URL(string: "https://child.example.test/allowed")!,
                 using: session
@@ -106,7 +125,12 @@ struct FramePolicyTests {
         )
         #expect(
             standardTokens.sandbox
-                == FrameSandbox(allowsScripts: true, preservesOrigin: true, allowsForms: true)
+                == FrameSandbox(
+                    allowsScripts: true,
+                    preservesOrigin: true,
+                    allowsForms: true,
+                    navigation: [.newWindows, .activatedTop, .unactivatedTop]
+                )
         )
         let loadedStandard = try await standardTokens.load(
             URL(string: "https://child.example.test/allowed")!,
@@ -118,7 +142,12 @@ struct FramePolicyTests {
             let unknownPolicy = FramePolicy(embedderURL: embedder, sandbox: unknownTokens)
             #expect(
                 unknownPolicy.sandbox
-                    == FrameSandbox(allowsScripts: true, preservesOrigin: false, allowsForms: false)
+                    == FrameSandbox(
+                        allowsScripts: true,
+                        preservesOrigin: false,
+                        allowsForms: false,
+                        navigation: []
+                    )
             )
             let loadedUnknown = try await unknownPolicy.load(
                 URL(string: "https://child.example.test/allowed")!,

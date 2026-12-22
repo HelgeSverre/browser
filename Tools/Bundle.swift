@@ -55,6 +55,16 @@ func build(_ configuration: String) throws {
         "CFBundleShortVersionString": version,
         "LSMinimumSystemVersion": "15.0",
         "NSPrincipalClass": "NSApplication",
+        "NSAppleScriptEnabled": true,
+        "OSAScriptingDefinition": "Browser.sdef",
+        // An application that opens both schemes can be the default web browser.
+        "CFBundleURLTypes": [
+            [
+                "CFBundleURLName": "Web address",
+                "CFBundleTypeRole": "Viewer",
+                "CFBundleURLSchemes": ["http", "https"],
+            ]
+        ],
         // Explicit HTTP navigations and their resources use URLSession in our own engine.
         "NSAppTransportSecurity": ["NSAllowsArbitraryLoads": true],
         "CFBundleIconFile": "AppIcon",
@@ -71,6 +81,10 @@ func build(_ configuration: String) throws {
     try files.copyItem(
         at: root.appending(path: "Tools/AppIcon.icns"),
         to: staged.appending(path: "Contents/Resources/AppIcon.icns")
+    )
+    try files.copyItem(
+        at: root.appending(path: "Tools/Browser.sdef"),
+        to: staged.appending(path: "Contents/Resources/Browser.sdef")
     )
     try files.copyItem(
         at: root.appending(path: ".build/webrtc-openssl/openssl-4.1.1/LICENSE.txt"),

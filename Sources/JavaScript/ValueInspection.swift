@@ -125,12 +125,25 @@ extension JSObject {
         return nil
     }
 
+    /// An attribute of a host exception, such as DOMException, which its prototype reads through a
+    /// getter.
+    private func hostString(_ name: String) -> String? {
+        guard let attribute = privateElements.first(where: { $0.key.name == name }),
+            case .data(.string(let text)) = attribute.value.slot
+        else { return nil }
+        return text.text
+    }
+
     fileprivate var inspection: JSValue.Inspection {
         if proxy != nil { return .proxy }
         switch kind {
         case .function: return .function(dataString("name") ?? "")
         case .array: return .array(arrayLength)
-        case .error: return .error(nativeError?.rawValue ?? "Error", dataString("message"))
+        case .error:
+            return .error(
+                nativeError?.rawValue ?? hostString("name") ?? "Error",
+                dataString("message") ?? hostString("message")
+            )
         case .ordinary:
             if let collection { return .object(collection.isSet ? "Set" : "Map") }
             if weakCollection != nil { return .object(weakCollectionIsSet ? "WeakSet" : "WeakMap") }
