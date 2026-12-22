@@ -167,7 +167,65 @@ enum ScriptBenchmarks {
                 """,
             expected: 2_005_000
         ),
+        bytecodeMachine("js.bytecode-switch", dispatch: "switch"),
+        bytecodeMachine("js.bytecode-table", dispatch: "table"),
     ]
+
+    /// A small register machine decodes masked bytes, then reaches its registers through
+    /// helper closures. Each run executes 1,204 instructions, through a `switch` or a table
+    /// of closures, inside a `try` statement.
+    private static func bytecodeMachine(_ name: String, dispatch: String) -> ScriptWorkload {
+        ScriptWorkload(
+            name: name,
+            source: """
+                (function (useTable) {
+                    var LOADK = 1, ADD = 2, XOR = 3, JNZ = 4, CALL = 5, PUSH = 6, DEC = 7, HALT = 8;
+                    var program = [LOADK, 0, 200, LOADK, 1, 0, LOADK, 2, 7,
+                        ADD, 1, 0, XOR, 1, 2, PUSH, 1, 0, CALL, 1, 0, DEC, 0, 0, JNZ, 0, 9, HALT, 0, 0];
+                    var key = 90, code = program.map(function (b) { return b ^ key; });
+                    var natives = [function (a, b) { return (a + b) & 65535; }];
+                    return function () {
+                        var regs = [0, 0, 0, 0], stack = [], pc = 0, running = true;
+                        function next() { return code[pc++] ^ key; }
+                        function get(i) { return regs[i]; }
+                        function set(i, v) { regs[i] = v; }
+                        function add() { var r = next(), s = next(); set(r, (get(r) + get(s)) & 65535); }
+                        function call() {
+                            var r = next(), f = next();
+                            set(r, Reflect.apply(natives[f], undefined, [get(r), stack.pop()]));
+                        }
+                        var table = {};
+                        table[LOADK] = function () { var r = next(); set(r, next()); };
+                        table[ADD] = add;
+                        table[XOR] = function () { var r = next(), s = next(); set(r, get(r) ^ get(s)); };
+                        table[JNZ] = function () { var r = next(), t = next(); if (get(r) !== 0) pc = t; };
+                        table[CALL] = call;
+                        table[PUSH] = function () { var r = next(); next(); stack.push(get(r)); };
+                        table[DEC] = function () { var r = next(); next(); set(r, get(r) - 1); };
+                        table[HALT] = function () { running = false; };
+                        for (; running;) {
+                            try {
+                                var op = next();
+                                if (useTable) { table[op](); continue; }
+                                switch (op) {
+                                case LOADK: var r = next(); set(r, next()); break;
+                                case ADD: add(); break;
+                                case XOR: var c = next(), d = next(); set(c, get(c) ^ get(d)); break;
+                                case JNZ: var e = next(), t = next(); if (get(e) !== 0) pc = t; break;
+                                case CALL: call(); break;
+                                case PUSH: var h = next(); next(); stack.push(get(h)); break;
+                                case DEC: var k = next(); next(); set(k, get(k) - 1); break;
+                                case HALT: running = false; break;
+                                }
+                            } catch (error) { running = false; throw error; }
+                        }
+                        return regs[1];
+                    };
+                })(\(dispatch == "table"))
+                """,
+            expected: 27_496
+        )
+    }
 
     static func make() -> [Benchmark] {
         let scripts = shared.map { workload in

@@ -72,6 +72,10 @@ final class JSInterpreter {
         var memberStructEpoch: UInt64 = 1
         var protoHolderMask: UInt64 = 0
         var currentNodeRaw: UnsafeMutableRawPointer?
+        var registerStack = JSRegisterStack()
+        /// An operand that is not a number, between its evaluation and its use.
+        var operand = JSValue.undefined
+        var bindingEpoch: UInt64 = 0
     }
 
     /// Monomorphic direct-mapped property inline cache entry, cleared between
@@ -129,7 +133,10 @@ final class JSInterpreter {
     }
     var nextAsyncModuleOrder = 0
     /// Invalidates cached static binding resolutions when a direct eval changes a scope.
-    var bindingEpoch: UInt64 = 0
+    var bindingEpoch: UInt64 {
+        @inline(__always) get { executionState.pointee.bindingEpoch }
+        @inline(__always) set { executionState.pointee.bindingEpoch = newValue }
+    }
     let globalObjectScopeLayout = JSLayoutToken()
     let globalScopeLayout = JSLayoutToken()
 
@@ -182,6 +189,7 @@ final class JSInterpreter {
     var throwTypeError: JSObject?
     /// `%Array.prototype.values%`, which arguments objects share as their iterator method.
     var arrayValues: JSObject?
+    var arrayPush: JSObject?
     /// Initial `%ArrayIteratorPrototype%.next`, used to guard fast array destructuring.
     var initialArrayIteratorNext: JSObject?
     var generatorPrototypeObject = JSObject(prototype: nil)
@@ -277,11 +285,21 @@ final class JSInterpreter {
         memberCache.deallocate()
         ownEpochs.deinitialize(count: Self.ownEpochCount)
         ownEpochs.deallocate()
+        executionState.pointee.registerStack.deallocate()
         executionState.deinitialize(count: 1)
         executionState.deallocate()
     }
 
     // MARK: Allocation
+
+    /// Versions of the property tables of `Array.prototype` and `Object.prototype`.
+    struct IndexFreeStorage: Equatable {
+        let array: UInt64
+        let object: UInt64
+    }
+
+    /// The last versions known to hold no property that is an array index.
+    var indexFreeStorage: IndexFreeStorage?
 
     func makeObject(prototype: JSObject?, kind: JSObject.Kind = .ordinary) -> JSObject {
         let object = JSObject(prototype: prototype, kind: kind)
@@ -403,6 +421,7 @@ final class JSInterpreter {
         evalFunction = nil
         throwTypeError = nil
         arrayValues = nil
+        arrayPush = nil
         promiseConstructor = nil
     }
 
@@ -1481,7 +1500,11 @@ final class JSInterpreter {
         case .symbol(let symbol): return .symbol(symbol)
         case .number(let value):
             // Small non-negative integers are the common case for element access.
-            if value >= 0, value < 1e15, value.rounded(.down) == value { return .string(String(Int(value))) }
+            if value >= 0, value < 1e15, value.rounded(.down) == value,
+                let packed = PackedASCII.integer(Int(value))
+            {
+                return .string(JSString.unpackPackedASCII(packed))
+            }
             return .string(JSNumber.string(from: value))
         case .object:
             let primitive = try toPrimitive(value, hint: .string)
@@ -2118,6 +2141,17 @@ final class JSInterpreter {
         recycleScopes: Bool,
         scopeOut: UnsafeMutablePointer<JSScope?>?
     ) throws -> JSValue {
+        if recycleScopes, let this, !closure.hasWith, let code = compiledCode(for: node) {
+            return try runCompiled(
+                code,
+                node: node,
+                closure: closure,
+                function: function,
+                this: this,
+                arguments,
+                newTarget: newTarget
+            )
+        }
         let savedDepth = executionState.pointee.callDepth
         guard savedDepth < limits.maximumCallDepth else { throw JSError.range("maximumCallDepth reached") }
         let savedStrict = executionState.pointee.strict

@@ -451,6 +451,8 @@ extension JSInterpreter {
         copy.layoutID = scope.layoutID
         copy.hasDynamicLayout = scope.hasDynamicLayout
         copy.bindings = scope.bindings
+        // Compiled functions write through pointers into a table, which has to have one owner.
+        copy.bindings.claimStorage()
         return copy
     }
 
@@ -511,23 +513,9 @@ extension JSInterpreter {
             }
             return true
         case .array(let elements, rest: nil):
-            guard case .object(let array) = value,
-                array.kind == .array,
-                array.proxy == nil,
-                array.prototype === arrayPrototype,
-                array.symbolStorage.isEmpty,
-                let arrayValues,
-                let initialArrayIteratorNext,
-                case .data(.object(let iteratorMethod))? = arrayPrototype.symbolStorage[symbols.iterator]?
-                    .slot,
-                iteratorMethod === arrayValues,
-                case .data(.object(let nextMethod))? = arrayIteratorPrototypeObject.ownProperty("next")?.slot,
-                nextMethod === initialArrayIteratorNext
-            else { return false }
+            guard let array = pristineArray(value, reading: elements.count) else { return false }
             let denseCount = array.elements.count
-            let length = array.arrayLength
             for index in 0..<elements.count {
-                guard index < denseCount || index >= length else { return false }
                 guard let element = elements[index] else { continue }
                 guard element.initializer == nil,
                     case .target(.identifier) = element.pattern
@@ -553,6 +541,25 @@ extension JSInterpreter {
         default:
             return false
         }
+    }
+
+    /// The array whose first `count` values its unmodified iterator would produce from
+    /// dense storage, or nil when iteration could run other code.
+    func pristineArray(_ value: JSValue, reading count: Int) -> JSObject? {
+        guard case .object(let array) = value,
+            array.kind == .array,
+            array.proxy == nil,
+            array.prototype === arrayPrototype,
+            array.symbolStorage.isEmpty,
+            let arrayValues,
+            let initialArrayIteratorNext,
+            case .data(.object(let iteratorMethod))? = arrayPrototype.symbolStorage[symbols.iterator]?.slot,
+            iteratorMethod === arrayValues,
+            case .data(.object(let nextMethod))? = arrayIteratorPrototypeObject.ownProperty("next")?.slot,
+            nextMethod === initialArrayIteratorNext,
+            count <= array.elements.count || array.elements.count == array.arrayLength
+        else { return nil }
+        return array
     }
 
     private func executeFor(
@@ -1365,6 +1372,17 @@ extension JSInterpreter {
             let node = Unmanaged<JSFunctionNode>.fromOpaque(nodeRaw).takeUnretainedValue()
             if node.isDirectCallable, !(object === evalFunction && isEvalCallee(callee)) {
                 let closure = Unmanaged<JSScope>.fromOpaque(closureRaw).takeUnretainedValue()
+                if !closure.hasWith, let code = compiledCode(for: node) {
+                    return try callCompiled(
+                        code,
+                        node: node,
+                        closure: closure,
+                        function: object,
+                        this: receiver,
+                        arguments,
+                        in: scope
+                    )
+                }
                 let calleeScope = try prepareDirectCallScope(
                     arguments,
                     node: node,
@@ -1381,6 +1399,35 @@ extension JSInterpreter {
         }
         let values = try evaluateArguments(operands, in: scope)
         return try invoke(callee, function: function, this: receiver, arguments: values, in: scope)
+    }
+
+    /// Evaluates arguments into the registers of the compiled function they are for.
+    @inline(never)
+    private func callCompiled(
+        _ code: JSCompiledFunction,
+        node: JSFunctionNode,
+        closure: JSScope,
+        function: JSObject,
+        this: JSValue,
+        _ arguments: [JSExpression],
+        in scope: JSScope
+    ) throws -> JSValue {
+        let registers = executionState.pointee.registerStack.reserve(code.registerCount)
+        defer { executionState.pointee.registerStack.release(registers, count: code.registerCount) }
+        for index in 0..<arguments.count {
+            let value = try evaluate(arguments[index], in: scope)
+            if index < code.parameterCount { registers[index] = value }
+        }
+        return try enter(
+            code,
+            node: node,
+            registers: registers,
+            closure: closure,
+            function: function,
+            this: this,
+            arguments: nil,
+            newTarget: nil
+        )
     }
 
     /// Evaluates up to 4 direct arguments in its own frame so the argument locals
@@ -1537,7 +1584,7 @@ extension JSInterpreter {
     }
 
     /// A short source-like name for diagnostics.
-    private static func describe(_ expression: JSExpression) -> String {
+    static func describe(_ expression: JSExpression) -> String {
         switch expression {
         case .identifier(let identifier): return identifier.name
         case .member(let object, .literal(.string(let name)), _): return "\(describe(object)).\(name)"
@@ -1615,11 +1662,15 @@ extension JSInterpreter {
                 try step()
                 return .string(JSInterpreter.typeName(of: try readBinding(identifier, in: holder)))
             }
-            return .string(JSInterpreter.typeName(of: try evaluate(operand, in: scope)))
+            return try applyUnary(.typeof, to: evaluate(operand, in: scope))
         case .delete: return .boolean(try evaluateDelete(operand, in: scope))
         default: break
         }
-        let value = try evaluate(operand, in: scope)
+        return try applyUnary(operation, to: evaluate(operand, in: scope))
+    }
+
+    /// Applies an operator that only needs the value of its operand.
+    func applyUnary(_ operation: JSUnaryOperator, to value: JSValue) throws -> JSValue {
         if case .number(let number) = value {
             switch operation {
             case .logicalNot: return .boolean(number == 0 || number.isNaN)
@@ -1640,7 +1691,8 @@ extension JSInterpreter {
             if operation == .minus { return .number(-(try toNumber(numeric))) }
             return .number(Double(~(try toInt32(numeric))))
         case .void: return .undefined
-        default: throw JSError.syntax("unsupported unary operator '\(operation.rawValue)'")
+        case .typeof: return .string(JSInterpreter.typeName(of: value))
+        case .delete: throw JSError.syntax("unsupported unary operator '\(operation.rawValue)'")
         }
     }
 
@@ -1748,7 +1800,7 @@ extension JSInterpreter {
         }
     }
 
-    private func readBindingForAssignment(_ identifier: JSIdentifier, in holder: JSScope) throws -> JSValue {
+    func readBindingForAssignment(_ identifier: JSIdentifier, in holder: JSScope) throws -> JSValue {
         guard let objectRaw = holder.objectRaw else {
             switch holder.bindingLookup(named: identifier) {
             case .value(let value): return value

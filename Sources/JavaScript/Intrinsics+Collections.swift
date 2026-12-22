@@ -21,6 +21,43 @@ extension JSInterpreter {
         try setOrThrow(object, "length", .number(length))
     }
 
+    /// Whether no setter or read-only property of a prototype can intercept `count` new
+    /// elements at the end of `array`. Otherwise `OrdinarySet` has to decide.
+    private func appendsPlainly(_ count: Int, to array: JSObject) -> Bool {
+        guard array.isPlainArray, array.extensible, array.arrayLength + count <= Int(UInt32.max),
+            array.prototype === arrayPrototype, arrayPrototype.prototype === objectPrototype,
+            arrayPrototype.elements.isEmpty, objectPrototype.storesEveryNamedProperty,
+            objectPrototype.prototype == nil
+        else { return false }
+        let versions = IndexFreeStorage(
+            array: arrayPrototype.storage.structureVersion,
+            object: objectPrototype.storage.structureVersion
+        )
+        if indexFreeStorage != versions {
+            for prototype in [arrayPrototype, objectPrototype] {
+                if prototype.storage.keys.contains(where: { JSObject.arrayIndex($0) != nil }) { return false }
+            }
+            indexFreeStorage = versions
+        }
+        return true
+    }
+
+    /// Returns false without side effects when the elements cannot simply be stored.
+    fileprivate func appendElements(_ values: [JSValue], to array: JSObject) -> Bool {
+        guard appendsPlainly(values.count, to: array) else { return false }
+        for value in values { array.elements.append(value) }
+        array.arrayLength += values.count
+        return true
+    }
+
+    /// `array.push(value)` without an argument list.
+    func appendElement(_ value: JSValue, to array: JSObject) -> Bool {
+        guard appendsPlainly(1, to: array) else { return false }
+        array.elements.append(value)
+        array.arrayLength += 1
+        return true
+    }
+
     /// Stable merge sort with a comparison that may run script and throw.
     private func sorted(_ values: [JSValue], by precedes: (JSValue, JSValue) throws -> Bool) throws
         -> [JSValue]
@@ -102,6 +139,9 @@ extension JSInterpreter {
 
         method(arrayPrototype, "push", 1) { interpreter, this, arguments, _ in
             let object = try interpreter.toObject(this)
+            if interpreter.appendElements(arguments, to: object) {
+                return .number(Double(object.arrayLength))
+            }
             var length = try interpreter.lengthOfArrayLike(object)
             guard length + Double(arguments.count) <= JSInterpreter.maximumSafeInteger else {
                 throw JSError.type("the array is too long")
@@ -113,8 +153,13 @@ extension JSInterpreter {
             try interpreter.setLength(object, length)
             return .number(length)
         }
+        if case .data(.object(let push))? = arrayPrototype.ownProperty("push")?.slot { arrayPush = push }
         method(arrayPrototype, "pop", 0) { interpreter, this, _, _ in
             let object = try interpreter.toObject(this)
+            if object.isPlainArray, let last = object.elements.popLast() {
+                object.arrayLength -= 1
+                return last
+            }
             let length = try interpreter.lengthOfArrayLike(object)
             guard length > 0 else {
                 try interpreter.setLength(object, 0)

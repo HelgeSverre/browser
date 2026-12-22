@@ -173,12 +173,16 @@ public final class JSObject: CustomStringConvertible {
         case dataView
     }
 
+    /// Stored without an observer, so every access is instantaneous and needs no
+    /// exclusivity check at run time.
+    private var storedKind: Kind
     var kind: Kind {
-        didSet {
-            if kind != oldValue {
-                updateSupportsPackedLookup()
-                baseShapeID &+= 1
-            }
+        @inline(__always) get { storedKind }
+        set {
+            guard newValue != storedKind else { return }
+            storedKind = newValue
+            updateSupportsPackedLookup()
+            baseShapeID &+= 1
         }
     }
     /// Assigned by native constructors. A script can change both the prototype
@@ -288,9 +292,9 @@ public final class JSObject: CustomStringConvertible {
     var extensible = true
     var storage = FastStringMap<JSString, JSProperty>()
     /// Properties keyed by symbols. They share the creation sequence of `storage`.
-    var symbolStorage: [JSSymbol: JSProperty] = [:]
+    var symbolStorage = [JSSymbol: JSProperty]()
     /// Private fields, methods and accessors. Methods are data properties that are not writable.
-    var privateElements: [JSPrivateName: JSProperty] = [:]
+    var privateElements = [JSPrivateName: JSProperty]()
     /// The time value of a `Date`.
     var dateValue: Double?
     /// A built-in constructor creates one of these records. Sharing a discriminated
@@ -604,7 +608,7 @@ public final class JSObject: CustomStringConvertible {
     /// The function environment whose parameters a non-strict arguments object mirrors.
     var parameterScope: JSScope?
     /// Maps an index key of a non-strict arguments object to the parameter it mirrors.
-    var mappedParameters: [Int: String] = [:]
+    var mappedParameters = [Int: String]()
     /// The internal slots of an Array Iterator or String Iterator.
     var iteration: JSIterationState? {
         get {
@@ -813,6 +817,22 @@ public final class JSObject: CustomStringConvertible {
     /// Whether a string key missing from `storage` is definitely not an own property.
     @inline(__always) var storesEveryNamedProperty: Bool { supportsPackedLookup && hostProperties == nil }
 
+    /// A method that an array without own named properties inherits. Nil when the
+    /// ordinary property machinery must decide, as for `length` and an index.
+    @inline(__always)
+    func inheritedArrayMethod(_ packed: PackedASCII, from arrayPrototype: JSObject) -> JSValue? {
+        guard kind == .array, proxy == nil, hostProperties == nil, storage.isEmpty,
+            prototype === arrayPrototype, arrayPrototype.hostProperties == nil,
+            !packed.startsWithDigit
+        else { return nil }
+        return arrayPrototype.storage.packedDataValue(packed)
+    }
+
+    /// An array whose elements all are plain data in `elements` and whose length can change.
+    var isPlainArray: Bool {
+        kind == .array && proxy == nil && storage.isEmpty && lengthWritable && elements.count == arrayLength
+    }
+
     /// Whether assigning `name` on an object that inherits from this one may
     /// shadow the property. Nil when `storage` has no such property.
     @inline(__always) func storedPropertyAllowsShadowing(_ name: JSString, packed: PackedASCII?) -> Bool? {
@@ -858,7 +878,7 @@ public final class JSObject: CustomStringConvertible {
 
     /// Creates a plain JavaScript object for values exposed by the host.
     public init() {
-        self.kind = .ordinary
+        storedKind = .ordinary
         self.supportsPackedLookup = true
         self.usesIntrinsicPrototype = true
     }
@@ -868,13 +888,13 @@ public final class JSObject: CustomStringConvertible {
     }
 
     init(prototype: JSObject?, kind: Kind) {
-        self.kind = kind
+        storedKind = kind
         self.supportsPackedLookup = kind == .ordinary
         self.prototype = prototype
     }
 
     init(hostFunction body: @escaping ([JSValue]) throws -> JSValue) {
-        self.kind = .function
+        storedKind = .function
         self.supportsPackedLookup = false
         self.usesIntrinsicPrototype = true
         self.callable = .native(body)
@@ -1488,9 +1508,26 @@ final class JSScope {
         var imported: (scope: JSScope, name: String)?
     }
 
+    /// The state every name lookup reads, stored outside class exclusivity tracking like
+    /// `JSInterpreter.ExecutionState`. No access to it runs script or outlives the access.
+    private struct Header {
+        var parentRaw: UnsafeMutableRawPointer?
+        var layoutID: UnsafeMutableRawPointer?
+        var objectRaw: UnsafeMutableRawPointer?
+        var varScopeRaw: UnsafeMutableRawPointer?
+        var scopeDepth = 0
+        var hasDynamicLayout = true
+        var hasWith = false
+        var bindings = FastStringMap<JSString, Binding>()
+    }
+
+    private let header: UnsafeMutablePointer<Header>
     private var parentStorage: JSScope?
     /// Raw, non-owning pointer mirroring `parentStorage` so scope walks do not retain/release.
-    var parentRaw: UnsafeMutableRawPointer?
+    var parentRaw: UnsafeMutableRawPointer? {
+        @inline(__always) get { header.pointee.parentRaw }
+        @inline(__always) set { header.pointee.parentRaw = newValue }
+    }
     var parent: JSScope? {
         @inline(__always) get { parentRaw.map { Unmanaged<JSScope>.fromOpaque($0).takeUnretainedValue() } }
         @inline(__always) set {
@@ -1498,7 +1535,10 @@ final class JSScope {
             parentRaw = newValue.map { Unmanaged.passUnretained($0).toOpaque() }
         }
     }
-    var bindings = FastStringMap<JSString, Binding>()
+    var bindings: FastStringMap<JSString, Binding> {
+        @inline(__always) _read { yield header.pointee.bindings }
+        @inline(__always) _modify { yield &header.pointee.bindings }
+    }
     var registeredInRealm = false
     /// Intrinsic prototypes are retained by the interpreter, so releasing a
     /// reference to one cannot trigger nested object destruction.
@@ -1507,9 +1547,15 @@ final class JSScope {
     /// The binding object of an object environment record: the global object or a `with` target.
     private var objectStorage: JSObject?
     /// Raw, non-owning pointer mirroring `objectStorage` for allocation-free scope walks.
-    var objectRaw: UnsafeMutableRawPointer?
+    var objectRaw: UnsafeMutableRawPointer? {
+        @inline(__always) get { header.pointee.objectRaw }
+        @inline(__always) set { header.pointee.objectRaw = newValue }
+    }
     /// Whether this scope or an enclosing scope is a `with` environment.
-    var hasWith = false
+    var hasWith: Bool {
+        @inline(__always) get { header.pointee.hasWith }
+        @inline(__always) set { header.pointee.hasWith = newValue }
+    }
     var object: JSObject? {
         @inline(__always) get { objectRaw.map { Unmanaged<JSObject>.fromOpaque($0).takeUnretainedValue() } }
         @inline(__always) set {
@@ -1521,13 +1567,25 @@ final class JSScope {
     /// `var` declarations are hoisted to the nearest scope that has this set.
     var isVarScope = false
     /// Raw pointer to the enclosing var scope, set when a scope becomes a var scope.
-    var varScopeRaw: UnsafeMutableRawPointer?
+    var varScopeRaw: UnsafeMutableRawPointer? {
+        @inline(__always) get { header.pointee.varScopeRaw }
+        @inline(__always) set { header.pointee.varScopeRaw = newValue }
+    }
     /// Number of parent links to the root scope.
-    var scopeDepth = 0
+    var scopeDepth: Int {
+        @inline(__always) get { header.pointee.scopeDepth }
+        @inline(__always) set { header.pointee.scopeDepth = newValue }
+    }
     /// Non-owning token for a fixed, eval-free binding layout.
-    var layoutID: UnsafeMutableRawPointer?
+    var layoutID: UnsafeMutableRawPointer? {
+        @inline(__always) get { header.pointee.layoutID }
+        @inline(__always) set { header.pointee.layoutID = newValue }
+    }
     /// True when this scope or an enclosing scope has a dynamic or untracked binding layout.
-    var hasDynamicLayout = true
+    var hasDynamicLayout: Bool {
+        @inline(__always) get { header.pointee.hasDynamicLayout }
+        @inline(__always) set { header.pointee.hasDynamicLayout = newValue }
+    }
     /// Set for the scope of a `catch` parameter, which a `var` declared by `eval` may redeclare.
     var isCatchParameter = false
     /// The `this` value of a function or script. Arrow functions and blocks leave it unset.
@@ -1546,6 +1604,8 @@ final class JSScope {
     var privateNames: [JSString: JSPrivateName]?
 
     init(parent: JSScope?) {
+        header = .allocate(capacity: 1)
+        header.initialize(to: Header())
         self.parent = parent
         self.hasWith = parent?.hasWith ?? false
         self.varScopeRaw = parent?.varScopeRaw
@@ -1555,6 +1615,8 @@ final class JSScope {
     deinit {
         // A chain of closures nests scopes as deeply as objects. See `JSRelease`.
         if let remains = Remains(taking: self) { JSRelease.discard(consume remains) }
+        header.deinitialize(count: 1)
+        header.deallocate()
     }
 
     func declare(_ name: String, _ value: JSValue) {
@@ -1704,8 +1766,8 @@ extension JSObject {
     /// same constant depth.
     struct Remains {
         var storage = FastStringMap<JSString, JSProperty>()
-        var symbolStorage: [JSSymbol: JSProperty] = [:]
-        var privateElements: [JSPrivateName: JSProperty] = [:]
+        var symbolStorage = [JSSymbol: JSProperty]()
+        var privateElements = [JSPrivateName: JSProperty]()
         var elements: [JSValue] = []
         private var hostProperties: HostProperties?
         var prototype: JSObject?

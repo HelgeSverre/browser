@@ -243,11 +243,26 @@ enum JSNumber {
         return (digits, exponent)
     }
 
+    @inline(__always)
     static func toInt32(_ number: Double) -> Int32 {
-        Int32(truncatingIfNeeded: Int64(toUint32(number)))
+        // Every integer in this range converts exactly, and its low bits are the result.
+        if abs(number) < 9_007_199_254_740_992 { return Int32(truncatingIfNeeded: Int64(number)) }
+        return wrapToInt32(number)
     }
 
+    @inline(never)
+    private static func wrapToInt32(_ number: Double) -> Int32 {
+        Int32(truncatingIfNeeded: wrapToUint32(number))
+    }
+
+    @inline(__always)
     static func toUint32(_ number: Double) -> UInt32 {
+        if abs(number) < 9_007_199_254_740_992 { return UInt32(truncatingIfNeeded: Int64(number)) }
+        return wrapToUint32(number)
+    }
+
+    @inline(never)
+    private static func wrapToUint32(_ number: Double) -> UInt32 {
         guard number.isFinite, number != 0 else { return 0 }
         let modulo = number.rounded(.towardZero).truncatingRemainder(dividingBy: 4_294_967_296)
         return UInt32(modulo < 0 ? modulo + 4_294_967_296 : modulo)
