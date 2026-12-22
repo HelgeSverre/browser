@@ -289,11 +289,13 @@ final class ScriptBridge {
         let clientHintPolicy = policy.network?.clientHints.policy
         permissionGate = ScriptPermissionGate(
             origin: { [document = self.windowDocument] in document.origin.serialized },
-            isAllowed: { [document = self.windowDocument] name in
-                guard policy.isSecureContext(for: document.origin) else { return false }
+            isAllowed: { name in
+                guard policy.isSecureContext else { return false }
                 // Notifications have no Permissions Policy feature that could delegate them to a frame
                 // from another origin.
-                if name == "notifications" { return clientHintPolicy?.isFirstParty ?? true }
+                if name == "notifications" {
+                    return policy.ancestorURLs.isEmpty || clientHintPolicy?.isFirstParty != false
+                }
                 return clientHintPolicy?.allowsFeature(name) ?? true
             },
             hasTransientActivation: { [activation = self.windowDocument.activation, now] in

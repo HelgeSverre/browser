@@ -158,21 +158,22 @@ extension ViewportTests {
         #expect(window.permissionPanel.subject == nil)
     }
 
-    @Test func aWindowsInitialDocumentAsksInItsOwnTab() async throws {
+    @Test func aWindowThatAPageOpenedAsksInItsOwnTab() async throws {
         let browser = makeBrowser()
         let (window, opener) = try openWindow(browser)
         defer { for tab in browser.tabs { tab.close() } }
-        await load("/start", in: opener)
-        // A page may open a window only after the user acted in it.
+        // A page may open a window only after the user acted in it, and only a page with a script is
+        // told about a key.
+        await load("/two", in: opener)
         opener.viewport.keyDown(with: try keyEvent("a", code: 0, in: try #require(window.window)))
         await opener.viewport.pageTasks?.value
         let console = try #require(await opener.viewport.content.console)
-        _ = try await opener.viewport.content.evaluateConsole("window.open('')", in: console)
-        try await waitFor { browser.tabs.count == 2 }
+        await opener.viewport.evaluate("window.open('/two')", in: console)
+        // Windows that can reach each other wait for messages, so the tasks of this one never end.
+        try await waitFor { browser.tabs.contains { $0 !== opener && $0.current?.path == "/two" } }
         let popup = try #require(browser.tabs.first { $0 !== opener })
-        await settle(popup)
         let popupConsole = try #require(await popup.viewport.content.console)
-        _ = try await popup.viewport.content.evaluateConsole(
+        await popup.viewport.evaluate(
             "navigator.geolocation.getCurrentPosition(() => {}, () => {})",
             in: popupConsole
         )
