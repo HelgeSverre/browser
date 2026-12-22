@@ -1998,6 +1998,141 @@ struct JavaScriptTests {
         )
     }
 
+    /// Each case adds a property by assignment. Names over 16 characters use separate storage.
+    @Test(
+        "adding a property by assignment honors its receiver, prototype chain and earlier lookups",
+        arguments: ["tag", "aPropertyNameBeyondPackedStorage"]
+    )
+    func addingProperties(name: String) throws {
+        func run(_ body: String) throws -> String {
+            try JSContext().evaluate(
+                """
+                (function () {
+                    const own = (object) => Object.hasOwn(object, '\(name)');
+                    const attempt = (action) => { try { action(); return 'ok'; } catch (e) { return e.name; } };
+                    \(body.replacing("NAME", with: name))
+                })()
+                """
+            ).description
+        }
+
+        let inheritedSetter = try run(
+            """
+            const calls = [];
+            class Base { set NAME(value) { calls.push(this === object, value); } }
+            class Derived extends Base {}
+            const object = new Derived();
+            object.NAME = 1;
+            const getterOnly = Object.create({ get NAME() { return 2; } });
+            getterOnly.NAME = 3;
+            const strict = attempt(() => { 'use strict'; getterOnly.NAME = 3; });
+            return [calls, own(object), own(getterOnly), getterOnly.NAME, strict].join();
+            """
+        )
+        #expect(inheritedSetter == "true,1,false,false,2,TypeError")
+
+        let inheritedReadOnly = try run(
+            """
+            const object = Object.create(Object.create(Object.freeze({ NAME: 1 })));
+            object.NAME = 2;
+            const strict = attempt(() => { 'use strict'; object.NAME = 2; });
+            const writable = Object.create({ NAME: 1 });
+            writable.NAME = 2;
+            return [own(object), object.NAME, strict, own(writable), writable.NAME].join();
+            """
+        )
+        #expect(inheritedReadOnly == "false,1,TypeError,true,2")
+
+        let fixedReceivers = try run(
+            """
+            return [Object.freeze({}), Object.seal({}), Object.preventExtensions({})].map((object) => {
+                object.NAME = 1;
+                return [own(object), attempt(() => { 'use strict'; object.NAME = 1; })];
+            }).join();
+            """
+        )
+        #expect(fixedReceivers == "false,TypeError,false,TypeError,false,TypeError")
+
+        let proxyOnChain = try run(
+            """
+            const calls = [];
+            const proxy = new Proxy({}, {
+                set(target, key, value, receiver) {
+                    calls.push(key === 'NAME', value, receiver === object);
+                    return true;
+                }
+            });
+            const object = Object.create(Object.create(proxy));
+            object.NAME = 1;
+            return [calls, own(object)].join();
+            """
+        )
+        #expect(proxyOnChain == "true,1,true,false")
+
+        // One call site reads the inherited value, then the property that shadows it.
+        // Appending to an array would clear every cached lookup, so collect a string.
+        let shadowedAfterLookup = try run(
+            """
+            class Item { NAME() { return 'inherited'; } }
+            const item = new Item();
+            const other = new Item();
+            let results = '';
+            for (let i = 0; i < 4; i++) {
+                if (i === 2) item.NAME = () => 'own';
+                results += item.NAME() + ',';
+            }
+            const read = (target) => target.NAME() + ',';
+            results += read(other) + read(item) + read(other);
+            other.NAME = () => 'other';
+            results += read(other) + read(item) + read(new Item());
+            return results;
+            """
+        )
+        #expect(
+            shadowedAfterLookup
+                == "inherited,inherited,own,own,inherited,own,inherited,other,own,inherited,"
+        )
+
+        // The middle prototype gains the property after lookups passed through it,
+        // then changes it after becoming the holder.
+        let prototypeGains = try run(
+            """
+            const root = { NAME: 'root' };
+            const middle = Object.create(root);
+            const object = Object.create(middle);
+            const missing = Object.create(Object.create(null));
+            const read = (target) => target.NAME + ',';
+            let results = '';
+            for (let i = 0; i < 6; i++) {
+                if (i === 2) middle.NAME = 'middle';
+                if (i === 4) middle.NAME = 'changed';
+                if (i === 5) Object.getPrototypeOf(missing).NAME = 'found';
+                results += read(object) + object.NAME + ',' + read(middle) + missing.NAME + ';';
+            }
+            return results;
+            """
+        )
+        #expect(
+            prototypeGains
+                == "root,root,root,undefined;root,root,root,undefined;"
+                + "middle,middle,middle,undefined;middle,middle,middle,undefined;"
+                + "changed,changed,changed,undefined;changed,changed,changed,found;"
+        )
+
+        let orderAndAttributes = try run(
+            """
+            class Fields { first = 1; NAME = 2; constructor() { this.last = 3; } }
+            const object = {};
+            object.b = 1; object[7] = 1; object.NAME = 1; object[2] = 1; object.a = 1;
+            delete object.b;
+            object.b = 2;
+            const { writable, enumerable, configurable } = Object.getOwnPropertyDescriptor(object, 'NAME');
+            return [Object.keys(object), Object.keys(new Fields()), writable, enumerable, configurable].join();
+            """
+        )
+        #expect(orderAndAttributes == "2,7,\(name),a,b,first,\(name),last,true,true,true")
+    }
+
     @Test("lazy built-in function properties preserve descriptor, order, deletion and integrity semantics")
     func lazyBuiltinFunctionProperties() throws {
         let context = JSContext()
