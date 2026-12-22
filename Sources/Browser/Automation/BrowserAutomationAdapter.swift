@@ -245,7 +245,7 @@ private enum LiveHistoryUpdateMode: Sendable {
 
 private enum LivePostInputAction: Sendable {
     case none
-    case navigate(url: String, replace: Bool)
+    case navigate(url: String, replace: Bool, source: NavigationSource = .direct)
     case reload
 }
 
@@ -406,7 +406,8 @@ actor BrowserAutomationAdapter: AutomationBackend {
         rawURL: String,
         frameId: String?,
         waitUntil: AutomationWaitUntil,
-        historyMode: LiveHistoryUpdateMode
+        historyMode: LiveHistoryUpdateMode,
+        source: NavigationSource = .direct
     ) async throws -> AutomationNavigateResult {
         if let frameId, frameId != targetId {
             throw AutomationError.frameNotFound(frameId)
@@ -426,6 +427,7 @@ actor BrowserAutomationAdapter: AutomationBackend {
         do {
             let outcome = try await snapshot.content.automationNavigate(
                 to: url,
+                source: source,
                 snapshot: snapshot,
                 waitUntil: waitUntil,
                 globalPreloads: globalPreloads,
@@ -1064,13 +1066,14 @@ actor BrowserAutomationAdapter: AutomationBackend {
         switch outcome.action {
         case .none:
             break
-        case .navigate(let url, let replace):
+        case .navigate(let url, let replace, let source):
             _ = try await performNavigate(
                 targetId: snapshot.targetId,
                 rawURL: url,
                 frameId: nil,
                 waitUntil: .complete,
-                historyMode: replace ? .replace : .push
+                historyMode: replace ? .replace : .push,
+                source: source
             )
         case .reload:
             try await reload(targetId: snapshot.targetId, ignoreCache: false)
@@ -1391,6 +1394,7 @@ extension Content {
 
     fileprivate func automationNavigate(
         to url: URL,
+        source: NavigationSource,
         snapshot: LiveViewportSnapshot,
         waitUntil: AutomationWaitUntil,
         globalPreloads: [String],
@@ -1428,6 +1432,7 @@ extension Content {
 
         let loadedPage = try await Page.loadAutomationPage(
             url,
+            source: source,
             session: session,
             viewport: LayoutViewport(size: size, scale: scale),
             preferences: state.emulatedPreferences ?? snapshot.preferences,
@@ -2539,7 +2544,11 @@ extension Content {
                 return LiveInputOutcome(action: .none, scrollOffset: scroll, title: page.title)
             }
             return LiveInputOutcome(
-                action: .navigate(url: destination.absoluteString, replace: false),
+                action: .navigate(
+                    url: destination.absoluteString,
+                    replace: false,
+                    source: link.source.map(NavigationSource.initiatedBy) ?? .direct
+                ),
                 scrollOffset: scroll,
                 title: page.title
             )

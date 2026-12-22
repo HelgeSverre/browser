@@ -3431,7 +3431,7 @@ import Web
             html: """
                 <style>body{margin:0}iframe{display:block;width:80px;height:12px;border:0}</style>
                 <a href="/before">Before</a>
-                <iframe srcdoc='<style>body{margin:0}div{height:30px}a{display:block;height:12px}</style><a href="/inside">Inside</a><div></div><a href="/after-scroll">After</a>'></iframe>
+                <iframe srcdoc='<style>body{margin:0}div{height:30px}a{display:block;height:12px}</style><a href="/inside" target="_top">Inside</a><div></div><a href="/after-scroll">After</a>'></iframe>
                 <a href="/after">After</a>
                 """,
             url: origin

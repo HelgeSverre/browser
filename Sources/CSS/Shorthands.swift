@@ -60,6 +60,10 @@ extension CSSParser {
             output.append(contentsOf: shorthand.expand(value, make: declaration))
         case "-webkit-appearance":
             output.append(declaration("appearance", value))
+        case "-webkit-box-decoration-break":
+            // Both names keep their own declaration but set the same computed value.
+            guard let value = CSSPropertyValue.normalized(value, for: name) else { return }
+            output.append(declaration("box-decoration-break", value))
         case "user-select", "-webkit-user-select":
             let keyword = value.asciiLowercased
             guard
@@ -83,7 +87,7 @@ extension CSSParser {
             output.append(declaration("overflow-x", axes[0]))
             output.append(declaration("overflow-y", axes[axes.count - 1]))
         case "overflow-x", "overflow-y", "text-overflow", "float", "image-rendering", "object-position",
-            "object-fit":
+            "object-fit", "box-decoration-break":
             guard let value = CSSPropertyValue.normalized(value, for: name) else { return }
             output.append(declaration(name, value))
         case "filter", "aspect-ratio":

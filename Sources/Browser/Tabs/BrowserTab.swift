@@ -134,9 +134,11 @@ final class BrowserTab: Hashable {
         viewport.onError = { [weak self] error in
             if let self, page == nil { fail(error) }
         }
-        viewport.onLink = { [weak self] url, disposition in
-            self?.follow(url, disposition: disposition)
+        viewport.onLink = { [weak self] url, disposition, source in
+            self?.follow(url, disposition: disposition, from: source)
         }
+        viewport.downloadFolder = { [weak self] in self?.profile.settings.value.downloadDirectory }
+        viewport.onDownload = { [downloads] in downloads.add($0) }
         viewport.onDocumentUpdate = { [weak self] update in
             if let self, page == nil { apply(update) }
         }
@@ -282,15 +284,17 @@ final class BrowserTab: Hashable {
         }
     }
 
-    private func follow(_ url: URL, disposition: Viewport.LinkDisposition) {
+    /// A link in a frame navigates on behalf of the frame's document, not the tab's.
+    private func follow(_ url: URL, disposition: Viewport.LinkDisposition, from document: URL?) {
         guard let current, url.isWebAddress else { return }
+        let source = document ?? current
         switch disposition {
-        case .currentTab: navigate(url, action: .initiatedBy(current))
+        case .currentTab: navigate(url, action: .initiatedBy(source))
         case .newTab, .backgroundTab, .auxiliaryTab:
             host?.tab(
                 self,
                 opensTabFor: url,
-                from: current,
+                from: source,
                 selected: disposition != .backgroundTab,
                 withOpener: disposition == .auxiliaryTab
             )

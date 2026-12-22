@@ -2,6 +2,7 @@ import CoreGraphics
 import DOM
 import Foundation
 import Layout
+import Networking
 
 /// A link keeps its owning document's base even after passing through enclosing frames.
 package struct DocumentLink: Sendable {
@@ -9,11 +10,20 @@ package struct DocumentLink: Sendable {
     package let target: String?
     let base: URL
     package var opensWithOpener = false
+    /// The document containing the link, which initiates the navigation.
+    package var source: URL?
+    /// The target names no existing navigable that the document can reach.
+    package var opensNewTab = false
 
     /// Defer URL parsing until a link is hovered or activated.
     package var destination: URL? {
         URLRecord.resolve(href, relativeTo: base)
     }
+}
+
+extension MouseEventDetails {
+    /// A Command-click or a middle click opens a link in a new tab, whatever the link targets.
+    package var opensLinkInNewTab: Bool { modifiers.metaKey || button == 1 }
 }
 
 /// Only identities and input data cross the window/document actor boundary.
@@ -60,6 +70,8 @@ package struct DocumentInput: Sendable {
     var tabTraversal: FocusTraversal?
     package var suppressesClick = false
     package var selectionStartTarget: ObjectIdentifier?
+    /// Where to save a file that a frame's link leads to. Without one it loads as a document.
+    package var downloadFolder: URL?
 
     package init(documentID: ObjectIdentifier, action: Action) {
         self.documentID = documentID
@@ -175,9 +187,16 @@ final class DocumentInteraction {
         focus.didChange = { [weak self] in self?.focusDidChange() }
     }
 
+    struct ActivatedLink {
+        let href: String
+        let target: String
+        let opener: Bool
+        let referrerPolicy: ReferrerPolicy?
+    }
+
     struct Result {
         var changes: UserActionState = []
-        var link: (href: String, target: String?, opener: Bool)?
+        var link: ActivatedLink?
         var canceled = false
         var handledKeyboardActivation = false
         var selectPicker: SelectPicker?
@@ -554,7 +573,7 @@ final class DocumentInteraction {
     }
 
     private func click(_ node: Node, mouse: MouseEventDetails) throws -> (
-        allowed: Bool, link: (href: String, target: String?, opener: Bool)?
+        allowed: Bool, link: ActivatedLink?
     ) {
         let link = node.flatTreeElementAncestors.first { $0.tag == "a" && $0["href"] != nil }
         guard try send(mouse.button == 0 ? "click" : "auxclick", to: node, mouse: mouse) else {
@@ -564,15 +583,21 @@ final class DocumentInteraction {
             link.flatTreeElementAncestors.last?.parent === document
         else { return (true, nil) }
         let relations = (link["rel"] ?? "").asciiLowercased.asciiWhitespaceCollapsed.split(separator: " ")
-        let opener =
-            relations.contains("opener") && !relations.contains("noopener")
-            && !relations.contains("noreferrer")
-        return (true, (href, link["target"], opener))
+        let noreferrer = relations.contains("noreferrer")
+        let target = link.navigationTarget()
+        let named = !["", "_blank"].contains(target.asciiLowercased)
+        let activated = ActivatedLink(
+            href: href,
+            target: target,
+            opener: (named || relations.contains("opener")) && !relations.contains("noopener") && !noreferrer,
+            referrerPolicy: noreferrer
+                ? .noReferrer
+                : link["referrerpolicy"].flatMap { ReferrerPolicy(rawValue: $0.asciiLowercased) }
+        )
+        return (true, activated)
     }
 
-    private func activate(_ node: Node, mouse: MouseEventDetails) throws
-        -> (href: String, target: String?, opener: Bool)?
-    {
+    private func activate(_ node: Node, mouse: MouseEventDetails) throws -> ActivatedLink? {
         try click(node, mouse: mouse).link
     }
 

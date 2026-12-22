@@ -1608,6 +1608,7 @@ extension Page {
 
     package static func loadAutomationPage(
         _ url: URL,
+        source: NavigationSource = .direct,
         session: BrowserSession,
         viewport: LayoutViewport,
         preferences: ClientHintPreferences? = nil,
@@ -1655,7 +1656,7 @@ extension Page {
         }
         return try await Page.load(
             url,
-            source: .direct,
+            source: source,
             session: session,
             environment: Page.HostEnvironment(
                 viewport: viewport,

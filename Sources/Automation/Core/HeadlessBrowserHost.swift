@@ -1071,7 +1071,8 @@ private actor HeadlessTarget {
         frameId: String?,
         waitUntil: AutomationWaitUntil,
         globalPreloads: [String],
-        historyMode: HistoryUpdateMode = .push
+        historyMode: HistoryUpdateMode = .push,
+        source: NavigationSource = .direct
     ) async throws -> AutomationNavigateResult {
         if let frameId, frameId != targetId {
             throw AutomationError.frameNotFound(frameId)
@@ -1111,6 +1112,7 @@ private actor HeadlessTarget {
         do {
             loadedPage = try await Page.loadAutomationPage(
                 url,
+                source: source,
                 session: session,
                 viewport: layoutViewport,
                 preferences: preferences,
@@ -2196,7 +2198,8 @@ private actor HeadlessTarget {
                     url: destination.absoluteString,
                     frameId: nil,
                     waitUntil: .complete,
-                    globalPreloads: globalPreloads
+                    globalPreloads: globalPreloads,
+                    source: link.source.map(NavigationSource.initiatedBy) ?? .direct
                 )
             }
             return

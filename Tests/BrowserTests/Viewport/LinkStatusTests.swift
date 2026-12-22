@@ -111,6 +111,37 @@ extension ViewportTests {
         #expect(page.pill.isHidden)
     }
 
+    @Test func aClickInAFrameNavigatesTheFrameUnlessItNamesTheTabOrANewOne() async throws {
+        let page = try await hoverPage(path: "/framed")
+        defer { for tab in page.browser.tabs { tab.close() } }
+        let viewport = page.viewport
+        func focusTargets() -> [String] { viewport.frameData?.focusTargets.compactMap(\.href) ?? [] }
+        try await waitFor { focusTargets() == ["/next", "/two"] }
+        let plain = CGRect(x: 10, y: 10, width: 0, height: 0)
+
+        try click(viewport, at: plain, modifiers: .command)
+        try await waitFor { page.browser.tabs.count == 2 }
+        let opened = try #require(page.browser.tabs.first { $0 !== page.tab })
+        await opened.loading?.value
+        #expect(opened.current?.path == "/next")
+        #expect(focusTargets() == ["/next", "/two"])
+
+        try click(viewport, at: plain)
+        try await waitFor { focusTargets().isEmpty }
+        #expect(page.tab.current?.path == "/framed")
+        #expect(page.browser.tabs.count == 2)
+
+        // The frame added nothing to the tab's history, so one step back leaves the page.
+        page.tab.previous()
+        await page.tab.loading?.value
+        #expect(page.tab.current?.path != "/framed")
+        page.tab.next()
+        await page.tab.loading?.value
+        try await waitFor { focusTargets() == ["/next", "/two"] }
+        try click(viewport, at: CGRect(x: 10, y: 30, width: 0, height: 0))
+        try await waitFor { page.tab.current?.path == "/two" }
+    }
+
     @Test func hoveringALinkShowsTheAddressItOpensAtTheBottomOfThePage() async throws {
         let page = try await hoverPage()
         defer { for tab in page.browser.tabs { tab.close() } }

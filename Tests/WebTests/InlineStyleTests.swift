@@ -81,6 +81,42 @@ import Web
         #expect(page.title == "87.5%/expanded/125%/125%/75%")
     }
 
+    @Test func boxDecorationBreakNamesKeepTheirDeclarationsAndShareAComputedValue() async throws {
+        let page = Page(
+            html: """
+                <p></p>
+                <script>
+                const { style } = document.querySelector('p');
+                const computed = getComputedStyle(document.querySelector('p'));
+                const results = [];
+                const record = () => results.push([style.cssText, computed.boxDecorationBreak,
+                  computed.getPropertyValue('-webkit-box-decoration-break')].join('|'));
+                record();
+                style.boxDecorationBreak = 'slice';
+                style.webkitBoxDecorationBreak = 'CLONE';
+                style.webkitBoxDecorationBreak = 'none';
+                record();
+                style.cssText = '-webkit-box-decoration-break: clone; box-decoration-break: slice';
+                record();
+                style.setProperty('-webkit-box-decoration-break', 'clone', 'important');
+                record();
+                document.title = results.join('/');
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title.split(separator: "/") == [
+                "|slice|slice",
+                "box-decoration-break: slice; -webkit-box-decoration-break: clone;|clone|clone",
+                "-webkit-box-decoration-break: clone; box-decoration-break: slice;|slice|slice",
+                "-webkit-box-decoration-break: clone !important; box-decoration-break: slice;|clone|clone",
+            ]
+        )
+    }
+
     @Test func inlineStyleReflectsAttributeAndUpdatesTheCascade() async throws {
         let page = Page(
             html: """

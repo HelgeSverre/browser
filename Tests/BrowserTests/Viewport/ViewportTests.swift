@@ -72,7 +72,7 @@ struct ViewportTests {
         """.write(to: file, atomically: true, encoding: .utf8)
         _ = try await viewport.content.navigate(to: file)
         var activated: [String] = []
-        viewport.onLink = { url, disposition in
+        viewport.onLink = { url, disposition, _ in
             #expect(disposition == .newTab)
             activated.append(url.path)
         }
@@ -203,7 +203,7 @@ struct ViewportTests {
         <base href="https://reader.test/text/">
         <a href="/before">Before</a>
         <section>
-          <iframe srcdoc='<style>body{margin:0}div{height:20px;overflow:auto}a{display:block;height:12px}p{height:32px;margin:0}p+a{margin-left:100px;width:72px}</style><div><a href="inside" tabindex="1">Inside</a><p></p><a href="/second">Second</a></div>'></iframe>
+          <iframe srcdoc='<style>body{margin:0}div{height:20px;overflow:auto}a{display:block;height:12px}p{height:32px;margin:0}p+a{margin-left:100px;width:72px}</style><div><a href="inside" target="_top" tabindex="1">Inside</a><p></p><a href="/second">Second</a></div>'></iframe>
           <i></i>
         </section>
         <a href="/after">After</a>
@@ -211,7 +211,7 @@ struct ViewportTests {
         """.write(to: file, atomically: true, encoding: .utf8)
         _ = try await viewport.content.navigate(to: file)
         var activated: [String] = []
-        viewport.onLink = { url, _ in activated.append(url.absoluteString) }
+        viewport.onLink = { url, _, _ in activated.append(url.absoluteString) }
         viewport.startPage()
         await viewport.drawing?.value
         try #require(window.makeFirstResponder(viewport))
@@ -704,7 +704,7 @@ struct ViewportTests {
             let end = CGRect(x: link.minX + 0.5, y: link.midY, width: 0, height: 0)
             var followed: [String] = []
             var copied: [String] = []
-            viewport.onLink = { url, _ in followed.append(url.path) }
+            viewport.onLink = { url, _, _ in followed.append(url.path) }
             viewport.writeSelectionToPasteboard = { copied.append($0) }
 
             @MainActor func dragAndCopy(returningToAnchor: Bool) async throws {
@@ -959,7 +959,7 @@ struct ViewportTests {
             var followed: [String] = []
             var copied: [String] = []
             viewport.onDocumentUpdate = { if let title = $0.title { updates.append(title) } }
-            viewport.onLink = { url, _ in followed.append(url.path) }
+            viewport.onLink = { url, _, _ in followed.append(url.path) }
             viewport.writeSelectionToPasteboard = { copied.append($0) }
 
             viewport.mouseDown(

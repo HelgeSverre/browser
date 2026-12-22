@@ -138,7 +138,7 @@ extension ViewportTests {
         #expect(tab.title == "Escape")
 
         for disposition in [Viewport.LinkDisposition.currentTab, .newTab, .backgroundTab] {
-            tab.viewport.onLink(try #require(URL(string: "about:settings")), disposition)
+            tab.viewport.onLink(try #require(URL(string: "about:settings")), disposition, nil)
             await settle(tab)
         }
         #expect(tab.page == nil)

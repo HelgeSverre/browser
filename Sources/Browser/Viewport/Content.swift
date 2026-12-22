@@ -422,10 +422,12 @@ actor Content {
                 selectionChange = .finish(nil)
             }
         }
-        guard var update = try await current.runDueTask(session: session, input: input),
-            page === current
-        else { return nil }
-        try Task.checkCancellation()
+        guard var update = try await current.runDueTask(session: session, input: input) else { return nil }
+        guard page === current, !Task.isCancelled else {
+            update.download?.cancel()
+            try Task.checkCancellation()
+            return nil
+        }
         applyDocumentChanges(to: &update)
         if let selectionChange {
             textSelection.apply(selectionChange, canceled: update.canceled)
