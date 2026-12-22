@@ -1,0 +1,162 @@
+import Testing
+
+@testable import JavaScript
+
+@Suite("Function bodies")
+struct FunctionBodyTests {
+    @Test("Bindings, captures and parameters", arguments: [false, true])
+    func bindings(traced: Bool) throws {
+        let context = JSContext()
+        if traced { context.enableSourceTracking() }
+        let result = try context.evaluate(
+            """
+            (function () {
+              const out = [];
+              function early(read) { try { if (read) return later; let later = 1; return later; } catch (e) { return e.name; } }
+              out.push(early(true), early(false), early(true));
+              function loops() { const f = []; for (let i = 0; i < 3; i++) { f.push(() => i); i += 0; } return f.map(g => g()).join(''); }
+              out.push(loops());
+              function shared() { var f = []; for (var i = 0; i < 3; i++) f.push(() => i); return f.map(g => g()).join(''); }
+              out.push(shared());
+              function defaults(a, b = () => a, c = a + 1) { var a; const before = a; a = 9; return [before, b(), c].join(':'); }
+              out.push(defaults(1));
+              function mapped(a) { arguments[0] = 5; const first = a; a = 6; return first + ':' + arguments[0] + ':' + arguments.length; }
+              out.push(mapped(1, 2));
+              function strict(a) { 'use strict'; arguments[0] = 5; return a + ':' + arguments[0]; }
+              out.push(strict(1));
+              function constant() { const c = 1; try { c = 2; } catch (e) { return e.name + c; } }
+              out.push(constant());
+              function counter() { let n = 0; return { up() { return ++n; }, get n() { return n; } }; }
+              const x = counter(), y = counter(); x.up(); x.up(); y.up();
+              out.push(x.n + ':' + y.n);
+              return out.join();
+            })()
+            """
+        )
+        #expect(
+            result.description == "ReferenceError,1,ReferenceError,012,333,1:1:2,5:6:2,1:5,TypeError1,2:1"
+        )
+    }
+
+    @Test("Labels, finally, switch and evaluation order", arguments: [false, true])
+    func control(traced: Bool) throws {
+        let context = JSContext()
+        if traced { context.enableSourceTracking() }
+        let result = try context.evaluate(
+            """
+            (function () {
+              const out = [];
+              function labels() { let log = ''; outer: for (let i = 0; i < 3; i++) { for (let j = 0; j < 3; j++) { if (j === 1) continue outer; if (i === 2) break outer; log += i + '' + j + ' '; } } return log.trim(); }
+              out.push(labels());
+              function completion(mode) { const log = []; for (const step of [1, 2]) { try { log.push(step); if (mode === 0) return log.join(''); if (mode === 1) continue; if (mode === 2) throw 'x'; break; } catch (e) { log.push(e); } finally { log.push('f'); if (mode === 3) return 'o' + log.join(''); } } return log.join(''); }
+              out.push(completion(0), completion(1), completion(2), completion(3), completion(4));
+              function pick(v) { let log = ''; switch (v) { case 1: log += 'a'; case 2: log += 'b'; break; default: log += 'd'; case NaN: log += 'n'; case '1': log += 's'; } return log; }
+              out.push(pick(1), pick(2), pick('1'), pick(NaN), pick(-0), pick(1.5));
+              function zero(v) { switch (v) { case 0: return 'z'; case 1: return 'o'; } return 'none'; }
+              out.push(zero(-0), zero('0'), zero(true));
+              function order() { const log = []; const o = { get f() { log.push('f'); return (...a) => a.length; } }; const n = (log.push('b'), o).f((log.push(1), 1), ...(log.push(2), [2, 3])); return log.join('') + n; }
+              out.push(order());
+              return out.join();
+            })()
+            """
+        )
+        #expect(result.description == "00 10,1,1f2f,1xf2xf,o1f,1f,ab,b,s,dns,dns,dns,z,none,none,bf123")
+    }
+
+    @Test("Array access follows integrity levels and prototype changes", arguments: [false, true])
+    func arrays(traced: Bool) throws {
+        let context = JSContext()
+        if traced { context.enableSourceTracking() }
+        let result = try context.evaluate(
+            """
+            (function () {
+              const out = [];
+              function push(a, v) { return a.push(v); }
+              function set(a, i, v) { a[i] = v; return a[i]; }
+              function get(a, i) { return a[i]; }
+              const a = []; push(a, 1); push(a, 2); out.push(a.join('') + a.length);
+              const failure = (f) => { try { return f(); } catch (e) { return e.name; } };
+              const sealed = Object.seal([1]), frozen = Object.freeze([1]);
+              out.push(failure(() => push(sealed, 2)) + sealed.length, failure(() => push(frozen, 2)) + frozen.length);
+              out.push(set(sealed, 0, 7), set(frozen, 0, 7));
+              const fixed = [1]; Object.defineProperty(fixed, 'length', { writable: false });
+              out.push(failure(() => push(fixed, 2)) + fixed.length);
+              const like = { length: 1, push: Array.prototype.push }; push(like, 'x'); out.push(like[1] + like.length);
+              const own = [1]; own.push = (v) => 'own' + v; out.push(push(own, 3));
+              const holes = [, 1]; let seen = '';
+              Object.defineProperty(Array.prototype, 0, { get() { return 'p'; }, set(v) { seen += v; }, configurable: true });
+              try { out.push(get(holes, 0)); const e = []; out.push(push(e, 8) + ':' + seen + ':' + Object.hasOwn(e, 0)); set([], 0, 9); out.push(seen); }
+              finally { delete Array.prototype[0]; }
+              const e2 = []; out.push(push(e2, 8) + '' + e2[0]);
+              const original = Array.prototype.push;
+              Array.prototype.push = function (v) { return 'patched' + v; };
+              try { out.push(push([], 1)); } finally { Array.prototype.push = original; }
+              out.push(push([], 1), get([1], -1), get([1], '0'), get('ab', 1), get([1], 0.5));
+              return out.join();
+            })()
+            """
+        )
+        #expect(
+            result.description == "122,TypeError1,TypeError1,7,1,TypeError1,x2,own3,p,1:8:false,89,18,1,,1,b,"
+        )
+    }
+
+    @Test("Global reads follow added, redefined and removed properties", arguments: [false, true])
+    func globals(traced: Bool) throws {
+        let context = JSContext()
+        if traced { context.enableSourceTracking() }
+        let result = try context.evaluate(
+            """
+            (function () {
+              const out = [];
+              const read = () => { try { return shared; } catch (e) { return e.name; } };
+              out.push(read()); globalThis.shared = 1; out.push(read(), read()); globalThis.shared = 2; out.push(read());
+              Object.defineProperty(globalThis, 'shared', { get() { return 'got'; }, configurable: true }); out.push(read());
+              delete globalThis.shared; out.push(read()); globalThis.shared = 3; out.push(read()); delete globalThis.shared;
+              return out.join();
+            })()
+            """
+        )
+        #expect(result.description == "ReferenceError,1,1,2,got,ReferenceError,3")
+    }
+
+    @Test("Deep recursion throws and leaves the engine usable", arguments: [false, true])
+    func depth(traced: Bool) throws {
+        let context = JSContext()
+        if traced { context.enableSourceTracking() }
+        let result = try context.evaluate(
+            """
+            (function () {
+              function down(n) { return n === 0 ? 0 : 1 + down(n - 1); }
+              function forever() { return forever() + 1; }
+              function viaMap() { return [0].map(viaMap); }
+              const name = f => { try { f(); } catch (e) { return e.name; } };
+              return [down(20), name(forever), name(viaMap), down(20)].join();
+            })()
+            """
+        )
+        #expect(result.description == "20,RangeError,RangeError,20")
+    }
+
+    @Test("Stack traces list functions with and without direct eval, and callbacks, in call order")
+    func mixedFrames() throws {
+        let context = JSContext()
+        context.enableSourceTracking()
+        let result = try context.evaluate(
+            """
+            function names(stack) { return stack.split("\\n").slice(1).map(l => (l.match(/at (\\w+) \\(/) || [])[1]).filter(Boolean).join(">"); }
+            function leaf() { return new Error("e").stack; }
+            function middle() { eval(""); return leaf(); }
+            function top() { return middle(); }
+            function thrower() { null.x; }
+            function passes() { eval(""); return thrower(); }
+            function catcher() { try { passes(); } catch (e) { return names(e.stack); } }
+            function after() { catcher(); return names(leaf()); }
+            function mapped() { return [0].map(function each() { return names(leaf()); })[0]; }
+            [names(top()), catcher(), after(), mapped()].join();
+            """,
+            sourceName: "example.js"
+        )
+        #expect(result.description == "leaf>middle>top,thrower>passes>catcher,leaf>after,leaf>each>mapped")
+    }
+}

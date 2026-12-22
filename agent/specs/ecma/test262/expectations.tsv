@@ -1,7 +1,5 @@
 # Test262 scenarios that fail in this engine: path, mode, failure category.
 # Generated. Regenerate with TEST262_RECORD=1 swift test --filter Test262ConformanceTests
-built-ins/Array/prototype/concat/Array.prototype.concat_large-typed-array.js	sloppy	limit
-built-ins/Array/prototype/concat/Array.prototype.concat_large-typed-array.js	strict	limit
 built-ins/Array/prototype/every/15.4.4.16-7-c-ii-2.js	sloppy	limit
 built-ins/Array/prototype/every/15.4.4.16-7-c-ii-2.js	strict	limit
 built-ins/Array/prototype/filter/15.4.4.20-9-c-ii-1.js	sloppy	limit

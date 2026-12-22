@@ -1,0 +1,870 @@
+// MARK: Operators
+
+/// An arithmetic or bitwise operator on two numbers.
+enum JSNumericOperation {
+    case add, subtract, multiply, divide, remainder
+    case bitwiseAnd, bitwiseOr, bitwiseXor, leftShift, rightShift, unsignedRightShift
+
+    init?(_ operation: JSBinaryOperator) {
+        switch operation {
+        case .add: self = .add
+        case .subtract: self = .subtract
+        case .multiply: self = .multiply
+        case .divide: self = .divide
+        case .remainder: self = .remainder
+        case .bitwiseAnd: self = .bitwiseAnd
+        case .bitwiseOr: self = .bitwiseOr
+        case .bitwiseXor: self = .bitwiseXor
+        case .leftShift: self = .leftShift
+        case .rightShift: self = .rightShift
+        case .unsignedRightShift: self = .unsignedRightShift
+        default: return nil
+        }
+    }
+
+    @inline(__always)
+    func apply(_ x: Double, _ y: Double) -> Double {
+        switch self {
+        case .add: return x + y
+        case .subtract: return x - y
+        case .multiply: return x * y
+        case .divide: return x / y
+        case .remainder: return Self.remainder(x, y)
+        case .bitwiseAnd: return Double(JSNumber.toInt32(x) & JSNumber.toInt32(y))
+        case .bitwiseOr: return Double(JSNumber.toInt32(x) | JSNumber.toInt32(y))
+        case .bitwiseXor: return Double(JSNumber.toInt32(x) ^ JSNumber.toInt32(y))
+        case .leftShift: return Double(JSNumber.toInt32(x) << (JSNumber.toUint32(y) & 31))
+        case .rightShift: return Double(JSNumber.toInt32(x) >> (JSNumber.toUint32(y) & 31))
+        case .unsignedRightShift: return Double(JSNumber.toUint32(x) >> (JSNumber.toUint32(y) & 31))
+        }
+    }
+
+    private static func remainder(_ x: Double, _ y: Double) -> Double {
+        // Exact and much faster for the common non-negative integers. A negative
+        // dividend can produce negative zero.
+        if x >= 0, y > 0, x <= 9_007_199_254_740_991, y <= 9_007_199_254_740_991 {
+            let dividend = Int64(x)
+            let divisor = Int64(y)
+            if Double(dividend) == x, Double(divisor) == y { return Double(dividend % divisor) }
+        }
+        return x.truncatingRemainder(dividingBy: y)
+    }
+}
+
+enum JSNumericComparison {
+    case less, greater, lessOrEqual, greaterOrEqual
+
+    init?(_ operation: JSBinaryOperator) {
+        switch operation {
+        case .lessThan: self = .less
+        case .greaterThan: self = .greater
+        case .lessThanOrEqual: self = .lessOrEqual
+        case .greaterThanOrEqual: self = .greaterOrEqual
+        default: return nil
+        }
+    }
+
+    @inline(__always)
+    func compare(_ x: Double, _ y: Double) -> Bool {
+        switch self {
+        case .less: return x < y
+        case .greater: return x > y
+        case .lessOrEqual: return x <= y
+        case .greaterOrEqual: return x >= y
+        }
+    }
+}
+
+final class JSNumericBinary: JSCompiledExpression {
+    let left: JSCompiledExpression
+    let right: JSCompiledExpression
+    let numeric: JSNumericOperation
+    let operation: JSBinaryOperator
+
+    init(
+        _ left: JSCompiledExpression,
+        _ numeric: JSNumericOperation,
+        _ operation: JSBinaryOperator,
+        _ right: JSCompiledExpression
+    ) {
+        self.left = left
+        self.numeric = numeric
+        self.operation = operation
+        self.right = right
+    }
+
+    override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        guard let x = try left.number(interpreter, frame) else {
+            let left = interpreter.takeOperand()
+            return try interpreter.applyBinary(operation, left, try right.value(interpreter, frame))
+        }
+        guard let y = try right.number(interpreter, frame) else {
+            return try interpreter.applyBinary(operation, .number(x), interpreter.takeOperand())
+        }
+        return .number(numeric.apply(x, y))
+    }
+
+    override func number(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> Double? {
+        guard let x = try left.number(interpreter, frame) else {
+            let left = interpreter.takeOperand()
+            let right = try right.value(interpreter, frame)
+            return interpreter.operand(try interpreter.applyBinary(operation, left, right))
+        }
+        guard let y = try right.number(interpreter, frame) else {
+            let right = interpreter.takeOperand()
+            return interpreter.operand(try interpreter.applyBinary(operation, .number(x), right))
+        }
+        return numeric.apply(x, y)
+    }
+}
+
+final class JSComparison: JSCompiledExpression {
+    let left: JSCompiledExpression
+    let right: JSCompiledExpression
+    let numeric: JSNumericComparison
+    let operation: JSBinaryOperator
+
+    init(
+        _ left: JSCompiledExpression,
+        _ numeric: JSNumericComparison,
+        _ operation: JSBinaryOperator,
+        _ right: JSCompiledExpression
+    ) {
+        self.left = left
+        self.numeric = numeric
+        self.operation = operation
+        self.right = right
+    }
+
+    override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        .boolean(try test(interpreter, frame))
+    }
+
+    override func test(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> Bool {
+        guard let x = try left.number(interpreter, frame) else {
+            let left = interpreter.takeOperand()
+            let right = try right.value(interpreter, frame)
+            return JSInterpreter.toBoolean(try interpreter.applyBinary(operation, left, right))
+        }
+        guard let y = try right.number(interpreter, frame) else {
+            let right = interpreter.takeOperand()
+            return JSInterpreter.toBoolean(try interpreter.applyBinary(operation, .number(x), right))
+        }
+        return numeric.compare(x, y)
+    }
+}
+
+final class JSStrictEquality: JSCompiledExpression {
+    let left: JSCompiledExpression
+    let right: JSCompiledExpression
+    let expected: Bool
+
+    init(_ left: JSCompiledExpression, _ right: JSCompiledExpression, expected: Bool) {
+        self.left = left
+        self.right = right
+        self.expected = expected
+    }
+
+    override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        .boolean(try test(interpreter, frame))
+    }
+
+    override func test(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> Bool {
+        guard let x = try left.number(interpreter, frame) else {
+            let left = interpreter.takeOperand()
+            let right = try right.value(interpreter, frame)
+            return JSInterpreter.isStrictlyEqual(left, right) == expected
+        }
+        guard let y = try right.number(interpreter, frame) else {
+            interpreter.dropOperand()
+            return !expected
+        }
+        return (x == y) == expected
+    }
+}
+
+/// Operators without a specialized node.
+final class JSGeneralBinary: JSCompiledExpression {
+    let left: JSCompiledExpression
+    let operation: JSBinaryOperator
+    let right: JSCompiledExpression
+
+    init(_ left: JSCompiledExpression, _ operation: JSBinaryOperator, _ right: JSCompiledExpression) {
+        self.left = left
+        self.operation = operation
+        self.right = right
+    }
+
+    override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        let left = try left.value(interpreter, frame)
+        let right = try right.value(interpreter, frame)
+        return try interpreter.applyBinary(operation, left, right)
+    }
+}
+
+final class JSLogical: JSCompiledExpression {
+    let left: JSCompiledExpression
+    let operation: JSBinaryOperator
+    let right: JSCompiledExpression
+
+    init(_ left: JSCompiledExpression, _ operation: JSBinaryOperator, _ right: JSCompiledExpression) {
+        self.left = left
+        self.operation = operation
+        self.right = right
+    }
+
+    override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        let left = try left.value(interpreter, frame)
+        let continues: Bool
+        switch operation {
+        case .logicalAnd: continues = JSInterpreter.toBoolean(left)
+        case .logicalOr: continues = !JSInterpreter.toBoolean(left)
+        default: continues = JSInterpreter.isNullish(left)
+        }
+        return continues ? try right.value(interpreter, frame) : left
+    }
+
+    override func test(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> Bool {
+        switch operation {
+        case .logicalAnd: return try left.test(interpreter, frame) && right.test(interpreter, frame)
+        case .logicalOr: return try left.test(interpreter, frame) || right.test(interpreter, frame)
+        default: return JSInterpreter.toBoolean(try value(interpreter, frame))
+        }
+    }
+
+    override func discard(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws {
+        switch operation {
+        case .logicalAnd:
+            if try left.test(interpreter, frame) { try right.discard(interpreter, frame) }
+        case .logicalOr:
+            if try !left.test(interpreter, frame) { try right.discard(interpreter, frame) }
+        default: _ = try value(interpreter, frame)
+        }
+    }
+}
+
+final class JSConditional: JSCompiledExpression {
+    let condition: JSCompiledExpression
+    let consequent: JSCompiledExpression
+    let alternative: JSCompiledExpression
+
+    init(
+        _ condition: JSCompiledExpression,
+        _ consequent: JSCompiledExpression,
+        _ alternative: JSCompiledExpression
+    ) {
+        self.condition = condition
+        self.consequent = consequent
+        self.alternative = alternative
+    }
+
+    override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        try condition.test(interpreter, frame)
+            ? consequent.value(interpreter, frame) : alternative.value(interpreter, frame)
+    }
+
+    override func test(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> Bool {
+        try condition.test(interpreter, frame)
+            ? consequent.test(interpreter, frame) : alternative.test(interpreter, frame)
+    }
+
+    override func discard(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws {
+        try condition.test(interpreter, frame)
+            ? consequent.discard(interpreter, frame) : alternative.discard(interpreter, frame)
+    }
+}
+
+final class JSSequence: JSCompiledExpression {
+    let effects: JSNodeList<JSCompiledExpression>
+    let last: JSCompiledExpression
+
+    init(_ effects: [JSCompiledExpression], _ last: JSCompiledExpression) {
+        self.effects = JSNodeList(effects)
+        self.last = last
+    }
+
+    @inline(__always)
+    private func runEffects(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws {
+        for index in 0..<effects.count {
+            try effects.nodes[index]._withUnsafeGuaranteedRef { try $0.discard(interpreter, frame) }
+        }
+    }
+
+    override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        try runEffects(interpreter, frame)
+        return try last.value(interpreter, frame)
+    }
+
+    override func test(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> Bool {
+        try runEffects(interpreter, frame)
+        return try last.test(interpreter, frame)
+    }
+
+    override func discard(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws {
+        try runEffects(interpreter, frame)
+        try last.discard(interpreter, frame)
+    }
+}
+
+final class JSNot: JSCompiledExpression {
+    let operand: JSCompiledExpression
+
+    init(_ operand: JSCompiledExpression) { self.operand = operand }
+
+    override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        .boolean(try !operand.test(interpreter, frame))
+    }
+
+    override func test(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> Bool {
+        try !operand.test(interpreter, frame)
+    }
+}
+
+final class JSUnary: JSCompiledExpression {
+    let operation: JSUnaryOperator
+    let operand: JSCompiledExpression
+
+    init(_ operation: JSUnaryOperator, _ operand: JSCompiledExpression) {
+        self.operation = operation
+        self.operand = operand
+    }
+
+    override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        try interpreter.applyUnary(operation, to: operand.value(interpreter, frame))
+    }
+}
+
+/// `delete object[key]`.
+final class JSDeleteMember: JSCompiledExpression {
+    let object: JSCompiledExpression
+    let key: JSCompiledExpression
+
+    init(_ object: JSCompiledExpression, _ key: JSCompiledExpression) {
+        self.object = object
+        self.key = key
+    }
+
+    override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        let base = try object.value(interpreter, frame)
+        let key = try key.value(interpreter, frame)
+        return .boolean(try interpreter.deleteMember(base, key))
+    }
+}
+
+// MARK: Members
+
+/// A property name in the source, with its packed key.
+struct JSCompiledName {
+    let name: JSString
+    let packed: PackedASCII?
+    /// Caches lookups of a stable receiver, such as a variable or `this`.
+    let caches: Bool
+    private let isLength: Bool
+
+    init(name: JSString, packed: PackedASCII?, caches: Bool) {
+        self.name = name
+        self.packed = packed
+        self.caches = caches
+        isLength = name == "length"
+    }
+
+    @inline(__always)
+    func read(_ base: JSValue, _ interpreter: JSInterpreter, site: AnyObject) throws -> JSValue {
+        if case .object(let object) = base, let packed, object.supportsPackedLookup {
+            if let value = object.fastOwnDataValue(packed: packed) { return value }
+            if caches {
+                return try interpreter.getNamed(
+                    base,
+                    name,
+                    packed: packed,
+                    site: UnsafeRawPointer(Unmanaged.passUnretained(site).toOpaque())
+                )
+            }
+        }
+        if case .object(let object) = base, let packed, object.kind == .array {
+            if isLength { return .number(Double(object.arrayLength)) }
+            if let method = object.inheritedArrayMethod(packed, from: interpreter.arrayPrototype) {
+                return method
+            }
+        }
+        return try readSlowly(base, interpreter)
+    }
+
+    @inline(never)
+    private func readSlowly(_ base: JSValue, _ interpreter: JSInterpreter) throws -> JSValue {
+        if JSInterpreter.isNullish(base) { _ = try interpreter.propertyKey(.string(name), of: base) }
+        return try interpreter.getValue(base, .string(name), packed: packed)
+    }
+
+    @inline(__always)
+    func write(_ base: JSValue, _ value: JSValue, _ interpreter: JSInterpreter) throws {
+        if case .object(let object) = base,
+            interpreter.assignOrdinaryData(object, name, packed: packed, value)
+        {
+            return
+        }
+        try interpreter.put(base, .string(name), value)
+    }
+}
+
+extension [JSValue] {
+    /// Returns false when `index` is out of range.
+    @inline(__always)
+    fileprivate mutating func replace(at index: Int, with value: JSValue) -> Bool {
+        guard index < count else { return false }
+        self[index] = value
+        return true
+    }
+}
+
+extension JSInterpreter {
+    @inline(__always)
+    func readElement(_ base: JSValue, _ key: JSValue) throws -> JSValue {
+        if case .number(let number) = key, case .object(let object) = base, object.kind == .array,
+            let index = Int(exactly: number), index >= 0, index < object.elements.count
+        {
+            return object.elements[index]
+        }
+        return try readElementSlowly(base, key)
+    }
+
+    @inline(never)
+    private func readElementSlowly(_ base: JSValue, _ key: JSValue) throws -> JSValue {
+        if let value = try fastGetElement(base, key) { return value }
+        return try getValue(base, try propertyKey(key, of: base))
+    }
+
+    @inline(__always)
+    func writeElement(_ base: JSValue, _ key: JSValue, _ value: JSValue) throws {
+        if case .number(let number) = key, case .object(let object) = base, object.kind == .array,
+            let index = Int(exactly: number), index >= 0, object.elements.replace(at: index, with: value)
+        {
+            return
+        }
+        try writeElementSlowly(base, key, value)
+    }
+
+    @inline(never)
+    private func writeElementSlowly(_ base: JSValue, _ key: JSValue, _ value: JSValue) throws {
+        if try fastPutElement(base, key, value) != nil { return }
+        try put(base, try propertyKey(key, of: base), value)
+    }
+}
+
+final class JSNamedMember: JSCompiledExpression {
+    let object: JSCompiledExpression
+    let name: JSCompiledName
+
+    init(_ object: JSCompiledExpression, _ name: JSCompiledName) {
+        self.object = object
+        self.name = name
+    }
+
+    override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        let base = try object.value(interpreter, frame)
+        return try name.read(base, interpreter, site: self)
+    }
+}
+
+final class JSElement: JSCompiledExpression {
+    let object: JSCompiledExpression
+    let key: JSCompiledExpression
+
+    init(_ object: JSCompiledExpression, _ key: JSCompiledExpression) {
+        self.object = object
+        self.key = key
+    }
+
+    override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        let base = try object.value(interpreter, frame)
+        let key = try key.value(interpreter, frame)
+        return try interpreter.readElement(base, key)
+    }
+}
+
+final class JSPrivateRead: JSCompiledExpression {
+    let object: JSCompiledExpression
+    let name: String
+
+    init(_ object: JSCompiledExpression, _ name: String) {
+        self.object = object
+        self.name = name
+    }
+
+    override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        let base = try object.value(interpreter, frame)
+        return try interpreter.privateGet(
+            base,
+            try interpreter.privateName(name, in: frame.pointee.environment)
+        )
+    }
+}
+
+final class JSNamedAssignment: JSCompiledExpression {
+    let object: JSCompiledExpression
+    let name: JSCompiledName
+    let operand: JSCompiledExpression
+
+    init(_ object: JSCompiledExpression, _ name: JSCompiledName, _ operand: JSCompiledExpression) {
+        self.object = object
+        self.name = name
+        self.operand = operand
+    }
+
+    override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        let base = try object.value(interpreter, frame)
+        let value = try operand.value(interpreter, frame)
+        if JSInterpreter.isNullish(base) { _ = try interpreter.propertyKey(.string(name.name), of: base) }
+        try name.write(base, value, interpreter)
+        return value
+    }
+}
+
+final class JSElementAssignment: JSCompiledExpression {
+    let object: JSCompiledExpression
+    let key: JSCompiledExpression
+    let operand: JSCompiledExpression
+
+    init(_ object: JSCompiledExpression, _ key: JSCompiledExpression, _ operand: JSCompiledExpression) {
+        self.object = object
+        self.key = key
+        self.operand = operand
+    }
+
+    override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        let base = try object.value(interpreter, frame)
+        let key = try key.value(interpreter, frame)
+        let value = try operand.value(interpreter, frame)
+        try interpreter.writeElement(base, key, value)
+        return value
+    }
+}
+
+final class JSPrivateAssignment: JSCompiledExpression {
+    let object: JSCompiledExpression
+    let name: String
+    let operand: JSCompiledExpression
+
+    init(_ object: JSCompiledExpression, _ name: String, _ operand: JSCompiledExpression) {
+        self.object = object
+        self.name = name
+        self.operand = operand
+    }
+
+    override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        let base = try object.value(interpreter, frame)
+        let key = try interpreter.privateName(name, in: frame.pointee.environment)
+        let value = try operand.value(interpreter, frame)
+        try interpreter.privateSet(base, key, value)
+        return value
+    }
+}
+
+/// A compound or logical assignment to a member.
+final class JSMemberCompoundAssignment: JSCompiledExpression {
+    let target: JSMemberTarget
+    let operation: JSAssignmentOperator
+    let operand: JSCompiledExpression
+
+    init(_ target: JSMemberTarget, _ operation: JSAssignmentOperator, _ operand: JSCompiledExpression) {
+        self.target = target
+        self.operation = operation
+        self.operand = operand
+    }
+
+    override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        var reference = try target.reference(interpreter, frame)
+        let existing = try target.read(&reference, interpreter)
+        if let binary = operation.binary {
+            let operand = try operand.value(interpreter, frame)
+            let value = try interpreter.applyBinary(binary, existing, operand)
+            try target.write(reference, value, interpreter)
+            return value
+        }
+        guard operation.assigns(over: existing) else { return existing }
+        let value = try operand.value(interpreter, frame)
+        try target.write(reference, value, interpreter)
+        return value
+    }
+}
+
+final class JSMemberUpdate: JSCompiledExpression {
+    let target: JSMemberTarget
+    let delta: Double
+    let prefix: Bool
+
+    init(_ target: JSMemberTarget, delta: Double, prefix: Bool) {
+        self.target = target
+        self.delta = delta
+        self.prefix = prefix
+    }
+
+    override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        var reference = try target.reference(interpreter, frame)
+        let (old, new) = try interpreter.updated(try target.read(&reference, interpreter), by: delta)
+        try target.write(reference, new, interpreter)
+        return prefix ? new : old
+    }
+}
+
+/// A member that is read and then written with one evaluation of its base and key.
+final class JSMemberTarget {
+    enum Key {
+        case named(JSCompiledName)
+        case computed(JSCompiledExpression)
+        case privateName(String)
+    }
+
+    enum Reference {
+        case named(JSValue)
+        case element(JSValue, JSValue)
+        case privateName(JSValue, JSPrivateName)
+    }
+
+    let object: JSCompiledExpression
+    let key: Key
+
+    init(_ object: JSCompiledExpression, _ key: Key) {
+        self.object = object
+        self.key = key
+    }
+
+    @inline(__always)
+    func reference(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> Reference {
+        let base = try object.value(interpreter, frame)
+        switch key {
+        case .named: return .named(base)
+        case .computed(let key): return .element(base, try key.value(interpreter, frame))
+        case .privateName(let name):
+            return .privateName(base, try interpreter.privateName(name, in: frame.pointee.environment))
+        }
+    }
+
+    /// Converts a key once when the ordinary property path handles it.
+    @inline(__always)
+    func read(_ reference: inout Reference, _ interpreter: JSInterpreter) throws -> JSValue {
+        switch reference {
+        case .named(let base):
+            guard case .named(let name) = key else { preconditionFailure("a named reference has a name") }
+            return try name.read(base, interpreter, site: self)
+        case .element(let base, let key):
+            if let value = try interpreter.fastGetElement(base, key) { return value }
+            let name = try interpreter.propertyKey(key, of: base)
+            reference = .element(base, name.value)
+            return try interpreter.getValue(base, name)
+        case .privateName(let base, let name): return try interpreter.privateGet(base, name)
+        }
+    }
+
+    @inline(__always)
+    func write(_ reference: Reference, _ value: JSValue, _ interpreter: JSInterpreter) throws {
+        switch reference {
+        case .named(let base):
+            guard case .named(let name) = key else { preconditionFailure("a named reference has a name") }
+            if JSInterpreter.isNullish(base) {
+                _ = try interpreter.propertyKey(.string(name.name), of: base)
+            }
+            try name.write(base, value, interpreter)
+        case .element(let base, let key): try interpreter.writeElement(base, key, value)
+        case .privateName(let base, let name): try interpreter.privateSet(base, name, value)
+        }
+    }
+}
+
+// MARK: Optional chains
+
+/// The extent of an optional chain, which is `undefined` when a link inside it exits.
+final class JSOptionalChain: JSCompiledExpression {
+    let chain: JSCompiledExpression
+
+    init(_ chain: JSCompiledExpression) { self.chain = chain }
+
+    override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        do { return try chain.value(interpreter, frame) } catch is JSOptionalChainExit { return .undefined }
+    }
+}
+
+final class JSOptionalMember: JSCompiledExpression {
+    let object: JSCompiledExpression
+    let key: JSMemberTarget.Key
+    /// The whole chain is this link, so it can finish without unwinding.
+    let endsChain: Bool
+
+    init(_ object: JSCompiledExpression, _ key: JSMemberTarget.Key, endsChain: Bool) {
+        self.object = object
+        self.key = key
+        self.endsChain = endsChain
+    }
+
+    override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        let base: JSValue
+        if endsChain {
+            // The base can hold an earlier link of the same chain.
+            do { base = try object.value(interpreter, frame) } catch is JSOptionalChainExit {
+                return .undefined
+            }
+        } else {
+            base = try object.value(interpreter, frame)
+        }
+        if JSInterpreter.isNullish(base) {
+            if endsChain { return .undefined }
+            throw JSOptionalChainExit()
+        }
+        return try read(base, interpreter, frame)
+    }
+
+    @inline(__always)
+    func read(_ base: JSValue, _ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        switch key {
+        case .named(let name): return try name.read(base, interpreter, site: self)
+        case .computed(let key): return try interpreter.readElement(base, key.value(interpreter, frame))
+        case .privateName(let name):
+            return try interpreter.privateGet(
+                base,
+                try interpreter.privateName(name, in: frame.pointee.environment)
+            )
+        }
+    }
+}
+
+// MARK: Literals
+
+final class JSFunctionLiteral: JSCompiledExpression {
+    let node: JSFunctionNode
+
+    init(_ node: JSFunctionNode) { self.node = node }
+
+    override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        .object(interpreter.makeFunction(node, scope: frame.pointee.environment))
+    }
+}
+
+final class JSRegExpLiteral: JSCompiledExpression {
+    let pattern: JSRegExpState
+
+    init(_ pattern: JSRegExpState) { self.pattern = pattern }
+
+    override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        .object(interpreter.makeRegExp(pattern))
+    }
+}
+
+final class JSTemplate: JSCompiledExpression {
+    let strings: [JSString]
+    let substitutions: [JSCompiledExpression]
+
+    init(_ strings: [JSString], _ substitutions: [JSCompiledExpression]) {
+        self.strings = strings
+        self.substitutions = substitutions
+    }
+
+    override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        var result = strings.first ?? ""
+        for index in 0..<substitutions.count {
+            try interpreter.appendSubstitution(
+                try substitutions[index].value(interpreter, frame),
+                suffix: strings[index + 1],
+                to: &result
+            )
+        }
+        return .string(result)
+    }
+}
+
+final class JSArrayLiteral: JSCompiledExpression {
+    enum Element {
+        case value(JSCompiledExpression)
+        case spread(JSCompiledExpression)
+        case hole
+    }
+
+    let elements: [Element]
+    /// The operands of a literal without holes and spread elements.
+    let operands: JSNodeList<JSCompiledExpression>?
+
+    init(_ elements: [Element]) {
+        self.elements = elements
+        let values = elements.compactMap { element in
+            if case .value(let operand) = element { return operand }
+            return nil
+        }
+        operands = values.count == elements.count ? JSNodeList(values) : nil
+    }
+
+    override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        if let operands {
+            return .object(interpreter.makeArray(try operands.values(interpreter, frame)))
+        }
+        let array = interpreter.makeArray()
+        array.elements.reserveCapacity(elements.count)
+        for index in 0..<elements.count {
+            switch elements[index] {
+            case .value(let operand): append(try operand.value(interpreter, frame), to: array)
+            case .spread(let operand):
+                for value in try interpreter.iterate(operand.value(interpreter, frame)) {
+                    append(value, to: array)
+                }
+            case .hole: array.arrayLength += 1
+            }
+        }
+        return .object(array)
+    }
+
+    @inline(__always)
+    private func append(_ value: JSValue, to array: JSObject) {
+        if array.elements.count == array.arrayLength {
+            array.elements.append(value)
+            array.arrayLength += 1
+        } else {
+            array.defineOwn(String(array.arrayLength), JSProperty(slot: .data(value)))
+        }
+    }
+}
+
+final class JSObjectLiteral: JSCompiledExpression {
+    struct Property {
+        let syntax: JSPropertyNode
+        /// The expression of a computed key.
+        let key: JSCompiledExpression?
+        let value: JSCompiledExpression
+    }
+
+    let properties: [Property]
+
+    init(_ properties: [Property]) { self.properties = properties }
+
+    override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        let object = interpreter.makeObject()
+        object.storage.reserveCapacity(properties.count)
+        for index in 0..<properties.count {
+            let key: JSPropertyKey
+            if let computed = properties[index].key {
+                key = try interpreter.toPropertyKey(try computed.value(interpreter, frame))
+            } else if case .fixed(let name) = properties[index].syntax.key {
+                key = .string(name)
+            } else {
+                preconditionFailure("a computed key has an expression")
+            }
+            let value = try properties[index].value.value(interpreter, frame)
+            try interpreter.define(properties[index].syntax, on: object, key: key, value: value)
+        }
+        return .object(object)
+    }
+}
+
+/// A destructuring assignment, whose value is its source.
+final class JSDestructuringAssignment: JSCompiledExpression {
+    let pattern: JSCompiledPattern
+    let source: JSCompiledExpression
+
+    init(_ pattern: JSCompiledPattern, _ source: JSCompiledExpression) {
+        self.pattern = pattern
+        self.source = source
+    }
+
+    override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        let value = try source.value(interpreter, frame)
+        try pattern.bind(value, interpreter, frame)
+        return value
+    }
+}

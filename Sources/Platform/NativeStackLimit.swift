@@ -3,7 +3,7 @@ import Darwin
 /// Capture once per synchronous entry on the executing thread. Recursive
 /// operations need room to build an error and unwind, including in debug builds.
 package struct NativeStackLimit {
-    private let lowerBound: UInt
+    @usableFromInline package let lowerBound: UInt
 
     package init() {
         let thread = pthread_self()
@@ -11,7 +11,7 @@ package struct NativeStackLimit {
         lowerBound = top - UInt(pthread_get_stacksize_np(thread)) + 96 * 1024
     }
 
-    package var hasSpace: Bool {
+    @inlinable @inline(__always) package var hasSpace: Bool {
         var marker: UInt8 = 0
         return withUnsafePointer(to: &marker) { UInt(bitPattern: $0) > lowerBound }
     }
