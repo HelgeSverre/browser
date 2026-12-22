@@ -1659,6 +1659,7 @@ public final class Page {
     /// child can defer creating a realm until another window uses it.
     func inheritFramePolicy(_ policy: ScriptPolicy, from parent: Page, element: Node) {
         framePolicy = policy
+        if let network = policy.network { console = network.console }
         permitsScripting =
             parent.permitsScripting && FrameSandbox.parse(element["sandbox"]).allowsScripts
         frameClock = parent.frameClock

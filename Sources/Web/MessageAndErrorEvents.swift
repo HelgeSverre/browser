@@ -102,7 +102,9 @@ struct MessageEventFields {
     func validateSource(_ value: JSValue, in context: JSContext) throws -> JSValue {
         switch value {
         case .null, .undefined: return .null
-        case .object(let source) where isWindow && source === context.globalObject: return value
+        case .object(let source)
+        where isWindow && (source === context.globalObject || ScriptBridge.isWindowProxy(source)):
+            return value
         case .object(let source) where source.hostState is MessagePort: return value
         default: throw JSError.type("Invalid message source")
         }

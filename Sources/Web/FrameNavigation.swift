@@ -186,7 +186,11 @@ final class FrameNavigation {
                     session: session,
                     viewport: viewport,
                     screen: screen,
-                    network: DocumentNetwork(navigation: policy.network?.navigation, hints: hints),
+                    network: DocumentNetwork(
+                        navigation: policy.network?.navigation,
+                        hints: hints,
+                        parentConsole: policy.network?.console
+                    ),
                     timeOrigin: timeOrigin,
                     now: now
                 )
