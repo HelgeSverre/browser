@@ -54,6 +54,26 @@ struct InlineTests {
         }
     }
 
+    /// The box fits its first line, which leaves no room for the space before the break.
+    @Test(arguments: [
+        ("first <br> next", 1), ("first<br>next", 1), ("<b>first </b><br>next", 1),
+        ("first <b></b><br>next", 1), ("first <b><br></b>next", 1), ("first <b><br>next</b>", 1),
+        ("first <br><br>next", 2), ("first <br> <br> next", 2),
+    ])
+    func collapsedSpaceBeforeABreakDoesNotAddALine(html: String, lines: CGFloat) throws {
+        for wrap in ["auto", "balance", "pretty"] {
+            let result = render(
+                "<div style='display:inline-block; text-wrap:\(wrap)'>\(html)</div>",
+                style: "font:16px/20px Menlo",
+                width: 300
+            )
+            let first = try #require(result.runs.first { $0.text.hasPrefix("first") })
+            let next = try #require(result.runs.first { $0.text.hasSuffix("next") })
+            #expect(next.origin.y - first.origin.y == lines * 20, "text-wrap: \(wrap)")
+            #expect(next.origin.x == first.origin.x)
+        }
+    }
+
     /// Items are 20px wide and each side of a box adds 10px. A rect lists its x, y and width.
     @Test(arguments: [
         // The end edge takes the room of a fourth item, which fits in the sliced box.
