@@ -491,6 +491,19 @@ final class TabPages: URLProtocol, @unchecked Sendable {
                   const basket = { count: 2, get total() { document.title = "read"; return 5; } };
                 </script>
                 """
+            case "/addresses":
+                """
+                <title>Addresses</title>
+                <style>.photo { background-image: url("back.png"), linear-gradient(red, blue) }</style>
+                <nav><a href="/start">Home</a> <a href="next#part">Next</a></nav>
+                <main>
+                <a href="mailto:a@example.test?subject=Hi">Ann</a>
+                <a href="mailto:b%2Bx@example.test,c@example.test">Team</a>
+                <a href="tel:+47%20123;ext=9">Call</a> <a href="/start"><img src="logo.png" alt="Logo"></a>
+                <a href="javascript:void 0">Menu</a> <a>No address</a>
+                <div class="photo"></div><video src="clip.mp4" poster="poster.png" title="Clip"></video>
+                </main>
+                """
             case "/console-next":
                 "<title>Next</title><script>console.info('next');</script>"
             default:

@@ -1,4 +1,4 @@
-# Remote browser automation (CDP & WebDriver BiDi)
+# Browser automation (CDP, WebDriver BiDi & AppleScript)
 
 Browser exposes a zero-dependency, loopback-only automation server implementing both **Chrome DevTools Protocol (CDP 1.3)** and **W3C WebDriver BiDi** on the same port. Both headless and live GUI modes are supported, with no visual automation indicators in the GUI.
 
@@ -118,4 +118,81 @@ try {
 
 ```sh
 swift test --filter "AutomationTests|AutomationBridgeTests|AutomationLaunchTests|SourceIndependenceTests"
+```
+
+## Scripting Browser with AppleScript
+
+Browser has a scripting dictionary for its windows, tabs, bookmarks and the content of pages. Open it in Script Editor with **File > Open Dictionary**. No launch flag is needed. macOS asks once whether an application may control Browser.
+
+Terms and codes that also exist in the Chromium dictionary mean the same here, so many scripts need only another application name.
+
+### Read what is on a page
+
+`visit` opens an address in a background tab and returns the tab when the page has loaded. `extract` reads from a tab, or from the active tab without `from`.
+
+```applescript
+tell application "Browser"
+    set theTab to visit "https://example.org"
+    set theLinks to extract links from theTab
+    set theAddresses to extract email addresses from theTab
+    set theImages to extract image URLs from theTab
+    close theTab
+end tell
+```
+
+| `extract` | Result |
+| --- | --- |
+| `links` | The address of every link, except `javascript:` links |
+| `web links`, `email links`, `phone links` | Only `http(s):`, `mailto:` or `tel:` links |
+| `email addresses`, `phone numbers` | The addresses and numbers in those links, without scheme and parameters |
+| `image URLs` | Images, video posters, SVG images and CSS backgrounds |
+| `media URLs` | Video and audio |
+| `page text` | The text as shown |
+| `page source` | The current HTML |
+
+Addresses are absolute, in page order and without repeats. Two options narrow or widen the result:
+
+```applescript
+tell application "Browser"
+    -- Only inside the elements a CSS selector matches
+    extract links from active tab of front window within "main article"
+    -- Records with the URL and the title of each link
+    repeat with aLink in (extract web links with details)
+        log (title of aLink) & ": " & (URL of aLink)
+    end repeat
+end tell
+```
+
+The content of frames is not included.
+
+### Windows, tabs and bookmarks
+
+```applescript
+tell application "Browser"
+    get URL of every tab of every window
+    set URL of active tab of front window to "https://example.org"
+    make new tab at end of tabs of window 1 with properties {URL:"https://example.org", pinned:true}
+    set active tab index of window 1 to 2
+    move tab 3 of window 1 to beginning of tabs of window 1
+    close (every tab of window 1 whose URL contains "example.org")
+    make new bookmark item at end of bookmark items of bookmarks bar with properties {title:"Example", URL:"https://example.org"}
+end tell
+```
+
+`reload`, `go back`, `go forward`, `stop` and `duplicate` take a tab.
+
+### Run JavaScript
+
+`execute` is off until the user chooses **View > Allow JavaScript from Apple Events**. It awaits promises, for as long as the script's `with timeout` allows, and the page runs nothing else meanwhile. Objects arrive as records and `null` or `undefined` as `missing value`.
+
+```applescript
+tell application "Browser"
+    execute active tab of front window javascript "document.querySelectorAll('h2').length"
+end tell
+```
+
+### JavaScript for Automation
+
+```sh
+osascript -l JavaScript -e 'Application("Browser").extract("links", { within: "nav" })'
 ```

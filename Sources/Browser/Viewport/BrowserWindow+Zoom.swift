@@ -3,7 +3,7 @@ import Interface
 import Layout
 
 extension BrowserWindow {
-    private static let zoomRange = 50...300
+    static let zoomRange = 50...300
     private static let zoomStep = 10
 
     static let zoomCommands = [
