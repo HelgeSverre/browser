@@ -22,11 +22,8 @@ struct WorkerLoadingTests {
     }
 
     private func waitForTitle(_ page: Page, _ expected: String) async throws {
-        let deadline = ContinuousClock.now + .seconds(2)
-        while page.title != expected, ContinuousClock.now < deadline, page.diagnostics.isEmpty {
-            if try await page.runDueTask(session: session) == nil {
-                try await Task.sleep(for: .milliseconds(1))
-            }
+        try await waitForResult(on: page, session: session) {
+            $0.title == expected || !$0.diagnostics.isEmpty
         }
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == expected)
@@ -569,10 +566,7 @@ struct WorkerLoadingTests {
         if !inWorker {
             let bridge = try #require(page.scripts)
             let compilation = try #require(bridge.fetches.readers.values.first?.compilation)
-            let deadline = ContinuousClock.now + .seconds(2)
-            while compilation.validatedFunctionCount == 0 && ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(1))
-            }
+            try await waitUntil { compilation.validatedFunctionCount > 0 }
             #expect(compilation.validatedFunctionCount == 1)
         }
         let stream = try #require(WorkerTransport.held.withLock { $0?.transport })
@@ -829,10 +823,7 @@ struct WorkerLoadingTests {
     }
 
     private func waitForCancellation() async throws {
-        let deadline = ContinuousClock.now + .seconds(2)
-        while !WorkerTransport.cancelled.withLock({ $0 }), ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(1))
-        }
+        try await waitUntil { WorkerTransport.cancelled.withLock { $0 } }
         #expect(WorkerTransport.cancelled.withLock { $0 })
     }
 
@@ -1261,31 +1252,17 @@ struct WorkerLoadingTests {
             setTimeout(() => worker.postMessage(null), 0);
             """
         )
-        let deadline = ContinuousClock.now + .seconds(2)
-        while WorkerTransport.requests.withLock({ $0.last?.url?.path }) != "/dir/pending.js",
-            ContinuousClock.now < deadline
-        {
-            try await Task.sleep(for: .milliseconds(1))
-        }
+        try await waitUntil { WorkerTransport.requests.withLock { $0.last?.url?.path } == "/dir/pending.js" }
         if entry == "burst.js" {
             let workers = try #require(page.scripts?.workers)
-            while !workers.hasBlockedWorker, ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(1))
-            }
+            try await waitUntil { workers.hasBlockedWorker }
             #expect(workers.hasBlockedWorker)
         } else if entry == "wait-dynamic.js" || entry == "wait-fetch.js" || entry == "wait-xhr.js" {
-            while page.title != "responsive", ContinuousClock.now < deadline {
-                if try await page.runDueTask(session: session) == nil {
-                    try await Task.sleep(for: .milliseconds(1))
-                }
-            }
+            try await waitForResult(on: page, session: session) { $0.title == "responsive" }
             #expect(page.title == "responsive")
         }
         page.close()
-        while !WorkerTransport.cancelled.withLock({ $0 }), ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(1))
-        }
-        #expect(WorkerTransport.cancelled.withLock { $0 })
+        try await waitForCancellation()
     }
 }
 
@@ -1620,9 +1597,7 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
         held.withLock { $0 = nil }
         requests.withLock { $0.removeAll() }
         cancelled.withLock { $0 = false }
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [WorkerTransport.self]
-        return BrowserSession(configuration: configuration)
+        return BrowserSession(configuration: .mocked(by: WorkerTransport.self))
     }
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }

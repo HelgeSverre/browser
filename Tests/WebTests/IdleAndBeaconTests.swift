@@ -112,14 +112,7 @@ struct IdleAndBeaconTests {
         defer { page.close() }
         let session = BrowserSession()
         try await page.prepare(session: session)
-        try await page.settle(
-            evaluating: [
-                "document.title = window.log.join(',') + '|' + window.handles.every((h, i, a) => h >= 1 && (i === 0 || h > a[i-1]));"
-            ],
-            for: .milliseconds(40),
-            session: session
-        )
-        // Re-read after settle completes all idle turns.
+        try await drainImports(on: page, session: session)
         try await page.settle(
             evaluating: [
                 "document.title = window.log.join(',') + '|' + window.handles.join(',');"
@@ -164,7 +157,7 @@ struct IdleAndBeaconTests {
         defer { page.close() }
         let session = BrowserSession()
         try await page.prepare(session: session)
-        try await page.settle(evaluating: [], for: .milliseconds(40), session: session)
+        try await drainImports(on: page, session: session)
         try await page.settle(
             evaluating: [
                 "document.title = window.report + '|' + (window.savedDeadline ? window.savedDeadline.timeRemaining() : -1);"
@@ -192,7 +185,7 @@ struct IdleAndBeaconTests {
         defer { page.close() }
         let session = BrowserSession()
         try await page.prepare(session: session)
-        try await page.settle(evaluating: [], for: .milliseconds(40), session: session)
+        try await drainImports(on: page, session: session)
         try await page.settle(
             evaluating: ["document.title = window.timeoutReport;"],
             for: nil,
@@ -320,7 +313,7 @@ struct IdleAndBeaconTests {
         try await page.prepare(session: session)
         #expect(page.title == "queued")
 
-        let captured = await BeaconMockProtocol.waitForRequests(count: 7, timeout: .seconds(5))
+        let captured = await BeaconMockProtocol.waitForRequests(count: 7, timeout: eventWaitLimit)
         #expect(captured.count == 7)
 
         let byPath = Dictionary(uniqueKeysWithValues: captured.map { ($0.path, $0) })

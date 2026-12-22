@@ -276,7 +276,7 @@ import Testing
     private func drainAudioTasks(_ page: Page, _ session: BrowserSession) async throws {
         let (signals, wake) = AsyncStream<Void>.makeStream()
         let timeout = Task {
-            try await Task.sleep(for: .seconds(5))
+            try await Task.sleep(for: eventWaitLimit)
             wake.finish()
         }
         defer {

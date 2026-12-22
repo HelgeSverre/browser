@@ -45,9 +45,9 @@ struct WorkerMessagingTests {
             """
         )
         host.startPending(session: BrowserSession())
-        let deadline = ContinuousClock.now + .seconds(5)
-        while host.hasPending || host.hasEvents, ContinuousClock.now < deadline {
-            if try !host.deliverNext() { try await Task.sleep(for: .milliseconds(1)) }
+        try await waitUntil {
+            while try host.deliverNext() {}
+            return !host.hasPending && !host.hasEvents
         }
         #expect(try context.evaluate("results.join(',')").description == "3,5,7")
     }
@@ -131,13 +131,11 @@ struct WorkerMessagingTests {
         )
 
         host.startPending(session: BrowserSession())
-        let deadline = ContinuousClock.now + .seconds(5)
-        while !host.hasBlockedWorker, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(1))
-        }
+        try await waitUntil { host.hasBlockedWorker }
         try #require(host.hasBlockedWorker)
-        while host.hasPending, ContinuousClock.now < deadline {
-            if try !host.deliverNext() { try await Task.sleep(for: .milliseconds(1)) }
+        try await waitUntil {
+            while try host.deliverNext() {}
+            return !host.hasPending
         }
         #expect(!host.hasPending)
         let received = try context.evaluate("received.join(',')").description
@@ -162,19 +160,14 @@ struct WorkerMessagingTests {
                 """
             )
         }
-        let deadline = ContinuousClock.now + .seconds(2)
-        while !mailbox.isBackpressured, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(1))
-        }
+        try await waitUntil { mailbox.isBackpressured }
         try #require(mailbox.isBackpressured)
         guard case .message(let first) = mailbox.take() else {
             Issue.record("Missing first message")
             return
         }
         #expect(first.root == .string("first"))
-        while worker.isExecuting, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(1))
-        }
+        try await waitUntil { !worker.isExecuting }
         try #require(!worker.isExecuting)
         #expect(await posting.value == .value("0"))
         guard case .message(let next) = mailbox.take() else {
@@ -280,10 +273,9 @@ struct WorkerMessagingTests {
             """
         )
         host.startPending(session: BrowserSession())
-        for _ in 0..<200 {
+        try await waitUntil {
             while try host.deliverNext() {}
-            if try context.evaluate("results.length").description == "3" { break }
-            try await Task.sleep(for: .milliseconds(1))
+            return try context.evaluate("results.length").description == "3"
         }
         #expect(try context.evaluate("results.join(',')").description == "true,true,true")
     }
@@ -326,16 +318,12 @@ struct WorkerMessagingTests {
         )
 
         host.startPending(session: BrowserSession())
-        for _ in 0..<200 {
+        try await waitUntil {
             while try host.deliverNext() {
                 _ = try context.performMicrotaskCheckpoint()
             }
-            if try context.evaluate("observed.join(',')").description
+            return try context.evaluate("observed.join(',')").description
                 == "ready,listener-first,first!,second!"
-            {
-                break
-            }
-            try await Task.sleep(for: .milliseconds(1))
         }
 
         #expect(
@@ -363,12 +351,11 @@ struct WorkerMessagingTests {
         )
 
         host.startPending(session: BrowserSession())
-        for _ in 0..<200 {
+        try await waitUntil {
             while try host.deliverNext() {
                 _ = try context.performMicrotaskCheckpoint()
             }
-            if try context.evaluate("observed.length").description == "1" { break }
-            try await Task.sleep(for: .milliseconds(1))
+            return try context.evaluate("observed.length").description == "1"
         }
 
         #expect(try context.evaluate("observed.join(',')").description == "error")
@@ -423,12 +410,11 @@ struct WorkerMessagingTests {
         )
 
         host.startPending(session: BrowserSession())
-        for _ in 0..<200 {
+        try await waitUntil {
             while try host.deliverNext() {
                 _ = try context.performMicrotaskCheckpoint()
             }
-            if try context.evaluate("observed.length").description == "1" { break }
-            try await Task.sleep(for: .milliseconds(1))
+            return try context.evaluate("observed.length").description == "1"
         }
 
         #expect(try context.evaluate("observed.join()").description == "true")

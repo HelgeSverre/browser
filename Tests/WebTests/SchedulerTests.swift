@@ -1,5 +1,6 @@
 import Foundation
 import Networking
+import Synchronization
 import Testing
 
 @testable import Web
@@ -14,15 +15,9 @@ struct SchedulerTests {
 
     private static func drainUntilTitleChanges(
         on page: Page,
-        session: BrowserSession,
-        timeout: Duration = .seconds(2)
+        session: BrowserSession
     ) async throws {
-        let deadline = ContinuousClock.now + timeout
-        while page.title == origin.absoluteString, ContinuousClock.now < deadline {
-            if try await page.runDueTask(session: session) == nil {
-                try await Task.sleep(for: .milliseconds(5))
-            }
-        }
+        try await waitForResult(on: page, session: session) { $0.title != origin.absoluteString }
     }
 
     @Test func windowAndWorkerExposeInterfacesAndPrototypeChains() async throws {
@@ -400,7 +395,12 @@ struct SchedulerTests {
         )
         defer { page.close() }
         let session = BrowserSession()
-        try await page.prepare(session: session)
+        // The delayed task outranks the background one as soon as it is due.
+        let clock = Mutex(ContinuousClock.now)
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+        try await Self.drainImmediate(on: page, session: session)
+        #expect(page.title == Self.origin.absoluteString)
+        clock.withLock { $0 += .milliseconds(50) }
         try await Self.drainUntilTitleChanges(on: page, session: session)
         #expect(
             page.title
@@ -427,10 +427,10 @@ struct SchedulerTests {
         )
         #expect(setup == .value("scheduled"))
         var result: DedicatedWorkerTaskResult = .value("undefined")
-        for _ in 0..<50 {
+        let limit = ContinuousClock.now + eventWaitLimit
+        while result == .value("undefined"), .now < limit {
             try await Task.sleep(for: .milliseconds(10))
             result = await worker.run("globalThis.__result")
-            if result != .value("undefined") { break }
         }
         #expect(result == .value("chg:background->user-blocking,ub,promoted,yield:undefined,bg"))
     }
