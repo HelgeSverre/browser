@@ -1228,6 +1228,130 @@ struct StyleSheetTests {
         #expect(noUA.style(for: paragraph, inheriting: ["color": "teal"])["color"] == "teal")
     }
 
+    @Test(
+        "revert-rule rolls back to the next lower declaration of another style rule",
+        arguments: [
+            // Every declaration and selector of the rule is ignored, not only the last one.
+            ("a { color: green } a { color: red; color: revert-rule }", "green"),
+            ("a { color: green } a, .item { color: red; color: REVERT-RULE }", "green"),
+            // Cascade order decides which rule comes next, not source order.
+            ("a { color: red } .item.item { color: revert-rule } .item { color: green }", "green"),
+            ("a { color: green } a { color: revert-rule } a { color: revert-rule }", "green"),
+            ("a { color: revert-rule !important } a { color: green }", "green"),
+            // It stays in the layer when that has another rule, unlike revert-layer.
+            ("@layer { a { color: red } } @layer { a { color: green } a { color: revert-rule } }", "green"),
+            ("@layer { a { color: green } } @layer { a { color: red; color: revert-rule } }", "green"),
+            (
+                """
+                @layer { a { color: green } }
+                @layer { a { color: red } a { color: revert-layer } }
+                @layer { a { color: revert-rule } }
+                """, "green"
+            ),
+            // Without another author rule, continue with the user agent.
+            ("a { color: red; color: revert-rule }", "navy"),
+            ("a { color: green } a { color: red; all: revert-rule }", "green"),
+            (
+                "a { color: green } a { color: red; all: var(--none, revert-rule) }",
+                "green"
+            ),
+        ]
+    )
+    func revertRuleSkipsTheStyleRule(css: String, expected: String) {
+        let sheet = StyleSheet(author: css, userAgent: "a { color: navy }", viewportWidth: 800)
+        let link = Node(tag: "a", attributes: ["class": "item"])
+        #expect(sheet.style(for: link, inheriting: ["color": "gray"])["color"] == expected)
+    }
+
+    @Test func revertRuleCoversInlineShorthandAndCustomProperties() {
+        let sheet = StyleSheet(
+            author: """
+                a { padding: 1px 2px; --size: 3px }
+                a { padding: 9px; padding: revert-rule; --size: 4px; --size: revert-rule }
+                a { margin-top: var(--size) }
+                """,
+            userAgent: "",
+            viewportWidth: 800
+        )
+        let link = Node(tag: "a", attributes: ["style": "margin-top: 7px; margin-top: revert-rule"])
+        let style = sheet.style(for: link)
+        #expect(style["padding-top"] == "1px")
+        #expect(style["padding-left"] == "2px")
+        #expect(style["--size"] == "3px")
+        #expect(style["margin-top"] == "3px")
+        #expect(StyleSheet.supports("color: revert-rule"))
+        #expect(StyleSheet.supports("margin: revert-rule"))
+        #expect(StyleSheet.inlineStyle("color: Revert-Rule").value(for: "color") == "revert-rule")
+    }
+
+    /// revert-layer can return to an important declaration of a lower layer. If that one
+    /// reverts its rule, each depends on the other and the property is unset.
+    @Test func revertCyclesAreUnset() {
+        let sheet = StyleSheet(
+            author: """
+                @layer base { a { color: red; margin-top: 5px } }
+                @layer first { a { color: revert-rule !important; margin-top: revert-rule !important } }
+                @layer second { a { color: revert-layer; margin-top: revert-layer } }
+                """,
+            userAgent: "",
+            viewportWidth: 800
+        )
+        let style = sheet.style(for: Node(tag: "a"), inheriting: ["color": "green", "margin-top": "9px"])
+        #expect(style["color"] == "green")
+        #expect(style["margin-top"] == nil)
+    }
+
+    @Test(
+        "a CSS-wide keyword produced by substitution acts as if it were declared",
+        arguments: [
+            ("inherit", "teal", "8px", "outer"),
+            ("initial", nil, nil, nil),
+            ("unset", "teal", nil, "outer"),
+            ("revert", "navy", "1px", "outer"),
+            ("revert-layer", "olive", "2px", "low"),
+            ("revert-rule", "green", "3px", "near"),
+        ] as [(String, String?, String?, String?)]
+    )
+    func substitutedWideKeywords(keyword: String, color: String?, padding: String?, custom: String?) {
+        let parent = ["color": "teal", "padding-top": "8px", "--text": "outer"]
+        // Use a var() fallback, an env() fallback and a custom property chain.
+        for value in [
+            "var(--none, \(keyword))", "env(none, \(keyword) )", "var(--none, var(--none, \(keyword)))",
+        ] {
+            let sheet = StyleSheet(
+                author: """
+                    @layer low { a { color: olive; padding: 2px; --text: low } }
+                    a { color: green; padding: 3px; --text: near }
+                    a { color: red; color: \(value); padding: \(value); --text: \(value); --copy: var(--text) }
+                    """,
+                userAgent: "a { color: navy; padding: 1px }",
+                viewportWidth: 800
+            )
+            let style = sheet.style(for: Node(tag: "a"), inheriting: parent)
+            #expect(style["color"] == color)
+            #expect(style["padding-top"] == padding)
+            #expect(style["--text"] == custom)
+            #expect(style["--copy"] == custom)
+        }
+    }
+
+    @Test func substitutedRollbackContinuesThroughPendingDeclarations() {
+        let sheet = StyleSheet(
+            author: """
+                a { --step: 6px; color: green; margin: 1px }
+                a { color: var(--none, revert-rule); margin: var(--step) }
+                a { color: revert-rule; margin-top: var(--none, revert-rule) }
+                a { color: env(none, revert-rule); margin: var(--none, revert-rule) }
+                """,
+            userAgent: "",
+            viewportWidth: 800
+        )
+        let style = sheet.style(for: Node(tag: "a"))
+        #expect(style["color"] == "green")
+        #expect(style["margin-top"] == "6px")
+        #expect(style["margin-left"] == "6px")
+    }
+
     @Test("CSSOM serialization round-trips ::slotted, ::part, and @container rules")
     func cssomRoundTripsSlottedPartAndContainerRules() {
         let source = """

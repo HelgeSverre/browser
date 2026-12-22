@@ -309,7 +309,7 @@ enum CSSPropertyValue {
     }
 
     static let cssWideKeywords: Set<String> = [
-        "inherit", "initial", "unset", "revert", "revert-layer",
+        "inherit", "initial", "unset", "revert", "revert-layer", "revert-rule",
     ]
     static let lengthUnits: Set<String> = [
         "cap", "ch", "cm", "cqb", "cqh", "cqi", "cqmax", "cqmin", "cqw", "dvb", "dvh", "dvi",

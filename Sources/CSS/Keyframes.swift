@@ -191,7 +191,7 @@ struct KeyframesRule: Sendable {
                 return parentStyle[property] ?? CSSInterpolation.initialValue(for: property)
             }
             return CSSInterpolation.initialValue(for: property)
-        case "revert", "revert-layer":
+        case "revert", "revert-layer", "revert-rule":
             return nil
         default:
             return CSSPropertyValue.normalized(trimmed, for: property)

@@ -46,7 +46,8 @@ package struct SelectionStyle: Sendable, Equatable {
         declarations: [String: Declaration],
         originatingStyle: [String: String],
         inheriting parent: SelectionStyle,
-        registrations: [String: PropertyRegistration]
+        registrations: [String: PropertyRegistration],
+        rollBack: @escaping (String, CSSWideKeyword) -> Declaration?
     ) {
         let color = declarations["color"]
         let backgroundColor = declarations["background-color"]
@@ -56,7 +57,7 @@ package struct SelectionStyle: Sendable, Equatable {
         }
 
         var resolver: CustomPropertyResolver?
-        if [color, backgroundColor].contains(where: { $0?.value.lowercased().contains("var(") == true }) {
+        if [color, backgroundColor].contains(where: { $0?.hasSubstitution == true }) {
             // Highlights inherit custom properties from their originating
             // element, including registrations that opt out of inheritance.
             var values = originatingStyle.filter { $0.key.hasPrefix("--") }
@@ -68,14 +69,18 @@ package struct SelectionStyle: Sendable, Equatable {
                     values[name] = declaration.value
                 }
             }
-            values["color"] = color?.value
-            values["background-color"] = backgroundColor?.value
-            resolver = CustomPropertyResolver(values: values, registrations: registrations)
+            resolver = CustomPropertyResolver(
+                values: values,
+                inherited: originatingStyle,
+                registrations: registrations,
+                rollBack: rollBack
+            )
         }
 
         foreground = Self.resolve(
             color,
             using: &resolver,
+            rollBack: rollBack,
             inherited: parent.foreground,
             rootInherited: .currentColor,
             initial: .rgba(SIMD4(0, 0, 0, 1))
@@ -83,6 +88,7 @@ package struct SelectionStyle: Sendable, Equatable {
         background = Self.resolve(
             backgroundColor,
             using: &resolver,
+            rollBack: rollBack,
             inherited: parent.background,
             rootInherited: .rgba(.zero),
             initial: .rgba(.zero)
@@ -92,28 +98,37 @@ package struct SelectionStyle: Sendable, Equatable {
     private static func resolve(
         _ declaration: Declaration?,
         using resolver: inout CustomPropertyResolver?,
+        rollBack: (String, CSSWideKeyword) -> Declaration?,
         inherited: Color?,
         rootInherited: Color,
         initial: Color
     ) -> Color? {
-        guard let declaration else { return inherited }
+        guard var declaration else { return inherited }
         let inherited = inherited ?? rootInherited
-        let substituted = resolver != nil ? resolver?.resolve(declaration.name) : declaration.value
-        guard let substituted else { return inherited }
-        let value = CSSComponentScanner.strippingComments(substituted)
-            .trimmingCharacters(in: .cssWhitespace)
-            .lowercased()
-        switch value {
-        case "initial": return initial
-        case "inherit", "unset": return inherited
-        default:
-            if declaration.pendingShorthand == "background" {
-                let expanded = CSS.background(value) {
-                    Declaration(name: $0, value: $1, important: declaration.important)
+        while true {
+            let substituted =
+                declaration.hasSubstitution
+                ? resolver?.substituting(declaration.value) : declaration.value
+            guard let substituted else { return inherited }
+            let value = CSSComponentScanner.strippingComments(substituted)
+                .trimmingCharacters(in: .cssWhitespace)
+                .lowercased()
+            switch CSSWideKeyword(value) {
+            case .initial: return initial
+            case .inherit, .unset: return inherited
+            case let keyword?:
+                guard let next = rollBack(declaration.name, keyword) else { return inherited }
+                declaration = next
+            case nil:
+                if declaration.pendingShorthand == "background" {
+                    let expanded = CSS.background(value) {
+                        Declaration(name: $0, value: $1, important: declaration.important)
+                    }
+                    return expanded.first { $0.name == declaration.name }.flatMap { color($0.value) }
+                        ?? inherited
                 }
-                return expanded.first { $0.name == declaration.name }.flatMap { color($0.value) } ?? inherited
+                return color(value) ?? inherited
             }
-            return color(value) ?? inherited
         }
     }
 
