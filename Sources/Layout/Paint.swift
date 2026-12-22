@@ -1124,6 +1124,7 @@ private final class PaintPass {
             )
         {
             result.displayList.append(child, at: target.origin, clippedTo: contentClip.bounds)
+            result.embeddedDisplayLists.append(child)
             if !target.skipHits {
                 interactions.recordHit(
                     box.node,

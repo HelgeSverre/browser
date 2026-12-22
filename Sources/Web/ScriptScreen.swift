@@ -1,3 +1,4 @@
+import CoreGraphics
 import DOM
 import Foundation
 import JavaScript
@@ -7,12 +8,15 @@ import JavaScript
 public struct ScreenMetrics: Equatable, Sendable {
     let size: CGSize
     let availableSize: CGSize
+    /// The top-left corner of the available area in the web-exposed screen area.
+    let availableOrigin: CGPoint
     let colorDepth: Int
     let angle: Int
 
     public init(
         size: CGSize,
         availableSize: CGSize? = nil,
+        availableOrigin: CGPoint = .zero,
         colorDepth: Int = 3 * UInt8.bitWidth,
         angle: Int = 0
     ) {
@@ -21,6 +25,7 @@ public struct ScreenMetrics: Equatable, Sendable {
         }
         self.size = rounded(size)
         self.availableSize = rounded(availableSize ?? size)
+        self.availableOrigin = CGPoint(x: availableOrigin.x.rounded(), y: availableOrigin.y.rounded())
         self.colorDepth = colorDepth
         // Screen Orientation §2.2 measures quarter turns counterclockwise from natural.
         self.angle = ((angle % 360) + 360) % 360
@@ -154,6 +159,8 @@ final class ScriptScreen {
                 ("height", { .number($0.size.height) }),
                 ("availWidth", { .number($0.availableSize.width) }),
                 ("availHeight", { .number($0.availableSize.height) }),
+                ("availLeft", { .number($0.availableOrigin.x) }),
+                ("availTop", { .number($0.availableOrigin.y) }),
                 ("colorDepth", { .number(Double($0.colorDepth)) }),
                 ("pixelDepth", { .number(Double($0.colorDepth)) }),
                 ("orientation", { [weak rotation] _ in rotation.map(JSValue.object) ?? .null }),

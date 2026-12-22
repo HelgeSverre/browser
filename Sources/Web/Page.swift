@@ -665,10 +665,11 @@ public final class Page {
             }
             return observers.update
         }
-        layout.didPresent = { [weak self] layout, viewport in
+        layout.didPresent = { [weak self] layout, viewport, result in
             self?.location.history.scroll = viewport.scroll
             self?.clientGeometry?.didPresent(layout, viewport: viewport)
             self?.scripts?.canvases.didPresentFrame()
+            self?.scripts?.performance.didPresent(result)
         }
         if clientGeometry != nil, !inlineFrames.isEmpty {
             layout.didLayoutEmbeddedViewports = { [weak self] viewports in
@@ -1763,6 +1764,7 @@ public final class Page {
         }
         requestedHidden = visibility.hidden
         bridge.documentHidden = requestedHidden
+        bridge.performance.recordVisibility(hidden: requestedHidden, at: 0)
         bridge.pointerCapture = interaction.pointerCapture
         bridge.frames = FrameAccess(page: self, session: session)
         installVideoControls(bridge)
@@ -1909,6 +1911,7 @@ public final class Page {
             scripts.timers.queueTask(for: document) { [weak scripts] _ in
                 guard let scripts else { return }
                 scripts.documentHidden = hidden
+                scripts.performance.recordVisibility(hidden: hidden)
                 try scripts.document.dispatchEvent(DOMEvent(type: "visibilitychange", bubbles: true))
             }
         } else {

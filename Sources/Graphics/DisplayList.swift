@@ -44,6 +44,49 @@ public struct DisplayList: Sendable {
         package let videoFrames: [CGImage]
     }
 
+    /// What a list shows, in the terms of W3C Paint Timing.
+    package struct PaintedContent {
+        package fileprivate(set) var isEmpty = true
+        /// Visible text and images. Fills and gradients are paint, but not content.
+        package fileprivate(set) var contentCount = 0
+    }
+
+    package var paintedContent: PaintedContent {
+        var result = PaintedContent()
+        func visit(_ commands: some Sequence<DrawCommand>) {
+            for command in commands {
+                switch command {
+                case .fill(let rect, let color, _), .stroke(let rect, let color, _, _):
+                    if color.w > 0, !rect.isEmpty { result.isEmpty = false }
+                case .shadow, .gradient:
+                    result.isEmpty = false
+                case .text(let text, _, let color, _, _):
+                    guard color.w > 0, text.contains(where: { !$0.isWhitespace }) else { continue }
+                    result.isEmpty = false
+                    result.contentCount += 1
+                case .image(_, let rect, _), .tile(_, let rect, _):
+                    guard !rect.isEmpty else { continue }
+                    result.isEmpty = false
+                    result.contentCount += 1
+                case .clip, .clipOut, .restore:
+                    continue
+                case .group(_, let effects, let children):
+                    // An animated opacity can rise later without another paint.
+                    if effects.opacity > 0 || effects.opacityEffect != nil { visit(children) }
+                }
+            }
+        }
+        // The white canvas under every page is not paint of the document.
+        if case .fill(let rect, let color, _)? = commands.first, color == Color(repeating: 1),
+            rect == CGRect(origin: .zero, size: size)
+        {
+            visit(commands.dropFirst())
+        } else {
+            visit(commands)
+        }
+        return result
+    }
+
     private struct Clips {
         let viewport: CGRect
         var stack: [CGRect] = []

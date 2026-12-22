@@ -30,13 +30,13 @@ import Testing
                   nav.redirectCount === 1 && nav.redirectStart <= nav.redirectEnd && nav.redirectEnd <= nav.fetchStart;
                 const m = performance.mark("x", { startTime: 0 });
                 performance.measure("interval", "domInteractive", "loadEventEnd");
-                const all = performance.getEntries();
+                const all = performance.getEntries().filter(e => e.entryType !== "visibility-state");
                 performance.clearMarks();
                 performance.clearMeasures();
                 if (snapshot.name === location.href && snapshot.entryType === "navigation" &&
                     snapshot.criticalCHRestart === nav.criticalCHRestart &&
                     snapshot.loadEventEnd >= nav.loadEventStart && snapshot.duration === nav.loadEventEnd &&
-                    all[0] === nav && all[1] === m && performance.getEntries().length === 1 &&
+                    all[0] === nav && all[1] === m && performance.getEntries().length === 2 &&
                     performance.getEntriesByName(location.href, "navigation")[0] === nav &&
                     !performance.getEntriesByName(location.href, "mark").length)
                   document.title = nav.type + "/" + (restarted ? "restart" : String(nav.criticalCHRestart));
@@ -76,7 +76,7 @@ import Testing
             in: page.console,
             session: session
         )
-        #expect(page.console.snapshot.last?.text == "0/0")
+        #expect(page.console.snapshot.last?.text == "0/1")
     }
 
     @Test func legacyWindowTimingHasStableEpochValues() async throws {
@@ -136,7 +136,7 @@ import Testing
                   const end = p.mark("b", {startTime: 6});
                   const span = p.measure("a", "a", "b");
                   const detached = new PerformanceMark("a");
-                  const all = p.getEntries();
+                  const all = p.getEntries().filter(e => e.entryType !== "visibility-state");
                   if (p instanceof Performance && p instanceof EventTarget && p === performance &&
                     last instanceof PerformanceMark && detached instanceof PerformanceEntry &&
                     span instanceof PerformanceMeasure && span instanceof PerformanceEntry &&
@@ -156,7 +156,7 @@ import Testing
             url: origin
         )
         try await page.prepare(session: session)
-        #expect(page.title == "0/4")
+        #expect(page.title == "1/4")
     }
 
     @Test func performanceObserverDeliversBufferedAndLiveEntries() async throws {
@@ -188,6 +188,74 @@ import Testing
         #expect(page.title == "promise,true,0,live+before,true,true")
     }
 
+    @Test(
+        "Paint entries mark the first frame that shows anything and the first with content",
+        arguments: [
+            ("", []),
+            ("<div style='height:9px;background:navy'></div>", ["first-paint"]),
+            ("<p style='color:transparent'>a</p>", []),
+            ("<iframe srcdoc='text'></iframe>", ["first-paint"]),
+            ("<p>text</p>", ["first-paint", "first-contentful-paint"]),
+        ]
+    )
+    func paintTiming(body: String, expected: [String]) async throws {
+        let page = Page(html: "<style>iframe{border:0}</style><body>\(body)<script></script>", url: origin)
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        func names() async throws -> [String] {
+            _ = try await page.evaluateConsole(
+                """
+                document.title = performance.getEntriesByType("paint").filter(e =>
+                  e instanceof PerformancePaintTiming && e.duration === 0 && e.startTime <= performance.now()
+                ).map(e => e.name).join();
+                """,
+                in: page.console,
+                session: session
+            )
+            return page.title.split(separator: ",").map(String.init)
+        }
+        #expect(try await names().isEmpty)
+        _ = page.layout(viewport: CGSize(width: 200, height: 100))
+        #expect(try await names() == expected)
+        _ = page.layout(viewport: CGSize(width: 200, height: 100))
+        #expect(try await names() == expected)
+    }
+
+    @Test func paintAndVisibilityEntriesReachBufferedAndLiveObservers() async throws {
+        let page = Page(
+            html: """
+                <body><script>
+                  const log = [];
+                  function observe(type) {
+                    new PerformanceObserver(list => {
+                      for (const e of list.getEntries()) log.push(e.name + (e.startTime ? "" : "@0"));
+                      document.title = log.join();
+                    }).observe({type, buffered: true});
+                  }
+                  observe("visibility-state");
+                  document.onvisibilitychange = () => {
+                    log.push(performance.getEntriesByType("visibility-state").length);
+                    document.body.textContent = "content";
+                    observe("paint");
+                  };
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "visible@0")
+        page.updateVisibility(hidden: true)
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "visible@0,2,hidden")
+        _ = page.layout(viewport: CGSize(width: 200, height: 100))
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "visible@0,2,hidden,first-paint,first-contentful-paint")
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func performanceObserverOptionsReplaceListsAndPreserveSingleTypeMode() async throws {
         let page = Page(
             html: """
@@ -215,7 +283,7 @@ import Testing
                   p.mark("next");
                   log.push(other.takeRecords().map(e => e.name).join("+"));
                   other.disconnect();
-                  if (Object.isFrozen(supported) && supported.includes("navigation") && supported.includes("mark"))
+                  if (Object.isFrozen(supported) && supported.join() === "mark,measure,navigation,paint,resource,visibility-state")
                     document.title = log.join();
                 </script>
                 """,
@@ -263,7 +331,7 @@ import Testing
         #expect(
             page.title == "SyntaxError,SyntaxError,InvalidAccessError,"
                 + String(repeating: "TypeError,", count: 7)
-                + "DataCloneError/4"
+                + "DataCloneError/5"
         )
     }
 
