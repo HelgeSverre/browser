@@ -184,6 +184,38 @@ struct AutomationLaunchTests {
             #expect(targetsAfterClose.first?.id == initialTab.id.raw.uuidString)
         }
 
+        @Test func clickingALinkInAFrameNavigatesTheFrame() async throws {
+            let browser = AutomationLaunchTests.makeTestBrowser()
+            defer { for tab in browser.tabs { tab.close() } }
+            let tab = browser.openTab()
+            let targetId = tab.id.raw.uuidString
+            let adapter = BrowserAutomationAdapter(browser: browser)
+            _ = try await adapter.navigate(
+                targetId: targetId,
+                url: "https://example.test/framed",
+                frameId: nil,
+                waitUntil: .complete
+            )
+            func waitForFrame(at path: String) async throws {
+                let deadline = ContinuousClock.now + .seconds(5)
+                while try await adapter.frameTree(targetId: targetId).children.first?.url
+                    != "https://example.test" + path
+                {
+                    try #require(ContinuousClock.now < deadline)
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+            }
+            try await waitForFrame(at: "/framed-links")
+            for kind in [AutomationMouseEvent.Kind.pressed, .released] {
+                try await adapter.dispatchMouseEvent(
+                    targetId: targetId,
+                    event: AutomationMouseEvent(kind: kind, x: 10, y: 10, button: "left")
+                )
+            }
+            try await waitForFrame(at: "/next")
+            #expect(tab.current?.path == "/framed")
+        }
+
         @Test func evaluatesJSInspectsDOMAccessibilityAndCapturesScreenshot() async throws {
             let browser = AutomationLaunchTests.makeTestBrowser()
             defer { for tab in browser.tabs { tab.close() } }

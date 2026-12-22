@@ -121,6 +121,17 @@ final class TabPages: URLProtocol, @unchecked Sendable {
                 <a href="next" target="_blank"><span>Next</span></a>
                 <a href="javascript:void(0)">Action</a>
                 """
+            case "/framed":
+                """
+                <title>Framed</title>
+                <style>body{margin:0} iframe{display:block;width:120px;height:60px;border:0}</style>
+                <iframe src="/framed-links"></iframe>
+                """
+            case "/framed-links":
+                """
+                <style>body{margin:0} a{display:block;height:20px}</style>
+                <a href="/next">Frame</a><a href="/two" target="_top">Tab</a>
+                """
             case "/two":
                 "<script>document.title = 'reload:' + history.state + ':' + history.length</script>"
             case "/return":

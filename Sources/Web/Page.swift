@@ -131,6 +131,7 @@ public final class Page {
     private(set) var framePolicy: ScriptPolicy?
     private(set) var permitsScripting = false
     private(set) var permitsForms = true
+    private(set) var allowedNavigation: FrameSandbox.Navigation
     var plannedSubmissions = [PlannedSubmission]()
     var firingSubmissionEvents = Set<ObjectIdentifier>()
     private(set) var sandboxedOrigin = false
@@ -467,6 +468,7 @@ public final class Page {
         location = DocumentLocation(url: url, inheritedBaseURL: inheritedBaseURL, initialBlank: initialBlank)
         self.navigationContext = navigationContext
         self.inlineFrameContext = inlineFrameContext
+        allowedNavigation = inlineFrameContext.allowedNavigation
         windowDocument = WindowDocument(
             window: inlineFrameContext.window ?? WindowIdentity(),
             origin: inlineFrameContext.origin(
@@ -1242,6 +1244,9 @@ public final class Page {
             scriptingEnabled && scripting && sandboxPolicies.allSatisfy(\.allowsScripts)
         permitsForms =
             inlineFrameContext.allowsForms && sandboxPolicies.allSatisfy(\.allowsForms)
+        allowedNavigation = sandboxPolicies.reduce(inlineFrameContext.allowedNavigation) {
+            $0.intersection($1.navigation)
+        }
         document.submitForm = { [weak self] form, trigger in
             guard let self else { return }
             performScriptOperation { try planSubmission(form, trigger: trigger) }
@@ -2480,6 +2485,7 @@ public final class Page {
         if scripts?.needsLayout == true || !plannedSubmissions.isEmpty {
             startFrameNavigations(using: session)
         }
+        let followed = outcome.link.map { follow($0, from: input, session: session) }
         outcome.changes.formUnion(interaction.takePendingChanges())
         if focus != nil { outcome.changes.formUnion([.focus, .focusVisible, .focusWithin]) }
         let styleAttributesChanged = scripts?.styleAttributesChanged == true
@@ -2495,7 +2501,8 @@ public final class Page {
             needsLayout: wasFullscreen != isFullscreen || arrival != nil || scripts?.needsLayout == true
                 || formControlsChanged
                 || imagesNeedLayout
-                || measuredScroll,
+                || measuredScroll
+                || followed?.scrolledFrame == true,
             needsPaint: scrolled || scripts?.needsPaint == true || refreshedLayout != nil
                 || location.pendingScroll != nil,
             animatedStylesChanged: scripts?.animatedStylesChanged == true,
@@ -2509,14 +2516,7 @@ public final class Page {
             clipboardText: outcome.clipboardText,
             title: scripts?.titleChanged == true ? title : nil,
             navigation: location.takeRequest(),
-            link: outcome.link.map {
-                DocumentLink(
-                    href: $0.href,
-                    target: $0.target,
-                    base: linkBaseURL,
-                    opensWithOpener: $0.opener && !sandboxedOrigin
-                )
-            },
+            link: followed?.link,
             sourceEntry: sourceEntry,
             history: revision == history.revision ? nil : history,
             hasWheelListeners: hasWheelListeners,

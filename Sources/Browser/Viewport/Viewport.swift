@@ -43,7 +43,8 @@ final class Viewport: NSView, NSMenuItemValidation {
         case currentTab, newTab, backgroundTab, auxiliaryTab
     }
 
-    var onLink: (URL, LinkDisposition) -> Void = { _, _ in }
+    /// Receives the destination, its placement and the document containing the link.
+    var onLink: (URL, LinkDisposition, URL?) -> Void = { _, _, _ in }
     var onDocumentUpdate: (Page.TaskUpdate) -> Void = { _ in }
     var onFullscreenChange: (Bool) -> Void = { _ in }
     var changingFullscreen = false {
@@ -954,7 +955,7 @@ final class Viewport: NSView, NSMenuItemValidation {
         if phase == .move, selection == nil, !frame.hasScripts, hoveredTargetID == hit?.nodeID { return }
         hoveredTargetID = hit?.nodeID
         let disposition: LinkDisposition? =
-            mouse.modifiers.metaKey || mouse.button == 1
+            mouse.opensLinkInNewTab
             ? (mouse.modifiers.shiftKey ? .newTab : .backgroundTab) : nil
         enqueue(
             .pointer(
@@ -1018,7 +1019,7 @@ final class Viewport: NSView, NSMenuItemValidation {
     private func followLink(_ link: DocumentLink, disposition: LinkDisposition?) {
         guard let url = link.destination else { return }
         let blank: LinkDisposition = link.opensWithOpener ? .auxiliaryTab : .newTab
-        onLink(url, disposition ?? (link.target?.lowercased() == "_blank" ? blank : .currentTab))
+        onLink(url, disposition ?? (link.opensNewTab ? blank : .currentTab), link.source)
     }
 
     override func keyDown(with event: NSEvent) {

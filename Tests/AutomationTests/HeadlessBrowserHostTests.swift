@@ -14,7 +14,9 @@ private final class HeadlessFrameProtocol: URLProtocol, @unchecked Sendable {
 
     override func startLoading() {
         let body: String
-        if request.url?.host == "parent.example.test" {
+        if request.url?.path == "/embedding" {
+            body = "<style>body{margin:0}</style><iframe src='https://frame.example.test/linked'></iframe>"
+        } else if request.url?.host == "parent.example.test" {
             body = """
                 <script>
                 window.mount = () => {
@@ -24,6 +26,8 @@ private final class HeadlessFrameProtocol: URLProtocol, @unchecked Sendable {
                 };
                 </script>
                 """
+        } else if request.url?.path == "/linked" {
+            body = "<style>body{margin:0}a{display:block;height:40px}</style><a href='/child'>Next</a>"
         } else {
             body = "<title>pending</title><script>setTimeout(() => document.title = 'settled', 0)</script>"
         }
@@ -295,6 +299,43 @@ struct HeadlessBrowserHostTests {
             objectGroup: nil
         )
         #expect(clicks.result.value == .int(1))
+    }
+
+    @Test func clickingALinkInAFrameNavigatesTheFrame() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [HeadlessFrameProtocol.self]
+        let host = HeadlessBrowserHost(defaultSession: BrowserSession(configuration: configuration))
+        defer { Task { await host.closeBrowser() } }
+        let target = try await host.createTarget(
+            url: "about:blank",
+            width: 640,
+            height: 480,
+            userContextId: nil
+        )
+        _ = try await host.navigate(
+            targetId: target.id,
+            url: "https://parent.example.test/embedding",
+            frameId: nil,
+            waitUntil: .complete
+        )
+        func waitForFrame(at path: String) async throws {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while try await host.frameTree(targetId: target.id).children.first?.url
+                != "https://frame.example.test" + path
+            {
+                try #require(ContinuousClock.now < deadline)
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        try await waitForFrame(at: "/linked")
+        for kind in [AutomationMouseEvent.Kind.pressed, .released] {
+            try await host.dispatchMouseEvent(
+                targetId: target.id,
+                event: AutomationMouseEvent(kind: kind, x: 20, y: 20, button: "left")
+            )
+        }
+        #expect(try await host.frameTree(targetId: target.id).url == "https://parent.example.test/embedding")
+        try await waitForFrame(at: "/child")
     }
 
     @Test func servicesDynamicFramesAndDescendantTimersAfterEvaluation() async throws {

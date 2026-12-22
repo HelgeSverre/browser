@@ -7,6 +7,7 @@ struct InlineFrameContext: Sendable {
     let ancestorURLs: [URL]
     let sandboxedOrigin: Bool
     var allowsForms = true
+    var allowedNavigation = FrameSandbox.Navigation.unrestricted
     var name = ""
     var sessionStorage: LocalStorage?
     var window: WindowIdentity?
@@ -27,6 +28,7 @@ struct InlineFrameContext: Sendable {
         embeddedBy url: URL,
         sandboxedOrigin: Bool,
         allowsForms: Bool,
+        allowedNavigation: FrameSandbox.Navigation,
         name: String,
         sessionStorage: LocalStorage
     ) -> Self {
@@ -34,6 +36,7 @@ struct InlineFrameContext: Sendable {
             ancestorURLs: [url] + ancestorURLs,
             sandboxedOrigin: sandboxedOrigin,
             allowsForms: allowsForms,
+            allowedNavigation: allowedNavigation,
             name: name,
             sessionStorage: sessionStorage
         )

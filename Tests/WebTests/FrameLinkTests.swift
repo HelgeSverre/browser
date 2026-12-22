@@ -1,0 +1,311 @@
+import DOM
+import Foundation
+import Layout
+import Networking
+import Synchronization
+import Testing
+
+@testable import Web
+
+@Suite("Links in frames", .serialized)
+struct FrameLinkTests {
+    private let session = FrameLinkPages.session()
+    private let intact = "/[/menu[/inner] /content]"
+
+    @Test func aPlainLinkNavigatesOnlyTheFrameContainingIt() async throws {
+        let page = try await load(menu: "")
+        defer { page.close() }
+        #expect(tree(page) == intact)
+        #expect(try await click("/content", in: page) == "none")
+        #expect(tree(page) == "/[/menu[/inner] /next]")
+        #expect(page.url.path == "/")
+        #expect(page.history.previous == nil)
+    }
+
+    @Test(
+        arguments: [
+            ("/inner", "_SELF", "none", "/[/menu[/next] /content]"),
+            ("/inner", "content", "none", "/[/menu[/inner] /next]"),
+            ("/inner", "menu", "none", "/[/next /content]"),
+            ("/inner", "_Parent", "none", "/[/next /content]"),
+            ("/inner", "_top", "top", "/[/menu[/inner] /content]"),
+            ("/menu", "inner", "none", "/[/menu[/next] /content]"),
+            ("/menu", "_parent", "top", "/[/menu[/inner] /content]"),
+            ("/", "inner", "none", "/[/menu[/next] /content]"),
+            ("/", "", "top", "/[/menu[/inner] /content]"),
+            ("/", "_parent", "top", "/[/menu[/inner] /content]"),
+            // Names are case-sensitive, unlike the keywords.
+            ("/content", "Menu", "new", "/[/menu[/inner] /content]"),
+            ("/content", "missing", "new", "/[/menu[/inner] /content]"),
+            ("/", "missing", "new", "/[/menu[/inner] /content]"),
+            ("/content", "_blank", "new", "/[/menu[/inner] /content]"),
+        ]
+    )
+    func aTargetChoosesANavigable(source: String, target: String, host: String, result: String) async throws {
+        let page = try await load(menu: "")
+        defer { page.close() }
+        #expect(try await click(source, target: target, in: page) == host)
+        #expect(tree(page) == result)
+    }
+
+    @Test func aModifierOrMiddleClickLeavesTheFrameAlone() async throws {
+        var command = MouseEventDetails()
+        command.modifiers.metaKey = true
+        var middle = MouseEventDetails()
+        middle.button = 1
+        for mouse in [command, middle] {
+            let page = try await load(menu: "")
+            defer { page.close() }
+            #expect(try await click("/content", target: "menu", mouse: mouse, in: page) == "top")
+            #expect(tree(page) == intact)
+        }
+    }
+
+    @Test(
+        arguments: [
+            ("", "/menu", "", "none", "/[/next /content]"),
+            ("", "/menu", "inner", "none", "/[/menu[/next] /content]"),
+            ("", "/menu", "content", "none", "/[/menu[/inner] /content]"),
+            ("allow-same-origin", "/menu", "content", "none", "/[/menu[/inner] /content]"),
+            ("allow-popups", "/menu", "content", "new", "/[/menu[/inner] /content]"),
+            ("", "/menu", "missing", "none", "/[/menu[/inner] /content]"),
+            ("allow-popups", "/menu", "_top", "none", "/[/menu[/inner] /content]"),
+            ("allow-top-navigation", "/menu", "_top", "top", "/[/menu[/inner] /content]"),
+            (
+                "allow-top-navigation-by-user-activation", "/menu", "_top", "top",
+                "/[/menu[/inner] /content]"
+            ),
+            // The nested frame has no sandbox attribute of its own.
+            ("allow-same-origin", "/inner", "_top", "none", "/[/menu[/inner] /content]"),
+            ("allow-same-origin", "/inner", "_parent", "none", "/[/menu[/inner] /content]"),
+        ]
+    )
+    func aSandboxLimitsTheTargets(
+        sandbox: String,
+        source: String,
+        target: String,
+        host: String,
+        result: String
+    ) async throws {
+        let page = try await load(menu: "sandbox='\(sandbox)'")
+        defer { page.close() }
+        #expect(try await click(source, target: target, in: page) == host)
+        #expect(tree(page) == result)
+    }
+
+    @Test func aResponseSandboxAndAnUnscriptedInlineDocumentAreLimitedToo() async throws {
+        for frame in ["src=/sandboxed", "sandbox srcdoc='<a href=/next>Next</a>'"] {
+            let page = try await load("<iframe \(frame)></iframe>")
+            defer { page.close() }
+            let child = try #require(page.inlineFrames.values.first)
+            #expect(try await click(child.page, target: "_top", in: page) == "none")
+            #expect(child.page.url.path != "/next")
+            #expect(try await click(child.page, target: "", in: page) == "none")
+            #expect(tree(page) == "/[/next]")
+        }
+    }
+
+    @Test func aFrameOfAnotherOriginIsOnlyReachedFromAnAncestorsOrigin() async throws {
+        let page = try await load(menu: "", from: "https://other.test")
+        defer { page.close() }
+        #expect(try await click("/menu", target: "content", in: page) == "new")
+        #expect(tree(page) == intact)
+        #expect(try await click("/content", target: "inner", in: page) == "none")
+        #expect(tree(page) == "/[/menu[/next] /content]")
+    }
+
+    @Test(
+        arguments: [
+            ("", "https://app.test", "top"),
+            ("", "https://other.test", "none"),
+            ("sandbox='allow-same-origin allow-top-navigation'", "https://app.test", "top"),
+            (
+                "sandbox='allow-same-origin allow-top-navigation-by-user-activation'", "https://app.test",
+                "none"
+            ),
+        ]
+    )
+    func anExpiredActivationLimitsTheTop(attributes: String, origin: String, host: String) async throws {
+        let clock = FrameLinkClock()
+        let page = try await load(menu: attributes, from: origin, now: { clock.now })
+        defer { page.close() }
+        #expect(try await click("/menu", target: "_top", in: page) { clock.advance(by: .seconds(5)) } == host)
+        #expect(tree(page) == intact)
+    }
+
+    @Test(arguments: ["/long", "/"])
+    func aFragmentScrollsTheFrameWithoutLoadingIt(source: String) async throws {
+        let page = try await load(
+            """
+            <style>body{margin:0}iframe{display:block;width:100px;height:50px;border:0}</style>
+            <iframe name=long src=/long></iframe><a href="/long#end" target=long>End</a>
+            """
+        )
+        defer { page.close() }
+        let child = try #require(page.inlineFrames.values.first).page
+        let end = ObjectIdentifier(try #require(child.document.descendants.first { $0["id"] == "end" }))
+        func showsEnd() -> Bool {
+            let result = page.layout(viewport: CGSize(width: 200, height: 200))
+            return page.inputRegions(in: result).contains { $0.nodeID == end }
+        }
+        #expect(!showsEnd())
+        let requests = FrameLinkPages.requests.withLock { $0 }
+        #expect(try await click(source, in: page) == "none")
+        #expect(showsEnd())
+        #expect(page.inlineFrames.values.first?.page === child)
+        #expect(child.url.absoluteString == "https://app.test/long#end")
+        #expect(page.url.fragment == nil)
+        #expect(FrameLinkPages.requests.withLock { $0 } == requests)
+    }
+
+    @Test func theDocumentOfTheLinkSuppliesTheReferrerAndTheDefaultTarget() async throws {
+        for (rel, referrer) in [("", "https://app.test/based"), ("noreferrer", "none")] {
+            let page = try await load(
+                "<iframe src=/based></iframe><iframe name=content src=/content></iframe>"
+            )
+            defer { page.close() }
+            let source = try #require(document("/based", in: page))
+            source.document.descendants.first { $0.tag == "a" }?.setAttribute("rel", value: rel)
+            #expect(try await click(source, in: page) == "none")
+            #expect(tree(page) == "/[/based /next]")
+            #expect(FrameLinkPages.requests.withLock { $0.last } == "/next from " + referrer)
+        }
+    }
+
+    private func load(
+        menu attributes: String,
+        from origin: String = "https://app.test",
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
+    ) async throws -> Page {
+        try await load(
+            """
+            <a href=/next>Next</a><iframe name=menu src="\(origin)/menu" \(attributes)></iframe>
+            <iframe name=content src=/content></iframe>
+            """,
+            now: now
+        )
+    }
+
+    private func load(
+        _ html: String,
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
+    ) async throws -> Page {
+        FrameLinkPages.requests.withLock { $0.removeAll() }
+        let page = Page(html: html, url: URL(string: "https://app.test/")!)
+        try await page.prepare(session: session, now: now)
+        try await settle(page)
+        return page
+    }
+
+    /// Run document tasks until every frame has committed its document.
+    private func settle(_ page: Page) async throws {
+        func isLoading(_ page: Page) -> Bool {
+            page.inlineFrames.values.contains { $0.isLoading || isLoading($0.page) }
+        }
+        let end = ContinuousClock.now + .seconds(5)
+        while isLoading(page) {
+            try #require(ContinuousClock.now < end)
+            if try await page.runDueTask(session: session) == nil {
+                try await Task.sleep(for: .milliseconds(2))
+            }
+        }
+    }
+
+    /// The path of each document, with the documents its frames show in brackets.
+    private func tree(_ page: Page) -> String {
+        let frames = page.document.descendants.compactMap { page.inlineFrames[ObjectIdentifier($0)] }
+        guard !frames.isEmpty else { return page.url.path }
+        return page.url.path + "[" + frames.map { tree($0.page) }.joined(separator: " ") + "]"
+    }
+
+    private func document(_ path: String, in page: Page) -> Page? {
+        if page.url.path == path { return page }
+        return page.inlineFrames.values.lazy.compactMap { document(path, in: $0.page) }.first
+    }
+
+    private func click(
+        _ path: String,
+        target: String? = nil,
+        mouse: MouseEventDetails = MouseEventDetails(),
+        in page: Page,
+        whilePressed: () -> Void = {}
+    ) async throws -> String {
+        let source = try #require(document(path, in: page))
+        return try await click(source, target: target, mouse: mouse, in: page, whilePressed: whilePressed)
+    }
+
+    /// Click the first link of `source` and describe what is left for the host to open.
+    private func click(
+        _ source: Page,
+        target: String? = nil,
+        mouse: MouseEventDetails = MouseEventDetails(),
+        in page: Page,
+        whilePressed: () -> Void = {}
+    ) async throws -> String {
+        let link = try #require(source.document.descendants.first { $0.tag == "a" })
+        if let target { link.setAttribute("target", value: target) }
+        func send(_ phase: DocumentInput.PointerPhase) async throws -> Page.TaskUpdate? {
+            let input = DocumentInput(
+                documentID: ObjectIdentifier(source.document),
+                action: .pointer(phase, target: ObjectIdentifier(link), focus: nil, mouse: mouse)
+            )
+            return try await page.runDueTask(session: session, input: input)
+        }
+        _ = try await send(.down)
+        whilePressed()
+        let update = try await send(.up)
+        try await settle(page)
+        guard let request = update?.link else { return "none" }
+        #expect(request.source == source.url)
+        return request.opensNewTab ? "new" : "top"
+    }
+}
+
+private final class FrameLinkClock: Sendable {
+    private let instant = Mutex(ContinuousClock.now)
+    var now: ContinuousClock.Instant { instant.withLock { $0 } }
+    func advance(by duration: Duration) { instant.withLock { $0 += duration } }
+}
+
+private final class FrameLinkPages: URLProtocol, @unchecked Sendable {
+    /// Each requested path with the referrer it carried.
+    static let requests = Mutex<[String]>([])
+
+    static func session() -> BrowserSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [FrameLinkPages.self]
+        return BrowserSession(configuration: configuration)
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        let url = request.url!
+        let referrer = request.value(forHTTPHeaderField: "Referer") ?? "none"
+        Self.requests.withLock { $0.append(url.path + " from " + referrer) }
+        var headers = ["Content-Type": "text/html"]
+        var body = "<a href=/next>Next</a>"
+        switch url.path {
+        case "/menu": body += "<iframe name=inner src=/inner></iframe>"
+        case "/based": body = "<base target=content>" + body
+        case "/sandboxed": headers["Content-Security-Policy"] = "sandbox allow-same-origin"
+        case "/long":
+            body = """
+                <style>body{margin:0}a{display:block;height:20px}div{height:400px}</style>
+                <a href="#end">End</a><div></div><a id=end href=/next>Next</a>
+                """
+        default: break
+        }
+        let response = HTTPURLResponse(
+            url: url,
+            statusCode: 200,
+            httpVersion: "HTTP/1.1",
+            headerFields: headers
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
