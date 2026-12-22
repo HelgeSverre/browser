@@ -425,13 +425,15 @@ private final class CanvasContext: CanvasBackingContext, DOMMutationObserver, Ca
     private weak var registration: DOMMutationRegistration?
     var bitmap: CanvasBitmap?
     var originClean = true
+    let willReadFrequently: Bool
     var state = CanvasDrawingState()
     var stack: [CanvasDrawingState] = []
     var path = CGMutablePath()
     var pathTransform: CGAffineTransform { state.transform }
 
-    init(node: Node) {
+    init(node: Node, willReadFrequently: Bool) {
         self.node = node
+        self.willReadFrequently = willReadFrequently
         registration =
             node.observeMutations(
                 self,
@@ -795,6 +797,17 @@ final class CanvasBindings {
                 }
             }
         )
+        // The settings in effect: a request for an opaque, wide-gamut or desynchronized canvas is not honored.
+        context.method("getContextAttributes", length: 0) { [weak bridge] receiver, _ in
+            guard let bridge else { return .undefined }
+            let target = try CanvasContext.from(receiver)
+            let settings = try bridge.context.makeObject()
+            settings["alpha"] = .boolean(true)
+            settings["colorSpace"] = .string("srgb")
+            settings["desynchronized"] = .boolean(false)
+            settings["willReadFrequently"] = .boolean(target.willReadFrequently)
+            return .object(settings)
+        }
         context.accessor(
             "imageSmoothingEnabled",
             get: { .boolean(try CanvasContext.from($0).state.imageSmoothingEnabled) },
@@ -1184,7 +1197,12 @@ final class CanvasBindings {
                         return existing.hostState is CanvasContext ? .object(existing) : .null
                     }
                     let object = bridge.context.makeHostObject(prototype: contextPrototype)
-                    object.hostState = CanvasContext(node: node)
+                    var willReadFrequently = false
+                    if case .object(let settings)? = arguments.dropFirst().first {
+                        willReadFrequently =
+                            try bridge.context.property("willReadFrequently", of: .object(settings)).isTruthy
+                    }
+                    object.hostState = CanvasContext(node: node, willReadFrequently: willReadFrequently)
                     contexts[id] = object
                     return .object(object)
                 case "webgl", "experimental-webgl", "webgl2":

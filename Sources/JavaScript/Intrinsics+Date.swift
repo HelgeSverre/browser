@@ -190,7 +190,8 @@ enum JSTime {
 
     // MARK: Parsing
 
-    /// Parses the date-time string format and the formats of `toString` and `toUTCString`.
+    /// Parses the date-time string format, the formats of `toString` and `toUTCString`, and the
+    /// numeric dates that every browser accepts (`month/day/year` and `year/month/day`).
     static func parse(_ text: String) -> Double {
         let bytes = Array(text.utf8)
         return parseInterchange(bytes) ?? parseDisplay(text) ?? .nan
@@ -283,11 +284,27 @@ enum JSTime {
         return timeClip(hasTime ? utc(fromLocal: time) : time)
     }
 
+    /// The month name, date and year of `1/31/2024`, `1/31/24` or `2024/1/31`.
+    private static func numericDate(_ word: String) -> [String]? {
+        let parts = word.split(separator: "/", omittingEmptySubsequences: false)
+        let numbers = parts.compactMap { $0.utf8.allSatisfy { (48...57).contains($0) } ? Int($0) : nil }
+        guard numbers.count == 3, parts.count == 3 else { return nil }
+        let yearFirst = parts[0].count > 2
+        let (month, date) = yearFirst ? (numbers[1], numbers[2]) : (numbers[0], numbers[1])
+        var year = yearFirst ? numbers[0] : numbers[2]
+        guard (1...12).contains(month) else { return nil }
+        if !yearFirst, parts[2].count <= 2 { year += year < 50 ? 2000 : 1900 }
+        return [monthNames[month - 1], String(date), String(year)]
+    }
+
     private static func parseDisplay(_ text: String) -> Double? {
         var source = text
         if let start = source.firstIndex(of: "(") { source = String(source[..<start]) }
         var words = source.split(whereSeparator: { $0 == " " || $0 == "," }).map(String.init)
         if let first = words.first, dayNames.contains(first) { words.removeFirst() }
+        if let first = words.first, let numeric = numericDate(first) {
+            words.replaceSubrange(0..<1, with: numeric)
+        }
         guard words.count >= 3 else { return nil }
         let month: Int
         let date: Double
@@ -321,6 +338,8 @@ enum JSTime {
                         (value / 100).rounded(.down) * 60 + value.truncatingRemainder(dividingBy: 100)
                     zone = (suffix.hasPrefix("-") ? -1 : 1) * minutes * 60_000
                 }
+            } else if word == "AM" || word == "PM", (1...12).contains(clock[0]) {
+                clock[0] = clock[0].truncatingRemainder(dividingBy: 12) + (word == "PM" ? 12 : 0)
             } else {
                 return nil
             }

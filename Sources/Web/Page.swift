@@ -1128,6 +1128,7 @@ public final class Page {
         page.permissions = environment.permissions
         if let windowMetrics = environment.windowMetrics { page.updateWindowMetrics(windowMetrics) }
         if let charset = content.charset { page.document.documentCharset = charset }
+        page.document.documentLastModified = response.lastModified?.timeIntervalSince1970
         var provisional = options.history
         provisional.commit(response.url, replacing: options.replacing, restoring: options.restoring)
         page.location.history = provisional
@@ -2660,7 +2661,7 @@ public final class Page {
             policy: policy
         )
         let sources = Set(elements).union(cssImages.map { ImageResource($0) })
-        async let imageFiles = resources.fetchImages(sources)
+        async let imageFiles = resources.fetchImages(sources, referrerPolicy: policy.referrerPolicy)
         guard let fonts = documentFonts else { throw CancellationError() }
         fonts.policy = policy
         let target = viewport ?? LayoutViewport(size: .zero)

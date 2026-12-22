@@ -9,6 +9,60 @@ import Testing
 @Suite struct CoreDOMAndEventsGapTests {
     private let origin = URL(string: "https://example.test/")!
 
+    @Test(
+        "Interfaces and attributes report their standard values",
+        arguments: [
+            (
+                "",
+                "[Object.prototype.toString.call(location), location instanceof Location, HTMLDocument === Document]",
+                "[object Location],true,true"
+            ),
+            (
+                """
+                const copies = [new RangeError('a'), Object.assign(new Error('b'), {name: 'Custom', extra: 1}),
+                  Object.defineProperty(new Error(), 'message', {get() { return 'c'; }})].map(e => structuredClone(e));
+                """,
+                "copies.map(e => [e instanceof Error, Object.getPrototypeOf(e).name, e.name, e.message, e.extra].join(':'))",
+                "true:RangeError:RangeError:a:,true:Error:Error:b:,true:Error:Error::"
+            ),
+            (
+                """
+                const settings = options => {
+                  const got = document.createElement('canvas').getContext('2d', options).getContextAttributes();
+                  return [got.alpha, got.colorSpace, got.desynchronized, got.willReadFrequently].join(':');
+                };
+                """,
+                "[settings(), settings({willReadFrequently: true})]",
+                "true:srgb:false:false,true:srgb:false:true"
+            ),
+            (
+                """
+                const outer = document.createElement('div'), inner = document.createElement('p');
+                outer.append(inner); outer.translate = false; outer.setAttribute('spellcheck', 'FALSE');
+                const link = document.createElement('a'), before = link.draggable; link.href = '/x';
+                const image = document.createElement('img'); image.draggable = false;
+                """,
+                """
+                [inner.translate, outer.getAttribute('translate'), inner.spellcheck, before, link.draggable,
+                  image.draggable, image.getAttribute('draggable'), inner.draggable]
+                """,
+                "false,no,false,false,true,false,false,false"
+            ),
+        ]
+    )
+    func standardValues(setup: String, value: String, expected: String) async throws {
+        let page = Page(html: "<script></script>", url: origin)
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        _ = try await page.evaluateConsole(
+            "{ \(setup)\ndocument.title = String(\(value)); }",
+            in: page.console,
+            session: session
+        )
+        #expect(page.title == expected)
+    }
+
     @Test func adoptNodePreservesIdentityDetachesAndUpdatesOwnerDocuments() async throws {
         let page = Page(
             html: """

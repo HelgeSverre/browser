@@ -155,6 +155,8 @@ public final class Node: DOMEventTarget {
     /// A parsed document's mode is fixed even if script removes or replaces its doctype.
     package var quirksMode = false
     package var documentCharset: String?
+    /// When the server says the document last changed, in seconds since 1970.
+    package var documentLastModified: Double?
     var xmlMetadata: XMLMetadata?
     package private(set) var templateContents: Node?
     package var nodeDocument: Node? { tag == "#document" ? self : ownerDocument }
