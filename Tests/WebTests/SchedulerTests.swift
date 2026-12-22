@@ -1,5 +1,6 @@
 import Foundation
 import Networking
+import Synchronization
 import Testing
 
 @testable import Web
@@ -394,7 +395,12 @@ struct SchedulerTests {
         )
         defer { page.close() }
         let session = BrowserSession()
-        try await page.prepare(session: session)
+        // The delayed task outranks the background one as soon as it is due.
+        let clock = Mutex(ContinuousClock.now)
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+        try await Self.drainImmediate(on: page, session: session)
+        #expect(page.title == Self.origin.absoluteString)
+        clock.withLock { $0 += .milliseconds(50) }
         try await Self.drainUntilTitleChanges(on: page, session: session)
         #expect(
             page.title
