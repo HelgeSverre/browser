@@ -2,6 +2,7 @@ import Automation
 import CoreGraphics
 import Foundation
 import Testing
+import Web
 
 private actor MockWebSocketClient: WebSocketClient {
     let id: UUID
@@ -106,6 +107,7 @@ private actor MockAutomationBackend: AutomationBackend {
     var cacheDisabledByTarget: [String: Bool] = [:]
     var offlineByTarget: [String: Bool] = [:]
     var geolocationByTarget: [String: AutomationGeolocation?] = [:]
+    var permissions: [String] = []
     var emulatedMediaByTarget: [String: AutomationEmulatedMedia] = [:]
     var userAgentByTarget: [String: String] = [:]
     var responseBody: (body: Data, base64Encoded: Bool) = (Data("hello body".utf8), false)
@@ -400,6 +402,10 @@ private actor MockAutomationBackend: AutomationBackend {
 
     func setGeolocation(targetId: String, geolocation: AutomationGeolocation?) async throws {
         geolocationByTarget[targetId] = geolocation
+    }
+
+    func setPermission(_ name: String, to state: ScriptPermissionState, origin: String?) async throws {
+        permissions.append("\(name)=\(state.rawValue)@\(origin ?? "*")")
     }
 
     func setOffline(targetId: String, offline: Bool) async throws {
@@ -941,6 +947,17 @@ struct BiDiProtocolTests {
             await backend.geolocationByTarget["ctx-1"]
                 == AutomationGeolocation(latitude: 59.9, longitude: 10.7, accuracy: 5)
         )
+
+        _ = try await sendCommand(
+            router,
+            client: client,
+            id: 80,
+            method: "permissions.setPermission",
+            params: [
+                "descriptor": ["name": "geolocation"], "state": "granted", "origin": "https://example.test",
+            ]
+        )
+        #expect(await backend.permissions == ["geolocation=granted@https://example.test"])
 
         _ = try await sendCommand(
             router,

@@ -1,11 +1,14 @@
+import Automation
 import Foundation
 import Profile
+import Web
 
 /// One tab's answers to every capability a page may ask for.
 ///
 /// Every permission question in a tab goes through here: media capture, sound output, and the
-/// engine's permission provider. An answer is looked up in this order: the answer given during this
-/// visit, the answer remembered in the profile, the profile's fallback for sites with no answer. When
+/// engine's permission provider. An answer is looked up in this order: the answer an automation client
+/// set, the answer given during this visit, the answer remembered in the profile, the profile's
+/// fallback for sites with no answer. When
 /// none decides, the request waits in ``pending`` until the user answers it in the window.
 ///
 /// Answers are kept per requesting origin. Pages read their state synchronously on their document's
@@ -70,11 +73,17 @@ final class TabPermissions: @unchecked Sendable {
     private let lock = NSLock()
     private var answers = Answers()
     private let ledger: PermissionLedger
+    private let automation: AutomationPermissions
     @MainActor private(set) var pending: [Request] = []
     /// Called on the main actor after anything the window shows may have changed.
     @MainActor var onChange: (() -> Void)?
 
-    @MainActor init(remembered: Store<SitePermissions>) {
+    /// - Parameter automation: The answers an automation client set, shared by every tab of the browser.
+    @MainActor init(
+        remembered: Store<SitePermissions>,
+        automation: AutomationPermissions = AutomationPermissions()
+    ) {
+        self.automation = automation
         ledger = PermissionLedger(remembered)
         ledger.onChange = { [weak self] in self?.onChange?() }
     }
@@ -82,6 +91,14 @@ final class TabPermissions: @unchecked Sendable {
     // MARK: - Asked from a page, on any thread
 
     func state(of capability: SiteCapability, origin: String) -> State {
+        // A client that drives the browser answers in place of the user.
+        if let name = capability.permissionName, let set = automation.state(for: name, origin: origin) {
+            switch set {
+            case .granted: return .granted
+            case .denied: return .denied
+            case .prompt: break
+            }
+        }
         if let allowed = lock.withLock({ answers.visit[origin]?[capability] }) {
             return allowed ? .granted : .denied
         }
@@ -271,6 +288,18 @@ final class TabPermissions: @unchecked Sendable {
             answers.refused[origin]?.remove(capability)
         }
         if let stored = capability.stored { ledger.set(answer, for: stored, site: origin) }
+        onChange?()
+    }
+
+    /// An automation client changed its answers. Requests it now decides stop waiting.
+    @MainActor func automationChanged() {
+        for request in pending {
+            guard case .answer = request.kind else { continue }
+            let states = request.capabilities.map { state(of: $0, origin: request.origin) }
+            guard !states.contains(.prompt) || states.contains(.denied), remove(request) else { continue }
+            let state: State = states.contains(.denied) ? .denied : .granted
+            for completion in request.answers { completion(state) }
+        }
         onChange?()
     }
 

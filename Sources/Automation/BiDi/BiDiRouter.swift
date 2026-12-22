@@ -258,6 +258,10 @@ public actor BiDiRouter: AutomationProtocolRouter {
         case "network.getData":
             return try await handleNetworkGetData(params: params)
 
+        // permissions
+        case "permissions.setPermission":
+            return try await handlePermissionsSetPermission(params: params)
+
         // emulation
         case "emulation.setGeolocationOverride":
             return try await handleEmulationSetGeolocationOverride(params: params)

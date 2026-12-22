@@ -1,4 +1,5 @@
 import AppKit
+import Automation
 import Interface
 import Networking
 import Profile
@@ -213,7 +214,12 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         showing page: InternalPage? = .start,
         placement: NewTabPlacement? = nil
     ) -> BrowserTab {
-        let tab = BrowserTab(session: session, profile: profile, downloads: downloads)
+        let tab = BrowserTab(
+            session: session,
+            profile: profile,
+            downloads: downloads,
+            automationPermissions: browser?.automationPermissions ?? AutomationPermissions()
+        )
         if let page { tab.show(page) }
         install(tab)
         update {
@@ -279,7 +285,13 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
             return
         }
         for entry in snapshot.strip.tabs {
-            let tab = BrowserTab(id: entry.id, session: session, profile: profile, downloads: downloads)
+            let tab = BrowserTab(
+                id: entry.id,
+                session: session,
+                profile: profile,
+                downloads: downloads,
+                automationPermissions: browser?.automationPermissions ?? AutomationPermissions()
+            )
             let saved = snapshot.pages.first { $0.id == entry.id }
             if let url = saved?.url, url.isWebAddress {
                 tab.restore(url, title: saved?.title ?? "")

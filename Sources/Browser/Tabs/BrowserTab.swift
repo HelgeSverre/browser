@@ -1,4 +1,5 @@
 import AppKit
+import Automation
 import Networking
 import Profile
 import Web
@@ -141,11 +142,17 @@ final class BrowserTab: Hashable {
     /// The requests the developer panel shows for the tab. Nil while the shell draws the page.
     var network: NetworkFeed? { page == nil ? networkFeed : nil }
 
-    init(id: TabID = TabID(), session: BrowserSession, profile: UserProfile, downloads: DownloadList) {
+    init(
+        id: TabID = TabID(),
+        session: BrowserSession,
+        profile: UserProfile,
+        downloads: DownloadList,
+        automationPermissions: AutomationPermissions = AutomationPermissions()
+    ) {
         self.downloads = downloads
         self.id = id
         self.profile = profile
-        permissions = TabPermissions(remembered: profile.permissions)
+        permissions = TabPermissions(remembered: profile.permissions, automation: automationPermissions)
         viewport = Viewport(session: session)
         networkFeed = NetworkFeed(viewport.networkLog)
         // A document that was unloaded for an internal page may still report; it no longer owns the tab.

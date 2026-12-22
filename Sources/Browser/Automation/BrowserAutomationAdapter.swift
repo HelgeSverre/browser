@@ -1101,6 +1101,22 @@ actor BrowserAutomationAdapter: AutomationBackend {
         await snapshot.content.automationSetGeolocation(geolocation)
     }
 
+    func setPermission(_ name: String, to state: ScriptPermissionState, origin: String?) async throws {
+        await MainActor.run { [browser] in
+            guard let browser else { return }
+            browser.automationPermissions.set(name, to: state, origin: origin)
+            for tab in browser.tabs { tab.permissions.automationChanged() }
+        }
+    }
+
+    func resetPermissions() async throws {
+        await MainActor.run { [browser] in
+            guard let browser else { return }
+            browser.automationPermissions.reset()
+            for tab in browser.tabs { tab.permissions.automationChanged() }
+        }
+    }
+
     func setOffline(targetId: String, offline: Bool) async throws {
         let snapshot = try await resolveSnapshot(for: targetId)
         await snapshot.content.automationSetOffline(offline)

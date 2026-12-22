@@ -19,6 +19,8 @@ final class Browser: NSObject, NSApplicationDelegate {
     /// The user's settings, bookmarks and favorites. It is in memory unless `main()` chose a directory.
     let profile: UserProfile
     let downloads = DownloadList()
+    /// The permission answers an automation client set. Every tab consults them before its own.
+    let automationPermissions = AutomationPermissions()
     private(set) var windows: [BrowserWindow] = []
     var tabs: Set<BrowserTab> { Set(windows.flatMap(\.tabs.values)) }
     /// The open windows as the profile saves them for the next launch.

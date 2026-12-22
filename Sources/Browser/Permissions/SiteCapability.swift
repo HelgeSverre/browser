@@ -29,6 +29,20 @@ enum SiteCapability: String, CaseIterable, Sendable {
         }
     }
 
+    /// The name the Permissions API and automation clients use, for a capability that is allowed or
+    /// refused rather than chosen.
+    var permissionName: String? {
+        switch self {
+        case .camera: "camera"
+        case .microphone: "microphone"
+        case .screen: "display-capture"
+        case .location: "geolocation"
+        case .notifications: "notifications"
+        case .clipboardRead: "clipboard-read"
+        case .soundOutput: nil
+        }
+    }
+
     /// An answer to a notification request has no meaning for one visit, so it is always remembered.
     var isAlwaysRemembered: Bool { self == .notifications }
 

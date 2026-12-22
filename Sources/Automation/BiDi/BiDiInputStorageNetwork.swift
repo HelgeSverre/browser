@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import Web
 
 extension BiDiRouter {
     // MARK: - input.*
@@ -472,6 +473,24 @@ extension BiDiRouter {
                 "value": .string(String(decoding: body, as: UTF8.self)),
             ]
         ]
+    }
+
+    // MARK: - permissions.*
+
+    /// W3C Permissions, automation extension: `permissions.setPermission`.
+    func handlePermissionsSetPermission(params: [String: JSONValue]) async throws -> JSONValue {
+        guard case .object(let descriptor)? = params["descriptor"], let name = descriptor["name"]?.stringValue
+        else {
+            throw AutomationError.invalidParams("Parameter 'descriptor' requires a name")
+        }
+        guard let state = params["state"]?.stringValue.flatMap(ScriptPermissionState.init(rawValue:)) else {
+            throw AutomationError.invalidParams("Parameter 'state' must be granted, denied or prompt")
+        }
+        guard let origin = params["origin"]?.stringValue else {
+            throw AutomationError.invalidParams("Parameter 'origin' is required")
+        }
+        try await backend.setPermission(name, to: state, origin: origin)
+        return [:]
     }
 
     // MARK: - emulation.*

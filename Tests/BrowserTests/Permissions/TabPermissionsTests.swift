@@ -1,3 +1,4 @@
+import Automation
 import Foundation
 import Profile
 import Synchronization
@@ -123,6 +124,28 @@ private final class Answers: Sendable {
         permissions.reset()
         #expect(late.all == [.prompt])
         #expect(permissions.pending.isEmpty)
+    }
+
+    @Test func anAutomationClientAnswersInPlaceOfTheUserAndEndsAWaitingRequest() async throws {
+        let client = AutomationPermissions()
+        let permissions = TabPermissions(remembered: profile.permissions, automation: client)
+        profile.permissions.remember(.block, for: .location, site: site)
+        client.set("geolocation", to: .granted, origin: site + "/")
+        #expect(permissions.state(of: .location, origin: site) == .granted)
+        #expect(permissions.state(of: .location, origin: other) == .prompt)
+
+        let waiting = await ask(permissions, [.clipboardRead, .notifications])
+        client.set("clipboard-read", to: .granted, origin: nil)
+        permissions.automationChanged()
+        #expect(waiting.all.isEmpty, "Notifications are still unanswered.")
+        client.set("notifications", to: .denied, origin: nil)
+        permissions.automationChanged()
+        #expect(waiting.all == [.denied])
+        #expect(permissions.pending.isEmpty)
+
+        client.reset()
+        #expect(permissions.state(of: .location, origin: site) == .denied, "The remembered answer is back.")
+        #expect(profile.permissions.value.entries.count == 1, "A client's answers are never stored.")
     }
 
     @Test func captureIsListedWhileItRunsAndAVisitAnswerEndsWithIt() async throws {
