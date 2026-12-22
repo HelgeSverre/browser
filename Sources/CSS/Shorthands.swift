@@ -60,6 +60,10 @@ extension CSSParser {
             output.append(contentsOf: shorthand.expand(value, make: declaration))
         case "-webkit-appearance":
             output.append(declaration("appearance", value))
+        case "-webkit-box-decoration-break":
+            // Both names keep their own declaration but set the same computed value.
+            guard let value = CSSPropertyValue.normalized(value, for: name) else { return }
+            output.append(declaration("box-decoration-break", value))
         case "user-select", "-webkit-user-select":
             let keyword = value.asciiLowercased
             guard

@@ -104,6 +104,9 @@ extension ScriptBridge {
                 trim: cssOMValue("white-space-trim", in: style)
             )
         }
+        if property == "-webkit-box-decoration-break" {
+            return cssOMValue("box-decoration-break", in: style)
+        }
         let value = style[canonicalCSSProperty(property)] ?? cssOMInitialValues[property] ?? ""
         // Simplify math whose result is already absolute without forcing layout.
         // Expressions with percentages or other context-dependent units still

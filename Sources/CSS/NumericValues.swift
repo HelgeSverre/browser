@@ -211,7 +211,7 @@ enum CSSPropertyValue {
         case "text-overflow":
             let keyword = input.asciiLowercased
             return keyword == "clip" || keyword == "ellipsis" ? keyword : nil
-        case "box-decoration-break":
+        case "box-decoration-break", "-webkit-box-decoration-break":
             let keyword = input.asciiLowercased
             return keyword == "slice" || keyword == "clone" ? keyword : nil
         case "float":
