@@ -1,6 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 import Interface
+import Networking
 import Profile
 import Testing
 
@@ -469,6 +470,12 @@ extension ViewportTests {
                     "  StaticText settings-group-remembered-sites-heading 'Remembered sites' = Remembered sites",
                     "  Group settings-group-remembered-sites 'Remembered sites'",
                     "    Group setting-remembered-none-row 'No remembered sites'",
+                    "  StaticText settings-group-identity-heading 'Identity' = Identity",
+                    "  Group settings-group-identity 'Identity'",
+                    "    Group setting-user-agent-row 'User agent'",
+                    "      PopUpButton setting-user-agent 'User agent' = Browser (default)",
+                    "    Group setting-user-agent-text-row 'User agent text'",
+                    "      TextField setting-user-agent-text 'User agent text' = \(UserAgentIdentity.browser.userAgent)",
                 ]
             case .history:
                 [
@@ -537,7 +544,7 @@ extension ViewportTests {
                 [
                     "setting-permission-camera", "setting-permission-microphone",
                     "setting-permission-location", "setting-permission-notifications",
-                    "setting-permission-clipboard-read",
+                    "setting-permission-clipboard-read", "setting-user-agent", "setting-user-agent-text",
                 ]
             case .history: ["setting-clear-history"]
             case .downloads: ["setting-download-folder"]
@@ -665,12 +672,59 @@ extension ViewportTests {
         #expect(tab.canGoBack)
     }
 
+    // MARK: User agent
+
+    @Test func theUserAgentFollowsThePresetsAndTheTextTypedOverThem() throws {
+        let store = UserProfile().settings
+        let observation = UserAgentSetting.follow(store)
+        defer {
+            observation.cancel()
+            UserAgentIdentity.use(.browser)
+        }
+        let (page, window) = try hostedPage(.privacy, settings: store)
+        let menu = try #require(try element("setting-user-agent", in: page) as? Dropdown)
+        let field = try textField("setting-user-agent-text", in: page)
+        func sent() -> String { UserAgentIdentity.current.userAgent }
+
+        menu.choose(2)
+        #expect(store.value.userAgent == .firefox)
+        #expect(sent() == UserAgentIdentity(.firefox).userAgent && field.text == sent())
+
+        // Text typed over a preset becomes the custom one once it is committed.
+        var editor = try type("Example/1.0", into: field, in: window)
+        #expect(sent() == UserAgentIdentity(.firefox).userAgent)
+        editor.doCommand(by: returnKey)
+        #expect(store.value.userAgent == .custom && sent() == "Example/1.0")
+        #expect(menu.selectedOption == "Custom")
+
+        // Text that no header can carry is marked, and the last good one stays.
+        editor = try type("Eks\u{E9}mpel/1.0", into: field, in: window)
+        editor.doCommand(by: returnKey)
+        #expect(field.invalidMessage != nil && sent() == "Example/1.0")
+        editor.doCommand(by: escapeKey)
+        #expect(field.invalidMessage == nil && field.text == "Example/1.0")
+
+        // A preset leaves the custom text to come back to, and an emptied field means the default.
+        menu.choose(1)
+        #expect(sent() == UserAgentIdentity(.chrome).userAgent)
+        menu.choose(4)
+        #expect(sent() == "Example/1.0")
+        editor = try type("", into: field, in: window)
+        editor.doCommand(by: returnKey)
+        #expect(store.value.userAgent == .browser && sent() == UserAgentIdentity.browser.userAgent)
+        #expect(field.text == sent() && menu.selectedOption == "Browser (default)")
+    }
+
     // MARK: Search
 
     /// The kit field of the search address, found as automation finds its text field: the system
     /// field's cell.
     private func searchField(in page: SettingsPage) throws -> TextField {
-        let cell = try #require(try element("setting-search-address", in: page) as? NSCell)
+        try textField("setting-search-address", in: page)
+    }
+
+    private func textField(_ id: String, in page: SettingsPage) throws -> TextField {
+        let cell = try #require(try element(id, in: page) as? NSCell)
         return try #require(cell.controlView?.superview as? TextField)
     }
 

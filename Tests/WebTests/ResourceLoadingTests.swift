@@ -753,7 +753,7 @@ struct ResourceLoadingTests {
         )
         try await page.prepare(session: session)
         #expect(page.diagnostics.isEmpty)
-        #expect(page.title.hasPrefix("Browser"))
+        #expect(page.title.contains(" Browser/"))
         #expect(ModuleLoadingProtocol.paths == ["/entry.js", "/rewritten/main.js", "/shared.js"])
         #expect(ModuleLoadingProtocol.userAgents.allSatisfy { $0 == page.title })
         #expect(await DedicatedWorkerRuntime().run("navigator.userAgent") == .value(page.title))

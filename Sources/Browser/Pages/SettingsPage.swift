@@ -24,7 +24,7 @@ extension InternalPage.SettingsSection {
 final class SettingsPage: NSView {
     let section: InternalPage.SettingsSection
     let navigation: SettingsNavigation
-    private let store: Store<Settings>
+    let store: Store<Settings>
     let permissions: Store<SitePermissions>
     private let history: HistoryController
     private let scroll = NSScrollView()
@@ -208,7 +208,7 @@ final class SettingsPage: NSView {
         case .search:
             [("Search engine", searchRows())]
         case .privacy:
-            privacyGroups()
+            privacyGroups() + [("Identity", userAgentRows())]
         case .history:
             [("Saved visits", [historyRow(history)])]
         }
@@ -479,15 +479,15 @@ final class SettingsPage: NSView {
         }
     }
 
-    /// Show a saved address, which leaves the field nothing to complain about.
-    private func display(_ template: String?, in field: TextField) {
+    /// Show a saved text, which leaves the field nothing to complain about.
+    func display(_ template: String?, in field: TextField) {
         let text = template ?? ""
         if field.text != text { field.text = text }
         mark(field, nil)
     }
 
     /// Set or clear the field's complaint. Its row grows and shrinks with the message under it.
-    private func mark(_ field: TextField, _ message: String?) {
+    func mark(_ field: TextField, _ message: String?) {
         guard field.invalidMessage != message else { return }
         field.invalidMessage = message
         needsLayout = true
@@ -563,7 +563,7 @@ final class SettingsPage: NSView {
 /// its `%s` at the end included. It is not an element of its own: assistive technology meets the
 /// field, which also carries the identifier.
 @MainActor
-private final class FieldColumn: NSView {
+final class FieldColumn: NSView {
     static let width: CGFloat = 300
 
     let field: TextField

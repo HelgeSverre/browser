@@ -20,8 +20,6 @@ public struct ClientHintContext: Sendable {
         self.requested = requested
     }
 
-    private static let defaults = UserAgentIdentity.current.headers.filter { $0.key.isDefault }
-
     /// Most requests have no opt-in. Avoid calculating and serializing the
     /// environment for those requests, while still consulting Low Data Mode.
     package func sent(for url: URL, persisted: Set<ClientHint>) -> [ClientHint: String] {
@@ -29,7 +27,7 @@ public struct ClientHintContext: Sendable {
         else { return [:] }
         var values: [ClientHint: String]
         if requested.isEmpty && persisted.isEmpty {
-            values = Self.defaults
+            values = UserAgentIdentity.current.defaultHeaders
             if network?.savesData == true { values[.saveData] = "on" }
         } else {
             values = fields(for: url).filter { hint, _ in

@@ -54,7 +54,7 @@ import Web
                     typeof Plugin === "function" && typeof MimeType === "function";
                   const idChecks =
                     n.appCodeName === "Mozilla" && n.appName === "Netscape" &&
-                    n.appVersion === "" &&
+                    n.appVersion === "5.0 (Macintosh)" &&
                     n.product === "Gecko" && n.productSub === "20100101" &&
                     n.vendor === "" && n.vendorSub === "" &&
                     n.oscpu === "macOS" && n.taintEnabled() === false &&
@@ -77,7 +77,7 @@ import Web
                       symbolArgRejected && constructPluginRejected && pluginChecks && idChecks &&
                       replaceableClientInfo &&
                       n === window.navigator && Object.getPrototypeOf(n) === proto &&
-                      typeof WorkerNavigator === "undefined" && n.platform === "macOS" &&
+                      typeof WorkerNavigator === "undefined" && n.platform === "MacIntel" &&
                       n.onLine && n.language === languages[0] && Object.isFrozen(languages) &&
                       languages === n.languages) {
                     try { new Navigator(); } catch (e) {

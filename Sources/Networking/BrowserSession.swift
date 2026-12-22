@@ -264,8 +264,8 @@ public struct CookieView: Sendable {
 /// shared cookie store.
 public actor BrowserSession {
     /// Shared by HTTP requests and the document and worker navigator bindings.
-    package static let platform = UserAgentIdentity.current.platform
-    package static let userAgent = UserAgentIdentity.current.userAgent
+    package static var platform: String { UserAgentIdentity.current.navigatorPlatform }
+    package static var userAgent: String { UserAgentIdentity.current.userAgent }
 
     // Fetch's HTTP-redirect fetch algorithm rejects the next hop after twenty redirects.
     private static let maximumRedirects = 20
