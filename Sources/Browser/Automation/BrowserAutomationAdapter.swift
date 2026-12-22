@@ -310,7 +310,7 @@ actor BrowserAutomationAdapter: AutomationBackend {
         }
 
         let snapshot: LiveViewportSnapshot = await MainActor.run {
-            let tab = browser.openAutomationTab()
+            let tab = browser.openTab(showing: nil)
             return Self.makeSnapshot(for: tab)
         }
 

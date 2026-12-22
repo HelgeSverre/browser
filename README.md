@@ -34,6 +34,8 @@ just screenshot https://example.com/  # Save and open a full-page PNG
 
 `just build` creates `dist/Browser.app`. Use `just install` to install or update `~/Applications/Browser.app` and `just uninstall` to remove it.
 
+Choose **Browser → Set as Default Browser…** in the installed app to open links from other applications in it. macOS asks you to confirm.
+
 ## Profiles
 
 A profile stores windows, tabs, bookmarks, history and settings. Tabs share cookies.

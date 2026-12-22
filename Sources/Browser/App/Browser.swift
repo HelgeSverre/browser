@@ -25,6 +25,8 @@ final class Browser: NSObject, NSApplicationDelegate {
     let windowSession: WindowSession
     /// Tabs dragged from one window to another, or out into a window of their own.
     private(set) lazy var tabTransfer = TabTransfer(browser: self)
+    /// Web addresses the system sent before the first windows opened. Nil once they have opened.
+    private var addressesBeforeLaunch: [URL]? = []
     private var themeObservation: Profile.Observation?
     private var reportedProfileProblems: Set<StoreFailure> = []
     /// How the user learns that the profile is not saving normally. Called once per kind of problem.
@@ -34,6 +36,11 @@ final class Browser: NSObject, NSApplicationDelegate {
 
     static let commands = [
         MenuCommand(menu: .app, title: "Settings…", action: #selector(showSettings(_:)), key: ","),
+        MenuCommand(
+            menu: .app,
+            title: "Set as Default Browser…",
+            action: #selector(setAsDefaultBrowser(_:))
+        ),
         .separator(in: .app),
         MenuCommand(menu: .file, title: "New Window", action: #selector(newBrowserWindow(_:)), key: "n"),
     ]
@@ -327,9 +334,41 @@ final class Browser: NSObject, NSApplicationDelegate {
         for window in windows { window.updateDocumentVisibility() }
     }
 
+    /// The window the user last used: the main one, or the frontmost while another application is
+    /// active and none is main.
+    var frontWindow: BrowserWindow? {
+        windows.first { $0.window?.isMainWindow == true }
+            ?? NSApp.orderedWindows.lazy.compactMap { ordered in
+                self.windows.first { $0.window === ordered }
+            }.first
+            ?? windows.last
+    }
+
+    /// The system sends the links opened in other applications here, those that launched the browser
+    /// before `applicationDidFinishLaunching`.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        let addresses = urls.filter(\.isWebAddress)
+        if addressesBeforeLaunch == nil {
+            open(addresses)
+        } else {
+            addressesBeforeLaunch?.append(contentsOf: addresses)
+        }
+    }
+
+    /// Open each address in a new tab of the front window, and select the first.
+    private func open(_ addresses: [URL]) {
+        guard let first = addresses.first else { return }
+        let tab = openTab(showing: nil)
+        tab.open(first)
+        for address in addresses.dropFirst() { openTab(selected: false, showing: nil).open(address) }
+        let window = (tab.host as? BrowserWindow)?.window
+        if window?.isMiniaturized == true { window?.deminiaturize(nil) }
+        window?.makeKeyAndOrderFront(nil)
+    }
+
     /// Open the windows the last session saved, or one window with a start tab when it saved none.
     /// An address given at launch loads in that start tab, or in a new tab of the front restored
-    /// window.
+    /// window. Addresses the system sent during launch open after them, in place of the start tab.
     func openInitialWindows(address: String?) {
         let restored = windowSession.restore { snapshot in
             let window = makeWindow()
@@ -345,12 +384,16 @@ final class Browser: NSObject, NSApplicationDelegate {
             )
             return window
         }
-        guard restored.isEmpty || address != nil else { return }
-        let tab = openTab()
+        let addresses = addressesBeforeLaunch ?? []
+        addressesBeforeLaunch = nil
         if let address {
+            let tab = openTab()
             tab.addressText = address
             tab.go()
+        } else if restored.isEmpty, addresses.isEmpty {
+            openTab()
         }
+        open(addresses)
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -398,30 +441,22 @@ final class Browser: NSObject, NSApplicationDelegate {
         profile.flush()
     }
 
-    /// Open a tab ready for automation navigation without flashing a start page view.
-    @discardableResult
-    func openAutomationTab() -> BrowserTab {
-        let front = windows.first { $0.window?.isMainWindow == true } ?? windows.last
-        guard let window = front else {
-            let window = makeWindow()
-            let tab = window.openTab(showing: nil)
-            show(window)
-            return tab
-        }
-        return window.openTab(selected: true, showing: nil)
-    }
-
     /// Open a tab in the window showing `source`, else in the front window, else in a new one.
+    /// - Parameter page: What the tab shows first. Nil leaves it empty for a caller that loads an
+    ///   address at once.
     @discardableResult
-    func openTab(beside source: BrowserTab? = nil, selected: Bool = true) -> BrowserTab {
-        let front = windows.first { $0.window?.isMainWindow == true } ?? windows.last
-        guard let window = source?.host as? BrowserWindow ?? front else {
+    func openTab(
+        beside source: BrowserTab? = nil,
+        selected: Bool = true,
+        showing page: InternalPage? = .start
+    ) -> BrowserTab {
+        guard let window = source?.host as? BrowserWindow ?? frontWindow else {
             let window = makeWindow()
-            let tab = window.openTab()
+            let tab = window.openTab(showing: page)
             show(window)
             return tab
         }
-        return window.openTab(beside: source, selected: selected)
+        return window.openTab(beside: source, selected: selected, showing: page)
     }
 
     /// Open a window holding one new tab.
@@ -461,8 +496,7 @@ final class Browser: NSObject, NSApplicationDelegate {
 
     /// Show the settings page in the front window, opening a window when there is none.
     @objc func showSettings(_ sender: Any?) {
-        let front = windows.first { $0.window?.isMainWindow == true } ?? windows.last
-        guard let front else {
+        guard let front = frontWindow else {
             let window = makeWindow()
             window.openTab(showing: .settings(.appearance))
             show(window)
@@ -491,7 +525,7 @@ final class Browser: NSObject, NSApplicationDelegate {
     /// A notice at launch must not hide a later save failure.
     private func reportProfileProblem(_ failure: StoreFailure? = nil) {
         guard let problem = failure ?? profileProblem,
-            let window = (windows.first { $0.window?.isMainWindow == true } ?? windows.last)?.window,
+            let window = frontWindow?.window,
             reportedProfileProblems.insert(problem).inserted
         else { return }
         onProfileProblem(problem, window)
