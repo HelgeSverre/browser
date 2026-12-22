@@ -1,0 +1,121 @@
+import AppKit
+import Interface
+import Profile
+
+extension SettingsPage {
+    private static let capabilities: [(SitePermissions.Capability, title: String, help: String)] = [
+        (.camera, "Camera", "What a site that has no remembered answer gets."),
+        (.microphone, "Microphone", "What a site that has no remembered answer gets."),
+        (.location, "Location", "What a site that has no remembered answer gets."),
+        (
+            .notifications, "Notifications",
+            "A site that asks before you click on it gets a quiet request in the address field."
+        ),
+        (.clipboardRead, "Clipboard", "Pasting yourself never needs an answer."),
+    ]
+
+    /// What sites get when they ask, and the answers the user asked to keep.
+    func privacyGroups() -> [(String, [SettingsRow])] {
+        let fallbacks = Self.capabilities.map { capability, title, help in
+            let menu = Dropdown(
+                ["Ask", "Block"],
+                label: title,
+                selectedIndex: permissions.value.fallback(for: capability) == .block ? 1 : 0
+            )
+            menu.keyboardFocus = .always
+            menu.onChange = { [permissions] in
+                permissions.setFallback($0 == 1 ? .block : .ask, for: capability)
+            }
+            return row(
+                title,
+                help: help,
+                identifier: "setting-permission-" + capability.rawValue,
+                control: menu
+            ) { [permissions] _ in
+                menu.selectedIndex = permissions.value.fallback(for: capability) == .block ? 1 : 0
+            }
+        }
+        let entries = permissions.value.entries
+        guard !entries.isEmpty else {
+            let none = SettingsRow(
+                "No remembered sites",
+                help: "An answer you ask Browser to remember for a site appears here."
+            )
+            none.automationIdentifier = "setting-remembered-none-row"
+            return [("When a site asks", fallbacks), ("Remembered sites", [none])]
+        }
+        let remembered = entries.enumerated().map { index, entry in
+            let title =
+                Self.capabilities.first { $0.0 == entry.capability }?.title ?? entry.capability.rawValue
+            let name = PermissionCopy.name(of: entry.site)
+            let menu = Dropdown(
+                ["Allow", "Block"],
+                label: "\(title) on \(name)",
+                selectedIndex: entry.answer == .block ? 1 : 0
+            )
+            menu.keyboardFocus = .always
+            menu.onChange = { [permissions] in
+                permissions.remember($0 == 1 ? .block : .allow, for: entry.capability, site: entry.site)
+            }
+            let forget = IconButton(.close, label: "Forget \(title) on \(name)", size: .field, help: "Forget")
+            forget.keyboardFocus = .always
+            forget.onPress = { [permissions] in permissions.forget(entry.capability, site: entry.site) }
+            forget.automationIdentifier = "setting-remembered-\(index)-forget"
+            return row(
+                name,
+                help: title,
+                identifier: "setting-remembered-\(index)",
+                control: RememberedControls(menu, forget),
+                keyView: menu,
+                also: [forget]
+            ) { [permissions] _ in
+                let answer = permissions.value.answer(for: entry.capability, site: entry.site)
+                menu.selectedIndex = answer == .block ? 1 : 0
+            }
+        }
+        return [("When a site asks", fallbacks), ("Remembered sites", remembered)]
+    }
+}
+
+/// The answer selector and the forget button of one remembered site. Assistive technology meets the
+/// two controls, and the selector carries the row's identifier.
+@MainActor
+private final class RememberedControls: NSView {
+    private let answer: Dropdown
+    private let forget: IconButton
+
+    init(_ menu: Dropdown, _ forget: IconButton) {
+        answer = menu
+        self.forget = forget
+        super.init(frame: .zero)
+        addSubview(answer)
+        addSubview(forget)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override var isFlipped: Bool { true }
+    override var intrinsicContentSize: NSSize {
+        let menu = answer.intrinsicContentSize
+        let side = forget.intrinsicContentSize.width
+        return NSSize(width: menu.width + Space.x8 + side, height: max(menu.height, side))
+    }
+    override var fittingSize: NSSize { intrinsicContentSize }
+
+    override func layout() {
+        super.layout()
+        let size = forget.intrinsicContentSize
+        forget.frame = NSRect(
+            x: bounds.width - size.width,
+            y: ((bounds.height - size.height) / 2).rounded(),
+            width: size.width,
+            height: size.height
+        )
+        answer.frame = NSRect(x: 0, y: 0, width: forget.frame.minX - Space.x8, height: bounds.height)
+    }
+
+    override func setAccessibilityIdentifier(_ identifier: String?) {
+        answer.setAccessibilityIdentifier(identifier)
+    }
+    override func accessibilityIdentifier() -> String { answer.accessibilityIdentifier() }
+}

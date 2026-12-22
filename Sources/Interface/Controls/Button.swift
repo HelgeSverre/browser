@@ -3,10 +3,13 @@ import AppKit
 public struct ButtonState: Hashable, Sendable {
     public var kind: Button.Kind
     public var interaction: InteractionOverride
+    /// Whether the button sits on a raised surface, where a secondary button needs a fill of its own.
+    public var isOnPanel: Bool
 
-    public init(kind: Button.Kind, interaction: InteractionOverride = []) {
+    public init(kind: Button.Kind, interaction: InteractionOverride = [], isOnPanel: Bool = false) {
         self.kind = kind
         self.interaction = interaction
+        self.isOnPanel = isOnPanel
     }
 }
 
@@ -63,9 +66,19 @@ public enum ButtonStyle {
                 glow: focused ? palette.glow : nil
             )
         }
+        /// A secondary button on a raised surface, which has the surface's colour around it.
+        func raised() -> ButtonAppearance {
+            ButtonAppearance(
+                fill: palette.button.mixed(with: palette.text, amount: shift),
+                ink: palette.text,
+                outline: focused ? palette.accent : palette.outline,
+                glow: focused ? palette.glow : nil
+            )
+        }
         return switch state.kind {
         case .primary: filled(palette.accent, palette.onAccent)
         case .destructive: filled(palette.danger, palette.onDanger)
+        case .secondary where state.isOnPanel: raised()
         case .secondary: plain(rest: palette.surface, outline: palette.border)
         case .quiet: plain(rest: .clear, outline: nil)
         }
@@ -126,6 +139,11 @@ public final class Button: KitControl {
         didSet { update() }
     }
 
+    /// Set for a button on a raised surface such as a popover.
+    public var isOnPanel = false {
+        didSet { if isOnPanel != oldValue { needsDisplay = true } }
+    }
+
     private let label = Label()
 
     public init(_ title: String, kind: Kind = .secondary, size: Size = .regular) {
@@ -139,7 +157,9 @@ public final class Button: KitControl {
         update()
     }
 
-    public var state: ButtonState { ButtonState(kind: kind, interaction: interaction) }
+    public var state: ButtonState {
+        ButtonState(kind: kind, interaction: interaction, isOnPanel: isOnPanel)
+    }
 
     private func update() {
         label.style = size.text

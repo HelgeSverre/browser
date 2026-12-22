@@ -273,6 +273,131 @@ struct PanelTests {
         #expect(!dropdown.accessibilityPerformShowMenu())
     }
 
+    @Test func aDropdownInsideAnInteractivePanelKeepsThePanelOpen() throws {
+        let host = host()
+        // A prompt with one selector, and room around it that is not the selector's.
+        var model = PermissionPromptModel(icon: .camera, tone: .quiet, title: "Camera is blocked")
+        model.permissions = [
+            PermissionPromptModel.Permission(
+                icon: .camera,
+                label: "Camera",
+                options: ["Ask", "Allow", "Block"],
+                selected: 0,
+                identifier: "camera"
+            )
+        ]
+        let prompt = PermissionPrompt(model)
+        let dropdown = try #require(prompt.firstKeyView as? Dropdown)
+        let outer = PopoverPanel(content: prompt, mode: .interactive, kind: .popover)
+        outer.initialFirstResponder = dropdown
+        var reasons: [PopoverDismissal] = []
+        outer.onDismissal = { reasons.append($0) }
+        outer.show(relativeTo: host.anchor)
+        #expect(outer.window.firstResponder === dropdown)
+
+        /// Opens the list as a press does. It takes key status, so the outer panel resigns it.
+        func openList() throws -> PopoverPanel {
+            dropdown.performPress()
+            let inner = try #require(dropdown.popover)
+            #expect(inner.isShown)
+            #expect(inner.window.parent === outer.window)
+            NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: outer.window)
+            return inner
+        }
+
+        // Choosing an option closes the list alone and gives the outer panel its focus back.
+        var inner = try openList()
+        #expect(outer.isShown)
+        inner.window.sendEvent(try key("\u{F701}", code: 125, in: inner.window))
+        inner.window.sendEvent(try key("\r", code: 36, in: inner.window))
+        #expect(!dropdown.isOpen)
+        #expect(dropdown.selectedIndex == 1)
+        #expect(outer.isShown)
+        #expect(outer.window.firstResponder === dropdown)
+
+        // Escape in the list closes the list alone, and so does a press on the outer panel.
+        inner = try openList()
+        inner.window.sendEvent(try key("\u{1B}", code: 53, in: inner.window))
+        #expect(!dropdown.isOpen && outer.isShown)
+        inner = try openList()
+        // A press in the list belongs to the outer panel too.
+        let inList = NSPoint(x: inner.surface.frame.midX, y: inner.surface.frame.midY)
+        outer.pointerWentDown(in: inner.window, at: inList)
+        #expect(outer.isShown)
+        let onSurface = NSPoint(x: outer.surface.frame.minX + 4, y: outer.surface.frame.minY + 4)
+        inner.pointerWentDown(in: outer.window, at: onSurface)
+        outer.pointerWentDown(in: outer.window, at: onSurface)
+        #expect(!dropdown.isOpen && outer.isShown)
+        #expect(reasons.isEmpty)
+
+        // When another window takes focus from the list, both close.
+        inner = try openList()
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: inner.window)
+        #expect(!dropdown.isOpen)
+        #expect(!outer.isShown)
+        #expect(reasons == [.lostKey])
+
+        // The outer panel closing takes an open list with it.
+        outer.show(relativeTo: host.anchor)
+        inner = try openList()
+        var innerReasons: [PopoverDismissal] = []
+        inner.onDismissal = { innerReasons.append($0) }
+        outer.dismiss()
+        #expect(!inner.isShown)
+        #expect(innerReasons == [.parentChanged])
+        #expect(reasons == [.lostKey, .programmatic])
+    }
+
+    @Test func aPanelTellsWhyItClosed() throws {
+        let host = host()
+        let popover = PopoverPanel(content: Button("Allow", kind: .primary), mode: .interactive)
+        var reasons: [PopoverDismissal] = []
+        var order: [String] = []
+        popover.onDismissal = {
+            reasons.append($0)
+            order.append("reason")
+        }
+        popover.onDismiss = { order.append("dismiss") }
+        let closings: [(PopoverDismissal, () throws -> Void)] = [
+            (.escape, { popover.window.sendEvent(try key("\u{1B}", code: 53, in: popover.window)) }),
+            (.outsidePress, { popover.pointerWentDown(in: host.window, at: NSPoint(x: 390, y: 10)) }),
+            (
+                .lostKey,
+                {
+                    NotificationCenter.default.post(
+                        name: NSWindow.didResignKeyNotification,
+                        object: popover.window
+                    )
+                }
+            ),
+            (
+                .parentChanged,
+                { NotificationCenter.default.post(name: NSWindow.didResizeNotification, object: host.window) }
+            ),
+            (.programmatic, { popover.dismiss() }),
+        ]
+        for (_, close) in closings {
+            popover.show(relativeTo: host.anchor)
+            #expect(popover.isShown)
+            try close()
+            #expect(!popover.isShown)
+        }
+        #expect(reasons == closings.map(\.0))
+        // The reason comes first, and each closing reports once to both.
+        #expect(order == Array(repeating: ["reason", "dismiss"], count: 5).flatMap { $0 })
+        #expect(Set(PopoverDismissal.allCases) == Set(reasons))
+
+        // A passive panel closes with its parent's focus and when the parent moves.
+        let passive = PopoverPanel(content: Button("Open"), mode: .passive)
+        var passiveReasons: [PopoverDismissal] = []
+        passive.onDismissal = { passiveReasons.append($0) }
+        passive.show(relativeTo: host.anchor)
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: host.window)
+        passive.show(relativeTo: host.anchor)
+        NotificationCenter.default.post(name: NSWindow.didMoveNotification, object: host.window)
+        #expect(passiveReasons == [.lostKey, .parentChanged])
+    }
+
     @Test func theTooltipShowsOneTextUnderItsAnchor() throws {
         let host = host(.dark)
         let tooltip = Tooltip()

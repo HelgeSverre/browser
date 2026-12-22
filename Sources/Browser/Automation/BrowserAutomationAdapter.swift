@@ -229,6 +229,7 @@ private struct LiveViewportSnapshot: Sendable {
     let tab: BrowserTab
     let content: Content
     let mediaCapture: any ScriptMediaCaptureProvider
+    let permissions: any ScriptPermissionProvider
     let viewportSize: CGSize
     let scale: Double
     let scrollOffset: Double
@@ -1125,6 +1126,22 @@ actor BrowserAutomationAdapter: AutomationBackend {
         await snapshot.content.automationSetGeolocation(geolocation)
     }
 
+    func setPermission(_ name: String, to state: ScriptPermissionState, origin: String?) async throws {
+        await MainActor.run { [browser] in
+            guard let browser else { return }
+            browser.automationPermissions.set(name, to: state, origin: origin)
+            for tab in browser.tabs { tab.permissions.automationChanged() }
+        }
+    }
+
+    func resetPermissions() async throws {
+        await MainActor.run { [browser] in
+            guard let browser else { return }
+            browser.automationPermissions.reset()
+            for tab in browser.tabs { tab.permissions.automationChanged() }
+        }
+    }
+
     func setOffline(targetId: String, offline: Bool) async throws {
         let snapshot = try await resolveSnapshot(for: targetId)
         await snapshot.content.automationSetOffline(offline)
@@ -1256,6 +1273,7 @@ actor BrowserAutomationAdapter: AutomationBackend {
             tab: tab,
             content: tab.viewport.content,
             mediaCapture: tab.automationMediaCapture,
+            permissions: tab.permissions,
             viewportSize: viewportSize,
             scale: scale,
             scrollOffset: tab.viewport.currentScrollOffset,
@@ -1358,6 +1376,7 @@ extension Content {
             visibility: visibility,
             networkLog: networkLog,
             mediaCapture: snapshot.mediaCapture,
+            permissions: snapshot.permissions,
             waitingFor: .interactive,
             automation: makeAutomationOptions(
                 targetId: snapshot.targetId,
@@ -1439,6 +1458,7 @@ extension Content {
             visibility: visibility,
             networkLog: networkLog,
             mediaCapture: snapshot.mediaCapture,
+            permissions: snapshot.permissions,
             waitingFor: completion,
             automation: options,
             isolation: self

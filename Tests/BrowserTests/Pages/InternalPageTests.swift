@@ -10,6 +10,7 @@ struct InternalPageTests {
         (.settings(.tabs), "about:settings/tabs"),
         (.settings(.bookmarks), "about:settings/bookmarks"),
         (.settings(.search), "about:settings/search"),
+        (.settings(.privacy), "about:settings/privacy"),
         (.settings(.history), "about:settings/history"),
         (.settings(.downloads), "about:settings/downloads"),
     ])
@@ -54,7 +55,7 @@ struct InternalPageTests {
         }
         #expect(
             InternalPage.SettingsSection.allCases.map(\.title) == [
-                "Appearance", "Tabs", "Bookmarks", "Search", "History", "Downloads",
+                "Appearance", "Tabs", "Bookmarks", "Search", "Privacy", "History", "Downloads",
             ]
         )
     }

@@ -197,6 +197,8 @@ public actor HeadlessBrowserHost: AutomationBackend {
     private let defaultViewport: CGSize
     private let sessionFactory: @Sendable () -> BrowserSession
     private let mediaCaptureFactory: @Sendable () -> (any ScriptMediaCaptureProvider)?
+    /// The permission answers the client set. Every page of every target asks here.
+    private let permissions = AutomationPermissions()
     private let axTreeProvider: AXTreeProvider?
     private nonisolated let eventBus = AutomationEventBus()
     private nonisolated let dialogs: DialogCoordinator
@@ -278,6 +280,7 @@ public actor HeadlessBrowserHost: AutomationBackend {
             eventBus: eventBus,
             dialogs: dialogs,
             mediaCapture: mediaCaptureFactory(),
+            permissions: permissions,
             axTreeProvider: axTreeProvider
         )
         targets[targetId] = target
@@ -809,6 +812,14 @@ public actor HeadlessBrowserHost: AutomationBackend {
         await target.setGeolocation(geolocation)
     }
 
+    public func setPermission(_ name: String, to state: ScriptPermissionState, origin: String?) async throws {
+        permissions.set(name, to: state, origin: origin)
+    }
+
+    public func resetPermissions() async throws {
+        permissions.reset()
+    }
+
     public func setOffline(targetId: String, offline: Bool) async throws {
         let target = try requireTarget(targetId)
         await target.setOffline(offline)
@@ -951,6 +962,7 @@ private actor HeadlessTarget {
     private let eventBus: AutomationEventBus
     private let dialogs: DialogCoordinator
     private let mediaCapture: (any ScriptMediaCaptureProvider)?
+    private let permissions: any ScriptPermissionProvider
     private let axTreeProvider: HeadlessBrowserHost.AXTreeProvider?
 
     private var page: Page?
@@ -1006,6 +1018,7 @@ private actor HeadlessTarget {
         eventBus: AutomationEventBus,
         dialogs: DialogCoordinator,
         mediaCapture: (any ScriptMediaCaptureProvider)?,
+        permissions: any ScriptPermissionProvider,
         axTreeProvider: HeadlessBrowserHost.AXTreeProvider?
     ) {
         self.targetId = targetId
@@ -1019,6 +1032,7 @@ private actor HeadlessTarget {
         self.eventBus = eventBus
         self.dialogs = dialogs
         self.mediaCapture = mediaCapture
+        self.permissions = permissions
         self.axTreeProvider = axTreeProvider
         self.networkLog.isRecording = true
         self.networkTask = Self.startNetworkForwarder(
@@ -1119,6 +1133,7 @@ private actor HeadlessTarget {
                 visibility: visibility,
                 networkLog: networkLog,
                 mediaCapture: mediaCapture,
+                permissions: permissions,
                 waitingFor: completion,
                 automation: options
             )

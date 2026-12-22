@@ -14,6 +14,7 @@ enum Control: String, CaseIterable, Sendable {
     case textField, toggle, compactCheckbox, segmentedControl, slider, dropdown, swatchPicker
     case listPanel, menuPanel, treeView, panelSurface, card, settingsRow, sectionHeader, tooltip
     case startSearchField, favoriteTile, groupChip, startCustomizeButton, startEmptyState
+    case statusChip, levelMeter, radioList, detailCheckbox
 
     @MainActor func make() -> NSView {
         switch self {
@@ -44,6 +45,11 @@ enum Control: String, CaseIterable, Sendable {
         case .groupChip: GroupChip("Reading", count: 3, hue: .teal)
         case .startCustomizeButton: StartCustomizeButton()
         case .startEmptyState: StartEmptyState()
+        case .statusChip: StatusChip(icons: [.camera], title: "Camera", tone: .ask)
+        case .levelMeter: LevelMeter(level: 0.4)
+        case .radioList:
+            RadioList([RadioList.Item("System default", detail: "Built-in Speakers")], label: "Sound output")
+        case .detailCheckbox: DetailCheckbox("Remember for this site", detail: "Kept until you change it.")
         }
     }
 
@@ -61,13 +67,14 @@ enum Control: String, CaseIterable, Sendable {
 
     var role: NSAccessibility.Role {
         switch self {
-        case .button, .iconButton, .pill, .itemButton: .button
+        case .button, .iconButton, .pill, .itemButton, .statusChip: .button
+        case .levelMeter: .levelIndicator
         case .startSearchField, .favoriteTile, .groupChip, .startCustomizeButton: .button
         case .tabItem: .radioButton
         case .spinner: .progressIndicator
         case .textField: .textField
-        case .toggle, .compactCheckbox: .checkBox
-        case .segmentedControl, .swatchPicker: .radioGroup
+        case .toggle, .compactCheckbox, .detailCheckbox: .checkBox
+        case .segmentedControl, .swatchPicker, .radioList: .radioGroup
         case .slider: .slider
         case .dropdown: .popUpButton
         case .listPanel: .list
@@ -82,7 +89,8 @@ enum Control: String, CaseIterable, Sendable {
     var hasValue: Bool {
         switch self {
         case .iconButton, .tabItem, .textField, .toggle, .compactCheckbox, .segmentedControl, .slider,
-            .dropdown, .swatchPicker, .sectionHeader, .tooltip, .favoriteTile, .groupChip:
+            .dropdown, .swatchPicker, .sectionHeader, .tooltip, .favoriteTile, .groupChip, .levelMeter,
+            .radioList, .detailCheckbox:
             true
         default: false
         }
@@ -91,7 +99,8 @@ enum Control: String, CaseIterable, Sendable {
     var action: ControlAction {
         switch self {
         case .button, .iconButton, .tabItem, .pill, .itemButton, .toggle, .compactCheckbox, .dropdown,
-            .startSearchField, .favoriteTile, .groupChip, .startCustomizeButton:
+            .startSearchField, .favoriteTile, .groupChip, .startCustomizeButton, .statusChip,
+            .detailCheckbox:
             .press
         case .slider: .increment
         default: .none
@@ -104,7 +113,7 @@ enum Control: String, CaseIterable, Sendable {
         case .button, .textField: 32
         case .iconButton, .segmentedControl, .dropdown: 30
         case .tabItem: 28
-        case .pill, .toggle: 22
+        case .pill, .toggle, .statusChip: 22
         case .groupChip: 26
         case .startCustomizeButton: 28
         case .itemButton, .compactCheckbox: 24

@@ -5,6 +5,8 @@ import AppKit
 /// A passive panel never takes keyboard focus: the parent's field keeps it and forwards keys.
 /// An interactive panel becomes key and takes text input while the parent stays the main window;
 /// it closes when it stops being key, and then gives focus back to the view that had it.
+/// An interactive panel opened from another one, such as the list of a dropdown in a prompt, takes
+/// key status from it without closing it, and gives it back on closing.
 ///
 /// Both kinds copy the anchor's theme and appearance, because a child window has no ancestor in
 /// the window it was opened from.
@@ -38,6 +40,9 @@ public final class PopoverPanel: NSObject {
 
     /// Called once each time the panel closes, however it was closed.
     public var onDismiss: (() -> Void)?
+
+    /// Called once each time the panel closes, before `onDismiss`, with the reason.
+    public var onDismissal: ((PopoverDismissal) -> Void)?
 
     /// The tallest the panel is shown when its content is `ScrollingContent`; taller content scrolls.
     /// Nil allows the height of the screen's visible area less `screenMargin` above and below.
@@ -85,7 +90,7 @@ public final class PopoverPanel: NSObject {
         panel.hasShadow = false
         panel.hidesOnDeactivate = false
         panel.contentView = root
-        panel.onEscape = { [weak self] in self?.dismiss() }
+        panel.onEscape = { [weak self] in self?.close(.escape) }
         root.addSubview(surface)
     }
 
@@ -181,7 +186,9 @@ public final class PopoverPanel: NSObject {
     }
 
     /// Closes the panel. An interactive panel gives keyboard focus back to the view that had it.
-    public func dismiss() {
+    public func dismiss() { close(.programmatic) }
+
+    private func close(_ reason: PopoverDismissal) {
         guard isShown else { return }
         isShown = false
         if let event = NSApp.currentEvent, event.type == .leftMouseDown {
@@ -194,7 +201,7 @@ public final class PopoverPanel: NSObject {
         themeObservation = nil
         // A panel opened from this one, such as a menu of one of its rows, closes with it.
         Self.open.remove(self)
-        for other in Self.open.allObjects where other.parent === panel { other.dismiss() }
+        for other in Self.open.allObjects where other.parent === panel { other.close(.parentChanged) }
         let parent = parent
         // When another window took key status, it keeps it.
         let wasKey = panel.isKeyWindow
@@ -212,12 +219,29 @@ public final class PopoverPanel: NSObject {
             {
                 parent.makeFirstResponder(savedResponder)
             }
-            if wasKey { parent.makeKey() }
+            if wasKey {
+                parent.makeKey()
+            } else if reason == .lostKey {
+                // Focus went to another window, so the panel this one was opened from has lost it too.
+                Self.open.allObjects.first { $0.panel === parent }?.closeUnlessKey()
+            }
         }
         savedResponder = nil
         self.parent = nil
         anchor = nil
+        onDismissal?(reason)
         onDismiss?()
+    }
+
+    /// Whether an interactive panel opened from this one is showing. It holds key status in this
+    /// panel's place.
+    private var hasInteractiveChild: Bool {
+        Self.open.allObjects.contains { $0.parent === panel && $0.mode == .interactive && $0.isShown }
+    }
+
+    private func closeUnlessKey() {
+        guard mode == .interactive, !panel.isKeyWindow, !hasInteractiveChild else { return }
+        close(.lostKey)
     }
 
     // MARK: Theme
@@ -244,30 +268,30 @@ public final class PopoverPanel: NSObject {
         let center = NotificationCenter.default
         switch mode {
         case .passive:
-            for name in [NSWindow.didResignKeyNotification, NSWindow.didMoveNotification] {
-                center.addObserver(self, selector: #selector(close(_:)), name: name, object: parent)
-            }
+            center.addObserver(
+                self,
+                selector: #selector(lostKey(_:)),
+                name: NSWindow.didResignKeyNotification,
+                object: parent
+            )
+            center.addObserver(
+                self,
+                selector: #selector(parentChanged(_:)),
+                name: NSWindow.didMoveNotification,
+                object: parent
+            )
         case .interactive:
             // Showing the panel makes the parent resign key, so only the panel's own status counts.
             center.addObserver(
                 self,
-                selector: #selector(close(_:)),
+                selector: #selector(lostKey(_:)),
                 name: NSWindow.didResignKeyNotification,
                 object: panel
             )
         }
-        center.addObserver(
-            self,
-            selector: #selector(close(_:)),
-            name: NSWindow.didResizeNotification,
-            object: parent
-        )
-        center.addObserver(
-            self,
-            selector: #selector(close(_:)),
-            name: NSWindow.willCloseNotification,
-            object: parent
-        )
+        for name in [NSWindow.didResizeNotification, NSWindow.willCloseNotification] {
+            center.addObserver(self, selector: #selector(parentChanged(_:)), name: name, object: parent)
+        }
 
         var ancestor: NSView? = anchor
         while let view = ancestor, !(view is ThemeRoot) { ancestor = view.superview }
@@ -288,7 +312,13 @@ public final class PopoverPanel: NSObject {
         }
     }
 
-    @objc private func close(_ notification: Notification) { dismiss() }
+    @objc private func lostKey(_ notification: Notification) {
+        // A panel opened from this one took key status and gives it back when it closes.
+        if mode == .interactive, hasInteractiveChild { return }
+        close(.lostKey)
+    }
+
+    @objc private func parentChanged(_ notification: Notification) { close(.parentChanged) }
 
     /// What a press of a pointer button does to the panel, wherever in the application it is: in
     /// `pressed` at `location` in that window's coordinates. The panel's monitor calls it.
@@ -298,7 +328,7 @@ public final class PopoverPanel: NSObject {
         var window = pressed
         while let current = window, current !== panel { window = current.parent }
         if window === panel {
-            if pressed === panel, !surface.frame.contains(location) { dismiss() }
+            if pressed === panel, !surface.frame.contains(location) { close(.outsidePress) }
             return
         }
         // A press on the anchor is left to its owner, which closes or toggles the panel.
@@ -307,7 +337,7 @@ public final class PopoverPanel: NSObject {
         {
             return
         }
-        dismiss()
+        close(.outsidePress)
     }
 
     /// The parent's first responder in a form that can be made first responder again: a field

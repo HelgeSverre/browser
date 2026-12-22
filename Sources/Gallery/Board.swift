@@ -18,5 +18,6 @@ struct Board: Sendable {
         Board(name: "bookmarks", build: bookmarks),
         Board(name: "console", build: console),
         Board(name: "network", build: network),
+        Board(name: "permissions", build: permissions),
     ]
 }

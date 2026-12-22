@@ -37,9 +37,10 @@ extension BiDiRouter {
         ]
     }
 
-    func handleSessionEnd(client: any WebSocketClient) -> JSONValue {
+    func handleSessionEnd(client: any WebSocketClient) async -> JSONValue {
         sessions.removeValue(forKey: client.id)
         subscriptions.removeAll { $0.clientID == client.id }
+        await permissionClients.release(client.id)
         return [:]
     }
 

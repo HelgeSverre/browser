@@ -154,6 +154,58 @@ import Testing
         #expect(page.title == #"read:"copied snippet\nsecond line""#)
     }
 
+    @Test(arguments: [
+        (ScriptPermissionState.prompt, ScriptPermissionState.granted, "text:kept|items:text/plain", 1),
+        (.prompt, .denied, "text:NotAllowedError|items:NotAllowedError", 1),
+        (.prompt, .prompt, "text:NotAllowedError|items:NotAllowedError", 1),
+        (.denied, .granted, "text:NotAllowedError|items:NotAllowedError", 0),
+        (.granted, .denied, "text:kept|items:text/plain", 0),
+    ])
+    func clipboardReadsFollowTheHostPermission(
+        initial: ScriptPermissionState,
+        reply: ScriptPermissionState,
+        expected: String,
+        prompts: Int
+    ) async throws {
+        let provider = TestPermissionProvider(
+            ["clipboard-read": initial],
+            reply: reply,
+            repliesOnBackgroundQueue: true
+        )
+        let page = Page(
+            html: """
+                <button id=read>Read</button>
+                <script>
+                  document.getElementById("read").addEventListener("click", async () => {
+                    const text = navigator.clipboard.readText().then(value => value, e => e.name);
+                    const items = navigator.clipboard.read().then(
+                      list => list.map(item => item.types.join(",")).join(";"), e => e.name);
+                    document.title = "text:" + await text + "|items:" + await items;
+                  });
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        page.permissions = provider
+        page.clipboard.writeText("kept")
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(
+            session: session,
+            viewport: LayoutViewport(size: CGSize(width: 300, height: 200))
+        )
+        let readButton = try #require(page.document.descendants.first { $0["id"] == "read" })
+        try await clickElement(readButton, on: page, session: session)
+        try await waitForResult(on: page, session: session) { $0.title.hasPrefix("text:") }
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == expected)
+        // Both reads were waiting on the same question, so the host is asked once.
+        let requests = provider.requests
+        #expect(requests.count == prompts)
+        #expect(requests.allSatisfy { $0.name == "clipboard-read" && $0.origin == "https://example.test" })
+        #expect(requests.allSatisfy { $0.hasTransientActivation })
+    }
+
     @Test func asyncWriteAndReadSupportMultiTypeClipboardItemsAndRejectInvalidTypes() async throws {
         let page = Page(
             html: """

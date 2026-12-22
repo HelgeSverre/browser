@@ -19,20 +19,33 @@ final class BrowserDisplayCapture: @unchecked Sendable {
 
     private struct Request {
         let id: UUID
+        let origin: String
         let completion: Completion
         var stage: RequestStage
     }
 
     private let lock = NSLock()
+    private let permissions: TabPermissions
     private var request: Request?
     private var sources: [ObjectIdentifier: BrowserDisplayCaptureSource] = [:]
+    private var sharedLabel: String?
+
+    init(permissions: TabPermissions) { self.permissions = permissions }
+
+    /// The name of the surface being shared, as the macOS picker reported it.
+    var shared: String? { lock.withLock { sources.isEmpty ? nil : sharedLabel } }
+
+    /// Ends every shared surface. A picker that is still open stays open.
+    func stopSources() {
+        let live = lock.withLock { Array(sources.values) }
+        for source in live { source.stop() }
+    }
 
     func requestDisplayCapture(origin: String, completion: @escaping Completion) {
-        _ = origin
         let id = UUID()
         let accepted = lock.withLock { () -> Bool in
             guard request == nil else { return false }
-            request = Request(id: id, completion: completion, stage: .starting)
+            request = Request(id: id, origin: origin, completion: completion, stage: .starting)
             return true
         }
         guard accepted else {
@@ -66,9 +79,9 @@ final class BrowserDisplayCapture: @unchecked Sendable {
     func cancelAll() {
         let (request, sources) = lock.withLock { () -> (Request?, [BrowserDisplayCaptureSource]) in
             defer { self.request = nil }
-            defer { self.sources.removeAll() }
             return (self.request, Array(self.sources.values))
         }
+        // Each source leaves the table through its end handler, which also reports the end.
         for source in sources { source.stop() }
         guard let request else { return }
         request.completion(.failure(ScriptDisplayCaptureError.cancelled))
@@ -94,31 +107,35 @@ final class BrowserDisplayCapture: @unchecked Sendable {
     private func complete(id: UUID, result: Result<ScriptDisplayCaptureResult, any Error>) {
         // Removing the request under the same lock as cancelAll means
         // exactly one path owns the completion.
-        let completion: Completion? = lock.withLock {
+        let request: Request? = lock.withLock {
             guard let request, request.id == id else { return nil }
             self.request = nil
             if case .success(let capture) = result,
                 let source = capture.source as? BrowserDisplayCaptureSource
             {
                 sources[ObjectIdentifier(source)] = source
+                sharedLabel = capture.label
             }
-            return request.completion
+            return request
         }
 
-        guard let completion else { return }
+        guard let request else { return }
         if case .success(let capture) = result,
             let source = capture.source as? BrowserDisplayCaptureSource
         {
+            let origin = request.origin
+            permissions.began(.screen, origin: origin)
             _ = source.addEndHandler { [weak self, weak source] in
                 guard let source else { return }
-                self?.remove(source)
+                self?.remove(source, origin: origin)
             }
         }
-        completion(result)
+        request.completion(result)
     }
 
-    private func remove(_ source: BrowserDisplayCaptureSource) {
-        _ = lock.withLock { sources.removeValue(forKey: ObjectIdentifier(source)) }
+    private func remove(_ source: BrowserDisplayCaptureSource, origin: String) {
+        guard lock.withLock({ sources.removeValue(forKey: ObjectIdentifier(source)) }) != nil else { return }
+        permissions.ended(.screen, origin: origin)
     }
 }
 

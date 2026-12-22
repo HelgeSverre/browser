@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Settings: Privacy, site permissions</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width: 100%; min-height: 100vh; box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 16px 40px; padding: 40px; background: {{t.page}}; color: {{t.text}}; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', Inter, system-ui, sans-serif; font-size: 13px; line-height: 1.35">
+<nav aria-label="Settings sections" style="flex: 1 1 200px; display: flex; flex-direction: column; gap: 2px">
+<h2 style="margin: 0 0 12px; padding: 0 10px; font-size: 15px; font-weight: 600">Settings</h2>
+<sc-for list="{{nav}}" as="n" hint-placeholder-count="7">
+<a href="#privacy" style="display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; border-radius: 8px; text-decoration: none; font-weight: {{n.weight}}; background: {{n.bg}}; color: {{n.fg}}">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{n.d}}"></path></svg>
+<span>{{n.label}}</span>
+</a>
+</sc-for>
+</nav>
+
+<main id="privacy" style="flex: 999 1 560px; min-width: 0; max-width: 720px; display: flex; flex-direction: column; gap: 28px">
+<h1 style="margin: 0; font-size: 28px; font-weight: 600; letter-spacing: -0.01em">Privacy</h1>
+<sc-for list="{{sections}}" as="sec" hint-placeholder-count="2">
+<section style="display: flex; flex-direction: column; gap: 10px">
+<h2 style="margin: 0; font-size: 12px; font-weight: 600; color: {{sec.muted}}">{{sec.title}}</h2>
+<div style="display: flex; flex-direction: column; border-radius: 12px; background: {{sec.card}}; box-shadow: inset 0 0 0 1px {{sec.border}}">
+<sc-for list="{{sec.rows}}" as="r" hint-placeholder-count="4">
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; min-height: 60px; box-sizing: border-box; padding: 10px 16px; border-top: {{r.rule}}">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none; color: {{r.text2}}"><path d="{{r.d}}"></path></svg>
+<div style="flex: 1 1 240px; display: flex; flex-direction: column; gap: 2px">
+<span style="font-weight: 500">{{r.label}}</span>
+<span style="font-size: 12px; color: {{r.text2}}">{{r.help}}</span>
+</div>
+<sc-if value="{{r.isSelect}}" hint-placeholder-val="{{true}}">
+<button aria-label="{{r.aria}}" style="all: unset; box-sizing: border-box; width: 150px; height: 30px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 10px; border-radius: 8px; cursor: pointer; background: {{r.field}}; box-shadow: inset 0 0 0 1px {{r.border}}">
+<span>{{r.value}}</span>
+<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg>
+</button>
+</sc-if>
+<sc-if value="{{r.isText}}" hint-placeholder-val="{{false}}">
+<span style="width: 150px; box-sizing: border-box; padding: 0 10px; color: {{r.text2}}">{{r.value}}</span>
+</sc-if>
+<sc-if value="{{r.isSite}}" hint-placeholder-val="{{false}}">
+<button aria-label="{{r.removeAria}}" style="all: unset; flex: none; width: 30px; height: 30px; display: grid; place-items: center; border-radius: 7px; cursor: pointer; color: {{r.text2}}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"></path></svg></button>
+</sc-if>
+</div>
+</sc-for>
+</div>
+</section>
+</sc-for>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":1280,"height":860}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const light = this.props.theme === 'light';
+    const t = light
+      ? { page: '#F3F4F6', card: '#FFFFFF', field: '#FBFBFC', border: '#CFD2D8', text: '#1B1C1F', text2: '#4E5259', text3: '#5F636B', hover: '#E1E3E8' }
+      : { page: '#111214', card: '#1C1D21', field: '#0F1012', border: '#34373E', text: '#ECEDEF', text2: '#B1B5BD', text3: '#8E939D', hover: '#26282D' };
+    const I = {
+      camera: 'M3 7h11v10H3zM14 10.5l7-3.5v10l-7-3.5',
+      mic: 'M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM6 11a6 6 0 0 0 12 0M12 17v4',
+      screen: 'M3 5h18v11H3zM8 20h8M12 16v4',
+      bell: 'M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20a2 2 0 0 0 4 0',
+      pin: 'M12 21s-6-5.6-6-10a6 6 0 0 1 12 0c0 4.4-6 10-6 10zM12 9a2 2 0 1 0 0 4 2 2 0 0 0 0-4z',
+      speaker: 'M4 9h4l5-4v14l-5-4H4zM16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11',
+      globe: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18',
+    };
+    const row = (d, label, help, kind, value) => Object.assign({}, t, {
+      d, label, help, value, aria: label + ': ' + value, removeAria: 'Forget ' + label + ', ' + help,
+      isSelect: kind !== 'text', isText: kind === 'text', isSite: kind === 'site',
+    });
+    const section = (title, rows) => ({
+      title, muted: t.text3, card: t.card, border: t.border,
+      rows: rows.map((r, i) => Object.assign(r, { rule: i ? '1px solid ' + t.border : 'none' })),
+    });
+    const nav = [
+      ['Appearance', 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M19 5l-1.5 1.5M6.5 17.5L5 19'],
+      ['Tabs', 'M4 9h16v10H4zM4 9V5h7v4'],
+      ['Bookmarks', 'M7 4h10v16l-5-4-5 4z'],
+      ['Search', 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4'],
+      ['Privacy', 'M12 3l8 3v6c0 4.5-3.2 7.9-8 9-4.8-1.1-8-4.5-8-9V6z'],
+      ['Downloads', 'M12 4v11M7 11l5 5 5-5M5 20h14'],
+      ['History', 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2'],
+    ];
+    return {
+      t,
+      nav: nav.map((n) => {
+        const on = n[0] === 'Privacy';
+        return { label: n[0], d: n[1], bg: on ? t.hover : 'transparent', fg: on ? t.text : t.text2, weight: on ? 600 : 400 };
+      }),
+      sections: [
+        section('When a site asks', [
+          row(I.camera, 'Camera', 'Sites you have not decided on.', 'select', 'Ask'),
+          row(I.mic, 'Microphone', 'Sites you have not decided on.', 'select', 'Ask'),
+          row(I.pin, 'Location', 'Sites you have not decided on.', 'select', 'Ask'),
+          row(I.bell, 'Notifications', 'A site that asks before you click on it gets a quiet request in the address field.', 'select', 'Ask'),
+          row(I.screen, 'Screen sharing', 'You choose what to share in the macOS picker.', 'text', 'Always asks'),
+          row(I.speaker, 'Sound output', 'You choose the output from a list.', 'text', 'Always asks'),
+        ]),
+        section('Remembered sites', [
+          row(I.globe, 'example.org', 'Camera', 'site', 'Allow'),
+          row(I.globe, 'example.org', 'Microphone', 'site', 'Allow'),
+          row(I.globe, 'news.example', 'Notifications', 'site', 'Block'),
+        ]),
+      ],
+    };
+  }
+}
+</script>
+</body>
+</html>

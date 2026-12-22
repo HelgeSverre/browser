@@ -46,6 +46,7 @@ public actor CDPRouter: AutomationProtocolRouter {
     }
 
     let backend: any AutomationBackend
+    let permissionClients: AutomationPermissionClients
 
     var connections: [UUID: ClientConnection] = [:]
     var defaultContextIds: [String: Int] = [:]
@@ -65,6 +66,7 @@ public actor CDPRouter: AutomationProtocolRouter {
 
     public init(backend: any AutomationBackend) {
         self.backend = backend
+        permissionClients = AutomationPermissionClients(backend)
     }
 
     deinit {
@@ -88,6 +90,7 @@ public actor CDPRouter: AutomationProtocolRouter {
 
     public func clientDisconnected(_ clientID: UUID) async {
         connections.removeValue(forKey: clientID)
+        await permissionClients.release(clientID)
     }
 
     public func client(_ client: any WebSocketClient, didReceiveText text: String) async {

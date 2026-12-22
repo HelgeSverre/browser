@@ -11,13 +11,20 @@ enum InternalPageView {
     static func make(
         _ page: InternalPage,
         settings: Store<Settings>,
+        permissions: Store<SitePermissions>,
         history: HistoryController,
         show: @escaping @MainActor (InternalPage) -> Void
     ) -> NSView {
         switch page {
         case .start: StartPage()
         case .settings(let section):
-            SettingsPage(section: section, settings: settings, history: history, show: show)
+            SettingsPage(
+                section: section,
+                settings: settings,
+                permissions: permissions,
+                history: history,
+                show: show
+            )
         }
     }
 }

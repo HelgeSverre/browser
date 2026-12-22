@@ -6,7 +6,16 @@ import JavaScript
 /// Exposed in both Window and DedicatedWorker realms.
 /// `Notification.requestPermission` is Window-only per §4.2.
 enum ScriptNotifications {
-    static let permission = "default"
+    /// The Notifications permission string for a host answer; without one, or
+    /// while the host would still prompt, the permission is "default".
+    private static func permission(_ state: ScriptPermissionState?) -> String {
+        switch state {
+        case .granted: "granted"
+        case .denied: "denied"
+        case .prompt, nil: "default"
+        }
+    }
+
     static let maxActions = 0
 
     private static let validDirections: Set<String> = ["auto", "ltr", "rtl"]
@@ -93,8 +102,10 @@ enum ScriptNotifications {
         events: EventInterfaces,
         fetches: ScriptFetches? = nil,
         timers: ScriptTimers,
-        isWindow: Bool
+        isWindow: Bool,
+        permissions gate: ScriptPermissionGate? = nil
     ) {
+        let gate = isWindow ? gate : nil
         let realm = RealmState()
         timers.onCancelAll { realm.closed = true }
         let freeze = context.objectFreeze()
@@ -215,7 +226,8 @@ enum ScriptNotifications {
 
             // WHATWG Notifications §4.3 show steps: when permission is not "granted",
             // queue a task to fire an "error" event instead of firing synchronously.
-            if permission != "granted" {
+            // Presenting a permitted notification belongs to the host.
+            if gate?.state(for: "notifications") != .granted {
                 timers.queueTask(for: object) { [weak events] _ in
                     guard let events, !realm.closed else { return }
                     guard let current = object.hostState as? NotificationState, !current.closed else {
@@ -287,7 +299,9 @@ enum ScriptNotifications {
 
         // Static attributes and Window-only requestPermission().
         if case .object(let constructor) = interface.prototype["constructor"] {
-            constructor.defineThrowingAccessor("permission") { .string(permission) }
+            constructor.defineThrowingAccessor("permission") {
+                .string(permission(gate?.state(for: "notifications")))
+            }
             constructor.defineThrowingAccessor("maxActions") { .number(Double(maxActions)) }
             if isWindow {
                 constructor["requestPermission"] = .object(
@@ -308,12 +322,13 @@ enum ScriptNotifications {
                                     callback = nil
                                 }
                                 guard let timers, let constructor, !realm.closed else {
-                                    try context.resolve(promise, with: .string(permission))
+                                    try context.resolve(promise, with: .string(permission(nil)))
                                     return
                                 }
-                                timers.queueTask(for: constructor) { [weak context, weak events] _ in
+                                // Runs as a task: the legacy callback first, then the promise.
+                                let settle = { [weak context, weak events] (state: ScriptPermissionState?) in
                                     guard let context, !realm.closed else { return }
-                                    let result = JSValue.string(permission)
+                                    let result = JSValue.string(permission(state))
                                     if let callback {
                                         if let events {
                                             try? events.invoke(callback, arguments: [result])
@@ -326,6 +341,11 @@ enum ScriptNotifications {
                                         }
                                     }
                                     try? context.resolve(promise, with: result)
+                                }
+                                // A host that would prompt is asked, and its reply settles the request.
+                                let state = gate?.resolve("notifications", whenAsked: settle)
+                                if state != .prompt {
+                                    timers.queueTask(for: constructor) { _ in settle(state) }
                                 }
                             } catch {
                                 if let thrown = take() {

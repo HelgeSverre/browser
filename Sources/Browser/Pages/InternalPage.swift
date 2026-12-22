@@ -5,7 +5,7 @@ import Foundation
 enum InternalPage: Hashable, Sendable, CaseIterable {
     /// The settings sections the settings page shows, in navigation order.
     enum SettingsSection: String, Hashable, Sendable, CaseIterable {
-        case appearance, tabs, bookmarks, search, history, downloads
+        case appearance, tabs, bookmarks, search, privacy, history, downloads
 
         var title: String {
             switch self {
@@ -13,6 +13,7 @@ enum InternalPage: Hashable, Sendable, CaseIterable {
             case .tabs: "Tabs"
             case .bookmarks: "Bookmarks"
             case .search: "Search"
+            case .privacy: "Privacy"
             case .history: "History"
             case .downloads: "Downloads"
             }

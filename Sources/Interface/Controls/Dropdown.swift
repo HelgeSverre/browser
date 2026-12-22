@@ -4,10 +4,13 @@ public struct DropdownState: Hashable, Sendable {
     /// Whether the list of options is showing.
     public var isOpen: Bool
     public var interaction: InteractionOverride
+    /// Whether the dropdown sits on a raised surface, where its ring is the surface's outline.
+    public var isOnPanel: Bool
 
-    public init(isOpen: Bool = false, interaction: InteractionOverride = []) {
+    public init(isOpen: Bool = false, interaction: InteractionOverride = [], isOnPanel: Bool = false) {
         self.isOpen = isOpen
         self.interaction = interaction
+        self.isOnPanel = isOnPanel
     }
 }
 
@@ -28,11 +31,12 @@ public enum DropdownStyle {
     public static func resolve(_ state: DropdownState, _ theme: Theme) -> DropdownAppearance {
         let palette = theme.palette
         let interaction = state.interaction
+        let rest = state.isOnPanel ? palette.outline : palette.border
         if interaction.contains(.disabled) {
             return DropdownAppearance(
                 fill: palette.field,
                 ink: palette.disabled,
-                outline: palette.border,
+                outline: rest,
                 glow: nil
             )
         }
@@ -43,7 +47,7 @@ public enum DropdownStyle {
             ink: palette.text,
             outline: ringed
                 ? palette.accent
-                : interaction.isDisjoint(with: [.hovered, .pressed]) ? palette.border : palette.text3,
+                : interaction.isDisjoint(with: [.hovered, .pressed]) ? rest : palette.text3,
             glow: ringed ? palette.glow : nil
         )
     }
@@ -82,6 +86,31 @@ public final class Dropdown: KitControl {
     /// The name of the setting, read by assistive technology.
     public var label: String
 
+    /// How large the button is drawn.
+    public enum Size: Sendable, CaseIterable {
+        /// A setting of a page or a panel.
+        case regular
+        /// One of several answers in rows of a panel.
+        case compact
+
+        public var height: CGFloat { self == .regular ? DropdownStyle.height : Height.row }
+        public var radius: CGFloat { self == .regular ? DropdownStyle.radius : Radius.tab }
+        public var text: TextStyle { self == .regular ? DropdownStyle.text : .compact }
+    }
+
+    public var size = Size.regular {
+        didSet {
+            guard size != oldValue else { return }
+            title.style = size.text
+            update()
+        }
+    }
+
+    /// Set for a dropdown on a raised surface such as a popover.
+    public var isOnPanel = false {
+        didSet { if isOnPanel != oldValue { needsDisplay = true } }
+    }
+
     /// Called after the user chooses another option.
     public var onChange: ((Int) -> Void)?
 
@@ -115,7 +144,7 @@ public final class Dropdown: KitControl {
     public var isOpen: Bool { popover?.isShown ?? false }
 
     public var state: DropdownState {
-        DropdownState(isOpen: showsOpen ?? isOpen, interaction: interaction)
+        DropdownState(isOpen: showsOpen ?? isOpen, interaction: interaction, isOnPanel: isOnPanel)
     }
 
     public var selectedOption: String? {
@@ -132,10 +161,10 @@ public final class Dropdown: KitControl {
     public override var intrinsicContentSize: NSSize {
         let style = DropdownStyle.self
         let widest = options.map { text in
-            ceil(NSAttributedString(string: text, attributes: [.font: style.text.font]).size().width)
+            ceil(NSAttributedString(string: text, attributes: [.font: size.text.font]).size().width)
         }.max()
         let width = 2 * style.padding + (widest ?? 0) + style.gap + style.chevron
-        return NSSize(width: max(style.minWidth, width), height: style.height)
+        return NSSize(width: max(style.minWidth, width), height: size.height)
     }
 
     public override func layout() {
@@ -158,12 +187,12 @@ public final class Dropdown: KitControl {
 
     public func apply(_ appearance: DropdownAppearance) {
         layer?.backgroundColor = appearance.fill.cgColor
-        layer?.cornerRadius = DropdownStyle.radius
+        layer?.cornerRadius = size.radius
         layer?.borderWidth = 1
         layer?.borderColor = appearance.outline.cgColor
         title.ink = appearance.ink
         chevron.ink = appearance.ink
-        setGlow(appearance.glow, cornerRadius: DropdownStyle.radius)
+        setGlow(appearance.glow, cornerRadius: size.radius)
     }
 
     // MARK: The list
