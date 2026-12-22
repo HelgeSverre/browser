@@ -53,13 +53,7 @@ struct FormSubmission: Sendable {
         }
         guard let url = URL(string: address.href) else { return nil }
         self.url = url
-        let target =
-            button?["formtarget"] ?? form["target"] ?? form.ownerDocument?.descendants.first {
-                $0.namespace == .html && $0.tag == "base" && $0["target"] != nil
-            }?["target"] ?? ""
-        self.target =
-            target.unicodeScalars.contains("<") && target.utf8.contains { $0 == 9 || $0 == 10 || $0 == 13 }
-            ? "_blank" : target
+        target = form.navigationTarget(button?["formtarget"])
     }
 
     static func encoding(for form: Node) -> WebTextEncoding {
@@ -169,5 +163,18 @@ struct FormSubmission: Sendable {
         case .multipart: return FormDataCodec.multipart(entries)
         }
         return FormPost(data: data, contentType: type.rawValue)
+    }
+}
+
+extension Node {
+    /// HTML §4.2.3, get an element's target. Links and forms share the document's default.
+    func navigationTarget(_ override: String? = nil) -> String {
+        let target =
+            override ?? self["target"] ?? ownerDocument?.descendants.first {
+                $0.namespace == .html && $0.tag == "base" && $0["target"] != nil
+            }?["target"] ?? ""
+        let dangling =
+            target.unicodeScalars.contains("<") && target.utf8.contains { $0 == 9 || $0 == 10 || $0 == 13 }
+        return dangling ? "_blank" : target
     }
 }

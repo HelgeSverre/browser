@@ -81,7 +81,12 @@ struct FramePolicyTests {
         let bareSandbox = FramePolicy(embedderURL: embedder, sandbox: "")
         #expect(
             bareSandbox.sandbox
-                == FrameSandbox(allowsScripts: false, preservesOrigin: false, allowsForms: false)
+                == FrameSandbox(
+                    allowsScripts: false,
+                    preservesOrigin: false,
+                    allowsForms: false,
+                    navigation: []
+                )
         )
         let loadedBare = try await bareSandbox.load(
             URL(string: "https://child.example.test/allowed")!,
@@ -89,9 +94,23 @@ struct FramePolicyTests {
         )
         #expect(loadedBare.status == 200)
 
-        for restricted in ["allow-popups", "allow-modals", "allow-top-navigation allow-downloads"] {
+        let navigations: [(String, FrameSandbox.Navigation)] = [
+            ("allow-popups", .newWindows),
+            ("allow-modals", []),
+            ("allow-top-navigation allow-downloads", [.activatedTop, .unactivatedTop, .downloads]),
+            ("allow-top-navigation-by-user-activation", .activatedTop),
+        ]
+        for (restricted, navigation) in navigations {
             let restrictedPolicy = FramePolicy(embedderURL: embedder, sandbox: restricted)
-            #expect(restrictedPolicy.sandbox == bareSandbox.sandbox)
+            #expect(
+                restrictedPolicy.sandbox
+                    == FrameSandbox(
+                        allowsScripts: false,
+                        preservesOrigin: false,
+                        allowsForms: false,
+                        navigation: navigation
+                    )
+            )
             let loaded = try await restrictedPolicy.load(
                 URL(string: "https://child.example.test/allowed")!,
                 using: session
@@ -106,7 +125,12 @@ struct FramePolicyTests {
         )
         #expect(
             standardTokens.sandbox
-                == FrameSandbox(allowsScripts: true, preservesOrigin: true, allowsForms: true)
+                == FrameSandbox(
+                    allowsScripts: true,
+                    preservesOrigin: true,
+                    allowsForms: true,
+                    navigation: [.newWindows, .activatedTop, .unactivatedTop]
+                )
         )
         let loadedStandard = try await standardTokens.load(
             URL(string: "https://child.example.test/allowed")!,
@@ -118,7 +142,12 @@ struct FramePolicyTests {
             let unknownPolicy = FramePolicy(embedderURL: embedder, sandbox: unknownTokens)
             #expect(
                 unknownPolicy.sandbox
-                    == FrameSandbox(allowsScripts: true, preservesOrigin: false, allowsForms: false)
+                    == FrameSandbox(
+                        allowsScripts: true,
+                        preservesOrigin: false,
+                        allowsForms: false,
+                        navigation: []
+                    )
             )
             let loadedUnknown = try await unknownPolicy.load(
                 URL(string: "https://child.example.test/allowed")!,
@@ -227,6 +256,70 @@ struct FramePolicyTests {
             _ = page.layout(viewport: CGSize(width: 80, height: 40))
             #expect(page.inlineFrameCount == 0)
         }
+    }
+
+    @Test func initialFrameConsoleUsesLocalCountersAndKeepsMessagesAfterRemoval() async throws {
+        let page = Page(
+            html: """
+                <iframe></iframe><script>
+                  console.count("step");
+                  const child = document.querySelector("iframe");
+                  child.contentWindow.eval("console.count('step')");
+                  child.remove();
+                  console.count("step");
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        let entries = page.console.snapshot
+        #expect(entries.map(\.text) == ["step: 1", "step: 1", "step: 2"])
+        #expect(Set(entries.map(\.id)).count == entries.count)
+    }
+
+    @Test func tabConsoleReceivesNestedFrameMessagesOnceAndAfterClearing() async throws {
+        let page = Page(
+            html: """
+                <iframe srcdoc="<iframe srcdoc=&quot;<script>
+                  onmessage = event => console.log(event.data); console.log('first');
+                </script>&quot;></iframe>"></iframe>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(page.console.snapshot.map(\.text) == ["first"])
+
+        page.console.clear()
+        #expect(page.console.snapshot.isEmpty)
+        _ = try await page.evaluateConsole(
+            "void frames[0].frames[0].postMessage('second', '*')",
+            in: page.console,
+            session: session
+        )
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(page.console.snapshot.filter { $0.origin == .console }.map(\.text) == ["second"])
+    }
+
+    @Test func tabConsoleIncludesInitialAndLaterErrorsFromAnExternalFrame() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: "<iframe src='https://child.example.test/console'></iframe>",
+            url: embedder
+        )
+        defer { page.close() }
+
+        try await page.prepare(session: session)
+        while try await page.runDueTask(session: session) != nil {}
+
+        let errors = page.console.snapshot.filter { $0.level == .error }
+        #expect(errors.map(\.text) == ["before", "Error", "after"])
+        #expect(errors.allSatisfy { $0.position?.address == "https://child.example.test/console" })
+        #expect(errors.map(\.position?.line) == [2, 3, 4])
     }
 
     @Test func embeddedStorageIsPartitionedByTheOutermostOriginAndInheritsSandboxing() async throws {
@@ -1745,6 +1838,16 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
                   if (e.data === 'early') fetch('/received', {mode:'no-cors'});
                 };
                 </script><script src="/pause.js"></script>
+                """
+            client?.urlProtocol(self, didLoad: Data(html.utf8))
+        }
+        if url.path == "/console" {
+            let html = """
+                <script>
+                  console.error('before');
+                  queueMicrotask(() => { throw new Error('uncaught'); });
+                  setTimeout(() => console.error('after'));
+                </script>
                 """
             client?.urlProtocol(self, didLoad: Data(html.utf8))
         }

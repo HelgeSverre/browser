@@ -284,6 +284,8 @@ private final class WindowProxy {
 }
 
 extension ScriptBridge {
+    private static let windowProxyMarker = JSHostSlot("windowProxy")
+
     func discardAuxiliaryListeners(_ identity: WindowIdentity) {
         guard let wrapper = windowProxies.object(forKey: identity),
             let events = wrapper.hostState as? InitialWindowEvents
@@ -305,8 +307,13 @@ extension ScriptBridge {
         if identity === windowDocument.window { return .object(window) }
         if let cached = windowProxies.object(forKey: identity) { return .object(cached) }
         let object = try WindowProxy(bridge: self, target: identity).make(in: context)
+        Self.windowProxyMarker[object] = .boolean(true)
         windowProxies.setObject(object, forKey: identity)
         return .object(object)
+    }
+
+    static func isWindowProxy(_ object: JSObject) -> Bool {
+        windowProxyMarker[object] != nil
     }
 
     func installFramePrototype(_ interface: JSHostInterface, kind: WebInterface) {

@@ -8,14 +8,27 @@ import Web
 
 private final class HeadlessFrameProtocol: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool {
-        ["parent.example.test", "frame.example.test"].contains(request.url?.host)
+        ["parent.example.test", "frame.example.test", "frame.other.test"].contains(request.url?.host)
     }
 
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
+        var headers = ["Content-Type": "text/html"]
+        if request.url?.path == "/strict" { headers["Set-Cookie"] = "strict=1; Path=/; SameSite=Strict" }
         let body: String
-        if request.url?.host == "parent.example.test" {
+        if request.url?.path == "/embedding" {
+            body = "<style>body{margin:0}</style><iframe src='https://frame.example.test/linked'></iframe>"
+        } else if request.url?.path == "/strict" {
+            body = "<style>body{margin:0}</style><iframe src='https://frame.other.test/up'></iframe>"
+        } else if request.url?.path == "/up" {
+            body = """
+                <style>body{margin:0}a{display:block;height:40px}</style>
+                <a href="https://parent.example.test/cookies" target="_top">Cookies</a>
+                """
+        } else if request.url?.path == "/cookies" {
+            body = "<title>\(request.value(forHTTPHeaderField: "Cookie") ?? "missing")</title>"
+        } else if request.url?.host == "parent.example.test" {
             body = """
                 <script>
                 window.mount = () => {
@@ -25,6 +38,8 @@ private final class HeadlessFrameProtocol: URLProtocol, @unchecked Sendable {
                 };
                 </script>
                 """
+        } else if request.url?.path == "/linked" {
+            body = "<style>body{margin:0}a{display:block;height:40px}</style><a href='/child'>Next</a>"
         } else {
             body = "<title>pending</title><script>setTimeout(() => document.title = 'settled', 0)</script>"
         }
@@ -32,7 +47,7 @@ private final class HeadlessFrameProtocol: URLProtocol, @unchecked Sendable {
             url: request.url!,
             statusCode: 200,
             httpVersion: "HTTP/1.1",
-            headerFields: ["Content-Type": "text/html"]
+            headerFields: headers
         )!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(body.utf8))
@@ -337,6 +352,92 @@ struct HeadlessBrowserHostTests {
             objectGroup: nil
         )
         #expect(clicks.result.value == .int(1))
+    }
+
+    @Test func clickingALinkInAFrameNavigatesTheFrame() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [HeadlessFrameProtocol.self]
+        let host = HeadlessBrowserHost(defaultSession: BrowserSession(configuration: configuration))
+        defer { Task { await host.closeBrowser() } }
+        let target = try await host.createTarget(
+            url: "about:blank",
+            width: 640,
+            height: 480,
+            userContextId: nil
+        )
+        _ = try await host.navigate(
+            targetId: target.id,
+            url: "https://parent.example.test/embedding",
+            frameId: nil,
+            waitUntil: .complete
+        )
+        func waitForFrame(at path: String) async throws {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while try await host.frameTree(targetId: target.id).children.first?.url
+                != "https://frame.example.test" + path
+            {
+                try #require(ContinuousClock.now < deadline)
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        try await waitForFrame(at: "/linked")
+        for kind in [AutomationMouseEvent.Kind.pressed, .released] {
+            try await host.dispatchMouseEvent(
+                targetId: target.id,
+                event: AutomationMouseEvent(kind: kind, x: 20, y: 20, button: "left")
+            )
+        }
+        #expect(try await host.frameTree(targetId: target.id).url == "https://parent.example.test/embedding")
+        try await waitForFrame(at: "/child")
+    }
+
+    @Test func aLinkFromAnotherSitesFrameSendsNoStrictCookies() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [HeadlessFrameProtocol.self]
+        let host = HeadlessBrowserHost(defaultSession: BrowserSession(configuration: configuration))
+        defer { Task { await host.closeBrowser() } }
+        let target = try await host.createTarget(
+            url: "about:blank",
+            width: 640,
+            height: 480,
+            userContextId: nil
+        )
+        func open(_ path: String) async throws {
+            _ = try await host.navigate(
+                targetId: target.id,
+                url: "https://parent.example.test" + path,
+                frameId: nil,
+                waitUntil: .complete
+            )
+        }
+        func title() async throws -> JSONValue? {
+            try await host.evaluate(
+                targetId: target.id,
+                frameId: nil,
+                expression: "document.title",
+                awaitPromise: false,
+                returnByValue: true,
+                objectGroup: nil
+            ).result.value
+        }
+        try await open("/strict")
+        try await open("/cookies")
+        #expect(try await title() == .string("strict=1"))
+        try await open("/strict")
+        let deadline = ContinuousClock.now + .seconds(5)
+        while try await host.frameTree(targetId: target.id).children.first?.url
+            != "https://frame.other.test/up"
+        {
+            try #require(ContinuousClock.now < deadline)
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        for kind in [AutomationMouseEvent.Kind.pressed, .released] {
+            try await host.dispatchMouseEvent(
+                targetId: target.id,
+                event: AutomationMouseEvent(kind: kind, x: 20, y: 20, button: "left")
+            )
+        }
+        #expect(try await title() == .string("missing"))
     }
 
     @Test func servicesDynamicFramesAndDescendantTimersAfterEvaluation() async throws {

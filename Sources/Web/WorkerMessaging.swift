@@ -112,12 +112,12 @@ final class WorkerEvents {
     private let object: JSObject
     let interfaces: EventInterfaces
 
-    init(object: JSObject, events: EventInterfaces) {
+    init(object: JSObject, events: EventInterfaces, globalHandlers: [String] = []) {
         self.object = object
         interfaces = events
         let target = DOMEventTarget()
         object.hostState = target
-        for type in ["message", "messageerror", "error"] {
+        for type in ["message", "messageerror", "error"] + globalHandlers {
             events.listeners.installHandler(type, on: object, target: target)
         }
     }

@@ -142,6 +142,31 @@ enum ScriptBenchmarks {
                 """,
             expected: 156_000
         ),
+        // Each iteration adds three properties to a new object, then reads a method
+        // from its prototype.
+        ScriptWorkload(
+            name: "js.construct-fields",
+            source: """
+                (function () {
+                    "use strict";
+                    class Point {
+                        constructor(x, y, z) {
+                            this.x = x;
+                            this.y = y;
+                            this.z = z;
+                        }
+                        total() { return this.x + this.y + this.z; }
+                    }
+                    let sum = 0;
+                    for (let i = 0; i < 2000; i++) {
+                        const point = new Point(i, 1, 2);
+                        sum += point.total();
+                    }
+                    return sum;
+                })
+                """,
+            expected: 2_005_000
+        ),
     ]
 
     static func make() -> [Benchmark] {

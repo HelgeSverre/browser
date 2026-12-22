@@ -138,7 +138,7 @@ extension ViewportTests {
         #expect(tab.title == "Escape")
 
         for disposition in [Viewport.LinkDisposition.currentTab, .newTab, .backgroundTab] {
-            tab.viewport.onLink(try #require(URL(string: "about:settings")), disposition)
+            tab.viewport.onLink(try #require(URL(string: "about:settings")), disposition, nil)
             await settle(tab)
         }
         #expect(tab.page == nil)
@@ -195,7 +195,11 @@ extension ViewportTests {
         let window = try #require(first.host as? BrowserWindow)
 
         let app = try #require(MenuCommands.mainMenu().main.items.first?.submenu)
-        #expect(app.items.map(\.title) == ["About Browser", "", "Settings…", "", "Quit Browser"])
+        #expect(
+            app.items.map(\.title) == [
+                "About Browser", "", "Settings…", "Set as Default Browser…", "", "Quit Browser",
+            ]
+        )
         let item = try #require(app.items.first { $0.title == "Settings…" })
         #expect(item.keyEquivalent == "," && item.keyEquivalentModifierMask == .command)
         #expect(item.action == #selector(Browser.showSettings(_:)))
