@@ -32,6 +32,9 @@ extension Browser: NSMenuItemValidation {
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(toggleJavaScriptFromAppleEvents(_:)) {
+            item.state = profile.settings.value.allowsJavaScriptFromAppleEvents ? .on : .off
+        }
         guard item.action == #selector(setAsDefaultBrowser(_:)) else { return true }
         let isDefault = Self.isDefaultBrowser
         item.state = isDefault ? .on : .off

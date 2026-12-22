@@ -459,10 +459,19 @@ final class BrowserTab: Hashable {
         if let current { addressText = Self.addressText(for: current) }
     }
 
-    func stopAutomationLoading() {
-        loading?.cancel()
+    /// Cancel the navigation that is loading and keep the page shown before it.
+    func stopLoading() {
+        let pending = loading
         loading = nil
-        if load == .loading { load = .idle }
+        pending?.cancel()
+        guard load == .loading else { return }
+        // An automation navigation has no task here and restores the page itself.
+        if pending != nil {
+            dismissPreview()
+            if page == nil { viewport.resumePageTasks() }
+            revertAddress()
+        }
+        load = .idle
     }
 
     func syncAutomationTitle(_ title: String) {

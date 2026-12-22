@@ -1264,9 +1264,11 @@ import Testing
 
     @Test func innerTextUsesRenderedTextAndFallsBackWhenDetached() async throws {
         try await check(
-            "<span> a   b </span><span hidden>hide</span><div>c</div><div>d<br>e</div>",
+            "<span> a   b </span><span hidden>hide</span><div>c</div><div>d<br>e</div><style>i {}</style><script type=data>f</script>",
             """
             check(root.innerText === "a b\\nc\\nd\\ne", "rendered");
+            check(["script", "style"].every(tag =>
+              getComputedStyle(root.querySelector(tag)).display === "none"), "metadata is hidden");
             const label = root.firstChild;
             root.style.cssText = "--case: uppercase; text-transform: var(--case)";
             check(label.innerText === "A B", "inherited transform");
@@ -1276,7 +1278,7 @@ import Testing
             root.style.setProperty("--case", "lowercase");
             check(label.innerText === "a b", "updated inherited transform");
             root.remove();
-            check(root.innerText === " a   b hidecde", "detached");
+            check(root.innerText === " a   b hidecdei {}f", "detached");
             """
         )
     }

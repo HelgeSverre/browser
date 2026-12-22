@@ -1,6 +1,7 @@
 /// Initial HTML presentation. Author declarations can override these rules.
 let userAgentCSS = """
     html,body,article,aside,section,main,nav,header,footer,div,figure,figcaption,hgroup,address,pre,blockquote,form,fieldset,p,hr,h1,h2,h3,h4,h5,h6,ol,ul,li,dl,dt,dd,details,summary,center { display:block }
+    base,head,link,meta,script,style,template,title { display:none }
     body { margin:8px }
     dialog { display:block; position:absolute; inset-inline-start:0; inset-inline-end:0; width:fit-content; height:fit-content; margin:auto; border:solid; padding:1em; background-color:white; color:black }
     dialog:not([open]) { display:none }

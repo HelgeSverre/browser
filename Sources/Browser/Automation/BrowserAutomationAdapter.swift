@@ -483,7 +483,7 @@ actor BrowserAutomationAdapter: AutomationBackend {
     func stopLoading(targetId: String) async throws {
         let snapshot = try await resolveSnapshot(for: targetId)
         await MainActor.run {
-            snapshot.tab.stopAutomationLoading()
+            snapshot.tab.stopLoading()
         }
     }
 
@@ -615,6 +615,27 @@ actor BrowserAutomationAdapter: AutomationBackend {
         returnByValue: Bool,
         objectGroup: String?
     ) async throws -> AutomationEvalResult {
+        try await evaluate(
+            targetId: targetId,
+            frameId: frameId,
+            expression: expression,
+            awaitPromise: awaitPromise,
+            returnByValue: returnByValue,
+            objectGroup: objectGroup,
+            timeout: nil
+        )
+    }
+
+    /// - Parameter timeout: How long to await a promise. The page runs nothing else meanwhile.
+    func evaluate(
+        targetId: String,
+        frameId: String?,
+        expression: String,
+        awaitPromise: Bool,
+        returnByValue: Bool,
+        objectGroup: String?,
+        timeout: Duration?
+    ) async throws -> AutomationEvalResult {
         let snapshot = try await resolveSnapshot(for: targetId)
         let (result, title) = try await snapshot.content.automationEvaluate(
             snapshot: snapshot,
@@ -622,7 +643,8 @@ actor BrowserAutomationAdapter: AutomationBackend {
             expression: expression,
             awaitPromise: awaitPromise,
             returnByValue: returnByValue,
-            objectGroup: objectGroup
+            objectGroup: objectGroup,
+            timeout: timeout
         )
         await MainActor.run {
             if let title { snapshot.tab.syncAutomationTitle(title) }
@@ -1766,7 +1788,8 @@ extension Content {
         expression: String,
         awaitPromise: Bool,
         returnByValue: Bool,
-        objectGroup: String?
+        objectGroup: String?,
+        timeout: Duration?
     ) async throws -> (result: AutomationEvalResult, title: String?) {
         await beginTask()
         defer { endTask() }
@@ -1777,7 +1800,8 @@ extension Content {
                 awaitPromise: awaitPromise,
                 returnByValue: returnByValue,
                 objectGroup: objectGroup,
-                session: session
+                session: session,
+                timeout: timeout
             )
             invalidateLayout()
             return (Self.mapEvalResult(result), page?.title)
