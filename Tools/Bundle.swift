@@ -55,6 +55,14 @@ func build(_ configuration: String) throws {
         "CFBundleShortVersionString": version,
         "LSMinimumSystemVersion": "15.0",
         "NSPrincipalClass": "NSApplication",
+        // An application that opens both schemes can be the default web browser.
+        "CFBundleURLTypes": [
+            [
+                "CFBundleURLName": "Web address",
+                "CFBundleTypeRole": "Viewer",
+                "CFBundleURLSchemes": ["http", "https"],
+            ]
+        ],
         // Explicit HTTP navigations and their resources use URLSession in our own engine.
         "NSAppTransportSecurity": ["NSAllowsArbitraryLoads": true],
         "CFBundleIconFile": "AppIcon",

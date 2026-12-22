@@ -195,7 +195,11 @@ extension ViewportTests {
         let window = try #require(first.host as? BrowserWindow)
 
         let app = try #require(MenuCommands.mainMenu().main.items.first?.submenu)
-        #expect(app.items.map(\.title) == ["About Browser", "", "Settings…", "", "Quit Browser"])
+        #expect(
+            app.items.map(\.title) == [
+                "About Browser", "", "Settings…", "Set as Default Browser…", "", "Quit Browser",
+            ]
+        )
         let item = try #require(app.items.first { $0.title == "Settings…" })
         #expect(item.keyEquivalent == "," && item.keyEquivalentModifierMask == .command)
         #expect(item.action == #selector(Browser.showSettings(_:)))
