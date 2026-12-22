@@ -13,10 +13,12 @@ package struct ImportSequence: Hashable, Sendable {
 /// Sheets and the sheets they import.
 ///
 /// Repeated imports would make a complete expansion grow exponentially. Of the
-/// occurrences of one sheet under equal layers and conditions, only the last
-/// can win for normal declarations. The first can also win for important ones,
-/// because every anonymous layer is distinct, and it determines layer order.
-/// The sequence therefore omits the occurrences between them.
+/// occurrences of one sheet in the same layer under equal conditions, only the
+/// last can win, and the first determines the order of the layers inside it.
+/// Every anonymous layer is distinct, but those with equal contents either all
+/// decide a property or all leave it to the other layers. The last one can win
+/// for normal declarations and the first one for important declarations.
+/// The sequence therefore omits the occurrences between the first and the last.
 package struct ImportGraph: Sendable {
     package struct Sheet: Sendable {
         let prelude: ImportPrelude
@@ -61,12 +63,17 @@ package struct ImportGraph: Sendable {
     private struct State: Hashable {
         let sheet: Int
         let context: Context
+        /// The scope of the occurrence, or nil when it opens an anonymous layer.
+        let scope: Int?
         var enclosing: Set<Int> = []
     }
 
     private struct Occurrence {
         let sheet: Int
         let context: Context
+        let parent: Int?
+        /// The occurrence that opened the innermost anonymous layer, or the root.
+        let scope: Int
         var children: [Int: Int] = [:]
     }
 
@@ -74,15 +81,26 @@ package struct ImportGraph: Sendable {
     package func sequence(of root: Int) throws -> (ImportSequence, sheets: [Int]) {
         var tree: [Occurrence] = []
         for exact in [false, true] {
-            tree = [Occurrence(sheet: root, context: Context())]
-            // The first traversal reaches first occurrences, the second last ones.
-            if try visit(&tree, reversed: false, exact: exact),
-                try visit(&tree, reversed: true, exact: exact)
-            {
-                break
-            }
+            tree = [Occurrence(sheet: root, context: Context(), parent: nil, scope: 0)]
+            if try expand(&tree, exact: exact) { break }
         }
         return try flatten(tree)
+    }
+
+    /// Traverses the root, then what its traversals left out of each anonymous layer.
+    private func expand(_ tree: inout [Occurrence], exact: Bool) throws -> Bool {
+        var first: Set<State> = []
+        var last: Set<State> = []
+        var index = 0
+        while index < tree.count {
+            if tree[index].scope == index {
+                guard try visit(&tree, from: index, reversed: false, exact: exact, visited: &first),
+                    try visit(&tree, from: index, reversed: true, exact: exact, visited: &last)
+                else { return false }
+            }
+            index += 1
+        }
+        return true
     }
 
     /// Adds the first occurrence of each state in traversal order to the tree.
@@ -90,15 +108,28 @@ package struct ImportGraph: Sendable {
     /// Visiting a state once is sufficient unless a cycle returns to an enclosing
     /// sheet in a context that was not visited. The contents of a state then depend
     /// on the sheets around it. An inexact traversal stops there and returns false.
-    private func visit(_ tree: inout [Occurrence], reversed: Bool, exact: Bool) throws -> Bool {
-        var visited: Set<State> = [State(sheet: tree[0].sheet, context: tree[0].context)]
+    private func visit(
+        _ tree: inout [Occurrence],
+        from start: Int,
+        reversed: Bool,
+        exact: Bool,
+        visited: inout Set<State>
+    ) throws -> Bool {
         var reachable: [Int: Set<Int>] = [:]
-        var enclosing = sheets[tree[0].sheet].addresses
-        var stack = [(occurrence: 0, next: 0)]
+        var enclosing: Set<Int> = []
+        var ancestor = Optional(start)
+        while let index = ancestor {
+            enclosing.formUnion(sheets[tree[index].sheet].addresses)
+            ancestor = tree[index].parent
+        }
+        var stack = [(occurrence: start, next: 0)]
         while let (index, next) = stack.last {
             try Task.checkCancellation()
             let occurrence = tree[index]
             let sheet = sheets[occurrence.sheet]
+            if next == 0, occurrence.scope == index {
+                visited.insert(State(sheet: occurrence.sheet, context: occurrence.context, scope: index))
+            }
             guard next < sheet.targets.count else {
                 enclosing.subtract(sheet.addresses)
                 stack.removeLast()
@@ -108,12 +139,15 @@ package struct ImportGraph: Sendable {
             let position = reversed ? sheet.targets.count - 1 - next : next
             guard let target = sheet.targets[position] else { continue }
             let addresses = sheets[target].addresses
+            let rule = sheet.prelude.imports[position]
+            let opensScope = rule.layer?.isEmpty == true
             var state = State(
                 sheet: target,
-                context: occurrence.context.entering(sheet.prelude.imports[position])
+                context: occurrence.context.entering(rule),
+                scope: opensScope ? nil : occurrence.scope
             )
             guard enclosing.isDisjoint(with: addresses) else {
-                if exact || visited.contains(state) { continue }
+                if exact || (!opensScope && visited.contains(state)) { continue }
                 return false
             }
             if exact {
@@ -124,7 +158,14 @@ package struct ImportGraph: Sendable {
             guard visited.insert(state).inserted else { continue }
             let child = tree[index].children[position] ?? tree.count
             if child == tree.count {
-                tree.append(Occurrence(sheet: target, context: state.context))
+                tree.append(
+                    Occurrence(
+                        sheet: target,
+                        context: state.context,
+                        parent: index,
+                        scope: opensScope ? child : occurrence.scope
+                    )
+                )
                 tree[index].children[position] = child
             }
             stack.append((child, 0))

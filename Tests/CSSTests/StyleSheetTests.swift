@@ -900,6 +900,24 @@ struct StyleSheetTests {
         let anonymous = "@import 'a' layer; @import 'b' layer; @import 'a' layer;"
         #expect(try color(anonymous, normal) == "red")
         #expect(try color(anonymous, important) == "red")
+        // The last occurrence inside each anonymous layer decides that layer.
+        #expect(
+            try color(
+                "@import 'c' layer; @import 'a' layer;",
+                important.merging(["c": "@import 'a'; @import 'b'; @import 'a';"]) { $1 }
+            ) == "red"
+        )
+        // Two anonymous layers at each of 30 levels allow 2^30 distinct layers.
+        var chain = Dictionary(
+            uniqueKeysWithValues: (0..<30).map {
+                (
+                    "\($0)",
+                    "@import '\($0 + 1)' layer; @import '\($0 + 1)' layer; p { top: \($0)px !important }"
+                )
+            }
+        )
+        chain["30"] = "p { top: 30px !important }"
+        #expect(try importing(chain["0"]!, chain).style(for: Node(tag: "p"))["top"] == "30px")
         // A cycle ends at an enclosing sheet. The import of 'b' alone still reaches 'a'.
         #expect(
             try color(
