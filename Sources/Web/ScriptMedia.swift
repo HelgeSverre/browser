@@ -367,6 +367,7 @@ final class ScriptMediaTrack: ScriptEventTarget {
     func registerInput(in bridge: ScriptBridge) {
         guard let sourceLease else { return }
         bridge.activeInputLeases.add(sourceLease)
+        bridge.webAudio.permissionChanged()
         sourceLease.observeEnd(in: bridge)
     }
     private var remoteAudioOutput: RemoteAudioOutput?

@@ -390,6 +390,8 @@ struct AudioGraph: Sendable {
 
     var currentTime: Double { Double(frame) / sampleRate }
     var nodeCount: Int { nodes.count }
+    /// A source is playing or waiting for its start time.
+    var isPlaying: Bool { nodes.values.contains { $0.schedule?.isPlaying == true } }
 
     // MARK: Nodes
 
@@ -567,6 +569,15 @@ struct AudioGraph: Sendable {
             pruneIfNeeded()
         }
         return finished
+    }
+
+    /// Pass the time up to a frame while nothing plays. Every output is silent
+    /// then, so only the last quantum is rendered, for its parameter values.
+    mutating func skip(to end: Int) {
+        let quanta = (end - frame) / Self.quantum
+        guard quanta > 0 else { return }
+        frame += (quanta - 1) * Self.quantum
+        _ = render()
     }
 
     /// Take over the observable progress of a finished copy of this graph.

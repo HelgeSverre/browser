@@ -6,6 +6,7 @@ final class WindowActivation: Sendable {
     private struct State {
         var hasBeenActive: Bool
         var timestamp: ContinuousClock.Instant?
+        var observers: [@Sendable () -> Void] = []
     }
 
     private let state: Mutex<State>
@@ -24,8 +25,22 @@ final class WindowActivation: Sendable {
         return timestamp <= time && time < timestamp + .seconds(5)
     }
 
+    /// Calls the observer once the window has been active, on whichever thread
+    /// reports the activation.
+    func observeFirst(_ observer: @escaping @Sendable () -> Void) {
+        let hasBeenActive = state.withLock { state in
+            if !state.hasBeenActive { state.observers.append(observer) }
+            return state.hasBeenActive
+        }
+        if hasBeenActive { observer() }
+    }
+
     fileprivate func notify(at time: ContinuousClock.Instant) {
-        state.withLock { $0 = State(hasBeenActive: true, timestamp: time) }
+        let observers = state.withLock { state in
+            defer { state = State(hasBeenActive: true, timestamp: time) }
+            return state.observers
+        }
+        for observer in observers { observer() }
     }
 
     fileprivate func consume() {

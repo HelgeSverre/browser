@@ -15,6 +15,7 @@ final class ScriptAudioContextState: ScriptEventTarget {
     fileprivate var state = "suspended"
     /// Promises that settle once the context reaches the given state.
     fileprivate var transitions: [(state: String, promise: JSHostPromise)] = []
+    fileprivate var onStart: (() -> Void)?
 
     fileprivate init(graph: ScriptAudioGraph, object: JSObject, events: EventInterfaces) {
         self.graph = graph
@@ -44,17 +45,20 @@ final class ScriptWebAudioTasks: ScriptMediaRequestQueue {
     fileprivate enum Message: Sendable {
         case change(ScriptWebAudioContext.Change)
         case rendered(ScriptOfflineAudioGraph.Result)
+        /// A context waiting to start may now be allowed to.
+        case permission
     }
 
     private struct WeakState { weak var state: ScriptAudioContextState? }
 
-    private let inbox = DocumentInbox<(context: UUID, message: Message)>()
+    private let inbox = DocumentInbox<(context: UUID?, message: Message)>()
     private var contexts: [UUID: WeakState] = [:]
     /// Contexts that must reach script even if it dropped them: offline ones
-    /// being rendered and live ones being consumed.
+    /// being rendered, and live ones that still play, feed a stream or wait to start.
     private var active: [UUID: JSObject] = [:]
     private var rendering = Set<UUID>()
     private var isClosed = false
+    private var observesActivation = false
     fileprivate var handle: ((ScriptAudioContextState, Message) -> Void)?
 
     /// A document is not settled while it waits for an offline result.
@@ -64,9 +68,12 @@ final class ScriptWebAudioTasks: ScriptMediaRequestQueue {
     func observe(_ wake: @escaping @Sendable () -> Void) { inbox.observe(wake) }
 
     func deliver(before deadline: ContinuousClock.Instant?) {
-        guard let (context, message) = inbox.take(before: deadline)?.message,
-            let state = contexts[context]?.state
-        else { return }
+        guard let (context, message) = inbox.take(before: deadline)?.message else { return }
+        guard let context else {
+            for state in contexts.values.compactMap(\.state) { handle?(state, message) }
+            return
+        }
+        guard let state = contexts[context]?.state else { return }
         // Finishing gives up the only reference to a context that script dropped.
         withExtendedLifetime(state.object) {
             if case .rendered = message {
@@ -87,6 +94,20 @@ final class ScriptWebAudioTasks: ScriptMediaRequestQueue {
         guard let live = state.graph as? ScriptWebAudioContext else { return }
         let context = live.identifier
         live.observe { [inbox] in inbox.post((context, .change($0)), at: .now) }
+    }
+
+    /// Look again at the contexts waiting to start.
+    func permissionChanged() {
+        guard contexts.values.contains(where: { $0.state?.transitions.isEmpty == false }) else { return }
+        inbox.post((nil, .permission), at: .now)
+    }
+
+    fileprivate func observeActivation(of windows: [WindowActivation]) {
+        guard !observesActivation else { return }
+        observesActivation = true
+        for window in windows {
+            window.observeFirst { [weak inbox] in inbox?.post((nil, .permission), at: .now) }
+        }
     }
 
     fileprivate func setActive(_ isActive: Bool, _ state: ScriptAudioContextState) {
@@ -114,8 +135,8 @@ final class ScriptWebAudioTasks: ScriptMediaRequestQueue {
     }
 }
 
-/// Web Audio bindings for one realm. Speaker output is not implemented, so an
-/// AudioContext reports "running" only while a MediaStream consumer drives it.
+/// Web Audio bindings for one realm. Speaker output is not implemented: a
+/// running AudioContext renders silently unless a MediaStream carries it.
 final class ScriptWebAudio {
     private weak var bridge: ScriptBridge?
     private weak var realm: JSContext?
@@ -336,6 +357,9 @@ final class ScriptWebAudio {
             events: events
         )
         state.destination = destination
+        state.onStart = { [weak self, weak state] in
+            if let self, let state { sourceStarted(in: state) }
+        }
         tasks.register(state)
     }
 
@@ -354,6 +378,7 @@ final class ScriptWebAudio {
                 channelCount: 2,
                 isOffline: false
             )
+            if isAllowedToStart { try Self.requireLive(.object(object)).live.start() }
         }
         interface.method("createMediaStreamDestination", length: 0) { [nodes] receiver, arguments in
             .object(try nodes.make(.stream, in: Self.requireLive(receiver).object, arguments: arguments))
@@ -366,13 +391,39 @@ final class ScriptWebAudio {
                         throw JSHostException("InvalidStateError", "The AudioContext is closed")
                     }
                     if state == "closed" { live.close() } else { live.setSuspended(state == "suspended") }
-                    // Without a consumer the context is not allowed to start,
-                    // and resume() stays pending until one appears.
+                    // Until the context is allowed to start, resume() stays pending.
                     audio.transitions.append((state, promise))
+                    if state == "running" { startOrWait(live) }
                     try settle(audio, as: live.currentState)
                 }
             }
         }
+    }
+
+    /// The standard leaves the condition to the user agent. It is the one for
+    /// audible media: sticky activation, or a capture that is in progress.
+    private var isAllowedToStart: Bool {
+        guard let bridge else { return false }
+        return bridge.video.hasPlaybackActivation(in: bridge)
+            || !bridge.activeInputLeases.allObjects.isEmpty && bridge.video.allowsSilentAutoplay(in: bridge)
+    }
+
+    private func startOrWait(_ live: ScriptWebAudioContext) {
+        if isAllowedToStart {
+            live.start()
+        } else if let bridge {
+            // An embedding document can delegate its own activation.
+            let parent = bridge.frames?.page?.embeddingFrame?.parent
+            tasks.observeActivation(
+                of: [bridge.windowDocument.activation] + (parent.map { [$0.windowDocument.activation] } ?? [])
+            )
+        }
+    }
+
+    /// A started source also starts a context that script has not suspended.
+    private func sourceStarted(in state: ScriptAudioContextState) {
+        guard let live = state.graph as? ScriptWebAudioContext else { return }
+        if isAllowedToStart { live.start() } else { live.updateRendering() }
     }
 
     private func installOfflineContext(inheriting base: JSObject) {
@@ -448,6 +499,12 @@ final class ScriptWebAudio {
         do {
             switch message {
             case .change(.ended(let sources)): try end(sources, in: state)
+            case .permission:
+                guard isAllowedToStart, state.transitions.contains(where: { $0.state == "running" }),
+                    let live = state.graph as? ScriptWebAudioContext
+                else { return }
+                live.start()
+                try settle(state, as: live.currentState)
             case .change(.state):
                 if let live = state.graph as? ScriptWebAudioContext {
                     try settle(state, as: live.currentState)
@@ -470,10 +527,11 @@ final class ScriptWebAudio {
     /// Match a live context to the state that its graph reached.
     private func settle(_ state: ScriptAudioContextState, as current: String) throws {
         let context = try context()
-        tasks.setActive(current == "running", state)
         if current == "closed" { state.playing = [] }
         let settled = state.transitions.filter { $0.state == current }
         state.transitions.removeAll { $0.state == current }
+        let isBusy = (state.graph as? ScriptWebAudioContext)?.isBusy == true
+        tasks.setActive(isBusy || !state.transitions.isEmpty, state)
         for (_, promise) in settled { try context.resolve(promise, with: .undefined) }
         setState(current, of: state)
     }
@@ -507,7 +565,10 @@ final class ScriptWebAudio {
 }
 
 extension ScriptAudioContextState {
-    func didStart(_ id: AudioGraph.NodeID, _ node: JSObject) { playing.append((id, node)) }
+    func didStart(_ id: AudioGraph.NodeID, _ node: JSObject) {
+        playing.append((id, node))
+        onStart?()
+    }
 }
 
 extension [JSValue] {

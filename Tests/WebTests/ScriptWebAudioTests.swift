@@ -1,3 +1,4 @@
+import DOM
 import Foundation
 import Networking
 import Testing
@@ -365,31 +366,143 @@ struct ScriptWebAudioTests {
         #expect(title == "0|true|true|1|TypeError|TypeError")
     }
 
-    @Test func contextWithoutAConsumerNeverReportsRunning() async throws {
-        let title = try await run(
+    /// The page's first click runs `unlock`, as pages that wait for a gesture do.
+    @Test(arguments: [false, true])
+    func clickUnlocksAContext(createdBeforeClick: Bool) async throws {
+        let page = livePage(
             """
-            const context = new AudioContext();
+            \(createdBeforeClick ? "context = new AudioContext();" : "")
+            unlock = async () => {
+              context ??= new AudioContext();
+              const initial = context.state;
+              context.onstatechange = () => log.push(context.state);
+              if (context.state === 'suspended') await context.resume();
+              const stream = context.createMediaStreamDestination();
+              const source = context.createConstantSource();
+              source.connect(stream);
+              const start = context.currentTime;
+              source.start();
+              source.stop(start + 0.02);
+              await new Promise(resolve => { source.onended = resolve; });
+              document.title = [initial, ...log, context.currentTime >= start + 0.02].join('|');
+            };
+            """
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        try await click(page, session: session)
+        try await finishTasks(of: page, session: session) { page.title.contains("|") }
+        #expect(page.title == "suspended|running|true")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func resumeWaitsForTheFirstActivation() async throws {
+        let page = livePage(
+            """
+            context = new AudioContext();
             const source = context.createOscillator();
             source.connect(context.destination);
             source.start();
-            let resumed = false;
-            context.resume().then(() => { resumed = true; });
-            await new Promise(resolve => setTimeout(resolve, 1));
-            const before = [context.state, context.currentTime, resumed];
-            const changes = [];
-            context.onstatechange = () => changes.push(context.state);
-            await context.close();
-            const names = await Promise.all(['close', 'resume', 'suspend']
-              .map(name => context[name]().catch(error => error.name)));
-            await new Promise(resolve => setTimeout(resolve, 1));
-            document.title = [...before, context.state, changes, ...names,
-                              context.createGain() instanceof GainNode].join('|');
+            context.onstatechange = () => log.push('event');
+            context.resume().then(() => log.push(context.state));
             """
         )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        try await Task.sleep(for: .milliseconds(30))
+        try await finishTasks(of: page, session: session)
+        let scripts = try #require(page.scripts)
+        let state = "[context.state, context.currentTime > 0, ...log].join()"
+        #expect(try scripts.context.evaluate(state).description == "suspended,false")
+        #expect(try !liveGraph(of: page).isRendering)
+
+        try await click(page, session: session)
+        try await finishTasks(of: page, session: session) {
+            try scripts.context.evaluate("log.length > 1 && context.currentTime > 0").description == "true"
+        }
+        #expect(try scripts.context.evaluate(state).description == "running,true,running,event")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func activeCaptureAllowsAContextToStart() async throws {
+        let page = livePage("context = new AudioContext(); context.resume().then(() => log.push('resumed'));")
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let scripts = try #require(page.scripts)
+        #expect(try scripts.context.evaluate("context.state").description == "suspended")
+
+        let microphone = ScriptWebAudioContext(automaticallyRenders: false).makeDestination()
+        let track = ScriptMediaTrack(kind: .audio, source: microphone, events: scripts.events)
+        track.registerInput(in: scripts)
+        try await finishTasks(of: page, session: session)
         #expect(
-            title == "suspended|0|false|closed|closed|"
+            try scripts.context.evaluate("[context.state, ...log].join()").description == "running,resumed"
+        )
+        track.stop()
+    }
+
+    @Test func suspendedTimeStandsStillUntilResume() async throws {
+        let page = livePage(
+            """
+            unlock = async () => {
+              const wait = () => new Promise(resolve => setTimeout(resolve, 30));
+              context = new AudioContext();
+              await context.resume();
+              await wait();
+              await context.suspend();
+              const stopped = context.currentTime;
+              context.createOscillator().start();
+              await wait();
+              const held = [context.state, stopped > 0, context.currentTime === stopped];
+              await context.resume();
+              await wait();
+              const resumed = [context.state, context.currentTime > stopped];
+              await context.close();
+              const names = await Promise.all(['close', 'resume', 'suspend']
+                .map(name => context[name]().catch(error => error.name)));
+              document.title = [...held, ...resumed, context.state, ...names,
+                                context.createGain() instanceof GainNode].join('|');
+            };
+            """
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        try await click(page, session: session)
+        try await finishTasks(of: page, session: session) { page.title.contains("|") }
+        #expect(
+            page.title == "suspended|true|true|running|true|closed|"
                 + "InvalidStateError|InvalidStateError|InvalidStateError|true"
         )
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func timerRunsOnlyWhileASourcePlaysInAnOpenPage() async throws {
+        let page = livePage("unlock = () => { context = new AudioContext(); };")
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        try await click(page, session: session)
+        try await finishTasks(of: page, session: session)
+        let graph = try liveGraph(of: page)
+        #expect(graph.currentState == "running")
+        #expect(!graph.isRendering)
+        let start = graph.currentTime
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(graph.currentTime > start)
+
+        let scripts = try #require(page.scripts)
+        _ = try scripts.context.evaluate("const source = context.createOscillator(); source.start();")
+        #expect(graph.isRendering)
+        page.close()
+        #expect(graph.currentState == "closed")
+        #expect(!graph.isRendering)
+        let end = graph.currentTime
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(graph.currentTime == end)
     }
 
     @Test(arguments: [48_000.0, 44_100])
@@ -535,9 +648,55 @@ struct ScriptWebAudioTests {
         return page.title
     }
 
-    private func finishTasks(of page: Page, session: BrowserSession) async throws {
+    private func livePage(_ script: String) -> Page {
+        Page(
+            html: """
+                <button>Start</button>
+                <script>
+                let context, unlock;
+                const log = [];
+                \(script)
+                document.querySelector('button').onclick = () => unlock?.();
+                </script>
+                """,
+            url: URL(string: "https://audio.example.test/")!
+        )
+    }
+
+    private func liveGraph(of page: Page) throws -> ScriptWebAudioContext {
+        let value = try #require(page.scripts).context.evaluate("context")
+        guard case .object(let object) = value else { throw CancellationError() }
+        return try #require((object.hostState as? ScriptAudioContextState)?.graph as? ScriptWebAudioContext)
+    }
+
+    private func click(_ page: Page, session: BrowserSession) async throws {
+        let button = try #require(page.document.descendants.first { $0.tag == "button" })
+        for phase in [DocumentInput.PointerPhase.down, .up] {
+            let input = DocumentInput(
+                documentID: ObjectIdentifier(page.document),
+                action: .pointer(
+                    phase,
+                    target: ObjectIdentifier(button),
+                    focus: nil,
+                    mouse: MouseEventDetails()
+                )
+            )
+            _ = try await page.runDueTask(session: session, input: input)
+        }
+    }
+
+    /// Runs tasks until none remain, or until a condition holds when one is given.
+    private func finishTasks(
+        of page: Page,
+        session: BrowserSession,
+        until isDone: (() throws -> Bool)? = nil
+    ) async throws {
         let deadline = ContinuousClock.now + .seconds(20)
-        while page.nextTaskDeadline != nil || page.scripts?.webAudio.hasPending == true, .now < deadline {
+        func isPending() throws -> Bool {
+            if let isDone { return try !isDone() }
+            return page.nextTaskDeadline != nil || page.scripts?.webAudio.hasPending == true
+        }
+        while try isPending(), .now < deadline {
             if try await page.runDueTask(session: session) == nil {
                 try await Task.sleep(for: .milliseconds(1))
             }

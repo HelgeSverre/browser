@@ -208,11 +208,12 @@ final class DocumentVideo {
     /// `MediaStream` playback. Keeping it here prevents the two sources from
     /// drifting in their treatment of muted autoplay and embedding policy.
     func allowsPlayback(of element: VideoElement, in bridge: ScriptBridge) -> Bool {
-        if element.muted || element.volume == 0 || bridge.audio.activated
-            || bridge.windowDocument.activation.hasBeenActive
-        {
-            return true
-        }
+        element.muted || element.volume == 0 || hasPlaybackActivation(in: bridge)
+    }
+
+    /// Whether user activation lets this document start audible output.
+    func hasPlaybackActivation(in bridge: ScriptBridge) -> Bool {
+        if bridge.audio.activated || bridge.windowDocument.activation.hasBeenActive { return true }
         // Activation belongs to the embedding document when the click itself
         // creates a player frame. Cross-origin delegation must be explicit.
         guard let parent = bridge.frames?.page?.embeddingFrame?.parent,

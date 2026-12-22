@@ -70,7 +70,8 @@ final class ScriptAudioNodeState: ScriptEventTarget {
     }
 
     fileprivate func edit<Result>(_ body: (inout AudioGraph) throws -> Result) rethrows -> Result {
-        try node.graph.withGraph(body)
+        node.graph.synchronize()
+        return try node.graph.withGraph(body)
     }
 
     // MARK: Channel configuration
@@ -129,10 +130,14 @@ private final class ScriptAudioParam {
         return param
     }
 
-    var param: AudioGraph.Param { node.graph.withGraph { $0[param: id] } }
+    var param: AudioGraph.Param {
+        node.graph.synchronize()
+        return node.graph.withGraph { $0[param: id] }
+    }
 
     /// The body receives the parameter and the current time of the context.
     func update(_ body: (inout AudioGraph.Param, Double) throws -> Void) throws {
+        node.graph.synchronize()
         do {
             try node.graph.withGraph { graph in
                 let now = graph.currentTime
