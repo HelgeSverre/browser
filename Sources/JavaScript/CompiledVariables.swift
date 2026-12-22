@@ -169,7 +169,7 @@ final class JSRegisterVariable: JSCompiledVariable {
         _ holder: UnsafeMutableRawPointer?
     ) throws {
         if let constant { throw JSError.type("assignment to constant variable '\(constant)'") }
-        frame.pointee.registers[index] = value
+        (frame.pointee.registers + index).store(value)
     }
 }
 
@@ -390,12 +390,12 @@ final class JSRegisterAssignment: JSCompiledExpression {
 
     override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
         let value = try operand.value(interpreter, frame)
-        frame.pointee.registers[index] = value
+        (frame.pointee.registers + index).store(value)
         return value
     }
 
     override func discard(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws {
-        frame.pointee.registers[index] = try operand.value(interpreter, frame)
+        (frame.pointee.registers + index).store(try operand.value(interpreter, frame))
     }
 }
 
@@ -501,11 +501,11 @@ final class JSRegisterUpdate: JSCompiledExpression {
 
     override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
         if case .number(let number) = frame.pointee.registers[index] {
-            frame.pointee.registers[index] = .number(number + delta)
+            (frame.pointee.registers + index).store(.number(number + delta))
             return .number(prefix ? number + delta : number)
         }
         let (old, new) = try interpreter.updated(frame.pointee.registers[index], by: delta)
-        frame.pointee.registers[index] = new
+        (frame.pointee.registers + index).store(new)
         return prefix ? new : old
     }
 }
@@ -565,7 +565,7 @@ enum JSInitialization {
     @inline(__always)
     func store(_ value: JSValue, _ frame: JSFramePointer) {
         switch self {
-        case .register(let index): frame.pointee.registers[index] = value
+        case .register(let index): (frame.pointee.registers + index).store(value)
         case .lexical(let identifier, let mutable):
             var value = value
             frame.pointee.environment.bindLexical(

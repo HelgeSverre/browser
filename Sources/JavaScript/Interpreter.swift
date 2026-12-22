@@ -76,6 +76,12 @@ final class JSInterpreter {
         /// An operand that is not a number, between its evaluation and its use.
         var operand = JSValue.undefined
         var bindingEpoch: UInt64 = 0
+        /// The innermost compiled function.
+        var frame: JSFramePointer?
+        /// The number of evaluated functions on the source stack.
+        var sourceDepth = 0
+        /// Whether the source stack holds the frames of an error that is unwinding.
+        var hasUnwinding = false
     }
 
     /// Monomorphic direct-mapped property inline cache entry, cleared between

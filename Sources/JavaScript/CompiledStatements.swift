@@ -42,9 +42,7 @@ final class JSLocatedStatement: JSCompiledStatement {
     }
 
     override func run(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSFlow {
-        if let sourceStack = interpreter.sourceStack, sourceStack.unwinding != nil {
-            sourceStack.unwinding = nil
-        }
+        if interpreter.executionState.pointee.hasUnwinding { interpreter.sourceStack?.unwinding = nil }
         let enclosing = frame.pointee.site
         frame.pointee.site = Unmanaged.passUnretained(site)
         let flow = try statement.run(interpreter, frame)

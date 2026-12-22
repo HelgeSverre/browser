@@ -87,6 +87,10 @@ struct JSFrame {
     /// The register that receives the value of a `return` completion.
     let result: UnsafeMutablePointer<JSValue>
     let function: Unmanaged<JSCompiledFunction>
+    /// The next compiled function on the stack.
+    let caller: JSFramePointer?
+    /// The number of evaluated functions below this one.
+    let sourceDepth: Int
 
     @inline(__always) var environment: JSScope {
         Unmanaged<JSScope>.fromOpaque(scope).takeUnretainedValue()
@@ -181,6 +185,22 @@ extension JSNodeList<JSCompiledExpression> {
     }
 }
 
+extension UnsafeMutablePointer<JSValue> {
+    /// Whether the value holds no reference, so that it can be overwritten without releasing it.
+    @inline(__always)
+    var holdsPlainData: Bool {
+        switch pointee {
+        case .number, .undefined, .null, .boolean: return true
+        default: return false
+        }
+    }
+
+    @inline(__always)
+    func store(_ value: JSValue) {
+        if holdsPlainData { initialize(to: value) } else { pointee = value }
+    }
+}
+
 /// Registers for compiled frames. A frame that does not fit gets its own allocation,
 /// so the size of a function or the depth of its calls has no separate limit.
 struct JSRegisterStack {
@@ -216,7 +236,9 @@ struct JSRegisterStack {
     /// Frames end in the reverse order of their creation.
     @inline(__always)
     mutating func release(_ registers: UnsafeMutablePointer<JSValue>, count: Int) {
-        for index in 0..<count { (registers + index).deinitialize(count: 1) }
+        for index in 0..<count where !(registers + index).holdsPlainData {
+            (registers + index).deinitialize(count: 1)
+        }
         if let base, let end, registers >= base, registers < end {
             top = registers
         } else {
@@ -275,23 +297,13 @@ extension JSInterpreter {
             scope: Unmanaged.passUnretained(closure).toOpaque(),
             arguments: arguments,
             result: registers + code.resultRegister,
-            function: Unmanaged.passUnretained(code)
+            function: Unmanaged.passUnretained(code),
+            caller: state.pointee.frame,
+            sourceDepth: state.pointee.sourceDepth
         )
         return try withUnsafeMutablePointer(to: &frame) { frame in
-            guard state.pointee.hasSourceStack, let sourceStack else {
-                return try run(
-                    code,
-                    node: node,
-                    frame,
-                    closure: closure,
-                    function: function,
-                    this: this,
-                    arguments: arguments,
-                    newTarget: newTarget
-                )
-            }
-            sourceStack.push(frame)
-            defer { sourceStack.pop() }
+            state.pointee.frame = frame
+            defer { state.pointee.frame = frame.pointee.caller }
             do {
                 return try run(
                     code,

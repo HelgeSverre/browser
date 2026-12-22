@@ -228,19 +228,24 @@ enum ScriptBenchmarks {
     }
 
     static func make() -> [Benchmark] {
-        let scripts = shared.map { workload in
-            Benchmark(workload.name) {
-                let realm = Realm()
-                let callback = try realm.context.callback(from: realm.context.evaluate(workload.source))
-                return Trial {
-                    try realm.context.invoke(callback)
-                } check: { result in
-                    guard case .number(let number) = result else { return false }
-                    return number == Double(workload.expected)
-                }
+        let scripts = shared.map { benchmark($0) }
+        // Pages record source positions for every call.
+        let traced = benchmark(bytecodeMachine("js.bytecode-traced", dispatch: "switch"), traced: true)
+        return parsing() + scripts + [traced, collectCycles()] + wasm()
+    }
+
+    private static func benchmark(_ workload: ScriptWorkload, traced: Bool = false) -> Benchmark {
+        Benchmark(workload.name) {
+            let realm = Realm()
+            if traced { realm.context.enableSourceTracking() }
+            let callback = try realm.context.callback(from: realm.context.evaluate(workload.source))
+            return Trial {
+                try realm.context.invoke(callback)
+            } check: { result in
+                guard case .number(let number) = result else { return false }
+                return number == Double(workload.expected)
             }
         }
-        return parsing() + scripts + [collectCycles()] + wasm()
     }
 
     private static func parsing() -> [Benchmark] {

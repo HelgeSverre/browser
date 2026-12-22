@@ -11,7 +11,7 @@ package struct NativeStackLimit {
         lowerBound = top - UInt(pthread_get_stacksize_np(thread)) + 96 * 1024
     }
 
-    @inlinable package var hasSpace: Bool {
+    @inlinable @inline(__always) package var hasSpace: Bool {
         var marker: UInt8 = 0
         return withUnsafePointer(to: &marker) { UInt(bitPattern: $0) > lowerBound }
     }
