@@ -973,6 +973,55 @@ struct ScriptWebRTCTests {
         #expect(track == nil)
     }
 
+    @Test(arguments: [
+        "pc.onconnectionstatechange = () => pc",
+        "channel.onmessage = () => channel",
+        "pc.sctp.onstatechange = () => pc",
+        "pc.sctp.transport.iceTransport.onstatechange = () => pc",
+    ])
+    func observedPeerConnectionSurvivesCycleCollectionUntilClosed(_ observe: String) throws {
+        let context = JSContext()
+        let events = EventInterfaces(context: context)
+        let timers = ScriptTimers(now: { .now })
+        DOMException.install(in: context)
+        let connections = installWebRTC(in: context, events: events, timers: timers)
+        defer {
+            connections.discard()
+            withExtendedLifetime(events) { context.invalidate() }
+        }
+        weak var connection: JSObject?
+        weak var channel: JSObject?
+        context.setHostFunction("track") { arguments in
+            if case .object(let object) = arguments[0] { connection = object }
+            if case .object(let object) = arguments[1] { channel = object }
+            return .undefined
+        }
+        context.setHostFunction("connection") { _ in connection.map { .object($0) } ?? .undefined }
+        try autoreleasepool {
+            try context.evaluate(
+                """
+                (() => {
+                  const pc = new RTCPeerConnection();
+                  const channel = pc.createDataChannel("probe");
+                  pc.setLocalDescription();
+                  \(observe);
+                  track(pc, channel);
+                })();
+                """
+            )
+            try context.performMicrotaskCheckpoint()
+        }
+        context.collectCycles()
+        #expect(connection != nil)
+        // A channel without a listener of its own may go.
+        #expect((channel != nil) == observe.hasPrefix("channel."))
+
+        try autoreleasepool { _ = try context.evaluate("connection().close()") }
+        context.collectCycles()
+        #expect(connection == nil)
+        #expect(channel == nil)
+    }
+
     @Test func peerConnectionAndDataChannelReleaseOnCycleCollectionAndPageClose() async throws {
         // 1. Transport work must not retain wrappers after the realm drops them.
         do {

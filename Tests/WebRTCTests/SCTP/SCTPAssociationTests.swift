@@ -110,6 +110,25 @@ struct SCTPAssociationTests {
         #expect(afterAcknowledgement.isEmpty)
     }
 
+    @Test("completes the handshake when a late answer crosses a repeated INIT")
+    func repeatedInitDoesNotDisturbTheHandshake() async throws {
+        let (initiator, responder) = makePeers()
+        let first = try datagram(from: await initiator.start(at: 0))
+        let repeated = try datagram(from: await initiator.advance(to: 3_000))
+        let firstAnswer = try datagram(from: await responder.receive(first, at: 3_001))
+        let repeatedAnswer = try datagram(from: await responder.receive(repeated, at: 3_002))
+
+        let cookieEcho = try datagram(from: await initiator.receive(firstAnswer, at: 3_003))
+        // RFC 9260 section 5.2.3 discards an INIT ACK outside COOKIE-WAIT.
+        #expect(await initiator.receive(repeatedAnswer, at: 3_004).isEmpty)
+
+        let accepted = await responder.receive(cookieEcho, at: 3_005)
+        #expect(accepted.contains(.event(.established)))
+        let final = await initiator.receive(try datagram(from: accepted), at: 3_006)
+        #expect(final == [.event(.established)])
+        #expect(await initiator.receive(repeatedAnswer, at: 3_007).isEmpty)
+    }
+
     @Test("Both handshake legs advertise RE-CONFIG for stream reset")
     func streamResetNegotiation() async throws {
         let (initiator, responder) = makePeers()

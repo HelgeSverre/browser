@@ -361,14 +361,23 @@ public actor SCTPAssociation {
         guard initial.initiateTag != 0 else {
             return [.event(.failed(.protocolViolation("zero initiate tag")))]
         }
-        peerVerificationTag = initial.initiateTag
-        peerInitialTSN = initial.initialTSN
-        lastPeerReconfigurationSequence = initial.initialTSN &- 1
-        peerReceiverWindow = initial.advertisedReceiverWindow
-        peerOutboundStreams = initial.outboundStreams
-        peerInboundStreams = initial.inboundStreams
-        if cumulativeInboundTSN == nil { cumulativeInboundTSN = initial.initialTSN &- 1 }
-        issuedCookie = makeCookie(for: initial)
+        // A peer repeats its INIT when the answer is late. RFC 9260 section 5.2
+        // answers the copy without changing state, so the cookie from the first
+        // answer stays valid.
+        let cookie: Data
+        if let issuedCookie, peerVerificationTag == initial.initiateTag {
+            cookie = issuedCookie
+        } else {
+            peerVerificationTag = initial.initiateTag
+            peerInitialTSN = initial.initialTSN
+            lastPeerReconfigurationSequence = initial.initialTSN &- 1
+            peerReceiverWindow = initial.advertisedReceiverWindow
+            peerOutboundStreams = initial.outboundStreams
+            peerInboundStreams = initial.inboundStreams
+            if cumulativeInboundTSN == nil { cumulativeInboundTSN = initial.initialTSN &- 1 }
+            cookie = makeCookie()
+            issuedCookie = cookie
+        }
         let acknowledgement = SCTPInit(
             initiateTag: configuration.initiateTag,
             advertisedReceiverWindow: configuration.advertisedReceiverWindow,
@@ -376,14 +385,16 @@ public actor SCTPAssociation {
             inboundStreams: configuration.inboundStreams,
             initialTSN: configuration.initialTSN,
             supportedExtensions: Self.supportedExtensions,
-            stateCookie: issuedCookie
+            stateCookie: cookie
         )
         return [packetOutput(chunks: [.initAck(acknowledgement)])]
     }
 
     private func receiveInitAck(_ initial: SCTPInit, at time: SCTPInstant) -> [SCTPOutput] {
-        guard state == .cookieWait, initial.initiateTag != 0, let cookie = initial.stateCookie else {
-            return [.event(.failed(.protocolViolation("unexpected INIT_ACK")))]
+        // RFC 9260 section 5.2.3: outside COOKIE-WAIT this answers a repeated INIT.
+        guard state == .cookieWait else { return [] }
+        guard initial.initiateTag != 0, let cookie = initial.stateCookie else {
+            return [.event(.failed(.protocolViolation("invalid INIT_ACK")))]
         }
         peerVerificationTag = initial.initiateTag
         peerInitialTSN = initial.initialTSN
@@ -848,7 +859,7 @@ public actor SCTPAssociation {
         }
     }
 
-    private func makeCookie(for initial: SCTPInit) -> Data {
+    private func makeCookie() -> Data {
         var generator = SystemRandomNumberGenerator()
         var random = [UInt8](repeating: 0, count: 16)
         for index in random.indices { random[index] = UInt8.random(in: .min ... .max, using: &generator) }

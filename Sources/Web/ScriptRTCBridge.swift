@@ -67,21 +67,27 @@ final class ScriptRTCConnections {
         }
     }
 
+    /// WebRTC 1.0 §4.4.4. A listener can be the only remaining reference to a
+    /// connection whose transport still has events to deliver.
+    private final class Registration {
+        weak var object: JSObject?
+        var retained: JSObject?
+
+        init(_ object: JSObject) { self.object = object }
+    }
+
     private let inbox = DocumentInbox<Reply>()
     private let now: @Sendable () -> ContinuousClock.Instant
     private weak var events: EventInterfaces?
     // A wrapper may disappear through ARC without an explicit close or a
     // cycle pass. Only live wrappers are native event sources.
-    private let registrations = NSMapTable<NSNumber, JSObject>(
-        keyOptions: .strongMemory,
-        valueOptions: .weakMemory
-    )
+    private var registrations: [Int: Registration] = [:]
     private var nextIdentifier = 0
     private(set) var artifacts: Artifacts?
 
     /// A registered peer connection can enqueue native transport events after
     /// the document's current task queues become empty.
-    var hasActiveConnections: Bool { registrations.objectEnumerator()?.nextObject() != nil }
+    var hasActiveConnections: Bool { registrations.values.contains { $0.object != nil } }
 
     init(events: EventInterfaces, now: @escaping @Sendable () -> ContinuousClock.Instant) {
         self.events = events
@@ -101,22 +107,28 @@ final class ScriptRTCConnections {
     func register(_ connection: ScriptRTCPeerConnection, on object: JSObject) {
         nextIdentifier &+= 1
         let identifier = nextIdentifier
-        registrations.setObject(object, forKey: NSNumber(value: identifier))
+        registrations = registrations.filter { $0.value.object != nil }
+        registrations[identifier] = Registration(object)
         connection.attachTransportDelivery(identifier: identifier) { [inbox, now] event in
             inbox.post(Reply(identifier: identifier, event: event), at: now())
         }
     }
 
+    func setRetained(_ retained: Bool, identifier: Int) {
+        guard let registration = registrations[identifier] else { return }
+        registration.retained = retained ? registration.object : nil
+    }
+
     func unregister(identifier: Int) {
-        registrations.removeObject(forKey: NSNumber(value: identifier))
+        registrations[identifier] = nil
         inbox.removeAll { $0.identifier == identifier }
     }
 
     func discard() {
-        let objects = registrations.objectEnumerator()?.allObjects ?? []
-        registrations.removeAllObjects()
+        let objects = registrations.values.compactMap(\.object)
+        registrations.removeAll()
         inbox.removeAll { _ in true }
-        for case let object as JSObject in objects {
+        for object in objects {
             (object.hostState as? ScriptRTCPeerConnection)?.discardTransport()
         }
     }
@@ -124,7 +136,7 @@ final class ScriptRTCConnections {
     func deliver(before deadline: ContinuousClock.Instant?, in context: JSContext) throws -> Bool {
         guard let reply = inbox.take(before: deadline)?.message else { return false }
         guard let events, let artifacts,
-            let object = registrations.object(forKey: NSNumber(value: reply.identifier)),
+            let object = registrations[reply.identifier]?.object,
             let connection = object.hostState as? ScriptRTCPeerConnection
         else {
             return true

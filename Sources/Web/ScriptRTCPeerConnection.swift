@@ -127,7 +127,14 @@ final class ScriptRTCDataChannel: ScriptEventTarget {
     let handle: UUID
     private let transport: PeerTransport
     private(set) var id: Int?
-    private(set) var readyState: ReadyState = .connecting
+    private(set) var readyState: ReadyState = .connecting {
+        didSet { observationDidChange?() }
+    }
+    var observationDidChange: (() -> Void)? {
+        didSet { listeners.didChange = observationDidChange }
+    }
+    /// Whether an event from the transport can still reach a listener.
+    var isObserved: Bool { readyState != .closed && listeners.hasAny }
     private(set) var bufferedAmount: Double = 0
     var bufferedAmountLowThreshold: UInt32 = 0
     var binaryType: String = "arraybuffer"
@@ -290,9 +297,11 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         case closed
     }
 
-    private struct WeakChannel {
+    private struct OwnedChannel {
         let handle: UUID
         weak var channel: ScriptRTCDataChannel?
+        /// The wrapper, while only its listeners may refer to it.
+        var retained: JSObject?
     }
 
     struct StoredDescription {
@@ -332,7 +341,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
     private(set) var sctpTransport: StoredSCTPTransport?
     private(set) var transportObjects: ScriptRTCTransportObjects?
 
-    private var channels: [WeakChannel] = []
+    private var channels: [OwnedChannel] = []
     private let iceInfo = ScriptICEInfo()
     private var selectedCandidatePair: ICECandidatePair? { iceInfo.selected }
     private var remoteCertificates: [Data] = []
@@ -411,7 +420,10 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         self.fingerprint = identity.fingerprint
         self.transport = PeerTransport(identity: identity)
         self.mediaBridge = ScriptRTCMediaBridge(transport: transport)
-        self.listeners.didChange = { [weak self] in self?.updateTaskRetention() }
+        self.listeners.didChange = { [weak self] in
+            self?.updateTaskRetention()
+            self?.updateRetention()
+        }
         self.rtpState.onMutation = { [weak self] in
             self?.refreshMediaAndNegotiation()
         }
@@ -431,6 +443,8 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         transportObjects?.visitReferences(&graph)
         certificateObjects.claimStorage()
         for certificate in certificateObjects { graph.visit(.object(certificate)) }
+        channels.claimStorage()
+        for box in channels { graph.visit(box.retained.map { .object($0) }) }
         graph.visit(record: rtpState)
     }
 
@@ -525,7 +539,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         let channelObject = context.makeHostObject(prototype: channelPrototype)
         channelState.wrapperObject = channelObject
         channelObject.hostState = channelState
-        channels.append(WeakChannel(handle: handle, channel: channelState))
+        own(channelState)
         transport.submit(
             .createChannel(
                 handle,
@@ -754,6 +768,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         }
 
         updateICEInfo(parsedDescription, local: true, type: resolvedType)
+        updateRetention()
         signalingGeneration &+= 1
         let currentGen = signalingGeneration
         if signalingState != previousState {
@@ -902,6 +917,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         }
 
         updateICEInfo(parsedDescription, local: false, type: type)
+        updateRetention()
         if signalingState != previousState {
             try events.dispatch(DOMEvent(type: "signalingstatechange"), on: peerObject)
         }
@@ -1246,7 +1262,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             let channel = context.makeHostObject(prototype: artifacts.dataChannelPrototype)
             state.wrapperObject = channel
             channel.hostState = state
-            channels.append(WeakChannel(handle: handle, channel: state))
+            own(state)
             try events.dispatch(
                 DOMEvent(type: "datachannel"),
                 on: peerObject,
@@ -1307,6 +1323,27 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             // of truth for the ICE and aggregate connection state machines.
             break
         }
+    }
+
+    private func own(_ channel: ScriptRTCDataChannel) {
+        channels.append(OwnedChannel(handle: channel.handle, channel: channel))
+        channel.observationDidChange = { [weak self] in self?.updateRetention() }
+    }
+
+    /// Keeps this connection and its observed channels reachable while the
+    /// transport can deliver an event that one of their listeners receives.
+    private func updateRetention() {
+        for index in channels.indices {
+            let channel = channels[index].channel
+            channels[index].retained = channel?.isObserved == true ? channel?.wrapperObject : nil
+        }
+        guard let transportDelivery else { return }
+        let isObserved =
+            listeners.hasAny || channels.contains { $0.retained != nil }
+            || sctpTransport?.state.listeners.hasAny == true || transportObjects?.isObserved == true
+        // The transport starts with the first description.
+        let isActive = !isClosed && (localDescription != nil || remoteDescription != nil)
+        connections?.setRetained(isActive && isObserved, identifier: transportDelivery.identifier)
     }
 
     private func channel(for handle: UUID) -> ScriptRTCDataChannel? {
@@ -1620,6 +1657,7 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
         let object = context.makeHostObject(prototype: sctpTransportPrototype)
         state.wrapperObject = object
         object.hostState = state
+        state.listeners.didChange = { [weak self] in self?.updateRetention() }
         sctpTransport = .init(state: state, object: object)
     }
 
@@ -1638,6 +1676,8 @@ final class ScriptRTCPeerConnection: ScriptEventTarget {
             events: events
         )
         created.dtlsState.certificates = remoteCertificates
+        created.iceState.listeners.didChange = { [weak self] in self?.updateRetention() }
+        created.dtlsState.listeners.didChange = { [weak self] in self?.updateRetention() }
         transportObjects = created
         return created
     }
