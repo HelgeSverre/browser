@@ -340,72 +340,54 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
             structureVersion &+= 1
             return
         }
-        if table == nil {
-            // A single binding or property needs only one occupied bucket
-            // and one empty bucket to terminate probes.
-            let newTable = ShortTable(capacity: 2)
-            var stored = packed
-            stored.state = 1
-            let index = packed.hash & 1
-            newTable.slots[index] = stored
-            newTable.values[index] = value
-            newTable.count = 1
-            table = newTable
-            structureVersion &+= 1
-            return
-        }
-        if let index = table!.find(packed) {
+        if table != nil, let index = table!.find(packed) {
             ensureUniqueTable()
             table!.values[index] = value
             structureVersion &+= 1
             return
         }
+        insertAbsent(packed, value)
+    }
+
+    /// Inserts a key that the caller has established is absent.
+    mutating func insertAbsent(_ packed: PackedASCII, _ value: Value) {
+        let index = reserveAbsentSlot(packed)
+        table!.values[index] = value
+    }
+
+    /// Finds `packed` or inserts a new entry initialized to `.fastMapEmpty`.
+    @inline(__always)
+    private mutating func ensurePackedSlot(_ packed: PackedASCII) -> Int {
+        if table != nil, let index = table!.find(packed) {
+            ensureUniqueTable()
+            return index
+        }
+        return reserveAbsentSlot(packed)
+    }
+
+    /// Occupies a slot for an absent key, growing or rehashing first when needed.
+    @inline(__always)
+    private mutating func reserveAbsentSlot(_ packed: PackedASCII) -> Int {
+        structureVersion &+= 1
+        guard table != nil else {
+            // A single binding or property needs only one occupied bucket
+            // and one empty bucket to terminate probes.
+            let newTable = ShortTable(capacity: 2)
+            table = newTable
+            return newTable.insertFreshSlot(packed)
+        }
         let capacity = table!.capacity
         let liveCount = table!.count
-        let tombstones = table!.tombstones
-        if (liveCount + tombstones + 1) * 10 >= capacity * 7 {
+        // Three quarters full keeps an empty bucket at every capacity and lets
+        // objects with three properties stay in four buckets.
+        if (liveCount + table!.tombstones + 1) * 4 > capacity * 3 {
             // Grow once, or just clear tombstones if the live entries still fit.
             let grow = (liveCount + 1) * 2 > capacity
             rehash(to: grow ? capacity << 1 : capacity)
         } else {
             ensureUniqueTable()
         }
-        let target = table!.reserveSlot(for: packed).index
-        table!.values[target] = value
-        structureVersion &+= 1
-    }
-
-    /// Finds `packed` or inserts a new entry initialized to `.fastMapEmpty` in a
-    /// single probe pass (growing/rehashing first when needed).
-    @inline(__always)
-    private mutating func ensurePackedSlot(_ packed: PackedASCII) -> Int {
-        if table == nil {
-            let newTable = ShortTable(capacity: 2)
-            var stored = packed
-            stored.state = 1
-            let index = packed.hash & 1
-            newTable.slots[index] = stored
-            newTable.count = 1
-            table = newTable
-            structureVersion &+= 1
-            return index
-        }
-        if let index = table!.find(packed) {
-            ensureUniqueTable()
-            return index
-        }
-        let capacity = table!.capacity
-        let liveCount = table!.count
-        let tombstones = table!.tombstones
-        if (liveCount + tombstones + 1) * 10 >= capacity * 7 {
-            let grow = (liveCount + 1) * 2 > capacity
-            rehash(to: grow ? capacity << 1 : capacity)
-        } else {
-            ensureUniqueTable()
-        }
-        let target = table!.reserveSlot(for: packed).index
-        structureVersion &+= 1
-        return target
+        return table!.reserveSlot(for: packed).index
     }
 
     @inline(__always)
@@ -510,7 +492,7 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
     mutating func reserveCapacity(_ minimum: Int) {
         guard minimum > 1 else { return }
         var capacity = max(table?.capacity ?? 0, 4)
-        while capacity * 7 < minimum * 10 { capacity <<= 1 }
+        while capacity * 3 < minimum * 4 { capacity <<= 1 }
         if table == nil || capacity > table!.capacity {
             rehash(to: capacity)
         }
