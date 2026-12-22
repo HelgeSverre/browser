@@ -1227,6 +1227,7 @@ public final class Page {
         now: @escaping @Sendable () -> ContinuousClock.Instant
     ) async throws {
         close()
+        if windowDocument.window.embedder != nil { audio.muteUntilAttached() }
         documentNetwork = network
         documentReferrer = policies.referrer
         // Headless renders use the initial output canvas as a fixed virtual display.
@@ -2151,7 +2152,7 @@ public final class Page {
             let hasVideo = scripts.video.observeTasks(wake)
             fetching =
                 fetching || scripts.fetches.hasPending
-                || scripts.workers?.hasPending == true || hasAudio || hasVideo
+                || scripts.workers?.hasPending == true || scripts.webAudio.hasPending || hasAudio || hasVideo
             if waitForPaint {
                 scripts.scrollWake = wake
                 scripts.intersectionObservers.wake = wake

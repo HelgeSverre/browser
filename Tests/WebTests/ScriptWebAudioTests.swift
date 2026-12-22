@@ -1,3 +1,4 @@
+import DOM
 import Foundation
 import Networking
 import Testing
@@ -5,7 +6,7 @@ import WebRTC
 
 @testable import Web
 
-@Suite("Web Audio destination streams")
+@Suite("Web Audio")
 struct ScriptWebAudioTests {
     @Test func destinationStreamLivesUntilItsTracksStop() async throws {
         let page = Page(
@@ -96,6 +97,706 @@ struct ScriptWebAudioTests {
         #expect(frames.frames.count == beforeClose)
         #expect(!destination.hasHandlers)
         destination.removeRawFrameHandler(subscription)
+    }
+
+    @Test func offlineRenderAppliesGainToEveryFrame() async throws {
+        let title = try await run(
+            """
+            const context = new OfflineAudioContext(1, 128, 48000);
+            const source = new ConstantSourceNode(context, { offset: 0.5 });
+            const gain = context.createGain();
+            gain.gain.value = 0.5;
+            const events = [];
+            source.onended = () => events.push('ended');
+            context.oncomplete = event => {
+              events.push(event instanceof OfflineAudioCompletionEvent, event.renderedBuffer === result);
+              document.title = [data.length, data.every(v => v === 0.25), result.numberOfChannels,
+                                context.state, context.currentTime === 128 / 48000, ...events].join('|');
+            };
+            const returned = source.connect(gain).connect(context.destination);
+            source.start();
+            source.stop(128 / 48000);
+            const rendering = context.startRendering();
+            const repeated = await context.startRendering().catch(error => error.name);
+            const result = await rendering;
+            const data = result.getChannelData(0);
+            events.push(returned === context.destination, repeated);
+            """
+        )
+        #expect(title == "128|true|1|closed|true|ended|true|InvalidStateError|true|true")
+    }
+
+    @Test func mergerPlacesEachInputInItsOwnChannel() async throws {
+        let title = try await run(
+            """
+            const context = new OfflineAudioContext(2, 256, 48000);
+            const merger = context.createChannelMerger(2);
+            [0.25, -0.75].forEach((offset, input) => {
+              const source = new ConstantSourceNode(context, { offset });
+              source.connect(merger, 0, input);
+              source.start();
+            });
+            merger.connect(context.destination);
+            const buffer = await context.startRendering();
+            const mono = new OfflineAudioContext(1, 128, 48000);
+            const player = new AudioBufferSourceNode(mono, { buffer });
+            player.connect(mono.destination);
+            player.start();
+            const mixed = await mono.startRendering();
+            document.title = [buffer.getChannelData(0).every(v => v === 0.25),
+                              buffer.getChannelData(1).every(v => v === -0.75),
+                              mixed.getChannelData(0).every(v => v === -0.25)].join('|');
+            """
+        )
+        #expect(title == "true|true|true")
+    }
+
+    /// Expected values come from the formulas in the standard, computed in script.
+    @Test func automationFollowsItsFormulas() async throws {
+        let title = try await run(
+            """
+            const rate = 32768, length = 512, at = frame => frame / rate;
+            async function render(schedule, setup = () => {}) {
+              const context = new OfflineAudioContext(1, length, rate);
+              const source = context.createConstantSource();
+              setup(source.offset);
+              const returned = schedule(source.offset);
+              source.connect(context.destination);
+              source.start();
+              const data = (await context.startRendering()).getChannelData(0);
+              return returned === source.offset ? data : [];
+            }
+            const matches = (data, expected) => data.length === length
+              && data.every((value, frame) => Math.abs(value - expected(frame)) < 1e-6);
+            const linear = f => f < 100 ? 0 : f < 356 ? (f - 100) / 256 : 1;
+            const results = [
+              matches(await render(p => p.setValueAtTime(0, at(100)).linearRampToValueAtTime(1, at(356)),
+                                   p => p.value = 0), linear),
+              matches(await render(p => p.setValueAtTime(1, 0).exponentialRampToValueAtTime(4, at(256))),
+                      f => f < 256 ? 4 ** (f / 256) : 4),
+              matches(await render(p => p.setTargetAtTime(0, at(64), at(32))),
+                      f => f < 64 ? 1 : Math.exp(-(f - 64) / 32)),
+              matches(await render(p => p.setValueCurveAtTime([0, 1, 0.5], at(128), at(256))),
+                      f => f < 128 ? 1 : f < 256 ? (f - 128) / 128 : f < 384 ? 1 - (f - 256) / 256 : 0.5),
+              matches(await render(p => p.setValueAtTime(0, 0).linearRampToValueAtTime(1, at(256))
+                                         .cancelAndHoldAtTime(at(128))),
+                      f => Math.min(f, 128) / 256),
+              matches(await render(p => p.setValueCurveAtTime([3, 5], at(128), at(256))
+                                         .cancelAndHoldAtTime(at(128))), () => 1),
+              matches(await render(p => p.setValueAtTime(0, 0).linearRampToValueAtTime(1, at(256))
+                                         .cancelAndHoldAtTime(at(128)).linearRampToValueAtTime(0, at(384))),
+                      f => f < 128 ? f / 256 : f < 384 ? 0.5 * (384 - f) / 256 : 0),
+              matches(await render(p => p.setValueAtTime(3, at(128)).setValueAtTime(5, at(256))
+                                         .cancelScheduledValues(at(256))),
+                      f => f < 128 ? 1 : 3),
+              matches(await render(p => p.setValueAtTime(3, at(64)), p => p.automationRate = 'k-rate'),
+                      f => f < 128 ? 1 : 3),
+            ];
+            const p = new AudioContext().createGain().gain;
+            const failures = [() => p.setValueAtTime(1, -1), () => p.exponentialRampToValueAtTime(0, 1),
+              () => p.setValueCurveAtTime([1], 0, 1), () => p.setValueCurveAtTime([1, 2], 0, 1)
+                                                            .setValueAtTime(1, 0.5), () => p.value = NaN]
+              .map(f => { try { f(); return 'none'; } catch (error) { return error.name; } });
+            document.title = [...results, ...failures].join('|');
+            """
+        )
+        #expect(
+            title == "true|true|true|true|true|true|true|true|true|"
+                + "RangeError|RangeError|InvalidStateError|NotSupportedError|TypeError"
+        )
+    }
+
+    @Test func sourcesPlayBetweenTheirStartAndStopTimes() async throws {
+        let title = try await run(
+            """
+            const rate = 48000;
+            const context = new OfflineAudioContext(1, 512, rate);
+            const source = context.createConstantSource();
+            source.connect(context.destination);
+            source.start(100 / rate);
+            source.stop(300 / rate);
+            const constant = (await context.startRendering()).getChannelData(0);
+
+            const second = new OfflineAudioContext(1, 256, rate);
+            const tone = new OscillatorNode(second, { frequency: rate / 64 });
+            tone.connect(second.destination);
+            tone.start(64 / rate);
+            const sine = (await second.startRendering()).getChannelData(0);
+            const third = new OfflineAudioContext(1, 128, rate);
+            const high = new OscillatorNode(third, { frequency: rate / 4, detune: 1200 });
+            high.connect(third.destination);
+            high.start(0.5 / rate);
+            const silent = (await third.startRendering()).getChannelData(0);
+            const errors = [() => source.start(), () => second.createOscillator().stop(),
+                            () => second.createOscillator().start(-1), () => { tone.type = 'custom'; }]
+              .map(f => { try { f(); return 'none'; } catch (error) { return error.name; } });
+            document.title = [
+              constant.every((v, f) => v === (f >= 100 && f < 300 ? 1 : 0)),
+              sine.every((v, f) => Math.abs(v - (f < 64 ? 0 : Math.sin(2 * Math.PI * f / 64))) < 1e-6),
+              silent.every(v => v === 0),
+              ...errors].join('|');
+            """
+        )
+        #expect(title == "true|true|true|InvalidStateError|InvalidStateError|RangeError|InvalidStateError")
+    }
+
+    @Test func connectionsSumAndDisconnect() async throws {
+        let title = try await run(
+            """
+            const context = new OfflineAudioContext(1, 128, 48000);
+            const [a, b, c, modulator] = [0.5, 0.25, 0.125, 1].map(offset => {
+              const source = new ConstantSourceNode(context, { offset });
+              source.start();
+              return source;
+            });
+            const gain = context.createGain();
+            gain.connect(context.destination);
+            for (const source of [a, b, c, a]) source.connect(gain);
+            modulator.connect(gain.gain);
+            c.disconnect(gain);
+            const errors = [() => c.disconnect(gain), () => c.disconnect(gain.gain),
+                            () => a.connect(gain, 1), () => a.connect(gain, 0, 1), () => a.connect({}),
+                            () => a.connect(new OfflineAudioContext(1, 1, 48000).destination)]
+              .map(f => { try { f(); return 'none'; } catch (error) { return error.name; } });
+            const data = (await context.startRendering()).getChannelData(0);
+            document.title = [data.every(v => v === 1.5), ...errors].join('|');
+            """
+        )
+        #expect(
+            title == "true|InvalidAccessError|InvalidAccessError|IndexSizeError|IndexSizeError|TypeError|"
+                + "InvalidAccessError"
+        )
+    }
+
+    @Test func buffersShareStorageUntilPlaybackAcquiresThem() async throws {
+        let title = try await run(
+            """
+            const context = new OfflineAudioContext(1, 16, 8000);
+            const buffer = context.createBuffer(1, 4, 8000);
+            const channel = buffer.getChannelData(0);
+            channel.set([1, 2, 3, 4]);
+            const copied = new Float32Array(3);
+            buffer.copyFromChannel(copied, 0, 2);
+            buffer.copyToChannel(new Float32Array([5, 6, 7]), 0, 3);
+            const stable = channel === buffer.getChannelData(0);
+            const source = context.createBufferSource();
+            source.buffer = buffer;
+            source.playbackRate.value = 0.5;
+            source.loop = true;
+            source.loopStart = 1 / 8000;
+            source.loopEnd = 3 / 8000;
+            source.connect(context.destination);
+            source.start();
+            const detached = channel.length;
+            buffer.getChannelData(0)[0] = 9;
+            const errors = [() => { source.buffer = buffer; }, () => buffer.getChannelData(1),
+                            () => context.createBuffer(0, 1, 8000), () => context.createBuffer(1, 0, 8000),
+                            () => new AudioBuffer({ length: 1 })]
+              .map(f => { try { f(); return 'none'; } catch (error) { return error.name; } });
+            const data = Array.from((await context.startRendering()).getChannelData(0)).slice(0, 10);
+            document.title = [copied, stable, detached, Array.from(buffer.getChannelData(0)), data, ...errors]
+              .join('|');
+            """
+        )
+        #expect(
+            title == "3,4,0|true|0|9,2,3,5|1,1.5,2,2.5,3,2.5,2,2.5,3,2.5|"
+                + "InvalidStateError|IndexSizeError|NotSupportedError|NotSupportedError|TypeError"
+        )
+    }
+
+    @Test func bufferPlaybackFollowsItsRateLoopAndDuration() async throws {
+        let title = try await run(
+            """
+            const rate = 8192, at = frame => frame / rate;
+            async function play(options, offset, duration) {
+              const context = new OfflineAudioContext(1, 8, rate);
+              const buffer = context.createBuffer(1, 8, rate);
+              buffer.getChannelData(0).set([1, 2, 3, 4, 5, 6, 7, 8]);
+              const source = new AudioBufferSourceNode(context, { buffer, ...options });
+              source.connect(context.destination);
+              source.start(0, at(offset), at(duration));
+              return (await context.startRendering()).getChannelData(0).join();
+            }
+            const loop = { loop: true, loopStart: at(2), loopEnd: at(4) };
+            document.title = [
+              await play({ ...loop, playbackRate: -1 }, 6, 99),
+              await play(loop, 0, 99),
+              await play(loop, 6, 99),
+              await play({ playbackRate: 0.5 }, 6, 99),
+              await play({ detune: 1200 }, 1, 6),
+            ].join('|');
+            """
+        )
+        // Half speed reads past the last frame along the slope into it.
+        #expect(
+            title == "7,6,5,4,3,4,3,4|1,2,3,4,3,4,3,4|3,4,3,4,3,4,3,4|7,7.5,8,8.5,0,0,0,0|2,4,6,0,0,0,0,0"
+        )
+    }
+
+    @Test(arguments: ["http://audio.example.test/", "https://audio.example.test/"])
+    func interfacesExistInEveryWindow(url: String) async throws {
+        let title = try await run(
+            """
+            const names = ['BaseAudioContext', 'AudioContext', 'OfflineAudioContext', 'AudioNode', 'AudioParam',
+              'AudioBuffer', 'AudioScheduledSourceNode', 'AudioDestinationNode', 'ConstantSourceNode',
+              'OscillatorNode', 'GainNode', 'AudioBufferSourceNode', 'ChannelMergerNode',
+              'MediaStreamAudioDestinationNode', 'OfflineAudioCompletionEvent', 'MediaStream'];
+            const context = new AudioContext();
+            const gain = context.createGain();
+            gain.connect(context.destination);
+            const getter = (type, name) => Object.getOwnPropertyDescriptor(type.prototype, name).get;
+            const failures = [
+              () => getter(GainNode, 'gain').call(context.createOscillator()),
+              () => getter(AudioParam, 'value').call(gain),
+              () => getter(BaseAudioContext, 'destination').call({}),
+              () => AudioNode.prototype.connect.call(context, gain),
+              () => AudioScheduledSourceNode.prototype.start.call(gain),
+              () => AudioBuffer.prototype.getChannelData.call(gain, 0),
+              () => new AudioNode(), () => GainNode(context), () => new GainNode({})]
+              .map(f => { try { f(); return 'none'; } catch (error) { return error.name; } });
+            const rejection = await OfflineAudioContext.prototype.startRendering.call(context)
+              .catch(error => error.name);
+            document.title = [names.filter(name => typeof window[name] !== 'function').length,
+              gain instanceof AudioNode && gain instanceof EventTarget, gain.context === context,
+              context.createMediaStreamDestination().stream.getAudioTracks().length,
+              ...new Set(failures), rejection].join('|');
+            """,
+            url: url
+        )
+        #expect(title == "0|true|true|1|TypeError|TypeError")
+    }
+
+    /// The page's first click runs `unlock`, as pages that wait for a gesture do.
+    @Test(arguments: [false, true])
+    func clickUnlocksAContext(createdBeforeClick: Bool) async throws {
+        let page = livePage(
+            """
+            \(createdBeforeClick ? "context = new AudioContext();" : "")
+            unlock = async () => {
+              context ??= new AudioContext();
+              const initial = context.state;
+              context.onstatechange = () => log.push(context.state);
+              if (context.state === 'suspended') await context.resume();
+              const stream = context.createMediaStreamDestination();
+              const source = context.createConstantSource();
+              source.connect(stream);
+              const start = context.currentTime;
+              source.start();
+              source.stop(start + 0.02);
+              await new Promise(resolve => { source.onended = resolve; });
+              document.title = [initial, ...log, context.currentTime >= start + 0.02].join('|');
+            };
+            """
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        try await click(page, session: session)
+        try await finishTasks(of: page, session: session) { page.title.contains("|") }
+        #expect(page.title == "suspended|running|true")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func resumeWaitsForTheFirstActivation() async throws {
+        let page = livePage(
+            """
+            context = new AudioContext();
+            const source = context.createOscillator();
+            source.connect(context.destination);
+            source.start();
+            context.onstatechange = () => log.push('event');
+            context.resume().then(() => log.push(context.state));
+            """
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        try await Task.sleep(for: .milliseconds(30))
+        try await finishTasks(of: page, session: session)
+        let scripts = try #require(page.scripts)
+        let state = "[context.state, context.currentTime > 0, ...log].join()"
+        #expect(try scripts.context.evaluate(state).description == "suspended,false")
+        #expect(try !liveGraph(of: page).isRendering)
+
+        try await click(page, session: session)
+        try await finishTasks(of: page, session: session) {
+            try scripts.context.evaluate("log.length > 1 && context.currentTime > 0").description == "true"
+        }
+        #expect(try scripts.context.evaluate(state).description == "running,true,running,event")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    /// The frame's inline script runs before the frame joins its parent page.
+    @Test(
+        arguments: [
+            (true, "autoplay"), (false, "autoplay"), (true, "autoplay 'none'"), (false, "autoplay 'none'"),
+        ]
+    )
+    func frameStartsWithItsParentsActivation(clickedBefore: Bool, allow: String) async throws {
+        let page = livePage(
+            """
+            onmessage = event => { document.title = [document.title, event.data].join('|'); };
+            const insert = () => {
+              const frame = document.createElement('iframe');
+              frame.allow = "\(allow)";
+              frame.sandbox = 'allow-scripts';
+              frame.srcdoc = `<script>
+                const context = new AudioContext();
+                parent.postMessage(context.state, '*');
+                context.resume().then(() => parent.postMessage(context.state, '*'));
+              <\\/script>`;
+              document.body.append(frame);
+            };
+            \(clickedBefore ? "unlock = insert" : "insert()");
+            """
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        if clickedBefore { try await click(page, session: session) }
+        try await finishTasks(of: page, session: session) { page.title.contains("suspended") }
+        if !clickedBefore {
+            try await finishTasks(of: page, session: session)
+            #expect(page.title == "|suspended")
+            try await click(page, session: session)
+        }
+        let isDelegated = allow == "autoplay"
+        if isDelegated {
+            try await finishTasks(of: page, session: session) { page.title.contains("running") }
+        }
+        try await finishTasks(of: page, session: session)
+        #expect(page.title == (isDelegated ? "|suspended|running" : "|suspended"))
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func closingSettlesAPendingResumeAndReleasesTheContext() async throws {
+        let page = livePage(
+            """
+            const begin = () => {
+              const context = new AudioContext();
+              context.resume().catch(error => log.push(error.name));
+              context.close().then(() => log.push(context.state));
+              return context;
+            };
+            """
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        weak var graph = try liveGraph(of: page, from: "begin()")
+        try await finishTasks(of: page, session: session)
+        let scripts = try #require(page.scripts)
+        #expect(try scripts.context.evaluate("log.join()").description == "InvalidStateError,closed")
+        scripts.context.collectCycles()
+        #expect(graph == nil)
+    }
+
+    @Test func startedSourceKeepsADroppedContextUntilItEnds() async throws {
+        let page = livePage(
+            """
+            const begin = () => {
+              const context = new AudioContext();
+              const source = context.createConstantSource();
+              source.onended = () => log.push('ended');
+              source.start();
+              source.stop(0.01);
+              return context;
+            };
+            """
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        try await click(page, session: session)
+        try await finishTasks(of: page, session: session)
+        weak var graph = try liveGraph(of: page, from: "begin()")
+        let scripts = try #require(page.scripts)
+        scripts.context.collectCycles()
+        #expect(graph != nil)
+        try await finishTasks(of: page, session: session) {
+            try graph == nil || scripts.context.evaluate("log.length").description == "1"
+        }
+        try await finishTasks(of: page, session: session)
+        #expect(try scripts.context.evaluate("log.join()").description == "ended")
+        scripts.context.collectCycles()
+        #expect(graph == nil)
+    }
+
+    @Test func activeCaptureAllowsAContextToStart() async throws {
+        let page = livePage("context = new AudioContext(); context.resume().then(() => log.push('resumed'));")
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let scripts = try #require(page.scripts)
+        #expect(try scripts.context.evaluate("context.state").description == "suspended")
+
+        let microphone = ScriptWebAudioContext(automaticallyRenders: false).makeDestination()
+        let track = ScriptMediaTrack(kind: .audio, source: microphone, events: scripts.events)
+        track.registerInput(in: scripts)
+        try await finishTasks(of: page, session: session)
+        #expect(
+            try scripts.context.evaluate("[context.state, ...log].join()").description == "running,resumed"
+        )
+        track.stop()
+    }
+
+    @Test func suspendedTimeStandsStillUntilResume() async throws {
+        let page = livePage(
+            """
+            unlock = async () => {
+              const wait = () => new Promise(resolve => setTimeout(resolve, 30));
+              context = new AudioContext();
+              await context.resume();
+              await wait();
+              await context.suspend();
+              const stopped = context.currentTime;
+              context.createOscillator().start();
+              await wait();
+              const held = [context.state, stopped > 0, context.currentTime === stopped];
+              await context.resume();
+              await wait();
+              const resumed = [context.state, context.currentTime > stopped];
+              await context.close();
+              const names = await Promise.all(['close', 'resume', 'suspend']
+                .map(name => context[name]().catch(error => error.name)));
+              document.title = [...held, ...resumed, context.state, ...names,
+                                context.createGain() instanceof GainNode].join('|');
+            };
+            """
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        try await click(page, session: session)
+        try await finishTasks(of: page, session: session) { page.title.contains("|") }
+        #expect(
+            page.title == "suspended|true|true|running|true|closed|"
+                + "InvalidStateError|InvalidStateError|InvalidStateError|true"
+        )
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func timerRunsOnlyWhileASourcePlaysInAnOpenPage() async throws {
+        let page = livePage("unlock = () => { context = new AudioContext(); };")
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        try await click(page, session: session)
+        try await finishTasks(of: page, session: session)
+        let graph = try liveGraph(of: page)
+        #expect(graph.currentState == "running")
+        #expect(!graph.isRendering)
+        let start = graph.currentTime
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(graph.currentTime > start)
+
+        let scripts = try #require(page.scripts)
+        _ = try scripts.context.evaluate("const source = context.createOscillator(); source.start();")
+        #expect(graph.isRendering)
+        page.close()
+        #expect(graph.currentState == "closed")
+        #expect(!graph.isRendering)
+        let end = graph.currentTime
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(graph.currentTime == end)
+    }
+
+    @Test(arguments: [48_000.0, 44_100])
+    func liveGraphMixesForStreamConsumers(sampleRate: Double) throws {
+        let context = ScriptWebAudioContext(automaticallyRenders: false, sampleRate: sampleRate)
+        let destination = context.makeDestination()
+        let gain = ScriptAudioNode(.gain, in: context, inputs: 1, params: [.init(default: 0.5)])
+        let source = ScriptAudioNode(
+            .constant(.init()),
+            in: context,
+            inputs: 0,
+            params: [.init(default: 0.5)]
+        )
+        source.connect(to: gain)
+        gain.connect(to: destination)
+        context.withGraph { $0.start(source.id, at: 0) }
+        #expect(context.currentState == "suspended")
+
+        let frames = FrameStore()
+        let subscription = destination.addRawFrameHandler { frames.append($0) }
+        #expect(context.currentState == "running")
+        for _ in 0..<5 { context.render() }
+        let samples = frames.frames.map { frame -> [Int16] in
+            guard case .audio(let pcm, _) = frame else { return [] }
+            return pcm.samples
+        }
+        #expect(samples == Array(repeating: Array(repeating: 8192, count: 480), count: 5))
+        // Five frames last 50 ms, and the graph renders ahead by less than one frame.
+        #expect((0.05..<0.06).contains(context.currentTime))
+
+        destination.removeRawFrameHandler(subscription)
+        #expect(context.currentState == "suspended")
+        context.close()
+    }
+
+    @Test func closingThePageStopsAnOfflineRender() async throws {
+        let page = Page(
+            html: """
+                <title>ready</title>
+                <script>
+                function begin() {
+                  const context = new OfflineAudioContext(1, 1 << 26, 48000);
+                  const source = context.createOscillator();
+                  source.connect(context.destination);
+                  source.start();
+                  context.oncomplete = () => { document.title = 'complete'; };
+                  context.startRendering().then(() => { document.title = 'resolved'; });
+                }
+                </script>
+                """,
+            url: URL(string: "https://audio.example.test/")!
+        )
+        try await page.prepare(session: BrowserSession())
+        let tasks = try #require(page.scripts?.webAudio)
+        _ = try page.scripts?.context.evaluate("begin()")
+        #expect(tasks.hasPending)
+        page.close()
+        #expect(!tasks.hasPending)
+        #expect(tasks.nextDeadline == nil)
+        #expect(page.title == "ready")
+    }
+
+    @Test func renderingKeepsDroppedNodesUntilTheyFinish() async throws {
+        let page = Page(
+            html: """
+                <script>
+                const log = [];
+                function begin() {
+                  const context = new OfflineAudioContext(1, 256, 48000);
+                  const player = context.createBufferSource();
+                  player.buffer = context.createBuffer(1, 64, 48000);
+                  player.onended = event => log.push(event.type, event.target === player);
+                  player.connect(context.createGain()).connect(context.destination);
+                  player.start();
+                  context.oncomplete = event => log.push(event.type, event.target === context);
+                  context.startRendering();
+                  return context;
+                }
+                </script>
+                """,
+            url: URL(string: "https://audio.example.test/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let scripts = try #require(page.scripts)
+        weak var graph: ScriptAudioGraph?
+        do {
+            guard case .object(let object) = try scripts.context.evaluate("begin()") else {
+                Issue.record("Expected a context")
+                return
+            }
+            graph = (object.hostState as? ScriptAudioContextState)?.graph
+        }
+        #expect(graph != nil)
+        scripts.context.collectCycles()
+        try await finishTasks(of: page, session: session)
+        #expect(try scripts.context.evaluate("log.join()").description == "ended,true,complete,true")
+        #expect(page.diagnostics.isEmpty)
+        scripts.context.collectCycles()
+        #expect(graph == nil)
+    }
+
+    @Test func closedOfflineGraphLeavesItsRenderingThread() async throws {
+        weak var released: ScriptOfflineAudioGraph?
+        let completions = FrameStore()
+        do {
+            let graph = ScriptOfflineAudioGraph(channelCount: 1, length: 1 << 26, sampleRate: 48_000)
+            let destination = ScriptAudioNode(.destination, in: graph, inputs: 1)
+            graph.render(destination.id) { _ in completions.append(.audio(Self.silence, timestamp: 0)) }
+            graph.close()
+            released = graph
+        }
+        // The rendering closure holds the last reference until it returns.
+        let deadline = ContinuousClock.now + .seconds(20)
+        while released != nil, .now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(released == nil)
+        #expect(completions.frames.isEmpty)
+    }
+
+    private static let silence = try! RTCPCMFrame(samples: [0], sampleRate: 48_000, channelCount: 1)
+
+    /// Runs an async script body and returns the title it leaves behind.
+    private func run(
+        _ script: String,
+        url: String = "https://audio.example.test/"
+    ) async throws -> String {
+        let page = Page(
+            html: """
+                <script>
+                (async () => {
+                  \(script)
+                })().catch(error => { document.title = String(error); });
+                </script>
+                """,
+            url: URL(string: url)!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        try await finishTasks(of: page, session: session)
+        #expect(page.diagnostics.isEmpty)
+        return page.title
+    }
+
+    private func livePage(_ script: String) -> Page {
+        Page(
+            html: """
+                <button>Start</button>
+                <script>
+                let context, unlock;
+                const log = [];
+                \(script)
+                document.querySelector('button').onclick = () => unlock?.();
+                </script>
+                """,
+            url: URL(string: "https://audio.example.test/")!
+        )
+    }
+
+    private func liveGraph(of page: Page, from script: String = "context") throws -> ScriptWebAudioContext {
+        let value = try #require(page.scripts).context.evaluate(script)
+        guard case .object(let object) = value else { throw CancellationError() }
+        return try #require((object.hostState as? ScriptAudioContextState)?.graph as? ScriptWebAudioContext)
+    }
+
+    private func click(_ page: Page, session: BrowserSession) async throws {
+        let button = try #require(page.document.descendants.first { $0.tag == "button" })
+        for phase in [DocumentInput.PointerPhase.down, .up] {
+            let input = DocumentInput(
+                documentID: ObjectIdentifier(page.document),
+                action: .pointer(
+                    phase,
+                    target: ObjectIdentifier(button),
+                    focus: nil,
+                    mouse: MouseEventDetails()
+                )
+            )
+            _ = try await page.runDueTask(session: session, input: input)
+        }
+    }
+
+    /// Runs tasks until none remain, or until a condition holds when one is given.
+    private func finishTasks(
+        of page: Page,
+        session: BrowserSession,
+        until isDone: (() throws -> Bool)? = nil
+    ) async throws {
+        let deadline = ContinuousClock.now + .seconds(20)
+        func isPending() throws -> Bool {
+            if let isDone { return try !isDone() }
+            return page.nextTaskDeadline != nil || page.scripts?.webAudio.hasPending == true
+        }
+        while try isPending(), .now < deadline {
+            if try await page.runDueTask(session: session) == nil {
+                try await Task.sleep(for: .milliseconds(1))
+            }
+        }
     }
 }
 

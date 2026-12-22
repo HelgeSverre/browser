@@ -208,23 +208,29 @@ final class DocumentVideo {
     /// `MediaStream` playback. Keeping it here prevents the two sources from
     /// drifting in their treatment of muted autoplay and embedding policy.
     func allowsPlayback(of element: VideoElement, in bridge: ScriptBridge) -> Bool {
-        if element.muted || element.volume == 0 || bridge.audio.activated
-            || bridge.windowDocument.activation.hasBeenActive
-        {
-            return true
-        }
+        element.muted || element.volume == 0 || hasPlaybackActivation(in: bridge)
+    }
+
+    /// Whether user activation lets this document start audible output.
+    func hasPlaybackActivation(in bridge: ScriptBridge) -> Bool {
+        if hasOwnActivation(in: bridge) { return true }
         // Activation belongs to the embedding document when the click itself
         // creates a player frame. Cross-origin delegation must be explicit.
-        guard let parent = bridge.frames?.page?.embeddingFrame?.parent,
-            parent.windowDocument.activation.hasBeenActive
-        else { return false }
+        // The window knows its embedder before the frame's page is committed,
+        // so this also holds for scripts that run while the frame loads.
+        guard bridge.windowDocument.window.embedder?.activation.hasBeenActive == true else { return false }
         return bridge.policy.network?.clientHints.policy?.allowsFeature("autoplay") == true
     }
 
+    private func hasOwnActivation(in bridge: ScriptBridge) -> Bool {
+        bridge.audio.activated || bridge.windowDocument.activation.hasBeenActive
+    }
+
     /// A stream with no audio is not subject to the audible-autoplay gate, but
-    /// an embedded document still needs explicit autoplay delegation.
+    /// an embedded document still needs its own activation or explicit
+    /// autoplay delegation.
     func allowsSilentAutoplay(in bridge: ScriptBridge) -> Bool {
-        guard bridge.frames?.page?.embeddingFrame?.parent != nil else { return true }
+        if bridge.windowDocument.window.embedder == nil || hasOwnActivation(in: bridge) { return true }
         return bridge.policy.network?.clientHints.policy?.allowsFeature("autoplay") == true
     }
 
