@@ -535,7 +535,7 @@ extension Page {
         else { return }
         var policy = creator.inheritedByFrame(ancestors: inlineFrameContext.ancestorURLs)
         policy.blobURLs = creator.blobURLs
-        policy.network = creator.network?.snapshot()
+        policy.network = creator.network?.nested()
         if let network = policy.network {
             let container = network.clientHints.policy?.container(allow: element.framePermissions, src: url)
             network.clientHints.policy = ClientHintPolicy(origin: windowDocument.origin, container: container)

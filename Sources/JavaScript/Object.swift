@@ -793,9 +793,11 @@ public final class JSObject: CustomStringConvertible {
         return hostProperties == nil ? false : nil
     }
 
-    @inline(__always) func fastSetOwnData(_ key: JSPropertyKey, _ value: JSValue) -> Bool {
-        guard supportsPackedLookup, case .string(let name) = key else { return false }
-        if let packed = name.packedASCII {
+    /// `packed` is the packed form of `name`, or nil when it has none.
+    @inline(__always)
+    func fastSetOwnData(_ name: JSString, packed: PackedASCII?, _ value: JSValue) -> Bool {
+        guard supportsPackedLookup else { return false }
+        if let packed {
             return storage.setPackedDataValue(packed, value)
         }
         var changed = false
@@ -806,6 +808,28 @@ public final class JSObject: CustomStringConvertible {
             }
         }
         return changed
+    }
+
+    /// Whether a string key missing from `storage` is definitely not an own property.
+    @inline(__always) var storesEveryNamedProperty: Bool { supportsPackedLookup && hostProperties == nil }
+
+    /// Whether assigning `name` on an object that inherits from this one may
+    /// shadow the property. Nil when `storage` has no such property.
+    @inline(__always) func storedPropertyAllowsShadowing(_ name: JSString, packed: PackedASCII?) -> Bool? {
+        func isWritableData(_ property: UnsafePointer<JSProperty>) -> Bool {
+            guard case .data = property.pointee.slot else { return false }
+            return property.pointee.writable
+        }
+        if let packed { return storage.withValueRead(packed: packed, isWritableData) }
+        return storage.withValueRead(name, isWritableData)
+    }
+
+    /// Adds an enumerable, writable and configurable property after the caller
+    /// has established that `storage` holds every own property and lacks `name`.
+    @inline(__always) func appendData(_ name: JSString, packed: PackedASCII?, _ value: JSValue) {
+        let property = JSProperty(slot: .data(value), sequence: nextSequence)
+        nextSequence += 1
+        if let packed { storage.insertAbsent(packed, property) } else { storage[name] = property }
     }
 
     deinit {

@@ -456,6 +456,8 @@ extension JSInterpreter {
 
     /// Fast-paths simple object (`const {x, y, z} = v`) and dense array (`const [a, b] = arr`)
     /// destructuring without allocating `JSDestructuring`, iterators, or `JSIdentifier` objects.
+    /// Out of line so nested assignments do not reserve its stack space.
+    @inline(never)
     private func bindFast(
         _ pattern: JSPattern,
         to value: JSValue,
@@ -1813,13 +1815,8 @@ extension JSInterpreter {
                     try step()
                     let value = try evaluate(expression, in: scope)
                     if case .object(let object) = base,
-                        object.fastSetOwnData(.string(name), value)
+                        assignOrdinaryData(object, name, packed: packed, value)
                     {
-                        if let packed {
-                            invalidateOwnProperty(object, packed: packed)
-                        } else {
-                            invalidateMemberStructure()
-                        }
                         return value
                     }
                     try put(base, .string(name), value)
@@ -1862,13 +1859,8 @@ extension JSInterpreter {
                         )
                     else { return existing }
                     if case .object(let object) = base,
-                        object.fastSetOwnData(.string(name), value)
+                        assignOrdinaryData(object, name, packed: packed, value)
                     {
-                        if let packed {
-                            invalidateOwnProperty(object, packed: packed)
-                        } else {
-                            invalidateMemberStructure()
-                        }
                         return value
                     }
                     try put(base, .string(name), value)
@@ -1958,8 +1950,7 @@ extension JSInterpreter {
                     case .number(let number) = oldValue
                 {
                     let newValue = JSValue.number(number + delta)
-                    if object.fastSetOwnData(identifier, newValue) {
-                        invalidateOwnProperty(object, identifier)
+                    if overwriteOwnData(object, identifier, newValue) {
                         return prefix ? newValue : oldValue
                     }
                 }
