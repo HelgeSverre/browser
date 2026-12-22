@@ -197,6 +197,7 @@ extension Engine {
                 reverse: isReverse,
                 availableMain: usedMain,
                 containerWidth: width,
+                containerHeight: height,
                 lineCrossStart: lines[lineIndex].crossStart,
                 lineCrossSize: lines[lineIndex].cross,
                 gap: gap
@@ -654,6 +655,7 @@ extension Engine {
         reverse: Bool,
         availableMain: Double,
         containerWidth: Double,
+        containerHeight: Double?,
         lineCrossStart: Double,
         lineCrossSize: Double,
         gap: Double
@@ -702,14 +704,18 @@ extension Engine {
                 item.box[isColumn ? "width" : "height"].isEmpty
                     || item.box[isColumn ? "width" : "height"] == "auto"
             {
-                let forced = max(0, lineCrossSize - item.crossStartMargin - item.crossEndMargin)
+                // Flexbox §9.4: the item's own limits still apply when it stretches.
+                let limits =
+                    isColumn
+                    ? item.box.widthLimits(in: containerWidth) : item.box.heightLimits(in: containerHeight)
+                let stretched = max(0, lineCrossSize - item.crossStartMargin - item.crossEndMargin)
+                let forced = max(limits.lowerBound, min(stretched, limits.upperBound))
                 if isColumn {
-                    // The containing width also resolves percentage padding
-                    // and margins, even when the border box already fits.
-                    if forced != item.cross || forced != containerWidth {
+                    if forced != item.cross {
+                        // The container also resolves percentage padding and margins.
                         layout(
                             item.box,
-                            width: forced,
+                            width: containerWidth,
                             forcedWidth: forced,
                             forcedHeight: item.target,
                             forcedHeightIsDefinite: item.mainIsDefinite

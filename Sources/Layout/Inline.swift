@@ -891,10 +891,23 @@ private struct InlineLineAccumulator {
         }
     }
 
-    /// Break the line after the content of `context`. An empty line has cloned
-    /// edges, unless only a collapsed space moved the break past the last line.
+    /// Break the line after the content of `context`. An empty line has cloned edges.
     mutating func forceBreak(in context: InlineContext?) {
-        if items.isEmpty, separator != .space { openClones(in: context) }
+        // A collapsed space without room has ended the line that this break
+        // belongs to (CSS Text §4.1.2). Boxes opened since then stay open.
+        if separator == .space, items.allSatisfy(\.joinsText) {
+            let edges = items
+            items.removeAll(keepingCapacity: true)
+            if pending.isEmpty {
+                separator = .block
+                skipBalance = false
+            } else {
+                flush(.forced)
+            }
+            items = edges
+            return
+        }
+        if items.isEmpty { openClones(in: context) }
         flush(.forced)
     }
 

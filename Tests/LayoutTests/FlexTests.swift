@@ -407,6 +407,35 @@ struct FlexTests {
         #expect(rows[2].width == CGFloat(width) / 2)
     }
 
+    /// The container is 300px in both directions. The child fills the item's content box.
+    @Test(
+        "Stretched items keep their cross-size limits",
+        arguments: [
+            ("column", "max-width:200px", 200, 200), ("column", "max-width:50%", 150, 150),
+            ("column", "max-width:400px", 300, 300), ("column", "min-width:350px", 350, 350),
+            ("column", "max-width:200px; padding:0 5%", 230, 200),
+            ("column", "margin:0 10px; padding:0 5%", 280, 250),
+            ("row", "max-height:120px", 120, 120), ("row", "max-height:50%", 150, 150),
+            ("row", "max-height:400px", 300, 300), ("row", "min-height:350px", 350, 350),
+            ("row", "max-height:120px; padding:5px 0", 130, 120),
+        ] as [(String, String, CGFloat, CGFloat)]
+    )
+    func stretchLimits(direction: String, style: String, size: CGFloat, content: CGFloat) throws {
+        let document = HTMLParser.parse("<main><div style='\(style)'><i></i></div></main>")
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                main { display:flex; flex-direction:\(direction); width:300px; height:300px }
+                i { display:block; height:100% }
+                """,
+            viewport: CGSize(width: 600, height: 400)
+        )
+        let boxes = try ["div", "i"].map { tag in
+            frame(of: try #require(document.descendants.first { $0.tag == tag }), in: result)
+        }
+        #expect(boxes.map { direction == "row" ? $0.height : $0.width } == [size, content])
+    }
+
     @Test("align-items center aligns cross-axis boxes")
     func alignItems() {
         let fixture = flexFixture(
