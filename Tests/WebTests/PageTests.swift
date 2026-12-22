@@ -1246,6 +1246,7 @@ import Web
                   if (rejected && display instanceof Screen && rotation instanceof ScreenOrientation &&
                       rotation instanceof EventTarget && screen === display && rotation === screen.orientation) {
                     document.title = [display.width, display.height, display.availWidth, display.availHeight,
+                      display.availLeft, display.availTop,
                       display.colorDepth, display.pixelDepth, rotation.type, rotation.angle].join('/');
                   }
                   onresize = () => document.title += '/' + innerWidth + ':' + display.width + ':' + devicePixelRatio;
@@ -1265,11 +1266,12 @@ import Web
             screen: ScreenMetrics(
                 size: CGSize(width: 800, height: 600),
                 availableSize: CGSize(width: 800, height: 575),
+                availableOrigin: CGPoint(x: 0, y: 25),
                 colorDepth: 30
             )
         )
         #expect(page.diagnostics.isEmpty)
-        let initial = "800/600/800/575/30/30/landscape-primary/0"
+        let initial = "800/600/800/575/0/25/30/30/landscape-primary/0"
         #expect(page.title == initial)
         _ = page.layout(viewport: CGSize(width: 300, height: 160), scale: 2)
         let resized = initial + "/300:800:2"

@@ -57,6 +57,8 @@ public struct LayoutResult {
     package var listBoxes: [ListBoxSnapshot] = []
     package var ancestorClips = ObservationClips()
     package var programmaticFocusTargets: [FocusTarget] = []
+    /// The painted embedded documents. Their content is also part of `displayList`.
+    package var embeddedDisplayLists: [DisplayList] = []
 }
 
 /// Native popup controls reserve different space for overlay and classic scrollbars.
@@ -82,7 +84,7 @@ public final class LayoutEngine {
     package typealias PaintObserver = (CGSize, LayoutResult) -> Void
     /// Look up the observer at paint time so registration never invalidates layout.
     package var paintObserver: (() -> PaintObserver?)?
-    package var didPresent: ((LayoutEngine, LayoutViewport) -> Void)?
+    package var didPresent: ((LayoutEngine, LayoutViewport, LayoutResult) -> Void)?
 
     package func clientBoxes(scroll: Double) -> [ObjectIdentifier: ClientBox] {
         root.clientBoxes(
@@ -365,7 +367,8 @@ public final class LayoutEngine {
                     scroll: scroll,
                     scale: engine.scale,
                     scrollbarStyle: engine.scrollbarStyle
-                )
+                ),
+                result
             )
         }
         observer?(engine.viewport, result)
