@@ -1,0 +1,85 @@
+import AppKit
+import Interface
+
+extension BrowserWindow {
+    static let permissionCommands = [
+        .separator(in: .view),
+        MenuCommand(
+            menu: .view,
+            title: "Site Settings…",
+            action: #selector(showSiteSettings(_:)),
+            key: "",
+            isEnabled: { $0.selectedTab?.site != nil }
+        ),
+    ]
+
+    func configurePermissions() {
+        address.site.onPress = { [weak self] in self?.toggleSiteSettings() }
+        address.onChip = { [weak self] in self?.openChip(at: $0) }
+        permissionPanel.onClose = { [weak self] in self?.refreshPermissionControls() }
+    }
+
+    @objc func showSiteSettings(_ sender: Any?) {
+        guard let tab = shown, tab.site != nil else { return }
+        permissionPanel.showSite(of: tab, under: address)
+        refreshPermissionControls()
+    }
+
+    private func toggleSiteSettings() {
+        // The press that closed the panel must not open it again.
+        if permissionPanel.wasClosed(by: NSApp.currentEvent) { return }
+        showSiteSettings(nil)
+    }
+
+    private func openChip(at index: Int) {
+        guard let tab = shown, !permissionPanel.wasClosed(by: NSApp.currentEvent) else { return }
+        let chips = PermissionCopy.chips(for: tab.permissions, site: tab.site)
+        guard chips.indices.contains(index) else { return }
+        switch chips[index].target {
+        case .site: permissionPanel.showSite(of: tab, under: address)
+        case .request(let id):
+            guard let request = tab.permissions.pending.first(where: { $0.id == id }) else { return }
+            permissionPanel.show(request, of: tab, under: address)
+        }
+        refreshPermissionControls()
+    }
+
+    /// The permissions of `tab` changed: a request arrived or was answered, capture started or ended,
+    /// or a remembered answer was edited.
+    func permissionsChanged(in tab: BrowserTab) {
+        guard tab === shown else { return }
+        permissionPanel.refresh()
+        refreshPermissionControls()
+        presentWaitingRequest()
+    }
+
+    /// Brings the address field's site button and chips in line with the tab in front.
+    func refreshPermissionControls() {
+        guard let tab = shown else {
+            address.showsSite = false
+            address.setChips([])
+            return
+        }
+        address.showsSite = tab.site != nil
+        let chips = PermissionCopy.chips(for: tab.permissions, site: tab.site)
+        address.setChips(chips.map { ($0.icons, $0.title, $0.tone) })
+        for (chip, view) in zip(chips, address.chips) {
+            switch (chip.target, permissionPanel.subject) {
+            case (.site, .site): view.isOn = true
+            case (.request(let id), .request(let shown)): view.isOn = id == shown
+            default: view.isOn = false
+            }
+        }
+        address.site.isOn = if case .site = permissionPanel.subject { true } else { false }
+    }
+
+    /// Opens the first request that may interrupt, unless a popover is already open. A quiet request
+    /// waits behind its chip.
+    func presentWaitingRequest() {
+        guard let tab = shown, !permissionPanel.isShown, window?.isVisible == true,
+            let request = tab.permissions.pending.first(where: { !$0.isQuiet })
+        else { return }
+        permissionPanel.show(request, of: tab, under: address)
+        refreshPermissionControls()
+    }
+}

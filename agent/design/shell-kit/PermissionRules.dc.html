@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Permission rules</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+.rules{border-collapse:separate;border-spacing:0;overflow:clip;border-radius:12px;background:#1C1D21;box-shadow:inset 0 0 0 1px #34373E}
+.rules th,.rules td{padding:11px 14px;text-align:left;vertical-align:top;font-size:12.5px;line-height:1.4}
+.rules thead th{font-size:12px;font-weight:600;color:#A4A8B1}
+.rules tbody th,.rules tbody td{border-top:1px solid #34373E}
+.rules tbody th{font-weight:600;color:#ECEDEF}
+.rules tbody td{color:#B1B5BD}
+</style>
+</helmet>
+<div style="width: 1360px; height: 880px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px; padding: 32px; background: #18191C; color: #ECEDEF; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', Inter, system-ui, sans-serif; font-size: 13px; line-height: 1.4">
+<h1 style="margin: 0; font-size: 15px; font-weight: 600">What each request gets</h1>
+<table class="rules" style="width: 1296px">
+<thead>
+<tr>
+<th scope="col" style="width: 15%">Request</th>
+<th scope="col" style="width: 24%">How the site is answered</th>
+<th scope="col" style="width: 21%">Allow lasts</th>
+<th scope="col" style="width: 12%">Remember</th>
+<th scope="col" style="width: 28%">Shown while active</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<th scope="row">Camera, microphone</th>
+<td>Prompt with a device choice, a camera preview and an input level. One prompt covers both.</td>
+<td>Until capture stops or the tab leaves the site</td>
+<td>Optional, per site</td>
+<td>Red icon in the tab and a red chip in the address field</td>
+</tr>
+<tr>
+<th scope="row">Screen or window</th>
+<td>The macOS picker, every time. Browser adds no prompt of its own.</td>
+<td>Until sharing stops</td>
+<td>Never</td>
+<td>Red icon in the tab and a red chip in the address field</td>
+</tr>
+<tr>
+<th scope="row">Sound output</th>
+<td>List of outputs, every time. The system default needs no prompt.</td>
+<td>Until the tab leaves the site</td>
+<td>Never</td>
+<td>Nothing</td>
+</tr>
+<tr>
+<th scope="row">Location</th>
+<td>Prompt.</td>
+<td>Until the tab leaves the site</td>
+<td>Optional, per site</td>
+<td>Chip in the address field while the page reads it</td>
+</tr>
+<tr>
+<th scope="row">Notifications</th>
+<td>Prompt if the page asks after a click. Otherwise a quiet chip that the user can open.</td>
+<td>Until changed in Settings</td>
+<td>Always</td>
+<td>Nothing</td>
+</tr>
+<tr>
+<th scope="row">Clipboard read</th>
+<td>No prompt for a paste the user makes. Prompt when a script reads on its own.</td>
+<td>Until the tab leaves the site</td>
+<td>Optional, per site</td>
+<td>Nothing</td>
+</tr>
+</tbody>
+</table>
+
+<h2 style="margin: 8px 0 0; font-size: 15px; font-weight: 600">Rules for every prompt</h2>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 32px">
+<div style="display: flex; flex-direction: column; gap: 3px">
+<h3 style="margin: 0; font-size: 13px; font-weight: 600">It belongs to the tab</h3>
+<p style="margin: 0; font-size: 12.5px; color: #B1B5BD">A popover under the address field, never a sheet over the window. The page and the other tabs stay usable.</p>
+</div>
+<div style="display: flex; flex-direction: column; gap: 3px">
+<h3 style="margin: 0; font-size: 13px; font-weight: 600">Background tabs wait</h3>
+<p style="margin: 0; font-size: 12.5px; color: #B1B5BD">A request from a tab that is not in front shows a dot on the tab. The prompt opens when the tab is selected.</p>
+</div>
+<div style="display: flex; flex-direction: column; gap: 3px">
+<h3 style="margin: 0; font-size: 13px; font-weight: 600">Closing it decides nothing</h3>
+<p style="margin: 0; font-size: 12.5px; color: #B1B5BD">Esc or a click outside refuses this one request and records nothing. Return does not allow. The site may ask again.</p>
+</div>
+<div style="display: flex; flex-direction: column; gap: 3px">
+<h3 style="margin: 0; font-size: 13px; font-weight: 600">One prompt at a time</h3>
+<p style="margin: 0; font-size: 12.5px; color: #B1B5BD">Further requests from the same tab queue behind the open one. Each stays as a chip in the address field until answered.</p>
+</div>
+<div style="display: flex; flex-direction: column; gap: 3px">
+<h3 style="margin: 0; font-size: 13px; font-weight: 600">It names the site in the address field</h3>
+<p style="margin: 0; font-size: 12.5px; color: #B1B5BD">A frame from another site can ask only when the page delegates the feature to it. The decision is stored for the top-level site.</p>
+</div>
+<div style="display: flex; flex-direction: column; gap: 3px">
+<h3 style="margin: 0; font-size: 13px; font-weight: 600">Remember is off by default</h3>
+<p style="margin: 0; font-size: 12.5px; color: #B1B5BD">A remembered answer is kept per site and listed in Settings, Privacy. Private windows never remember.</p>
+</div>
+<div style="display: flex; flex-direction: column; gap: 3px">
+<h3 style="margin: 0; font-size: 13px; font-weight: 600">macOS comes second</h3>
+<p style="margin: 0; font-size: 12.5px; color: #B1B5BD">The macOS prompt for Browser appears only after the user allows the site. When macOS access is off, the prompt says so and links to System Settings.</p>
+</div>
+<div style="display: flex; flex-direction: column; gap: 3px">
+<h3 style="margin: 0; font-size: 13px; font-weight: 600">Stopping is always one click away</h3>
+<p style="margin: 0; font-size: 12.5px; color: #B1B5BD">The red chip opens the site panel, where the user stops capture or changes device. Closing the tab or leaving the site stops it too.</p>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1360,"height":880}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

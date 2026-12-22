@@ -2,6 +2,7 @@ import Automation
 import CoreGraphics
 import Foundation
 import Testing
+import Web
 
 // MARK: - Test Doubles
 
@@ -91,6 +92,7 @@ private actor MockAutomationBackend: AutomationBackend {
     var lastUserAgent: (targetId: String, userAgent: String, acceptLanguage: String?, platform: String?)?
     var lastTouchEnabled: Bool?
     var lastGeolocation: AutomationGeolocation?
+    var permissions: [String] = []
     var lastMouseEvent: (targetId: String, event: AutomationMouseEvent)?
     var lastKeyEvent: (targetId: String, event: AutomationKeyEvent)?
     var lastInsertedText: (targetId: String, text: String)?
@@ -583,6 +585,14 @@ private actor MockAutomationBackend: AutomationBackend {
         lastGeolocation = geolocation
     }
 
+    func setPermission(_ name: String, to state: ScriptPermissionState, origin: String?) async throws {
+        permissions.append("\(name)=\(state.rawValue)@\(origin ?? "*")")
+    }
+
+    func resetPermissions() async throws {
+        permissions.append("reset")
+    }
+
     func setOffline(targetId: String, offline: Bool) async throws {
         lastOffline = offline
     }
@@ -674,6 +684,66 @@ struct CDPProtocolTests {
         #expect(!router.accepts(webSocketPath: "/devtools/page/"))
         #expect(!router.accepts(webSocketPath: "/session"))
         #expect(!router.accepts(webSocketPath: "/json/version"))
+    }
+
+    @Test func permissionCommandsSetAnswersByPermissionsAPINameAndOrigin() async throws {
+        let backend = MockAutomationBackend()
+        let router = CDPRouter(backend: backend)
+        let client = MockWebSocketClient(path: "/devtools/browser/default")
+        await router.clientConnected(client)
+
+        _ = try await sendCommand(
+            router,
+            client: client,
+            id: 1,
+            method: "Browser.grantPermissions",
+            params: [
+                "permissions": ["geolocation", "clipboardReadWrite", "videoCapture", "backgroundSync"],
+                "origin": "https://example.test",
+            ]
+        )
+        _ = try await sendCommand(
+            router,
+            client: client,
+            id: 2,
+            method: "Browser.setPermission",
+            params: ["permission": ["name": "notifications"], "setting": "denied"]
+        )
+        _ = try await sendCommand(router, client: client, id: 3, method: "Browser.resetPermissions")
+        #expect(
+            await backend.permissions == [
+                "geolocation=granted@https://example.test", "clipboard-read=granted@https://example.test",
+                "clipboard-write=granted@https://example.test", "camera=granted@https://example.test",
+                "background-sync=granted@https://example.test", "notifications=denied@*", "reset",
+            ]
+        )
+        let invalid = try await sendCommand(
+            router,
+            client: client,
+            id: 4,
+            method: "Browser.setPermission",
+            params: ["permission": ["name": "notifications"], "setting": "sometimes"]
+        )
+        #expect(invalid["error"] != nil)
+    }
+
+    @Test func permissionAnswersEndWithTheClientThatSetThem() async throws {
+        let backend = MockAutomationBackend()
+        let router = CDPRouter(backend: backend)
+        let setter = MockWebSocketClient(path: "/devtools/browser/default")
+        let bystander = MockWebSocketClient(path: "/devtools/browser/default")
+        for client in [setter, bystander] { await router.clientConnected(client) }
+        _ = try await sendCommand(
+            router,
+            client: setter,
+            id: 1,
+            method: "Browser.grantPermissions",
+            params: ["permissions": ["geolocation"]]
+        )
+        await router.clientDisconnected(bystander.id)
+        #expect(await backend.permissions == ["geolocation=granted@*"])
+        await router.clientDisconnected(setter.id)
+        #expect(await backend.permissions == ["geolocation=granted@*", "reset"])
     }
 
     @Test func browserVersionTargetAttachAndSessionScopedPageCommands() async throws {

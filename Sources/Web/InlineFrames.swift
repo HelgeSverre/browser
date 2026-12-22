@@ -290,6 +290,7 @@ final class InlineFrameDocument {
         )
         page.embeddingFrame = self
         page.mediaCapture = parent.mediaCapture
+        page.permissions = parent.permissions
         page.setWindowMetrics(parent.windowMetrics, fromHost: parent.hasHostWindowMetrics)
         page.activateWindow()
         page.updatePreferences(parent.displayPreferences)
@@ -393,6 +394,7 @@ final class InlineFrameDocument {
             windowMetricsFromHost: parent.hasHostWindowMetrics,
             visibility: parent.visibility,
             mediaCapture: parent.mediaCapture,
+            permissions: parent.permissions,
             now: parent.frameClock
         )
     }

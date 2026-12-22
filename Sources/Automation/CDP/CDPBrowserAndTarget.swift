@@ -1,4 +1,5 @@
 import Foundation
+import Web
 
 extension CDPRouter {
     // MARK: - Browser Domain
@@ -68,8 +69,29 @@ extension CDPRouter {
             try await backend.setWindowBounds(targetId: targetId, bounds: current)
             return .object([:])
 
-        case "setDownloadBehavior", "grantPermissions", "resetPermissions", "setPermission",
-            "cancelDownload":
+        case "grantPermissions":
+            let origin = try params.optionalString("origin")
+            let names = try params.requireStringArray("permissions")
+                .flatMap(AutomationPermissions.names(forProtocolType:))
+            try await permissionClients.set(names, to: .granted, origin: origin, for: context.clientId)
+            return .object([:])
+
+        case "setPermission":
+            guard let name = try params.requireObject("permission")["name"]?.stringValue else {
+                throw CDPError.invalidParams("Parameter 'permission' requires a name")
+            }
+            guard let state = ScriptPermissionState(rawValue: try params.requireString("setting")) else {
+                throw CDPError.invalidParams("Parameter 'setting' must be granted, denied or prompt")
+            }
+            let origin = try params.optionalString("origin")
+            try await permissionClients.set([name], to: state, origin: origin, for: context.clientId)
+            return .object([:])
+
+        case "resetPermissions":
+            try await permissionClients.reset()
+            return .object([:])
+
+        case "setDownloadBehavior", "cancelDownload":
             return .object([:])
 
         default:

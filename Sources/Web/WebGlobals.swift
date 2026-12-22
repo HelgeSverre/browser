@@ -28,7 +28,8 @@ enum WebGlobals {
         isSecureContext: Bool,
         allowsHighEntropyValues: Bool = true,
         navigatorOverrides: NavigatorOverrides? = nil,
-        policyAllows: @escaping (String) -> Bool = { _ in true }
+        policyAllows: @escaping (String) -> Bool = { _ in true },
+        permissions: ScriptPermissionGate? = nil
     ) -> SharedSubsystems {
         let domException = DOMException.install(in: context)
         let point = DOMPoint.install(in: context, isWindow: isWindow)
@@ -59,7 +60,8 @@ enum WebGlobals {
             isSecureContext: isSecureContext,
             allowsHighEntropyValues: allowsHighEntropyValues,
             overrides: navigatorOverrides,
-            policyAllows: policyAllows
+            policyAllows: policyAllows,
+            permissions: permissions
         )
         URLBindings.install(in: context, fetches: fetches, mediaSources: mediaSources)
         fetches.now = timers.now
@@ -77,7 +79,8 @@ enum WebGlobals {
             events: events,
             fetches: fetches,
             timers: timers,
-            isWindow: isWindow
+            isWindow: isWindow,
+            permissions: permissions
         )
         ImageBitmap.install(in: context)
         timers.install(in: context)

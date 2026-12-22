@@ -4,6 +4,7 @@ import Foundation
 import ImageIO
 import Networking
 import Testing
+import Web
 
 private final class HeadlessFrameProtocol: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool {
@@ -58,6 +59,51 @@ private final class HeadlessFrameProtocol: URLProtocol, @unchecked Sendable {
 
 @Suite("HeadlessBrowserHost automation backend")
 struct HeadlessBrowserHostTests {
+    @Test func aPageSeesThePermissionAnswersTheClientSetAndLosesThemOnReset() async throws {
+        let host = HeadlessBrowserHost()
+        defer { Task { await host.closeBrowser() } }
+        // Only a secure context may ask, which a file is.
+        let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).html")
+        try Data("<title>Asks</title>".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let target = try await host.createTarget(
+            url: "about:blank",
+            width: 800,
+            height: 600,
+            userContextId: nil
+        )
+        _ = try await host.navigate(
+            targetId: target.id,
+            url: file.absoluteString,
+            frameId: nil,
+            waitUntil: .complete
+        )
+        func states() async throws -> JSONValue? {
+            try await host.evaluate(
+                targetId: target.id,
+                frameId: nil,
+                expression: """
+                    Promise.all(['geolocation', 'clipboard-read'].map(
+                        name => navigator.permissions.query({ name }).then(status => status.state)
+                    )).then(states => states.join(' ') + ' ' + Notification.permission)
+                    """,
+                awaitPromise: true,
+                returnByValue: true,
+                objectGroup: nil
+            ).result.value
+        }
+        #expect(try await states() == .string("prompt prompt default"))
+
+        try await host.setPermission("geolocation", to: .granted, origin: nil)
+        try await host.setPermission("notifications", to: .denied, origin: nil)
+        // An answer for another origin leaves this page alone.
+        try await host.setPermission("clipboard-read", to: .granted, origin: "https://example.test/")
+        #expect(try await states() == .string("granted prompt denied"))
+
+        try await host.resetPermissions()
+        #expect(try await states() == .string("prompt prompt default"))
+    }
+
     @Test func targetLifecycleNavigationHistoryAndDOMQueries() async throws {
         let host = HeadlessBrowserHost()
         defer { Task { await host.closeBrowser() } }

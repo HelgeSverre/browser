@@ -1,0 +1,355 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Permission prompt in the window</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+input::placeholder{color:inherit;opacity:1}
+</style>
+</helmet>
+<div style="width: 100%; height: 100vh; min-height: 600px; box-sizing: border-box; display: flex; flex-direction: column; overflow: hidden; background: {{t.window}}; color: {{t.text}}; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', Inter, system-ui, sans-serif; font-size: 13px; line-height: 1.3">
+
+<div style="height: 40px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 10px 0 14px">
+<div aria-hidden="true" style="display: flex; gap: 8px; margin-right: 8px; flex: none">
+<span style="width: 12px; height: 12px; border-radius: 50%; background: #FF5F57"></span>
+<span style="width: 12px; height: 12px; border-radius: 50%; background: #FEBC2E"></span>
+<span style="width: 12px; height: 12px; border-radius: 50%; background: #28C840"></span>
+</div>
+<sc-for list="{{groups}}" as="g" hint-placeholder-count="3">
+<div style="display: flex; align-items: center; gap: 2px; min-width: 0; flex: 0 1 auto; border-bottom: {{g.border}}">
+<sc-if value="{{g.hasChip}}" hint-placeholder-val="{{false}}">
+<button style="all: unset; box-sizing: border-box; flex: none; height: 22px; padding: 0 8px; margin-right: 2px; border-radius: 6px; font-size: 11.5px; font-weight: 600; cursor: pointer; background: {{g.chipBg}}; color: {{g.chipFg}}">{{g.label}}</button>
+</sc-if>
+<sc-for list="{{g.tabs}}" as="tab" hint-placeholder-count="2">
+<div style="flex: 0 1 184px; min-width: 0; height: 28px; margin: 2px 0; box-sizing: border-box; display: flex; align-items: center; gap: 6px; padding: 0 6px 0 8px; border-radius: 7px; background: {{tab.bg}}; color: {{tab.fg}}; box-shadow: {{tab.ring}}">
+<button style="all: unset; flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; font-size: 12.5px; cursor: pointer">
+<span aria-hidden="true" style="flex: none; width: 16px; height: 16px; border-radius: 4px; display: grid; place-items: center; font-size: 10px; font-weight: 700; color: #FFFFFF; background: {{tab.fav}}">{{tab.letter}}</span>
+<span style="overflow: hidden; white-space: nowrap; text-overflow: ellipsis">{{tab.title}}</span>
+</button>
+<sc-if value="{{tab.hasIcon}}" hint-placeholder-val="{{false}}">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="{{tab.iconLabel}}" style="flex: none; color: {{tab.iconFg}}"><path d="{{tab.icon}}"></path></svg>
+</sc-if>
+<sc-if value="{{tab.dot}}" hint-placeholder-val="{{false}}">
+<span role="img" aria-label="Waiting for an answer" style="flex: none; width: 8px; height: 8px; margin-right: 3px; border-radius: 50%; background: {{tab.dotBg}}"></span>
+</sc-if>
+<sc-if value="{{tab.active}}" hint-placeholder-val="{{false}}">
+<button aria-label="Close tab" style="all: unset; flex: none; width: 18px; height: 18px; display: grid; place-items: center; border-radius: 5px; cursor: pointer"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg></button>
+</sc-if>
+</div>
+</sc-for>
+</div>
+</sc-for>
+<button aria-label="New tab" style="all: unset; flex: none; width: 28px; height: 28px; display: grid; place-items: center; border-radius: 7px; cursor: pointer; color: {{t.text2}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg></button>
+<div style="flex: 1"></div>
+<button aria-label="Search tabs" style="all: unset; flex: none; width: 28px; height: 28px; display: grid; place-items: center; border-radius: 7px; cursor: pointer; color: {{t.text2}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg></button>
+</div>
+
+<div style="height: 44px; flex: none; display: flex; align-items: center; gap: 4px; padding: 0 10px">
+<sc-for list="{{nav}}" as="b" hint-placeholder-count="3">
+<button aria-label="{{b.label}}" style="all: unset; flex: none; width: 30px; height: 30px; display: grid; place-items: center; border-radius: 7px; cursor: pointer; color: {{b.fg}}"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{b.d}}"></path></svg></button>
+</sc-for>
+<div style="flex: 1; min-width: 0; height: 32px; box-sizing: border-box; margin: 0 6px; display: flex; align-items: center; gap: 6px; padding: 0 6px 0 4px; border-radius: 9px; background: {{t.field}}; box-shadow: inset 0 0 0 1px {{t.border}}; color: {{t.text3}}">
+<button aria-label="Site settings" style="all: unset; flex: none; width: 24px; height: 24px; display: grid; place-items: center; border-radius: 6px; cursor: pointer; background: {{siteBg}}; color: {{siteFg}}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8M16 5v4M10 15v4"></path></svg></button>
+<sc-for list="{{chips}}" as="c" hint-placeholder-count="1">
+<button style="all: unset; box-sizing: border-box; flex: none; height: 22px; display: flex; align-items: center; gap: 5px; padding: 0 8px; border-radius: 6px; font-size: 11.5px; font-weight: 600; cursor: pointer; white-space: nowrap; background: {{c.bg}}; color: {{c.fg}}">
+<sc-for list="{{c.icons}}" as="i" hint-placeholder-count="1">
+<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{i.d}}"></path></svg>
+</sc-for>
+<span>{{c.label}}</span>
+</button>
+</sc-for>
+<input aria-label="Address" placeholder="{{addr}}" style="all: unset; flex: 1; min-width: 0; margin-left: 2px; font-size: 13px; color: {{t.text}}">
+<button aria-label="Bookmark this page" style="all: unset; flex: none; width: 24px; height: 24px; display: grid; place-items: center; border-radius: 6px; cursor: pointer"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" aria-hidden="true"><path d="M12 4l2.5 5.2 5.7.8-4.1 4 1 5.6L12 17l-5.1 2.6 1-5.6-4.1-4 5.7-.8z"></path></svg></button>
+</div>
+<sc-for list="{{actions}}" as="b" hint-placeholder-count="3">
+<button aria-label="{{b.label}}" style="all: unset; flex: none; width: 30px; height: 30px; display: grid; place-items: center; border-radius: 7px; cursor: pointer; color: {{b.fg}}"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="{{b.sw}}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{b.d}}"></path></svg></button>
+</sc-for>
+</div>
+
+<div style="position: relative; flex: 1; min-height: 0; display: flex; border-top: 1px solid {{t.border}}">
+<sc-if value="{{pop.show}}" hint-placeholder-val="{{true}}">
+<div role="dialog" aria-label="{{pop.aria}}" style="position: absolute; z-index: 1; left: 118px; top: 2px; width: {{pop.width}}; box-sizing: border-box; display: flex; flex-direction: column; gap: 14px; padding: 16px; border-radius: 12px; background: {{t.raised}}; box-shadow: {{t.pop}}">
+
+<div style="display: flex; align-items: flex-start; gap: 12px">
+<span aria-hidden="true" style="flex: none; width: 32px; height: 32px; border-radius: 8px; display: grid; place-items: center; background: {{pop.tileBg}}; color: {{pop.tileFg}}"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="{{pop.icon}}"></path></svg></span>
+<div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; padding-top: 1px">
+<h2 style="margin: 0; font-size: 13.5px; font-weight: 600; line-height: 1.3">{{pop.title}}</h2>
+<sc-for list="{{pop.subs}}" as="s" hint-placeholder-count="0">
+<p style="margin: 0; font-size: 12px; line-height: 1.4; color: {{t.text2}}">{{s.text}}</p>
+</sc-for>
+</div>
+</div>
+
+<sc-for list="{{pop.devices}}" as="d" hint-placeholder-count="2">
+<div style="display: flex; flex-direction: column; gap: 8px">
+<div style="display: flex; align-items: center; gap: 8px">
+<span style="flex: none; width: 84px; font-size: 12px; color: {{t.text2}}">{{d.kind}}</span>
+<button aria-label="{{d.aria}}" style="all: unset; box-sizing: border-box; flex: 1; min-width: 0; height: 30px; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 10px; border-radius: 8px; cursor: pointer; background: {{t.field}}; box-shadow: inset 0 0 0 1px {{t.line}}">
+<span style="overflow: hidden; white-space: nowrap; text-overflow: ellipsis">{{d.value}}</span>
+<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M6 9l6 6 6-6"></path></svg>
+</button>
+</div>
+<sc-if value="{{d.preview}}" hint-placeholder-val="{{false}}">
+<div role="img" aria-label="Live camera preview" style="margin-left: 92px; aspect-ratio: 16 / 9; border-radius: 8px; overflow: hidden; display: flex; align-items: flex-end; justify-content: center; background: {{t.field}}; box-shadow: inset 0 0 0 1px {{t.line}}">
+<svg width="120" height="84" viewBox="0 0 60 42" aria-hidden="true" style="display: block; color: {{t.track}}"><circle cx="30" cy="16" r="8" fill="currentColor"></circle><path d="M12 42c0-10 8-15 18-15s18 5 18 15z" fill="currentColor"></path></svg>
+</div>
+</sc-if>
+<sc-if value="{{d.meter}}" hint-placeholder-val="{{false}}">
+<div role="img" aria-label="Input level" style="position: relative; height: 4px; margin-left: 92px; border-radius: 2px; background: {{t.track}}"><span style="position: absolute; left: 0; top: 0; bottom: 0; width: 44%; border-radius: 2px; background: {{t.ok}}"></span></div>
+</sc-if>
+</div>
+</sc-for>
+
+<sc-for list="{{pop.sources}}" as="s" hint-placeholder-count="0">
+<div style="display: flex; align-items: center; gap: 12px; padding: 8px; border-radius: 10px; background: {{t.field}}; box-shadow: inset 0 0 0 1px {{t.line}}">
+<span aria-hidden="true" style="flex: none; width: 96px; height: 60px; border-radius: 6px; display: grid; place-items: center; background: {{t.raised}}; box-shadow: inset 0 0 0 1px {{t.line}}; color: {{t.text3}}"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h18v11H3zM8 20h8M12 16v4"></path></svg></span>
+<div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px">
+<span style="font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis">{{s.name}}</span>
+<span style="font-size: 12px; color: {{t.text2}}">{{s.kind}}</span>
+</div>
+</div>
+</sc-for>
+
+<sc-if value="{{pop.hasOptions}}" hint-placeholder-val="{{false}}">
+<div role="radiogroup" aria-label="Sound output" style="display: flex; flex-direction: column; gap: 2px">
+<sc-for list="{{pop.options}}" as="o" hint-placeholder-count="3">
+<div style="display: flex; align-items: center; gap: 10px; min-height: 44px; box-sizing: border-box; padding: 6px 10px; border-radius: 8px; background: {{o.bg}}">
+<button role="radio" aria-checked="{{o.checked}}" aria-label="{{o.label}}" style="all: unset; flex: none; width: 18px; height: 18px; box-sizing: border-box; border-radius: 50%; display: grid; place-items: center; cursor: pointer; background: {{o.radioBg}}; box-shadow: {{o.radioRing}}"><span style="width: 7px; height: 7px; border-radius: 50%; background: {{o.dot}}"></span></button>
+<div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px">
+<span>{{o.label}}</span>
+<span style="font-size: 12px; color: {{t.text2}}">{{o.sub}}</span>
+</div>
+</div>
+</sc-for>
+</div>
+</sc-if>
+
+<sc-for list="{{pop.mid}}" as="b" hint-placeholder-count="0">
+<button style="all: unset; box-sizing: border-box; height: 32px; padding: 0 14px; border-radius: 8px; text-align: center; font-weight: 500; cursor: pointer; background: {{b.bg}}; color: {{b.fg}}; box-shadow: {{b.ring}}">{{b.label}}</button>
+</sc-for>
+
+<sc-if value="{{pop.hasPerms}}" hint-placeholder-val="{{false}}">
+<div style="display: flex; flex-direction: column; gap: 6px; padding-top: 14px; border-top: 1px solid {{t.line}}">
+<h3 style="margin: 0 0 2px; font-size: 12px; font-weight: 600; color: {{t.text3}}">{{pop.permsLabel}}</h3>
+<sc-for list="{{pop.perms}}" as="p" hint-placeholder-count="4">
+<div style="display: flex; align-items: center; gap: 10px; height: 30px">
+<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none; color: {{t.text2}}"><path d="{{p.d}}"></path></svg>
+<span style="flex: 1; min-width: 0">{{p.label}}</span>
+<button aria-label="{{p.aria}}" style="all: unset; box-sizing: border-box; flex: none; width: 150px; height: 28px; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 10px; border-radius: 7px; font-size: 12.5px; cursor: pointer; background: {{t.field}}; box-shadow: inset 0 0 0 1px {{t.line}}">
+<span>{{p.value}}</span>
+<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg>
+</button>
+</div>
+</sc-for>
+</div>
+</sc-if>
+
+<sc-for list="{{pop.remember}}" as="r" hint-placeholder-count="1">
+<div style="display: flex; align-items: flex-start; gap: 10px">
+<button role="checkbox" aria-checked="false" aria-label="{{r.label}}" style="all: unset; flex: none; width: 18px; height: 18px; box-sizing: border-box; border-radius: 5px; cursor: pointer; background: {{t.field}}; box-shadow: inset 0 0 0 1.5px {{t.text3}}"></button>
+<div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px">
+<span>{{r.label}}</span>
+<span style="font-size: 12px; line-height: 1.4; color: {{t.text2}}">{{r.sub}}</span>
+</div>
+</div>
+</sc-for>
+
+<sc-if value="{{pop.hasButtons}}" hint-placeholder-val="{{true}}">
+<div style="display: flex; justify-content: flex-end; gap: 8px">
+<sc-for list="{{pop.buttons}}" as="b" hint-placeholder-count="2">
+<button style="all: unset; box-sizing: border-box; height: 32px; padding: 0 14px; border-radius: 8px; font-weight: 500; cursor: pointer; white-space: nowrap; background: {{b.bg}}; color: {{b.fg}}; box-shadow: {{b.ring}}">{{b.label}}</button>
+</sc-for>
+</div>
+</sc-if>
+</div>
+</sc-if>
+
+<main style="flex: 1; min-width: 0; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; padding: 72px 24px 24px; overflow: hidden; background: {{t.page}}">
+<div style="width: 100%; max-width: 560px; display: flex; flex-direction: column; gap: 16px">
+<h1 style="margin: 0; font-size: 28px; font-weight: 600; letter-spacing: -0.01em">{{page.title}}</h1>
+<p style="margin: 0; font-size: 14px; color: {{t.text2}}">{{page.lead}}</p>
+<div aria-hidden="true" style="display: flex; flex-direction: column; gap: 12px; margin-top: 12px">
+<span style="height: 220px; border-radius: 12px; background: {{t.tile}}"></span>
+<span style="height: 12px; width: 82%; border-radius: 6px; background: {{t.tile}}"></span>
+<span style="height: 12px; width: 64%; border-radius: 6px; background: {{t.tile}}"></span>
+</div>
+</div>
+</main>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"scene":{"editor":"enum","options":["ask-media","ask-location","system","in-use","screen","blocked","quiet","output"],"default":"ask-media"},"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  tokens(theme) {
+    return theme === 'light'
+      ? { window: '#E8E9EC', surface: '#FFFFFF', field: '#FBFBFC', border: '#CFD2D8', line: '#CFD2D8', text: '#1B1C1F', text2: '#4E5259', text3: '#5F636B', accent: '#3457D5', onAccent: '#FFFFFF', accentText: '#1B3A85', danger: '#B3261E', onDanger: '#FFFFFF', dangerText: '#8C1D18', ok: '#1F7A46', page: '#FFFFFF', tile: '#F3F4F6', hover: '#DCDEE3', raised: '#FFFFFF', button: '#F3F4F6', track: '#B4B8C1', pop: '0 0 0 1px #CFD2D8, 0 12px 32px rgba(20, 22, 28, 0.16)' }
+      : { window: '#18191C', surface: '#2B2D33', field: '#0F1012', border: '#34373E', line: '#3D4048', text: '#ECEDEF', text2: '#B1B5BD', text3: '#A4A8B1', accent: '#7C9CFF', onAccent: '#0E1220', accentText: '#B4C6FF', danger: '#FF8A80', onDanger: '#2A0B09', dangerText: '#FFB4AD', ok: '#7DD3A0', page: '#111214', tile: '#1C1D21', hover: '#26282D', raised: '#2B2D33', button: '#383B43', track: '#4A4E57', pop: '0 0 0 1px #3D4048, 0 12px 32px rgba(0, 0, 0, 0.45)' };
+  }
+  renderVals() {
+    const theme = this.props.theme === 'light' ? 'light' : 'dark';
+    const scene = this.props.scene ?? 'ask-media';
+    const t = this.tokens(theme);
+    const blue = theme === 'light' ? ['#2F5FD0', '#1B3A85'] : ['#8AB4FF', '#A9C8FF'];
+    const fav = ['#2F5FD0', '#B4530A', '#1F7A46', '#7445C7', '#B93A7A', '#0F7480'];
+    const I = {
+      camera: 'M3 7h11v10H3zM14 10.5l7-3.5v10l-7-3.5',
+      mic: 'M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM6 11a6 6 0 0 0 12 0M12 17v4',
+      screen: 'M3 5h18v11H3zM8 20h8M12 16v4',
+      bell: 'M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20a2 2 0 0 0 4 0',
+      pin: 'M12 21s-6-5.6-6-10a6 6 0 0 1 12 0c0 4.4-6 10-6 10zM12 9a2 2 0 1 0 0 4 2 2 0 0 0 0-4z',
+      speaker: 'M4 9h4l5-4v14l-5-4H4zM16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11',
+      slash: 'M4 4l16 16',
+    };
+    const off = (d) => d + I.slash;
+    const tones = {
+      ask: { bg: t.accent + '2E', fg: t.accentText },
+      live: { bg: t.danger + '2E', fg: t.dangerText },
+      quiet: { bg: t.hover, fg: t.text2 },
+    };
+    const chip = (tone, icons, label) => Object.assign({ label, icons: icons.map((d) => ({ d })) }, tones[tone]);
+    const ring = 'inset 0 0 0 1px ' + t.line;
+    const button = (label, kind) => ({
+      label,
+      bg: kind === 'primary' ? t.accent : kind === 'danger' ? t.danger : t.button,
+      fg: kind === 'primary' ? t.onAccent : kind === 'danger' ? t.onDanger : t.text,
+      ring: kind ? 'none' : ring,
+    });
+    const device = (kind, value, extra) => ({ kind, value, aria: kind + ': ' + value, preview: extra === 'preview', meter: extra === 'meter' });
+    const perm = (label, d, value) => ({ label, d, value, aria: label + ': ' + value });
+    const option = (label, sub, on) => ({
+      label, sub, checked: on ? 'true' : 'false', bg: on ? t.hover : 'transparent',
+      radioBg: on ? t.accent : t.field, radioRing: on ? 'none' : 'inset 0 0 0 1.5px ' + t.text3, dot: on ? t.onAccent : 'transparent',
+    });
+    const remember = (sub) => [{ label: 'Remember for this site', sub }];
+    const pop = (o) => Object.assign({
+      show: true, width: '344px', aria: o.title, tileBg: t.accent + '2E', tileFg: t.accentText,
+      subs: [], devices: [], sources: [], options: [], mid: [], perms: [], permsLabel: '', remember: [], buttons: [],
+    }, o, {
+      subs: (o.subs || []).map((text) => ({ text })),
+      hasOptions: !!(o.options && o.options.length), hasPerms: !!(o.perms && o.perms.length), hasButtons: !!(o.buttons && o.buttons.length),
+    });
+    const ask = [button('Don’t Allow'), button('Allow', 'primary')];
+    const pages = {
+      call: { title: 'Team call', lead: 'Check your camera and microphone before you join.' },
+      stores: { title: 'Store finder', lead: 'Stores near you, sorted by distance.' },
+      news: { title: 'Daily news', lead: 'This morning’s headlines.' },
+    };
+    const scenes = {
+      'ask-media': {
+        tab: 'Team call', path: '/call', page: 'call', chip: chip('ask', [I.camera, I.mic], 'Camera and microphone'),
+        pop: pop({
+          width: '368px', icon: I.camera, title: 'example.org wants to use your camera and microphone',
+          devices: [device('Camera', 'Built-in Camera', 'preview'), device('Microphone', 'Built-in Microphone', 'meter')],
+          remember: remember('Otherwise access ends when the call stops or you leave the site.'), buttons: ask,
+        }),
+      },
+      'ask-location': {
+        tab: 'Store finder', path: '/stores', page: 'stores', chip: chip('ask', [I.pin], 'Location'),
+        pop: pop({
+          icon: I.pin, title: 'example.org wants to know your location',
+          subs: ['It gets the location of this Mac, as reported by macOS.'],
+          remember: remember('Otherwise access ends when you leave the site.'), buttons: ask,
+        }),
+      },
+      system: {
+        tab: 'Team call', path: '/call', page: 'call', chip: chip('quiet', [off(I.mic)], 'Microphone turned off'),
+        pop: pop({
+          icon: off(I.mic), tileBg: t.hover, tileFg: t.text2, title: 'Browser can’t use the microphone',
+          subs: ['macOS has microphone access turned off for Browser. example.org keeps waiting until you turn it on or close this.'],
+          buttons: [button('Not Now'), button('Open System Settings', 'primary')],
+        }),
+      },
+      'in-use': {
+        tab: 'Team call', path: '/call', page: 'call', chip: chip('live', [I.camera, I.mic], 'In use'), siteOpen: true,
+        tabIcon: I.camera, tabLabel: 'Using the camera and microphone',
+        pop: pop({
+          width: '368px', icon: I.camera, tileBg: t.danger + '2E', tileFg: t.dangerText, title: 'example.org is using your camera and microphone',
+          devices: [device('Camera', 'Built-in Camera'), device('Microphone', 'Built-in Microphone', 'meter')],
+          mid: [button('Stop Camera and Microphone')],
+          permsLabel: 'Permissions for this site',
+          perms: [perm('Camera', I.camera, 'Allowed this time'), perm('Microphone', I.mic, 'Allowed this time'), perm('Location', I.pin, 'Ask'), perm('Notifications', I.bell, 'Block')],
+        }),
+      },
+      screen: {
+        tab: 'Team call', path: '/call', page: 'call', chip: chip('live', [I.screen], 'Sharing a window'),
+        tabIcon: I.screen, tabLabel: 'Sharing a window',
+        pop: pop({
+          icon: I.screen, tileBg: t.danger + '2E', tileFg: t.dangerText, title: 'example.org can see one of your windows',
+          subs: ['You chose it in the macOS picker. The site sees nothing else on your screen.'],
+          sources: [{ name: 'Quarterly plan', kind: 'Window in another app' }],
+          buttons: [button('Share Something Else'), button('Stop Sharing', 'danger')],
+        }),
+      },
+      blocked: {
+        tab: 'Team call', path: '/call', page: 'call', chip: chip('quiet', [off(I.camera), off(I.mic)], 'Blocked'),
+        pop: pop({
+          icon: off(I.camera), tileBg: t.hover, tileFg: t.text2, title: 'Camera and microphone are blocked on example.org',
+          subs: ['You chose Don’t Allow and Remember for this site, so the page was refused without a prompt. A change applies the next time the page asks.'],
+          permsLabel: 'Permissions for this site',
+          perms: [perm('Camera', I.camera, 'Block'), perm('Microphone', I.mic, 'Block')],
+          buttons: [button('Done', 'primary')],
+        }),
+      },
+      quiet: {
+        tab: 'Daily news', path: '/news', page: 'news', chip: chip('quiet', [I.bell], 'Allow notifications?'),
+        pop: { show: false },
+      },
+      output: {
+        tab: 'Team call', path: '/call', page: 'call', chip: chip('ask', [I.speaker], 'Sound output'),
+        pop: pop({
+          icon: I.speaker, title: 'Choose where example.org plays sound',
+          subs: ['The site learns only the output you choose.'],
+          options: [option('System default', 'Built-in Speakers', true), option('External Display', 'Connected by USB-C'), option('Headphones', 'Connected by Bluetooth')],
+          buttons: [button('Cancel'), button('Use Output', 'primary')],
+        }),
+      },
+    };
+    const s = scenes[scene] || scenes['ask-media'];
+    const tab = (title, i, o) => {
+      const active = title === s.tab;
+      return Object.assign({
+        title, letter: title[0], fav: fav[i % fav.length], active,
+        bg: active ? t.surface : 'transparent', fg: active ? t.text : t.text2,
+        ring: active ? 'inset 0 0 0 1px ' + t.border : 'none',
+        hasIcon: false, icon: '', iconFg: t.danger, iconLabel: '', dot: false, dotBg: t.accent,
+      }, o);
+    };
+    const group = (label, tabs) => ({
+      hasChip: !!label, label, tabs,
+      chipBg: label ? blue[0] + '2E' : 'transparent', chipFg: label ? blue[1] : t.text,
+      border: '2px solid ' + (label ? blue[0] + '8C' : 'transparent'),
+    });
+    const live = s.tabIcon ? { hasIcon: true, icon: s.tabIcon, iconLabel: s.tabLabel } : {};
+    const last = scene === 'quiet'
+      ? [tab('Daily news', 2), tab('Team call', 4, { hasIcon: true, icon: I.mic, iconLabel: 'Using the microphone' }), tab('Store finder', 5, { dot: true })]
+      : [tab(s.tab, s.tab === 'Store finder' ? 5 : 4, live), tab('Release notes', 2)];
+    return {
+      t, pop: s.pop, chips: [s.chip], page: pages[s.page], addr: 'example.org' + s.path,
+      siteBg: s.siteOpen ? t.hover : 'transparent', siteFg: s.siteOpen ? t.text : t.text2,
+      groups: [
+        group('', [tab('Start page', 3)]),
+        group('Layout', [tab('Grid layout draft', 0), tab('Flexbox notes', 5)]),
+        group('', last),
+      ],
+      nav: [
+        { label: 'Back', d: 'M15 5l-7 7 7 7', fg: t.text2 },
+        { label: 'Forward', d: 'M9 5l7 7-7 7', fg: t.border },
+        { label: 'Reload', d: 'M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5', fg: t.text2 },
+      ],
+      actions: [
+        { label: 'Downloads', d: 'M12 4v11M7 11l5 5 5-5M5 20h14', sw: 1.75, fg: t.text2 },
+        { label: 'Bookmarks panel', d: 'M4 5h16v14H4zM9 5v14', sw: 1.75, fg: t.text2 },
+        { label: 'Menu', d: 'M5 12h.01M12 12h.01M19 12h.01', sw: 3, fg: t.text2 },
+      ],
+    };
+  }
+}
+</script>
+</body>
+</html>

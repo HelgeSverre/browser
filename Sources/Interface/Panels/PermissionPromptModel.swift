@@ -1,0 +1,129 @@
+import AppKit
+
+/// What a `PermissionPrompt` shows. One model describes every kind of prompt: a part that is empty
+/// is left out.
+public struct PermissionPromptModel {
+    public typealias Tone = StatusTone
+
+    /// A choice of device, such as which camera.
+    public struct Device {
+        public var label: String
+        public var options: [String]
+        public var selected: Int
+        /// Shows the camera preview under the selector.
+        public var showsPreview: Bool
+        /// Shows the input level under the selector.
+        public var showsLevel: Bool
+        public var identifier: String
+
+        public init(
+            label: String,
+            options: [String],
+            selected: Int,
+            showsPreview: Bool,
+            showsLevel: Bool,
+            identifier: String
+        ) {
+            self.label = label
+            self.options = options
+            self.selected = selected
+            self.showsPreview = showsPreview
+            self.showsLevel = showsLevel
+            self.identifier = identifier
+        }
+    }
+
+    /// Something the site can see, such as a shared window.
+    public struct Source {
+        public var title: String
+        public var detail: String
+
+        public init(title: String, detail: String) {
+            self.title = title
+            self.detail = detail
+        }
+    }
+
+    /// One row of the radio list.
+    public struct Choice {
+        public var title: String
+        public var detail: String
+
+        public init(title: String, detail: String) {
+            self.title = title
+            self.detail = detail
+        }
+    }
+
+    /// The site's answer for one kind of request.
+    public struct Permission {
+        public var icon: Icon
+        public var label: String
+        public var options: [String]
+        public var selected: Int
+        public var identifier: String
+
+        public init(icon: Icon, label: String, options: [String], selected: Int, identifier: String) {
+            self.icon = icon
+            self.label = label
+            self.options = options
+            self.selected = selected
+            self.identifier = identifier
+        }
+    }
+
+    /// A button.
+    public struct Action {
+        public var title: String
+        public var kind: Button.Kind
+        public var identifier: String
+
+        public init(title: String, kind: Button.Kind, identifier: String) {
+            self.title = title
+            self.kind = kind
+            self.identifier = identifier
+        }
+    }
+
+    public var icon: Icon
+    public var tone: Tone
+    public var title: String
+    /// Wrapped paragraphs under the title.
+    public var details: [String]
+    /// Selectors, each with the preview and the level meter it asks for under it.
+    public var devices: [Device]
+    /// Rows with a thumbnail tile, such as the shared window.
+    public var sources: [Source]
+    /// The rows of the radio list, such as the sound outputs.
+    public var choices: [Choice]
+    public var selectedChoice: Int
+    /// A button as wide as the prompt, such as "Stop Camera and Microphone".
+    public var middleAction: Action?
+    /// The heading above `permissions`.
+    public var permissionsTitle: String
+    /// The site's answers, each with a selector.
+    public var permissions: [Permission]
+    /// The checkbox that keeps the answer for the site.
+    public var remember: (title: String, detail: String)?
+    /// The buttons at the trailing edge, in order.
+    public var actions: [Action]
+    /// The width of the prompt: 344, or 368 with device selectors.
+    public var width: CGFloat
+
+    public init(icon: Icon, tone: Tone, title: String) {
+        self.icon = icon
+        self.tone = tone
+        self.title = title
+        details = []
+        devices = []
+        sources = []
+        choices = []
+        selectedChoice = 0
+        middleAction = nil
+        permissionsTitle = ""
+        permissions = []
+        remember = nil
+        actions = []
+        width = PermissionPromptStyle.width
+    }
+}

@@ -5,6 +5,50 @@ import Testing
 
 @testable import Web
 
+/// A host permission provider with fixed starting answers. A prompt is settled
+/// with `reply`, which then becomes the stored answer unless it is a dismissal.
+final class TestPermissionProvider: ScriptPermissionProvider, Sendable {
+    private struct State {
+        var answers: [String: ScriptPermissionState]
+        var requests: [ScriptPermissionRequest] = []
+    }
+
+    private let state: Mutex<State>
+    private let reply: ScriptPermissionState
+    private let repliesOnBackgroundQueue: Bool
+
+    init(
+        _ answers: [String: ScriptPermissionState],
+        reply: ScriptPermissionState = .granted,
+        repliesOnBackgroundQueue: Bool = false
+    ) {
+        state = Mutex(State(answers: answers))
+        self.reply = reply
+        self.repliesOnBackgroundQueue = repliesOnBackgroundQueue
+    }
+
+    var requests: [ScriptPermissionRequest] { state.withLock { $0.requests } }
+
+    func permissionState(for name: String, origin: String) -> ScriptPermissionState? {
+        state.withLock { $0.answers[name] }
+    }
+
+    func requestPermission(
+        _ request: ScriptPermissionRequest,
+        completion: @escaping @Sendable (ScriptPermissionState) -> Void
+    ) {
+        state.withLock {
+            $0.requests.append(request)
+            if reply != .prompt { $0.answers[request.name] = reply }
+        }
+        if repliesOnBackgroundQueue {
+            DispatchQueue.global().async { [reply] in completion(reply) }
+        } else {
+            completion(reply)
+        }
+    }
+}
+
 private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
     struct Stub: Sendable {
         let status: Int
@@ -103,7 +147,8 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
     private func runPage(
         _ script: String,
         url: URL,
-        session: BrowserSession = BrowserSession()
+        session: BrowserSession = BrowserSession(),
+        configure: (Page) -> Void = { _ in }
     ) async throws -> String {
         let page = Page(
             html: """
@@ -120,6 +165,7 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
                 """,
             url: url
         )
+        configure(page)
         defer { page.close() }
         try await page.prepare(session: session)
         try await waitForResult(on: page, session: session)
@@ -821,5 +867,175 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
             url: uniqueOrigin(prefix: "perms")
         )
         #expect(result == "ok", Comment(rawValue: result))
+    }
+
+    @Test func hostPermissionProviderAnswersWindowQueries() async throws {
+        let provider = TestPermissionProvider(["geolocation": .granted, "notifications": .denied])
+        let result = try await runPage(
+            """
+            const state = async name => (await navigator.permissions.query({ name })).state;
+            assertEq(await state("geolocation"), "granted", "host answer");
+            assertEq(await state("notifications"), "denied", "host answer");
+            assertEq(await state("clipboard-read"), "prompt", "no host opinion keeps the default");
+            assertEq(await state("camera"), "denied", "capture stays with the media provider");
+            assertEq(await state("persistent-storage"), "prompt", "other names keep their default");
+            """,
+            url: URL(string: "https://example.test/")!,
+            configure: { $0.permissions = provider }
+        )
+        #expect(result == "ok", Comment(rawValue: result))
+        #expect(provider.requests.isEmpty)
+    }
+
+    @Test(arguments: [
+        (ScriptPermissionState.denied, ScriptPermissionState.granted, true, "error:1", 0),
+        (.prompt, .granted, true, "position:10,20", 1),
+        (.prompt, .denied, true, "error:1", 1),
+        (.prompt, .prompt, true, "error:1", 1),
+        (.granted, .granted, false, "error:2", 0),
+    ])
+    func geolocationFollowsTheHostPermission(
+        initial: ScriptPermissionState,
+        reply: ScriptPermissionState,
+        hasPosition: Bool,
+        expected: String,
+        prompts: Int
+    ) async throws {
+        let provider = TestPermissionProvider(
+            ["geolocation": initial],
+            reply: reply,
+            repliesOnBackgroundQueue: true
+        )
+        let result = try await runPage(
+            """
+            const report = method => new Promise(resolve => {
+              let returned = false;
+              const done = text => resolve(returned ? text : "synchronous " + text);
+              navigator.geolocation[method](
+                position => done("position:" + position.coords.latitude + "," + position.coords.longitude),
+                error => done("error:" + error.code)
+              );
+              returned = true;
+            });
+            const once = await report("getCurrentPosition");
+            assertEq(await report("watchPosition"), once, "watchPosition matches getCurrentPosition");
+            document.title = once;
+            """,
+            url: URL(string: "https://example.test/")!,
+            configure: { page in
+                page.permissions = provider
+                if hasPosition {
+                    page.automationSetGeolocation(
+                        PageGeolocationOverride(latitude: 10, longitude: 20, accuracy: 1)
+                    )
+                }
+            }
+        )
+        #expect(result == expected)
+        // A dismissed prompt stays undecided, so the second call asks again.
+        let requests = provider.requests
+        #expect(requests.count == (reply == .prompt ? 2 * prompts : prompts))
+        #expect(requests.allSatisfy { $0.name == "geolocation" && $0.origin == "https://example.test" })
+        #expect(requests.allSatisfy { !$0.hasTransientActivation })
+    }
+
+    /// Only the delegated location request reaches the host.
+    @Test(arguments: [
+        ("", "geolocation", "denied", [String]()), ("geolocation *", "geolocation", "granted", ["null"]),
+        ("notifications *", "notifications", "denied", []),
+    ])
+    func framesAskTheHostWithTheirOwnOriginWhenThePolicyDelegates(
+        allow: String,
+        name: String,
+        expected: String,
+        origins: [String]
+    ) async throws {
+        let provider = TestPermissionProvider([name: .prompt])
+        let result = try await runPage(
+            """
+            const frame = document.createElement("iframe");
+            frame.sandbox = "allow-scripts";
+            frame.allow = "\(allow)";
+            frame.srcdoc = `<script>(async () => {
+              if ("\(name)" === "notifications") await Notification.requestPermission();
+              else await new Promise(done => navigator.geolocation.getCurrentPosition(done, done));
+              const status = await navigator.permissions.query({ name: "\(name)" });
+              parent.postMessage(status.state, "*");
+            })();<\\/script>`;
+            const reply = new Promise(resolve => { onmessage = event => resolve(event.data); });
+            document.body.append(frame);
+            document.title = await reply;
+            """,
+            url: URL(string: "https://example.test/")!,
+            configure: { $0.permissions = provider }
+        )
+        #expect(result == expected)
+        #expect(provider.requests.map(\.origin) == origins)
+    }
+
+    @Test func aPageWithoutASecureContextIsRefusedWithoutAPrompt() async throws {
+        let provider = TestPermissionProvider(["geolocation": .prompt, "notifications": .prompt])
+        let result = try await runPage(
+            """
+            const located = await new Promise(resolve => navigator.geolocation.getCurrentPosition(
+              () => resolve("position"), error => resolve(error.code)));
+            document.title = [isSecureContext, located, await Notification.requestPermission()].join("|");
+            """,
+            url: URL(string: "http://example.test/")!,
+            configure: { $0.permissions = provider }
+        )
+        #expect(result == "false|1|denied")
+        #expect(provider.requests.isEmpty)
+    }
+
+    @Test func aRequestAfterAClickReachesAHostThatIsStillAsked() {
+        final class Host: ScriptPermissionProvider, Sendable {
+            let asked = Mutex<[(Bool, @Sendable (ScriptPermissionState) -> Void)]>([])
+            func permissionState(for name: String, origin: String) -> ScriptPermissionState? { .prompt }
+            func requestPermission(
+                _ request: ScriptPermissionRequest,
+                completion: @escaping @Sendable (ScriptPermissionState) -> Void
+            ) {
+                asked.withLock { $0.append((request.hasTransientActivation, completion)) }
+            }
+        }
+        let host = Host()
+        var isActive = false
+        let gate = ScriptPermissionGate(
+            origin: { "https://example.test" },
+            hasTransientActivation: { isActive },
+            now: { .now }
+        )
+        gate.provider = host
+        var decided: [String] = []
+        for (label, active) in [("load", false), ("again", false), ("click", true), ("later", false)] {
+            isActive = active
+            #expect(gate.resolve("notifications") { decided.append("\(label):\($0)") } == .prompt)
+        }
+        let asked = host.asked.withLock { $0 }
+        #expect(asked.map(\.0) == [false, true], "Only the click is worth asking about again.")
+        for (_, reply) in asked { reply(.granted) }
+        while gate.nextDeadline != nil { gate.deliver(before: .now + .seconds(1)) }
+        #expect(decided == ["load:granted", "again:granted", "click:granted", "later:granted"])
+    }
+
+    @Test func cancelledPermissionRepliesNeverReachTheirContinuation() {
+        let provider = TestPermissionProvider(["geolocation": .prompt])
+        let gate = ScriptPermissionGate(
+            origin: { "https://example.test" },
+            hasTransientActivation: { false },
+            now: { .now }
+        )
+        gate.provider = provider
+        var decided = 0
+        #expect(gate.resolve("geolocation") { _ in decided += 1 } == .prompt)
+        #expect(gate.nextDeadline != nil)
+
+        // Closing a document cancels each of its reply queues.
+        gate.cancelAll()
+        #expect(gate.nextDeadline == nil)
+        gate.deliver(before: .now + .seconds(1))
+        #expect(decided == 0)
+        #expect(provider.requests.count == 1)
     }
 }

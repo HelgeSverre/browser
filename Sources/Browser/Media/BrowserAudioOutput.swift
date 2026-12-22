@@ -3,15 +3,16 @@ import CoreAudio
 import Foundation
 import Web
 
-/// Per-tab audio-output consent. Core Audio UIDs never enter the web realm:
-/// each origin receives a fresh opaque identifier for the output it selected.
+/// Per-tab audio-output consent. The user picks the output through the tab's permission
+/// service every time. Core Audio UIDs never enter the web realm: each origin receives
+/// a fresh opaque identifier for the output it selected.
 final class BrowserAudioOutput: @unchecked Sendable {
     private let lock = NSLock()
-    private weak var tab: BrowserTab?
+    private let permissions: TabPermissions
     private var granted: [String: [String: ScriptAudioOutputDevice]] = [:]
     private var generation = 0
 
-    @MainActor init(tab: BrowserTab) { self.tab = tab }
+    init(permissions: TabPermissions) { self.permissions = permissions }
 
     func audioOutputs(for origin: String) -> [ScriptAudioOutputDevice] {
         let permitted = lock.withLock { Array((granted[origin] ?? [:]).values) }
@@ -26,47 +27,23 @@ final class BrowserAudioOutput: @unchecked Sendable {
         completion: @escaping @Sendable (Result<ScriptAudioOutputDevice, any Error>) -> Void
     ) {
         let generation = lock.withLock { self.generation }
-        Task { @MainActor [weak self] in
-            guard let self, self.isCurrent(generation), let window = (tab?.host as? BrowserWindow)?.window
+        let choices = Self.outputDevices()
+        guard !choices.isEmpty else {
+            completion(.failure(ScriptAudioOutputError.notFound))
+            return
+        }
+        // Start from the output the page named, when the user granted it before.
+        let known = requestedDeviceID.flatMap { id in lock.withLock { granted[origin]?[id]?.routingID } }
+        let selected = choices.firstIndex { $0.uid == known } ?? 0
+        permissions.choose(.soundOutput, from: choices.map(\.name), selected: selected, origin: origin) {
+            [weak self] index in
+            guard let self, let index, choices.indices.contains(index),
+                let device = self.grant(choices[index], origin: origin, generation: generation)
             else {
-                completion(.failure(ScriptAudioOutputError.notAllowed))
+                completion(.failure(ScriptAudioOutputError.aborted))
                 return
             }
-            let choices = Self.outputDevices()
-            guard !choices.isEmpty else {
-                completion(.failure(ScriptAudioOutputError.notFound))
-                return
-            }
-
-            let popup = NSPopUpButton(frame: .zero, pullsDown: false)
-            for choice in choices { popup.addItem(withTitle: choice.name) }
-            if let requestedDeviceID,
-                let known = lock.withLock({ granted[origin]?[requestedDeviceID] }),
-                let index = choices.firstIndex(where: { $0.uid == known.routingID })
-            {
-                popup.selectItem(at: index)
-            }
-            let alert = NSAlert()
-            alert.messageText = "Choose audio output for \(origin)"
-            alert.informativeText = "This tab can play sound through the selected output device."
-            alert.accessoryView = popup
-            alert.addButton(withTitle: "Use Output")
-            alert.addButton(withTitle: "Cancel")
-            alert.beginSheetModal(for: window) { [weak self] response in
-                guard let self, response == .alertFirstButtonReturn,
-                    self.isCurrent(generation),
-                    choices.indices.contains(popup.indexOfSelectedItem)
-                else {
-                    completion(.failure(ScriptAudioOutputError.aborted))
-                    return
-                }
-                let selected = choices[popup.indexOfSelectedItem]
-                guard let device = self.grant(selected, origin: origin, generation: generation) else {
-                    completion(.failure(ScriptAudioOutputError.aborted))
-                    return
-                }
-                completion(.success(device))
-            }
+            completion(.success(device))
         }
     }
 
@@ -81,15 +58,20 @@ final class BrowserAudioOutput: @unchecked Sendable {
         return route
     }
 
+    /// Ends the grants of every origin but `origin`. A picker left open for another origin is void.
+    func revoke(keeping origin: String?) {
+        lock.withLock {
+            guard granted.keys.contains(where: { $0 != origin }) else { return }
+            generation &+= 1
+            granted = granted.filter { $0.key == origin }
+        }
+    }
+
     func revokeAll() {
         lock.withLock {
             generation &+= 1
             granted.removeAll()
         }
-    }
-
-    private func isCurrent(_ generation: Int) -> Bool {
-        lock.withLock { self.generation == generation }
     }
 
     private func grant(_ choice: Device, origin: String, generation: Int) -> ScriptAudioOutputDevice? {

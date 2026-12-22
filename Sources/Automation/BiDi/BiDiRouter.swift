@@ -43,6 +43,7 @@ public actor BiDiRouter: AutomationProtocolRouter {
     ]
 
     let backend: any AutomationBackend
+    let permissionClients: AutomationPermissionClients
     let webSocketURL: String?
 
     var clients: [UUID: any WebSocketClient] = [:]
@@ -64,6 +65,7 @@ public actor BiDiRouter: AutomationProtocolRouter {
 
     public init(backend: any AutomationBackend, webSocketURL: String? = nil) {
         self.backend = backend
+        permissionClients = AutomationPermissionClients(backend)
         self.webSocketURL = webSocketURL
     }
 
@@ -87,6 +89,7 @@ public actor BiDiRouter: AutomationProtocolRouter {
             eventTask?.cancel()
             eventTask = nil
         }
+        await permissionClients.release(clientID)
     }
 
     public func client(_ client: any WebSocketClient, didReceiveText text: String) async {
@@ -178,7 +181,7 @@ public actor BiDiRouter: AutomationProtocolRouter {
         case "session.new":
             return handleSessionNew(params: params, client: client)
         case "session.end":
-            return handleSessionEnd(client: client)
+            return await handleSessionEnd(client: client)
         case "session.subscribe":
             return try await handleSessionSubscribe(params: params, client: client)
         case "session.unsubscribe":
@@ -257,6 +260,10 @@ public actor BiDiRouter: AutomationProtocolRouter {
             return try handleNetworkRemoveDataCollector(params: params)
         case "network.getData":
             return try await handleNetworkGetData(params: params)
+
+        // permissions
+        case "permissions.setPermission":
+            return try await handlePermissionsSetPermission(params: params, client: client)
 
         // emulation
         case "emulation.setGeolocationOverride":

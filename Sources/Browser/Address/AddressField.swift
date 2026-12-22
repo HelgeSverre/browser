@@ -25,6 +25,12 @@ final class AddressField: KitView, NSTextFieldDelegate {
         help: "Bookmark This Page",
         shortcut: "⌘D"
     )
+    /// Opens the site panel. It takes the search icon's place while the tab shows a web page.
+    let site = IconButton(.sliders, label: "Site Settings", size: .field, help: "Site Settings")
+    /// A chip was pressed, by its place among `chips`.
+    var onChip: (Int) -> Void = { _ in }
+    /// Permission requests and running capture of the page, between the site button and the address.
+    private(set) var chips: [StatusChip] = []
     /// Off shows only the site of a web address while the field is without the keyboard.
     var showsFullAddress = true {
         didSet { if showsFullAddress != oldValue { render() } }
@@ -69,13 +75,15 @@ final class AddressField: KitView, NSTextFieldDelegate {
         field.action = #selector(commit)
         // The window enables the star for a page that can be bookmarked.
         star.isEnabled = false
-        for view in [icon, field, star] { addSubview(view) }
+        site.isHidden = true
+        for view in [icon, site, field, star] { addSubview(view) }
         setAccessibilityIdentifier("address-bar")
         // Assistive technology reads a text field through its cell. Naming the control as well
         // would list the field twice.
         field.cell?.setAccessibilityIdentifier("address-field")
         field.cell?.setAccessibilityLabel("Address")
         star.setAccessibilityIdentifier("bookmark-star")
+        site.setAccessibilityIdentifier("site-settings")
         suggestions.onChange = { [weak self] in self?.suggestionsChanged() }
     }
 
@@ -84,7 +92,42 @@ final class AddressField: KitView, NSTextFieldDelegate {
     override func accessibilityLabel() -> String? { "Address bar" }
     override func isAccessibilityEnabled() -> Bool { true }
     override func accessibilityChildren() -> [Any]? {
-        NSAccessibility.unignoredChildren(from: [field, star])
+        NSAccessibility.unignoredChildren(from: leadingControls + [field, star])
+    }
+
+    /// The site button and the chips, as they read from the leading edge.
+    var leadingControls: [NSView] { (site.isHidden ? [] : [site]) + chips }
+
+    /// Whether the tab shows a web page, which has a site to open the panel for.
+    var showsSite: Bool {
+        get { !site.isHidden }
+        set {
+            guard newValue == site.isHidden else { return }
+            site.isHidden = !newValue
+            icon.isHidden = newValue
+            needsLayout = true
+        }
+    }
+
+    /// Replaces the chips. A chip keeps its view while its place and content stay, so one that has
+    /// the keyboard or an open popover is not rebuilt under the user.
+    func setChips(_ shown: [(icons: [Icon], title: String, tone: StatusChip.Tone)]) {
+        for chip in chips.dropFirst(shown.count) { chip.removeFromSuperview() }
+        chips = Array(chips.prefix(shown.count))
+        for (index, content) in shown.enumerated() {
+            if index == chips.count {
+                let chip = StatusChip(icons: content.icons, title: content.title, tone: content.tone)
+                chip.onPress = { [weak self] in self?.onChip(index) }
+                addSubview(chip)
+                chips.append(chip)
+            } else {
+                chips[index].icons = content.icons
+                chips[index].title = content.title
+                chips[index].tone = content.tone
+            }
+            chips[index].setAccessibilityIdentifier("address-chip.\(index)")
+        }
+        needsLayout = true
     }
 
     override var isFlipped: Bool { true }
@@ -155,9 +198,26 @@ final class AddressField: KitView, NSTextFieldDelegate {
             width: side,
             height: side
         )
+        site.frame = NSRect(
+            x: Space.x4,
+            y: ((bounds.height - side) / 2).rounded(),
+            width: side,
+            height: side
+        )
+        var leading = site.isHidden ? icon.frame.maxX : site.frame.maxX
+        for chip in chips {
+            let size = chip.intrinsicContentSize
+            chip.frame = NSRect(
+                x: leading + Space.x6,
+                y: ((bounds.height - size.height) / 2).rounded(),
+                width: size.width,
+                height: size.height
+            )
+            leading = chip.frame.maxX
+        }
         let height = ceil(field.cell?.cellSize.height ?? TextStyle.body.lineHeight)
         // A text field's cell insets its text by two points.
-        let start = icon.frame.maxX + Space.x8 - 2
+        let start = leading + Space.x8 - 2
         field.frame = NSRect(
             x: start,
             y: ((bounds.height - height) / 2).rounded(),
