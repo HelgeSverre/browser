@@ -34,6 +34,33 @@ extension Box {
     }
 }
 
+extension Box {
+    /// The glyphs and decorations of this box and its in-flow and floated
+    /// descendants with opaque ink. `origin` places the box's scrolled
+    /// content, and `scale` snaps decorations as they paint.
+    func textSilhouettes(at origin: CGPoint, scale: Double? = nil) -> [DrawCommand] {
+        var result: [DrawCommand] = []
+        func collect(_ commands: [DrawCommand]) {
+            for command in commands {
+                switch command {
+                case .text: result.append(command.opaqueSilhouette.offset(origin))
+                case .group(_, let effects, let children) where !effects.paintsOnlyShadows: collect(children)
+                default: break
+                }
+            }
+        }
+        if !isHidden {
+            collect(lines)
+            result += textStrokes.map { $0.offset(origin, snappingFillYTo: scale) }
+        }
+        for child in children where !child.outOfFlow && !child.isTopLayer {
+            let local = child.positionedFrame(at: origin, parentSize: frame.size)
+            result += child.textSilhouettes(at: child.scrolledContent(in: local).origin, scale: scale)
+        }
+        return result
+    }
+}
+
 extension Engine {
     func paintBackground(
         _ box: Box,
@@ -45,6 +72,7 @@ extension Engine {
         slice: InlineSlice = .whole,
         recording: ScrollSnapshot.Recording? = nil,
         unclipped: Bool = false,
+        textMask: ((CGRect) -> GroupMask)? = nil,
         commands: inout [DrawCommand]
     ) {
         let color = box.backgroundColor
@@ -58,13 +86,35 @@ extension Engine {
         func clip(_ index: Int) -> (CGRect, CornerRadii) {
             if root != nil { return (canvas, .zero) }
             if let tableCell { return (space.snapped(tableCell), .zero) }
-            let bounds = box.backgroundBox(clips[index], in: rect, slice: slice)
+            let clip = clips[index] == "text" ? "border-box" : clips[index]
+            let bounds = box.backgroundBox(clip, in: rect, slice: slice)
             return (space.snapped(bounds), radii.inset(from: rect, to: bounds))
         }
+        func clipsToText(_ index: Int) -> Bool { textMask != nil && clips[index] == "text" }
+        // CSS Backgrounds 4 §2.4. Consecutive layers clipped to the text share one mask.
+        var textLayersStart: Int?
+        func maskTextLayers(in commands: inout [DrawCommand]) {
+            guard let start = textLayersStart else { return }
+            textLayersStart = nil
+            guard let textMask, start < commands.count else { return }
+            var effects = GroupEffects(opacity: 1)
+            effects.mask = textMask(space.snapped(rect))
+            commands.isolate(effects, from: start)
+        }
+        func begin(_ index: Int, in commands: inout [DrawCommand]) {
+            if clipsToText(index) {
+                textLayersStart = textLayersStart ?? commands.count
+            } else {
+                maskTextLayers(in: &commands)
+            }
+        }
+        defer { maskTextLayers(in: &commands) }
         // Color uses the bottom layer's clip even when its image is none.
         let backgroundStart = commands.count
+        let bottom = max(0, layers.count - 1)
         if let color, color.w > 0 {
-            let (area, corner) = clip(max(0, layers.count - 1))
+            begin(bottom, in: &commands)
+            let (area, corner) = clip(bottom)
             if !area.isEmpty { commands.append(.fill(area, color, radii: corner)) }
         }
         guard hasImages else { return }
@@ -109,7 +159,7 @@ extension Engine {
             } else if let gradient = Gradient(layer.lowercased(), box: box, geometry: geometry) {
                 // Painting a hidden fill applies fractional edge coverage twice.
                 // An opaque gradient must cover the same clip without gaps.
-                if commands.count > backgroundStart,
+                if commands.count > backgroundStart, clipsToText(index) == clipsToText(bottom),
                     case .fill(let fill, _, let radii) = commands[backgroundStart],
                     fill == bounds, radii == corner, geometry.bounds.contains(fill),
                     geometry.pattern.step == geometry.pattern.size,
@@ -121,6 +171,7 @@ extension Engine {
             } else {
                 continue
             }
+            begin(index, in: &commands)
             commands.append(command, bounds: geometry.bounds, clippedTo: bounds, radii: corner)
         }
     }

@@ -3170,7 +3170,7 @@ import Web
         let image = try #require(page.document.descendants.first { $0.tag == "img" })
         #expect(result.frames[ObjectIdentifier(image)]?.size == CGSize(width: 12, height: 6))
         let layer = try #require(
-            result.displayList.commands.compactMap { command -> ImageMask? in
+            result.displayList.commands.compactMap { command -> GroupMask? in
                 guard case .group(_, let effects, _) = command else { return nil }
                 return effects.mask
             }.first
@@ -3178,7 +3178,11 @@ import Web
         // A viewBox supplies the aspect ratio. Auto sizing fits the 9px height.
         #expect(layer.bounds.size == CGSize(width: 12, height: 9))
         let context = try imageContext(width: 1, height: 1)
-        context.draw(layer.image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        guard case .image(let coverage, _, _)? = layer.commands.first else {
+            Issue.record("The mask paints its image once")
+            return
+        }
+        context.draw(coverage, in: CGRect(x: 0, y: 0, width: 1, height: 1))
         let pixel = try #require(context.data).assumingMemoryBound(to: UInt8.self)
         #expect(pixel[2] == 255 && pixel[3] == 255)
         #expect(page.diagnostics.isEmpty)

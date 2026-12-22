@@ -835,6 +835,8 @@ final class Box {
     var preparedState: (width: Double, scale: Double, generation: UInt64)?
     var lines: [DrawCommand] = []
     var ellipsized: EllipsizedContent?
+    /// Opaque underlines and strikethroughs, which `lines` holds among other fills.
+    var textStrokes: [DrawCommand] = []
     var textSources: [TextSource] = []
     var interactionFragments: [(CGRect, Node)] = []
     var decoratedInlines = Set<ObjectIdentifier>()
@@ -1489,6 +1491,7 @@ final class Engine {
         box.frame = .zero
         box.ellipsized = nil
         box.lines.removeAll(keepingCapacity: true)
+        box.textStrokes.removeAll(keepingCapacity: true)
         box.textSources.removeAll(keepingCapacity: true)
         box.interactionFragments.removeAll(keepingCapacity: true)
         box.decoratedInlines.removeAll(keepingCapacity: true)
@@ -2038,7 +2041,7 @@ final class Engine {
         "word-spacing", "line-height", "white-space-collapse", "text-wrap-mode", "text-wrap-style",
         "text-transform", "text-decoration", "text-decoration-line", "text-decoration-color",
         "text-decoration-thickness", "text-underline-offset", "text-underline-position", "text-shadow",
-        "overflow-wrap", "word-break",
+        "-webkit-text-fill-color", "overflow-wrap", "word-break",
         "cursor", "pointer-events", "visibility",
     ]
 
@@ -2344,6 +2347,7 @@ final class Engine {
         box.overflowExtent = .zero
         box.ellipsized = nil
         box.lines.removeAll(keepingCapacity: true)
+        box.textStrokes.removeAll(keepingCapacity: true)
         box.textSources.removeAll(keepingCapacity: true)
         box.interactionFragments.removeAll(keepingCapacity: true)
         box.decoratedInlines.removeAll(keepingCapacity: true)
