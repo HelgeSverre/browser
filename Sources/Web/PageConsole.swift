@@ -73,10 +73,14 @@ package final class PageConsole: Sendable {
     }
 
     private let state = Mutex(State())
+    // A frame retains only the tab's display destination, never the parent
+    // document or its realm. Nested frames publish directly to the same tab.
+    private let tab: PageConsole?
     let start: ContinuousClock.Instant
 
-    init(start: ContinuousClock.Instant = .now) {
-        self.start = start
+    init(start: ContinuousClock.Instant = .now, parent: PageConsole? = nil) {
+        tab = parent?.tab ?? parent
+        self.start = parent?.start ?? start
     }
 
     /// Entries in chronological order.
@@ -113,12 +117,14 @@ package final class PageConsole: Sendable {
         for listener in listeners { listener.finish() }
     }
 
-    private func update(_ change: (inout State) -> Void) {
-        let listeners = state.withLock { state in
+    @discardableResult
+    private func update(_ change: (inout State) -> Void) -> Bool {
+        let (accepted, listeners) = state.withLock { state in
             if !state.closed { change(&state) }
-            return state.listeners.values
+            return (!state.closed, state.listeners.values)
         }
         for listener in listeners { listener.yield() }
+        return accepted
     }
 
     func append(
@@ -133,7 +139,8 @@ package final class PageConsole: Sendable {
         message: String? = nil,
         network: NetworkFailure? = nil
     ) {
-        update { state in
+        let offset = start.duration(to: .now)
+        func record(in state: inout State) {
             state.entries.append(
                 Entry(
                     id: state.nextID,
@@ -146,12 +153,13 @@ package final class PageConsole: Sendable {
                     frames: frames,
                     errorClass: errorClass,
                     message: message,
-                    offset: start.duration(to: .now),
+                    offset: offset,
                     network: network
                 )
             )
             state.nextID &+= 1
         }
+        if update(record) { tab?.update(record) }
     }
 
     private static func displayAddress(_ address: String) -> String {

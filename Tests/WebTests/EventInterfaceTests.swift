@@ -37,6 +37,46 @@ import Testing
         #expect(result == .value("true"))
     }
 
+    @Test func messageEventsAcceptRelatedWindowProxiesAsSources() async throws {
+        let page = Page(
+            html: """
+                <title>waiting</title>
+                <script>
+                  addEventListener("message", event => {
+                    const child = document.querySelector("iframe").contentWindow;
+                    const fromChild = new MessageEvent("message", {source: child});
+                    document.title = event.data + "/" + (fromChild.source === child);
+                  });
+                </script>
+                <iframe srcdoc="
+                  <script>
+                    function rejects(make) {
+                      try { make(); return false; }
+                      catch (error) { return error instanceof TypeError; }
+                    }
+                    const constructed = new MessageEvent('message', {source: parent});
+                    const legacy = new MessageEvent('message');
+                    legacy.initMessageEvent('message', false, false, null, '', '', parent, []);
+                    const rejected = rejects(() => new MessageEvent('message', {source: {}})) &&
+                      rejects(() => new MessageEvent('message').initMessageEvent(
+                        'message', false, false, null, '', '', {}, []));
+                    parent.postMessage([
+                      constructed.source === parent,
+                      legacy.source === parent,
+                      rejected,
+                    ].join('/'), '*');
+                  </script>
+                "></iframe>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "true/true/true/true")
+    }
+
     @Test func syntheticClipboardEventsShareOnlyTheSuppliedStringStore() async throws {
         let page = Page(
             html: """
