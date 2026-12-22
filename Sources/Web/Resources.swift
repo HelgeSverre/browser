@@ -65,9 +65,10 @@ struct Resources: Sendable {
         try await fetch(references, resolving: { Self.resolve($0, relativeTo: base) }, using: request)
     }
 
-    func fetchImages(_ references: Set<ImageResource<String>>) async throws -> [ImageResource<String>:
-        Response]
-    {
+    func fetchImages(
+        _ references: Set<ImageResource<String>>,
+        referrerPolicy: ReferrerPolicy
+    ) async throws -> [ImageResource<String>: Response] {
         try await fetch(
             references,
             resolving: { source in
@@ -78,6 +79,7 @@ struct Resources: Sendable {
                     target.address,
                     as: .image,
                     inspector: network?.source(.image, from: base),
+                    referrer: (base, referrerPolicy),
                     imageWidth: target.width
                 )
             }

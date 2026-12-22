@@ -1205,6 +1205,8 @@ struct FramePolicyTests {
         ]
         try await waitUntil { FramePolicyProtocol.destinations.withLock { $0.count == expected.count } }
         #expect(FramePolicyProtocol.destinations.withLock { $0 } == expected)
+        let referrers = FramePolicyProtocol.headers.withLock { $0 }
+        for path in expected.keys { #expect(referrers[path] == embedder.absoluteString, "\(path)") }
     }
 
     @Test func embeddedDocumentsAndImageFallback() async throws {
