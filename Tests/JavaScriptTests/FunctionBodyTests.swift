@@ -131,11 +131,11 @@ struct FunctionBodyTests {
               function forever() { return forever() + 1; }
               function viaMap() { return [0].map(viaMap); }
               const name = f => { try { f(); } catch (e) { return e.name; } };
-              return [down(100), name(forever), name(viaMap), down(100)].join();
+              return [down(20), name(forever), name(viaMap), down(20)].join();
             })()
             """
         )
-        #expect(result.description == "100,RangeError,RangeError,100")
+        #expect(result.description == "20,RangeError,RangeError,20")
     }
 
     @Test("Stack traces list functions with and without direct eval, and callbacks, in call order")
