@@ -71,7 +71,10 @@ struct FrameAccess {
         var pending = [root]
         while let current = pending.popLast() {
             if matches(current) {
-                return current.windowDocument.origin == page.windowDocument.origin ? current : nil
+                guard current.windowDocument.origin == page.windowDocument.origin else { return nil }
+                page.scriptsReachOtherDocuments = true
+                current.scriptsReachOtherDocuments = true
+                return current
             }
             for frame in current.inlineFrames.values { pending.append(frame.page) }
         }
@@ -88,6 +91,8 @@ extension Page {
         guard let frame = embeddingFrame, frame.page === self,
             let parent = frame.parent, parent.windowDocument.origin == windowDocument.origin
         else { return nil }
+        scriptsReachOtherDocuments = true
+        parent.scriptsReachOtherDocuments = true
         return frame.element
     }
 }

@@ -1,5 +1,6 @@
 import Foundation
 import Graphics
+import Layout
 import Networking
 import Synchronization
 import Testing
@@ -423,6 +424,56 @@ struct FramePolicyTests {
         #expect(page.title == "320")
         #expect(frame.page.diagnostics.isEmpty)
         #expect(page.diagnostics.isEmpty)
+    }
+
+    /// The parent repaints a frame's new picture from its retained layout. It rebuilds
+    /// when scripts have access to both documents, because they can change either.
+    @Test(arguments: [
+        ("document.body.textContent = 'after'", false, true),
+        ("frameElement.nextSibling.data = 'after'", true, true),
+        ("parent.document.body.lastChild.data = 'after'", true, true),
+        ("top.document.body.append('after')", true, true),
+        ("window.unused = 1", false, false),
+    ])
+    func frameChangesRepaintTheParent(script: String, rebuilds: Bool, paints: Bool) async throws {
+        for nested in [false, true] {
+            let inner = "<body>before<script>onmessage = () => { \(script) }</script>"
+            let holder = "<iframe srcdoc=\"\(inner)\"></iframe>before"
+            let escaped = holder.replacingOccurrences(of: "\"", with: "&quot;")
+            let page = Page(html: nested ? "<iframe srcdoc=\"\(escaped)\"></iframe>" : holder, url: embedder)
+            let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+            try await page.prepare(session: session)
+            let owner = nested ? try #require(page.inlineFrames.values.first).page : page
+            let frame = try #require(owner.inlineFrames.values.first)
+            var layout: LayoutEngine? = page.makeLayout(viewport: CGSize(width: 400, height: 300), scale: 1)
+            _ = layout?.paint(scroll: 0)
+            while let update = try await page.runDueTask(session: session) {
+                if update.applyLayout(to: &layout), layout == nil {
+                    layout = page.makeLayout(viewport: CGSize(width: 400, height: 300), scale: 1)
+                }
+                _ = layout?.paint(scroll: 0)
+            }
+            let retained = try #require(layout)
+
+            _ = try await frame.page.evaluateConsole(
+                "postMessage(0)",
+                in: frame.page.console,
+                session: session
+            )
+            var painted = false
+            while let update = try await page.runDueTask(session: session) {
+                if update.applyLayout(to: &layout) { painted = true }
+            }
+            #expect(painted == paints)
+            let reachesTop = !nested || script.hasPrefix("top")
+            #expect((layout !== retained) == (rebuilds && reachesTop))
+            let current = layout ?? page.makeLayout(viewport: CGSize(width: 400, height: 300), scale: 1)
+            let text = current.paint(scroll: 0).displayList.commands.compactMap { command -> String? in
+                if case .text(let text, _, _, _, _) = command { return text }
+                return nil
+            }
+            #expect(text.contains("after") == paints)
+        }
     }
 
     @Test func viewportAliasesTrackEachFrameIndependently() async throws {
