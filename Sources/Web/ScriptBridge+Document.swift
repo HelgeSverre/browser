@@ -260,6 +260,25 @@ extension ScriptBridge {
                 return .string(try wrappedParent(receiver, as: .document).documentCharset ?? "UTF-8")
             }
         }
+        prototype.getter("lastModified") { [weak self] receiver in
+            guard let self else { return .undefined }
+            let modified = try wrappedParent(receiver, as: .document).documentLastModified
+            let date = modified.map(Date.init(timeIntervalSince1970:)) ?? Date()
+            let parts = Calendar(identifier: .gregorian).dateComponents(
+                [.month, .day, .year, .hour, .minute, .second],
+                from: date
+            )
+            let text = String(
+                format: "%02d/%02d/%04d %02d:%02d:%02d",
+                parts.month!,
+                parts.day!,
+                parts.year!,
+                parts.hour!,
+                parts.minute!,
+                parts.second!
+            )
+            return .string(text)
+        }
         prototype.getter("contentType") { [weak self] receiver in
             guard let self else { return .undefined }
             return .string(try wrappedParent(receiver, as: .document).contentType.rawValue)

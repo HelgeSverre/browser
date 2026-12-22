@@ -89,11 +89,19 @@ package enum JSStructuredCloneNode: Sendable, Equatable {
     case map([JSStructuredCloneMapEntry])
     case set([JSStructuredCloneValue])
     case date(Double)
+    /// The name is one of the native error constructors. The stack is what the source realm recorded.
+    case error(name: String, message: JSString?, stack: JSString?)
     case regExp(source: JSString, flags: String)
     case arrayBuffer([UInt8])
     case hostObject(JSHostClone)
     case hostTransfer(Int)
     case view(ViewKind, buffer: Int, byteOffset: Int, byteLength: Int)
+}
+
+extension JSStructuredCloneNode {
+    static let errorNames: Set = [
+        "Error", "EvalError", "RangeError", "ReferenceError", "SyntaxError", "TypeError", "URIError",
+    ]
 }
 
 package struct JSStructuredCloneMapEntry: Sendable, Equatable {
@@ -416,6 +424,8 @@ final class JSStructuredCloneSerializer {
             guard let time = object.dateValue else { throw JSStructuredCloneError.unsupportedValue }
             try charge(bytes: 8)
             return try register(Record(source: object, intrinsic: .date(time)))
+        case .error:
+            return try register(Record(source: object, intrinsic: try errorNode(object)))
         case .regExp:
             guard let state = object.regExp else { throw JSStructuredCloneError.unsupportedValue }
             let flags = state.program.flags.text
@@ -501,6 +511,25 @@ final class JSStructuredCloneSerializer {
         return try register(record)
     }
 
+    /// HTML StructuredSerializeInternal keeps a native error's name, own message and stack.
+    private func errorNode(_ object: JSObject) throws -> JSStructuredCloneNode {
+        var name = "Error"
+        let nameValue = try interpreter.get(object, "name")
+        if case .undefined = nameValue {
+        } else {
+            let text = try interpreter.toString(nameValue)
+            if JSStructuredCloneNode.errorNames.contains(text) { name = text }
+        }
+        var message: JSString?
+        if case .data(let value)? = object.ownProperty("message")?.slot {
+            message = try interpreter.toJSString(value)
+        }
+        var stack: JSString?
+        if case .data(.string(let text))? = object.ownProperty("stack")?.slot { stack = text }
+        try charge(bytes: name.utf8.count + (message?.byteCount ?? 0) + (stack?.byteCount ?? 0))
+        return .error(name: name, message: message, stack: stack)
+    }
+
     private func register(_ record: Record) throws -> Int {
         // A view may have just registered its backing buffer.
         guard records.count < limits.maximumNodes else {
@@ -565,6 +594,15 @@ struct JSStructuredCloneReconstructor {
                 objects.append(object)
             case .date(let time):
                 objects.append(interpreter.makeDate(time: time))
+            case .error(let name, let message, let stack):
+                let error = interpreter.makeObject(
+                    prototype: interpreter.nativeErrorPrototypes[name] ?? interpreter.errorPrototype,
+                    kind: .error
+                )
+                error.nativeError = JSObject.NativeError(rawValue: name)
+                if let message { error.defineOwn("message", .hidden(.string(message))) }
+                if let stack { error.defineOwn("stack", .hidden(.string(stack))) }
+                objects.append(error)
             case .regExp(let source, let flags):
                 do {
                     let program = try JSInterpreter.compileRegExp(source, flags, limits: interpreter.limits)
@@ -620,7 +658,7 @@ struct JSStructuredCloneReconstructor {
                 for item in values {
                     collection.add(try value(item, objects: objects))
                 }
-            case .date, .regExp, .arrayBuffer, .hostObject, .hostTransfer, .view:
+            case .date, .error, .regExp, .arrayBuffer, .hostObject, .hostTransfer, .view:
                 continue
             }
         }
@@ -651,6 +689,11 @@ struct JSStructuredCloneReconstructor {
                 continue
             case .date(let time):
                 guard time.isNaN || time == JSTime.timeClip(time) else {
+                    throw JSStructuredCloneError.invalidGraph
+                }
+                continue
+            case .error(let name, _, _):
+                guard JSStructuredCloneNode.errorNames.contains(name) else {
                     throw JSStructuredCloneError.invalidGraph
                 }
                 continue

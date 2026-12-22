@@ -99,8 +99,8 @@ final class DocumentLocation {
             ?? url.fragment(percentEncoded: true).map(Scroll.fragment)
     }
 
-    func install(document: JSObject, window: JSObject) {
-        let location = JSObject()
+    func install(document: JSObject, window: JSObject, prototype: JSObject, in context: JSContext) {
+        let location = context.makeHostObject(prototype: prototype)
         let navigate: (JSValue) -> Void = { [weak self] in self?.request($0.description) }
         for object in [window, document] {
             object.defineAccessor("location", getter: { .object(location) }, setter: navigate)
