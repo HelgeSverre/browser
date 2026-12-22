@@ -833,56 +833,137 @@ struct StyleSheetTests {
         ]
     )
     func importPlacement(css: String, urls: [String]) {
-        #expect(StyleSheet.imports(in: css).map(\.url) == urls)
+        #expect(ImportPrelude(css: css).imports.map(\.url) == urls)
     }
 
     @Test("Imported rules take the layer, conditions and position of their import")
-    func importedRulesFollowTheirImport() {
-        func style(_ css: String, _ imports: [String?], width: Double = 320) -> [String: String] {
-            let parent = StyleSheet.parseAuthorSheet(
-                css,
-                imports: imports.map { $0.map { StyleSheet.parseAuthorSheet($0, viewportWidth: 320) } },
-                viewportWidth: 320
-            )
-            return StyleSheet(authorSheets: [parent], userAgent: "", viewportWidth: width)
-                .style(for: Node(tag: "p"))
+    func importedRulesFollowTheirImport() throws {
+        func style(_ css: String, _ sheets: [String: String], width: Double = 320) throws -> [String: String]
+        {
+            try importing(css, sheets, width: width).style(for: Node(tag: "p"))
         }
         let red = "p { color: red }"
         let blue = "p { color: blue }"
         // Position, then layer order. Unlayered rules win over any layer.
-        #expect(style("@import 'a'; @import 'b';", [red, blue])["color"] == "blue")
-        #expect(style("@import 'a'; p { color: teal }", [red])["color"] == "teal")
-        #expect(style("@import 'a'; @import 'b' layer;", [red, blue])["color"] == "red")
+        #expect(try style("@import 'a'; @import 'b';", ["a": red, "b": blue])["color"] == "blue")
+        #expect(try style("@import 'a'; p { color: teal }", ["a": red])["color"] == "teal")
+        #expect(try style("@import 'a'; @import 'b' layer;", ["a": red, "b": blue])["color"] == "red")
         #expect(
-            style("@layer x, y; @import 'a' layer(y); @import 'b' LAYER( x );", [red, blue])["color"] == "red"
+            try style(
+                "@layer x, y; @import 'a' layer(y); @import 'b' LAYER( x );",
+                ["a": red, "b": blue]
+            )["color"] == "red"
         )
         // A nested sheet's layers stay inside the layer of its import.
         #expect(
-            style(
+            try style(
                 "@import 'a' layer(outer); @layer outer.inner { p { color: teal } }",
-                ["@layer inner { p { color: red; width: 2px } } @layer last { p { color: blue } }"]
+                ["a": "@layer inner { p { color: red; width: 2px } } @layer last { p { color: blue } }"]
             )["color"] == "blue"
         )
         // A failed sheet still establishes its layer. An unsupported import does not.
         let layers = "@layer late { p { color: red } } @layer early { p { color: blue } }"
-        #expect(style("@import 'a' layer(early); " + layers, [nil])["color"] == "red")
+        #expect(try style("@import 'a' layer(early); " + layers, [:])["color"] == "red")
         #expect(
-            style("@import 'a' layer(early) supports(unknown-property: 1); " + layers, [nil])["color"]
+            try style("@import 'a' layer(early) supports(unknown-property: 1); " + layers, [:])["color"]
                 == "blue"
         )
         // Conditions combine with those inside the imported sheet.
         let conditional = "@import 'a' supports(display: block) (min-width: 400px);"
         let nested = "@media (max-width: 600px) { p { color: red } }"
         #expect(
-            [300.0, 500, 700].map { style(conditional, [nested], width: $0)["color"] } == [nil, "red", nil]
+            try [300.0, 500, 700].map { try style(conditional, ["a": nested], width: $0)["color"] } == [
+                nil, "red", nil,
+            ]
         )
-        #expect(style("@import 'a' layer(a b);", [red])["color"] == nil)
+        #expect(try style("@import 'a' layer(a b);", ["a": red])["color"] == nil)
         // Without loaded sheets, imports are ignored.
         let ignored = StyleSheet.parseAuthorSheet("@import 'a' layer(early); " + layers, viewportWidth: 320)
         #expect(
             StyleSheet(authorSheets: [ignored], userAgent: "", viewportWidth: 320)
                 .style(for: Node(tag: "p"))["color"] == "blue"
         )
+    }
+
+    @Test("Repeated and circular imports keep the occurrences that decide the cascade")
+    func repeatedImports() throws {
+        func color(_ css: String, _ sheets: [String: String]) throws -> String? {
+            try importing(css, sheets).style(for: Node(tag: "p"))["color"]
+        }
+        let normal = ["a": "p { color: red }", "b": "p { color: blue }"]
+        let important = normal.mapValues { $0.replacingOccurrences(of: " }", with: " !important }") }
+        #expect(try color("@import 'a'; @import 'b'; @import 'a';", normal) == "red")
+        // The first occurrence orders a named layer.
+        let named = "@import 'a' layer(x); @import 'b' layer(y); @import 'a' layer(x);"
+        #expect(try color(named, normal) == "blue")
+        // Each anonymous layer is distinct, and important declarations reverse their order.
+        let anonymous = "@import 'a' layer; @import 'b' layer; @import 'a' layer;"
+        #expect(try color(anonymous, normal) == "red")
+        #expect(try color(anonymous, important) == "red")
+        // A cycle ends at an enclosing sheet. The import of 'b' alone still reaches 'a'.
+        #expect(
+            try color(
+                "@import 'a'; @import 'b' layer(x); @import 'a'; p { color: teal !important }",
+                ["a": "@import 'b' layer(x); " + important["a"]!, "b": "@import 'a';"]
+            ) == "red"
+        )
+        // Every sheet that imports all the others allows factorially many chains.
+        let names = (0..<12).map { "s\($0)" }
+        let imports = names.map { "@import '\($0)';" }.joined()
+        let mutual = Dictionary(
+            uniqueKeysWithValues: names.map { ($0, imports + "p { top: \($0.count)px }") }
+        )
+        #expect(try importing(imports, mutual).style(for: Node(tag: "p"))["top"] == "3px")
+    }
+
+    @Test("Import chains need no native stack and stop when cancelled")
+    func deepImports() async throws {
+        let depth = 2_000
+        let sheets = (0...depth).map { level in
+            ImportGraph.Sheet(
+                ImportPrelude(css: level == depth ? "" : "@import 'next';"),
+                addresses: [level],
+                targets: level == depth ? [] : [level + 1]
+            )
+        }
+        let graph = ImportGraph(sheets)
+        let (sequence, order) = try graph.sequence(of: 0)
+        #expect(order == Array((1...depth).reversed()))
+        let parsed = order.map { StyleSheet.parseAuthorSheet("p { width: \($0)px }", viewportWidth: 320) }
+        let sheet = StyleSheet.parseAuthorSheet("", imports: (sequence, parsed), viewportWidth: 320)
+        let style = StyleSheet(authorSheets: [sheet], userAgent: "", viewportWidth: 320)
+        #expect(style.style(for: Node(tag: "p"))["width"] == "1px")
+
+        await #expect(throws: CancellationError.self) {
+            try await Task {
+                withUnsafeCurrentTask { $0?.cancel() }
+                _ = try graph.sequence(of: 0)
+            }.value
+        }
+    }
+
+    /// Resolves the imports of a sheet by name. A name without a sheet fails to load.
+    private func importing(
+        _ css: String,
+        _ sheets: [String: String],
+        width: Double = 320
+    ) throws -> StyleSheet {
+        let names = sheets.keys.sorted()
+        let sources = [css] + names.map { sheets[$0]! }
+        let graph = ImportGraph(
+            sources.enumerated().map { index, source in
+                let prelude = ImportPrelude(css: source)
+                return ImportGraph.Sheet(
+                    prelude,
+                    addresses: [index],
+                    targets: prelude.imports.map { names.firstIndex(of: $0.url).map { $0 + 1 } }
+                )
+            }
+        )
+        let (sequence, order) = try graph.sequence(of: 0)
+        let parsed = order.map { StyleSheet.parseAuthorSheet(sources[$0], viewportWidth: 320) }
+        let owner = StyleSheet.parseAuthorSheet(css, imports: (sequence, parsed), viewportWidth: 320)
+        return StyleSheet(authorSheets: [owner], userAgent: "", viewportWidth: width)
     }
 
     @Test("descendant, child, attribute, ID, class and tag selectors")

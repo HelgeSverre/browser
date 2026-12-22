@@ -3,7 +3,8 @@ import Graphics
 import Networking
 import Synchronization
 import Testing
-import Web
+
+@testable import Web
 
 @Suite("Linked stylesheet CSSOM", .serialized)
 struct LinkedStyleSheetTests {
@@ -246,6 +247,143 @@ struct LinkedStyleSheetTests {
         #expect(checked.title == "1|1")
     }
 
+    @Test("A matching nonce authorizes a link, but not the sheets it imports")
+    func nonceAuthorizesLinks() async throws {
+        let page = try await prepareLinks(
+            """
+            <meta http-equiv="Content-Security-Policy"
+                  content="style-src 'nonce-token' https://other.example.test">
+            <link rel=stylesheet nonce=token href="/entry.css">
+            <link rel=stylesheet nonce=mismatch href="/direct.css">
+            <p>sample</p>
+            <script>
+              const link = document.createElement("link");
+              link.rel = "stylesheet";
+              link.nonce = "token";
+              link.href = "/same-final.css";
+              link.onload = () => {
+                const style = getComputedStyle(document.querySelector("p"));
+                document.title = [style.color, style.width, style.height].join("|");
+                link.nonce = "changed";
+              };
+              document.head.append(link);
+            </script>
+            """,
+            routes: [
+                "origin.example.test/entry.css": .init(
+                    "@import '/direct.css'; @import 'https://other.example.test/part.css'; p { width: 7px }"
+                ),
+                "other.example.test/part.css": .init("p { height: 19px }"),
+            ]
+        )
+        #expect(page.title == "rgb(128, 0, 128)|7px|19px")
+        #expect(page.diagnostics == [.resourceLoadFailure])
+        #expect(
+            LinkedSheetProtocol.requests.withLock { $0 } == [
+                "origin.example.test/entry.css", "other.example.test/part.css",
+                "origin.example.test/same-final.css",
+            ]
+        )
+    }
+
+    @Test("Credentialless documents load cross-origin sheets without cookies", arguments: [false, true])
+    func credentiallessSheets(credentialless: Bool) async throws {
+        let page = try await prepareLinks(
+            """
+            <link rel=stylesheet href="/direct.css">
+            <link rel=stylesheet href="/cross-return.css">
+            <style>@import "https://other.example.test/opaque.css";</style>
+            """,
+            embedderPolicy: credentialless ? "credentialless" : nil,
+            cookie: "sent=1; Domain=example.test"
+        )
+        #expect(page.diagnostics.isEmpty)
+        let cookies = LinkedSheetProtocol.cookies.withLock { $0 }
+        #expect(LinkedSheetProtocol.requests.withLock { $0.count } == 5)
+        for path in ["origin.example.test/direct.css", "origin.example.test/cross-return.css"] {
+            #expect(cookies[path] == "sent=1")
+        }
+        // A redirect through another origin also taints the return to the first.
+        for path in [
+            "other.example.test/redirect-hop.css", "origin.example.test/returned.css",
+            "other.example.test/opaque.css",
+        ] {
+            #expect(cookies[path] == (credentialless ? nil : "sent=1"))
+        }
+    }
+
+    @Test("User information in the document URL does not block its own sheets")
+    func documentUserInformation() async throws {
+        let page = try await prepareLinks(
+            """
+            <link rel=stylesheet href="entry.css">
+            <link rel=stylesheet href="https://user:secret@other.example.test/opaque.css">
+            """,
+            url: "https://user:secret@origin.example.test/document",
+            routes: ["origin.example.test/entry.css": .init("@import 'direct.css';")]
+        )
+        #expect(page.diagnostics == [.resourceLoadFailure])
+        #expect(
+            LinkedSheetProtocol.requests.withLock { $0 } == [
+                "origin.example.test/entry.css", "origin.example.test/direct.css",
+            ]
+        )
+    }
+
+    @Test("A sandboxed document sends an opaque origin for crossorigin links")
+    func sandboxedLinksUseCORS() async throws {
+        let page = try await prepareLinks(
+            """
+            <link rel=stylesheet crossorigin href="https://other.example.test/shared.css">
+            <link rel=stylesheet crossorigin href="https://other.example.test/opaque.css">
+            <link rel=stylesheet href="/direct.css">
+            <p>sample</p>
+            <script>
+              const readable = [...document.styleSheets].map(sheet => {
+                try { return sheet.cssRules.length; } catch (error) { return error.name; }
+              });
+              document.title = [getComputedStyle(document.querySelector("p")).height, ...readable].join("|");
+            </script>
+            """,
+            sandboxed: true,
+            routes: [
+                "other.example.test/shared.css": .init(
+                    "p { height: 19px }",
+                    headers: ["Access-Control-Allow-Origin": "*"]
+                )
+            ]
+        )
+        #expect(page.title == "19px|1|SecurityError")
+        #expect(page.diagnostics == [.resourceLoadFailure])
+        let origins = LinkedSheetProtocol.origins.withLock { $0 }
+        #expect(origins["other.example.test/shared.css"] == "null")
+        #expect(origins["origin.example.test/direct.css"] == nil)
+    }
+
+    @Test("Repeated imports share requests and keep the last position of each sheet")
+    func repeatedImportsShareWork() async throws {
+        let depth = 30
+        var routes: [String: LinkedSheetProtocol.Route] = [:]
+        for level in 0..<depth {
+            let next = "@import 'level-\(level + 1).css';"
+            routes["origin.example.test/level-\(level).css"] = .init(
+                "\(next) \(next) p { width: \(level + 1)px; --level-\(level): 1 }"
+            )
+        }
+        routes["origin.example.test/level-\(depth).css"] = .init("p { width: 90px; height: 19px }")
+        let page = try await prepareLinks(
+            "<link rel=stylesheet href='/level-0.css'><p>sample</p>",
+            routes: routes,
+            beforeDelivery: """
+                const style = getComputedStyle(document.querySelector("p"));
+                document.title = [style.width, style.height].join("|");
+                """
+        )
+        #expect(page.title == "1px|19px")
+        #expect(page.diagnostics.isEmpty)
+        #expect(LinkedSheetProtocol.requests.withLock { $0.count } == depth + 1)
+    }
+
     @Test("Imports negotiate CSS, resolve against the final URL and survive failed siblings")
     func importsLoadThroughTheStyleSheetPolicy() async throws {
         let page = try await prepareLinks(
@@ -418,6 +556,10 @@ struct LinkedStyleSheetTests {
 
     private func prepareLinks(
         _ html: String,
+        url: String = "https://origin.example.test/document",
+        sandboxed: Bool = false,
+        embedderPolicy: String? = nil,
+        cookie: String? = nil,
         routes: [String: LinkedSheetProtocol.Route] = [:],
         requestTimeout: TimeInterval? = nil,
         beforeDelivery: String? = nil
@@ -428,8 +570,16 @@ struct LinkedStyleSheetTests {
         configuration.protocolClasses = [LinkedSheetProtocol.self]
         if let requestTimeout { configuration.timeoutIntervalForRequest = requestTimeout }
         let session = BrowserSession(configuration: configuration)
-        let page = Page(html: html, url: URL(string: "https://origin.example.test/document")!)
-        try await page.prepare(session: session)
+        let url = URL(string: url)!
+        if let cookie { await session.setDocumentCookie(cookie, for: url) }
+        let page = Page(
+            html: html,
+            url: url,
+            scripting: true,
+            navigationContext: .sameSite,
+            inlineFrameContext: .init(ancestorURLs: [], sandboxedOrigin: sandboxed)
+        )
+        try await page.prepare(session: session, embedderPolicy: embedderPolicy)
         if let beforeDelivery {
             _ = try await page.evaluateConsole(beforeDelivery, in: page.console, session: session)
         }
@@ -544,6 +694,8 @@ private final class LinkedSheetProtocol: URLProtocol, @unchecked Sendable {
     static let requests = Mutex<[String]>([])
     static let accepts = Mutex<[String: String]>([:])
     static let referrers = Mutex<[String: String]>([:])
+    static let cookies = Mutex<[String: String]>([:])
+    static let origins = Mutex<[String: String]>([:])
     /// Responses for one test, consulted before the shared ones.
     static let routes = Mutex<[String: Route]>([:])
 
@@ -573,6 +725,8 @@ private final class LinkedSheetProtocol: URLProtocol, @unchecked Sendable {
     static func reset() {
         routes.withLock { $0.removeAll() }
         referrers.withLock { $0.removeAll() }
+        cookies.withLock { $0.removeAll() }
+        origins.withLock { $0.removeAll() }
         requests.withLock { $0.removeAll() }
         accepts.withLock { $0.removeAll() }
     }
@@ -590,6 +744,12 @@ private final class LinkedSheetProtocol: URLProtocol, @unchecked Sendable {
         }
         if let referrer = request.value(forHTTPHeaderField: "Referer") {
             Self.referrers.withLock { $0[path] = referrer }
+        }
+        if let cookie = request.value(forHTTPHeaderField: "Cookie") {
+            Self.cookies.withLock { $0[path] = cookie }
+        }
+        if let origin = request.value(forHTTPHeaderField: "Origin") {
+            Self.origins.withLock { $0[path] = origin }
         }
         let route = Self.routes.withLock { $0[path] }
         if route?.stalled == true { return }

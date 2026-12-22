@@ -246,12 +246,12 @@ public struct StyleSheet: Sendable {
         hasContainerQueries = indexed.hasContainerQueries
     }
 
-    /// `imports` supplies the sheets for `StyleSheet.imports(in:)`, with nil for a
-    /// failed load. Without a list, as in a constructed sheet, imports are ignored.
+    /// `imports` supplies the sheets that `ImportGraph` numbers for the owner.
+    /// Without them, as in a constructed sheet, imports are ignored.
     package static func parseAuthorSheet(
         _ css: String,
         media: String = "",
-        imports: [ParsedAuthorStyleSheet?]? = nil,
+        imports: (sequence: ImportSequence, sheets: [ParsedAuthorStyleSheet])? = nil,
         viewportWidth: Double,
         preferences: MediaPreferences = .init(),
         unsupported: ((String, Int, Int) -> Void)? = nil
@@ -1762,13 +1762,14 @@ package struct ParsedAuthorStyleSheet: Sendable {
     package let usesDisplayMode: Bool
 
     /// Bind resource references when attaching a sheet, without changing CSSOM text.
-    /// The path identifies the imported sheet that declares the font.
-    package func resolvingFontSources(_ resolve: (_ source: String, _ importPath: [Int]) -> String) -> Self {
+    /// The index identifies the imported sheet that declares the font.
+    package func resolvingFontSources(_ resolve: (_ source: String, _ importedSheet: Int?) -> String) -> Self
+    {
         guard !parsed.fontFaces.isEmpty else { return self }
         var result = parsed
         for index in result.fontFaces.indices {
             let face = parsed.fontFaces[index]
-            result.fontFaces[index].source = resolve(face.source, face.importPath)
+            result.fontFaces[index].source = resolve(face.source, face.importedSheet)
         }
         return Self(parsed: result, layers: layers, usesDisplayMode: usesDisplayMode)
     }
@@ -1796,15 +1797,15 @@ package struct ParsedAuthorStyleSheet: Sendable {
         return result
     }
 
-    /// Applies the layer and media conditions of the `@import` at `index`.
+    /// Applies the layer and media conditions of an import. The index identifies the sheet.
     func imported(
-        at index: Int,
+        as index: Int,
         into layer: Layer,
         media: MediaQuery?,
         layers registry: inout LayerRegistry
     ) -> ParsedStyleSheet {
         var result = resolved(in: &registry, under: layer)
-        for i in result.fontFaces.indices { result.fontFaces[i].importPath.insert(index, at: 0) }
+        for i in result.fontFaces.indices { result.fontFaces[i].importedSheet = index }
         guard let media else { return result }
         func condition(_ inner: MediaQuery?) -> MediaQuery? { MediaQuery.combining(media, inner) }
         for i in result.rules.indices { result.rules[i].media = condition(result.rules[i].media) }

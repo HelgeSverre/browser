@@ -56,23 +56,18 @@ package struct StyleSheetImport: Sendable {
     }
 }
 
-/// The start of a sheet through its last valid `@import`. Only `@charset` and
-/// `@layer` statements can precede the first import. Any other valid rule,
+/// The statements of a sheet through its last valid `@import`. Only `@charset`
+/// and `@layer` statements can precede the first import. Any other valid rule,
 /// including a layer statement between two imports, ends the region. Rules
 /// that a parser ignores as invalid do not.
-struct ImportPrelude {
-    enum Statement {
+package struct ImportPrelude: Sendable {
+    enum Statement: Sendable {
         case layers([String])
         case sheet(StyleSheetImport)
     }
 
     private(set) var statements: [Statement] = []
-    /// The start of the source when it has no valid import.
-    private(set) var end: String.Index
-
-    var imports: [StyleSheetImport] {
-        statements.compactMap { if case .sheet(let rule) = $0 { rule } else { nil } }
-    }
+    package private(set) var imports: [StyleSheetImport] = []
 
     private static let blockRules: Set<String> = [
         "-webkit-keyframes", "container", "counter-style", "font-face", "font-feature-values",
@@ -80,8 +75,8 @@ struct ImportPrelude {
         "property", "scope", "starting-style", "supports", "view-transition",
     ]
 
-    init(_ source: Substring) {
-        end = source.startIndex
+    package init(css: String) {
+        let source = CSSInput.preprocess(css)[...]
         var index = source.startIndex
         var layers: [Statement] = []
         while index < source.endIndex {
@@ -118,8 +113,8 @@ struct ImportPrelude {
                 guard let rule = StyleSheetImport(value) else { break }
                 statements += layers
                 statements.append(.sheet(rule))
+                imports.append(rule)
                 layers.removeAll()
-                end = next
             case "layer":
                 guard let names = CSSParser.layerNames(value) else { break }
                 guard statements.isEmpty else { return }
@@ -134,20 +129,5 @@ struct ImportPrelude {
     private static func end(ofBlock open: String.Index, in source: Substring) -> String.Index? {
         CSSComponentScanner.matching(in: source, from: open, open: 0x7B, close: 0x7D)
             .map { source.index(after: $0) }
-    }
-}
-
-extension StyleSheet {
-    /// The imports a loader needs to supply, in order, to `parseAuthorSheet`.
-    package static func imports(in css: String) -> [StyleSheetImport] {
-        ImportPrelude(CSSInput.preprocess(css)[...]).imports
-    }
-
-    /// The source text of the imports and the layer statements before them.
-    /// CSSOM edits replace only the rules that follow.
-    package static func importPrelude(of css: String) -> String {
-        let source = CSSInput.preprocess(css)
-        let text = source[..<ImportPrelude(source[...]).end]
-        return text.isEmpty || text.hasSuffix(";") ? String(text) : text + ";"
     }
 }

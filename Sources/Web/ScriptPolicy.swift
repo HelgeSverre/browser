@@ -164,18 +164,32 @@ struct ScriptPolicy: Sendable {
 
     var iconRequestPolicy: ResourceRequestPolicy { resourcePolicy(imageLists, cors: false) }
 
-    func styleSheetPolicy(cors: Bool) -> ResourceRequestPolicy { resourcePolicy(styleLists, cors: cors) }
+    /// The stylesheet transport sends an opaque origin and omits credentials itself.
+    func styleSheetPolicy(cors: Bool, nonce: String?) -> ResourceRequestPolicy {
+        resourcePolicy(styleLists, cors: cors, nonce: nonce, isolatesClient: true)
+    }
 
-    private func resourcePolicy(_ lists: [CSPSourceList], cors: Bool) -> ResourceRequestPolicy {
+    /// HTML §7.1.4. Cross-origin requests without CORS carry no credentials.
+    var isCredentialless: Bool { embedderPolicy == "credentialless" }
+
+    private func resourcePolicy(
+        _ lists: [CSPSourceList],
+        cors: Bool,
+        nonce: String? = nil,
+        isolatesClient: Bool = false
+    ) -> ResourceRequestPolicy {
         ResourceRequestPolicy(
             checkRequest: { url in
-                guard !opaqueOrigin || !cors, url.user == nil, url.password == nil,
+                let sameOrigin = matchesCSPOrigin(url, documentURL)
+                guard isolatesClient || !opaqueOrigin || !cors,
+                    sameOrigin || (url.user == nil && url.password == nil),
                     url.scheme?.lowercased() == "data" || (url.isFileURL && documentURL.isFileURL)
                         || (url.isWebAddress
-                            && (cors || embedderPolicy != "credentialless"
-                                || matchesCSPOrigin(url, documentURL)))
+                            && (cors || isolatesClient || sameOrigin || !isCredentialless))
                 else { return false }
-                return lists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL) }
+                return lists.allSatisfy {
+                    $0.matchesNonce(nonce) || $0.allowsExternal(url, documentURL: documentURL)
+                }
             },
             checkResponse: { cors || matchesCSPOrigin($0.url, documentURL) || allowsEmbedding($0) }
         )
@@ -289,8 +303,11 @@ struct ScriptPolicy: Sendable {
         imageLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL, resolvedBlob: true) }
     }
 
-    func allowsResolvedBlobStyleSheet(_ url: URL) -> Bool {
-        styleLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL, resolvedBlob: true) }
+    func allowsResolvedBlobStyleSheet(_ url: URL, nonce: String?) -> Bool {
+        styleLists.allSatisfy {
+            $0.matchesNonce(nonce)
+                || $0.allowsExternal(url, documentURL: documentURL, resolvedBlob: true)
+        }
     }
 
     func allowsInlineScript(nonce: String?, source: String) -> Bool {

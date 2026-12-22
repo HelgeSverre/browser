@@ -4,39 +4,30 @@ import Networking
 
 /// A stylesheet response bound to the URL and origin it came from.
 struct ExternalStyleSheet: Hashable, Sendable {
-    let content: StyleSheetContent
+    let css: String
     let href: URL
     let originClean: Bool
     /// Rewritten references leave no source map for diagnostics.
     let rebased: Bool
+    /// The policy for requests the sheet starts, which never inherit the document's.
     let referrerPolicy: ReferrerPolicy
 
-    init(
-        _ response: Response,
-        source: (css: String, rebased: Bool)? = nil,
-        client: (url: URL, opaque: Bool),
-        imports: [ExternalStyleSheet?]? = nil
-    ) {
-        let source = source ?? Self.source(of: response)
-        content = StyleSheetContent(css: source.css, imports: imports)
+    init(_ response: Response, client: (url: URL, opaque: Bool)) {
+        let original = String(decoding: response.data, as: UTF8.self)
+        css = Page.rebaseStyleSheet(original, at: response.url)
         href = response.url
         originClean =
             response.isCORS
             || (!client.opaque && !response.crossedOrigin && matchesCSPOrigin(response.url, client.url))
-        rebased = source.rebased
-        referrerPolicy = Self.referrerPolicy(of: response)
+        rebased = css != original
+        referrerPolicy = response.referrerPolicy ?? .strictOriginWhenCrossOrigin
     }
+}
 
-    static func source(of response: Response) -> (css: String, rebased: Bool) {
-        let original = String(decoding: response.data, as: UTF8.self)
-        let css = Page.rebaseStyleSheet(original, at: response.url)
-        return (css, css != original)
-    }
-
-    /// The policy for requests a sheet starts, which never inherit the document's.
-    static func referrerPolicy(of response: Response) -> ReferrerPolicy {
-        response.referrerPolicy ?? .strictOriginWhenCrossOrigin
-    }
+/// The distinct sheets that an owner imports, directly or not, and how they apply.
+struct ImportedStyleSheets: Hashable, Sendable {
+    let sheets: [ExternalStyleSheet]
+    let sequence: ImportSequence
 }
 
 /// Everything that determines the parse of one author sheet.
@@ -46,64 +37,43 @@ struct StyleSheetContent: Hashable, Sendable {
     var css: String
     /// The media attribute or list of the owner, empty for all media.
     var media = ""
-    /// A loaded sheet, or nil after a failure, for each import in order.
-    /// Without a list the parser ignores every import.
-    var imports: [ExternalStyleSheet?]?
+    /// Without loaded imports the parser ignores every import.
+    var imports: ImportedStyleSheets?
 
     /// Flattened source for inspection and font discovery. It omits the
     /// layers and conditions of the imports.
     var text: String {
-        var body = ""
-        for case let sheet? in imports ?? [] { body += sheet.content.text + "\n" }
-        body += css
+        let body = ((imports?.sheets.map(\.css) ?? []) + [css]).joined(separator: "\n")
         return media.isEmpty ? body : "@media \(media) {\n\(body)\n}"
     }
 
+    /// Each imported sheet is parsed once, however often it applies.
     func parse(
         viewportWidth: Double,
         preferences: MediaPreferences,
         report: Report = { _, _, _, _ in }
     ) -> ParsedAuthorStyleSheet {
-        parse(viewportWidth: viewportWidth, preferences: preferences, sheet: nil, report: report)
-    }
-
-    private func parse(
-        viewportWidth: Double,
-        preferences: MediaPreferences,
-        sheet: ExternalStyleSheet?,
-        report: Report
-    ) -> ParsedAuthorStyleSheet {
-        let nested = imports?.map { imported in
-            imported?.content.parse(
-                viewportWidth: viewportWidth,
-                preferences: preferences,
-                sheet: imported,
-                report: report
-            )
-        }
-        return withoutActuallyEscaping(report) { report in
-            StyleSheet.parseAuthorSheet(
+        withoutActuallyEscaping(report) { report in
+            let imported = imports.map { imports in
+                (
+                    imports.sequence,
+                    imports.sheets.map { sheet in
+                        StyleSheet.parseAuthorSheet(
+                            sheet.css,
+                            viewportWidth: viewportWidth,
+                            preferences: preferences
+                        ) { report($0, $1, $2, sheet) }
+                    }
+                )
+            }
+            return StyleSheet.parseAuthorSheet(
                 css,
                 media: media,
-                imports: nested,
+                imports: imported,
                 viewportWidth: viewportWidth,
                 preferences: preferences
-            ) { report($0, $1, $2, sheet) }
+            ) { report($0, $1, $2, nil) }
         }
-    }
-
-    /// Follows the import indices that the parser records on a font face.
-    func imported(at path: [Int]) -> ExternalStyleSheet? {
-        var imports = imports
-        var result: ExternalStyleSheet?
-        for index in path {
-            guard let list = imports, list.indices.contains(index), let sheet = list[index] else {
-                return nil
-            }
-            result = sheet
-            imports = sheet.content.imports
-        }
-        return result
     }
 }
 
@@ -111,17 +81,26 @@ struct StyleSheetRequest: Hashable, Sendable {
     let url: URL
     var credentials: ScriptCredentials?
     var integrity = ""
+    /// Authorizes the request of a link. CSS gives imports no nonce.
+    var nonce: String?
     /// The document, or the importing sheet.
     let referrer: URL
     let referrerPolicy: ReferrerPolicy
 }
 
 extension StyleSheetRequest {
-    init(_ link: DocumentStyleSheets.Link, url: URL, document: URL, policy: ScriptPolicy) {
+    init(
+        _ link: DocumentStyleSheets.Link,
+        nonce: String?,
+        url: URL,
+        document: URL,
+        policy: ScriptPolicy
+    ) {
         self.init(
             url: url,
             credentials: link.credentials,
             integrity: link.integrity,
+            nonce: nonce,
             referrer: document,
             referrerPolicy: link.referrerPolicy ?? policy.referrerPolicy
         )
@@ -165,34 +144,56 @@ struct StyleSheetLoader {
     struct Loaded: Sendable {
         /// The sheet of a link. It stays nil when the request fails.
         fileprivate(set) var sheet: ExternalStyleSheet?
-        /// The imports of a style element, or nil if it has none.
-        fileprivate(set) var imports: [ExternalStyleSheet?]?
+        /// Nil for an owner without imports.
+        fileprivate(set) var imports: ImportedStyleSheets?
         /// Responses the document may observe, with the owner first.
         fileprivate(set) var transfers: [Transfer] = []
         fileprivate(set) var failed = false
     }
 
-    private struct Entry {
-        let owner: Int
-        let parent: Int?
+    /// The text of a style element, or a request shared by everything that makes it.
+    private struct Source {
         let key: Key?
         let policy: Int
+        var base: URL
+        var referrer: URL
+        var referrerPolicy: ReferrerPolicy
+        /// The requested and final URL, without fragments.
+        var addresses: Set<Int> = []
         var response: Response?
-        var source: (css: String, rebased: Bool)?
-        /// An entry for each import, or nil when it must not be fetched.
-        var imports: [Int?] = []
+        var sheet: ExternalStyleSheet?
+        /// Nil until the source text is available.
+        var prelude: ImportPrelude?
+        /// The source for each import, or nil when it must not be fetched.
+        var targets: [Int?] = []
+        /// Addresses that every import chain to this source passes through. An
+        /// import of any of them is circular wherever this source applies.
+        var enclosing: Set<Int>?
+
+        mutating func read(_ css: String) {
+            let prelude = ImportPrelude(css: css)
+            targets = Array(repeating: nil, count: prelude.imports.count)
+            self.prelude = prelude
+        }
+    }
+
+    /// Sources that differ only in the referrer of their request apply alike.
+    private struct Identity: Hashable {
+        let sheet: ExternalStyleSheet
+        let addresses: Set<Int>
+        let policy: Int
     }
 
     let resources: Resources
     let policies: [ScriptPolicy]
     let opaqueOrigin: Bool
 
-    private var entries: [Entry] = []
-    private var waiting: [Key: [Int]] = [:]
-    private var responses: [Key: Response?] = [:]
+    private var sources: [Source] = []
+    private var indices: [Key: Int] = [:]
     private var queue: [Key] = []
-    /// Entries with a response or inline text that still need their imports found.
-    private var ready: [Int] = []
+    private var addresses: [Substring: Int] = [:]
+    /// Sources whose text or enclosing sheets changed since their imports were read.
+    private var changed: [Int] = []
 
     init(resources: Resources, policies: [ScriptPolicy], opaqueOrigin: Bool) {
         self.resources = resources
@@ -202,25 +203,28 @@ struct StyleSheetLoader {
 
     mutating func load(_ owners: [Owner]) async throws -> [Loaded] {
         try Task.checkCancellation()
-        for (index, owner) in owners.enumerated() {
+        var roots: [Int] = []
+        for owner in owners {
+            let root: Int
             switch owner {
             case .link(let request, let policy):
-                add(
-                    Entry(
-                        owner: index,
-                        parent: nil,
-                        key: Key(request: request, policy: policy),
-                        policy: policy
-                    )
+                root = source(for: Key(request: request, policy: policy))
+            case .style(let css, let base, let policy):
+                root = sources.count
+                var source = Source(
+                    key: nil,
+                    policy: policy,
+                    base: base,
+                    referrer: resources.base,
+                    referrerPolicy: policies[policy].referrerPolicy
                 )
-            case .style(let css, _, let policy):
-                entries.append(
-                    Entry(owner: index, parent: nil, key: nil, policy: policy, source: (css, false))
-                )
-                ready.append(entries.count - 1)
+                source.read(css)
+                sources.append(source)
             }
+            roots.append(root)
+            enclose(root, in: [])
         }
-        discoverImports(of: owners)
+        try discoverImports()
         try await withThrowingTaskGroup(of: (Key, Response?).self) { group in
             var next = 0
             var available = resources.session.requestConcurrency
@@ -237,131 +241,162 @@ struct StyleSheetLoader {
                 guard let (key, response) = try await group.next() else { break }
                 try Task.checkCancellation()
                 available += 1
-                let accepted = response.flatMap { $0.isStyleSheet ? $0 : nil }
-                responses[key] = .some(accepted)
-                for index in waiting.removeValue(forKey: key) ?? [] { receive(accepted, at: index) }
-                discoverImports(of: owners)
+                guard let response, response.isStyleSheet, let index = indices[key] else { continue }
+                receive(response, at: index)
+                try discoverImports()
             }
         }
         try Task.checkCancellation()
-        return assemble(count: owners.count)
+        return try assemble(roots)
     }
 
-    /// Entries with identical requests share one transfer.
-    @discardableResult
-    private mutating func add(_ entry: Entry) -> Int {
-        let index = entries.count
-        entries.append(entry)
-        guard let key = entry.key else { return index }
-        if let response = responses[key] {
-            receive(response, at: index)
-        } else {
-            if waiting[key] == nil { queue.append(key) }
-            waiting[key, default: []].append(index)
-        }
+    private mutating func source(for key: Key) -> Int {
+        if let index = indices[key] { return index }
+        let url = key.request.url
+        let index = sources.count
+        sources.append(
+            Source(
+                key: key,
+                policy: key.policy,
+                base: url,
+                referrer: url,
+                referrerPolicy: key.request.referrerPolicy,
+                addresses: [address(url)]
+            )
+        )
+        indices[key] = index
+        queue.append(key)
         return index
     }
 
-    private mutating func receive(_ response: Response?, at index: Int) {
-        entries[index].response = response
-        guard let response, !isCircular(response.url, importedBy: entries[index].parent) else { return }
-        entries[index].source = ExternalStyleSheet.source(of: response)
-        ready.append(index)
+    private mutating func receive(_ response: Response, at index: Int) {
+        let sheet = ExternalStyleSheet(response, client: (resources.base, opaqueOrigin))
+        sources[index].response = response
+        sources[index].sheet = sheet
+        sources[index].addresses.insert(address(response.url))
+        sources[index].base = response.url
+        sources[index].referrer = response.url
+        sources[index].referrerPolicy = sheet.referrerPolicy
+        sources[index].read(sheet.css)
+        changed.append(index)
     }
 
-    private mutating func discoverImports(of owners: [Owner]) {
-        while let index = ready.popLast() {
-            let entry = entries[index]
-            guard let css = entry.source?.css else { continue }
-            let base: URL
-            let referrer: (url: URL, policy: ReferrerPolicy)
-            if let response = entry.response {
-                base = response.url
-                referrer = (response.url, ExternalStyleSheet.referrerPolicy(of: response))
-            } else {
-                guard case .style(_, let documentBase, _) = owners[entry.owner] else { continue }
-                base = documentBase
-                referrer = (resources.base, policies[entry.policy].referrerPolicy)
-            }
-            for rule in StyleSheet.imports(in: css) {
-                var child: Int?
-                if rule.isSupported, !rule.url.isEmpty,
-                    let url = Resources.resolve(rule.url, relativeTo: base),
-                    !isCircular(url, importedBy: index)
+    private mutating func address(_ url: URL) -> Int {
+        let key = url.absoluteString.prefix { $0 != "#" }
+        let index = addresses[key] ?? addresses.count
+        addresses[key] = index
+        return index
+    }
+
+    /// Records another chain of enclosing sheets for a source.
+    private mutating func enclose(_ index: Int, in chain: Set<Int>) {
+        let previous = sources[index].enclosing
+        let common = previous?.intersection(chain) ?? chain
+        guard common.count != previous?.count else { return }
+        sources[index].enclosing = common
+        changed.append(index)
+    }
+
+    private mutating func discoverImports() throws {
+        while let index = changed.popLast() {
+            try Task.checkCancellation()
+            let source = sources[index]
+            guard let prelude = source.prelude, let enclosing = source.enclosing,
+                enclosing.isDisjoint(with: source.addresses)
+            else { continue }
+            let chain = enclosing.union(source.addresses)
+            for (position, rule) in prelude.imports.enumerated() {
+                var target = source.targets[position]
+                if target == nil, rule.isSupported, !rule.url.isEmpty,
+                    let url = Resources.resolve(rule.url, relativeTo: source.base),
+                    !chain.contains(address(url))
                 {
                     let request = StyleSheetRequest(
                         url: url,
-                        referrer: referrer.url,
-                        referrerPolicy: referrer.policy
+                        referrer: source.referrer,
+                        referrerPolicy: source.referrerPolicy
                     )
-                    child = add(
-                        Entry(
-                            owner: entry.owner,
-                            parent: index,
-                            key: Key(request: request, policy: entry.policy),
-                            policy: entry.policy
-                        )
-                    )
+                    target = self.source(for: Key(request: request, policy: source.policy))
+                    sources[index].targets[position] = target
                 }
-                entries[index].imports.append(child)
+                if let target { enclose(target, in: chain) }
             }
         }
     }
 
-    /// A sheet that imports one of its ancestors, before or after a redirect,
-    /// contributes nothing. Other repeated imports apply each time.
-    private func isCircular(_ url: URL, importedBy parent: Int?) -> Bool {
-        let address = Self.address(url)
-        var current = parent
-        while let index = current {
-            let entry = entries[index]
-            if entry.key.map({ Self.address($0.request.url) }) == address
-                || entry.response.map({ Self.address($0.url) }) == address
-            {
-                return true
+    private func assemble(_ roots: [Int]) throws -> [Loaded] {
+        let (graph, numbers, sheets) = importGraph()
+        return try roots.map { root in
+            var result = try observe(root)
+            result.sheet = sources[root].sheet
+            guard let number = numbers[root], sources[root].prelude?.imports.isEmpty == false else {
+                return result
             }
-            current = entry.parent
+            let (sequence, used) = try graph.sequence(of: number)
+            result.imports = ImportedStyleSheets(sheets: used.compactMap { sheets[$0] }, sequence: sequence)
+            return result
         }
-        return false
     }
 
-    private static func address(_ url: URL) -> Substring {
-        url.absoluteString.prefix { $0 != "#" }
-    }
-
-    private func assemble(count: Int) -> [Loaded] {
-        var result = [Loaded](repeating: Loaded(), count: count)
-        var sheets = [ExternalStyleSheet?](repeating: nil, count: entries.count)
-        // An import always follows its parent, so the reverse order is bottom-up.
-        for index in entries.indices.reversed() {
-            let entry = entries[index]
-            let imports = entry.imports.isEmpty ? nil : entry.imports.map { $0.flatMap { sheets[$0] } }
-            if let response = entry.response, let source = entry.source {
-                sheets[index] = ExternalStyleSheet(
-                    response,
-                    source: source,
-                    client: (resources.base, opaqueOrigin),
-                    imports: imports
+    /// Combines equal sources and drops those that failed.
+    private func importGraph() -> (ImportGraph, numbers: [Int?], sheets: [ExternalStyleSheet?]) {
+        var identities: [Identity: Int] = [:]
+        var members: [[Int]] = []
+        let numbers = sources.indices.map { index -> Int? in
+            let source = sources[index]
+            guard source.prelude != nil else { return nil }
+            let identity = source.sheet.map {
+                Identity(sheet: $0, addresses: source.addresses, policy: source.policy)
+            }
+            if let number = identity.flatMap({ identities[$0] }) {
+                members[number].append(index)
+                return number
+            }
+            if let identity { identities[identity] = members.count }
+            members.append([index])
+            return members.count - 1
+        }
+        let graph = ImportGraph(
+            members.map { members in
+                let first = sources[members[0]]
+                return ImportGraph.Sheet(
+                    first.prelude!,
+                    addresses: first.addresses,
+                    // An import that is circular in one member can apply in another.
+                    targets: first.targets.indices.map { position in
+                        members.lazy.compactMap { sources[$0].targets[position].flatMap { numbers[$0] } }
+                            .first
+                    }
                 )
             }
-            if entry.parent == nil {
-                result[entry.owner].sheet = sheets[index]
-                if entry.key == nil { result[entry.owner].imports = imports }
+        )
+        return (graph, numbers, members.map { sources[$0[0]].sheet })
+    }
+
+    /// Collects the transfers of an owner and everything it imports.
+    private func observe(_ root: Int) throws -> Loaded {
+        var result = Loaded()
+        var visited: Set<Int> = [root]
+        // Resource Timing hides requests started by a sheet the document cannot read.
+        var pending = [(index: root, isVisible: true)]
+        while let (index, isVisible) = pending.popLast() {
+            try Task.checkCancellation()
+            let source = sources[index]
+            if let key = source.key {
+                if let response = source.response {
+                    if isVisible {
+                        result.transfers.append(
+                            Transfer(key: key, response: response, isImport: index != root)
+                        )
+                    }
+                } else {
+                    result.failed = true
+                }
             }
-        }
-        for entry in entries {
-            guard let key = entry.key else { continue }
-            guard let response = entry.response else {
-                result[entry.owner].failed = true
-                continue
+            let isReadable = source.sheet?.originClean ?? true
+            for case let target? in source.targets.reversed() where visited.insert(target).inserted {
+                pending.append((target, isReadable))
             }
-            // Resource Timing hides requests started by a sheet the document cannot read.
-            if let parent = entry.parent, entries[parent].key != nil, sheets[parent]?.originClean != true {
-                continue
-            }
-            result[entry.owner].transfers.append(
-                Transfer(key: key, response: response, isImport: entry.parent != nil)
-            )
         }
         return result
     }

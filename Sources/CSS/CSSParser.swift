@@ -33,25 +33,20 @@ final class CSSParser {
         let depth: Int
     }
 
-    /// `imports` holds a loaded sheet, or nil after a failure, for each statement
-    /// that `ImportPrelude` finds. Without a list every import is ignored.
+    /// Imported rules precede the sheet's own. The parser ignores the statements.
     func parse(
         origin: Origin = .author,
         layers: inout LayerRegistry,
         media: String = "",
-        imports: [ParsedAuthorStyleSheet?]? = nil
+        imports: (sequence: ImportSequence, sheets: [ParsedAuthorStyleSheet])? = nil
     ) -> ParsedStyleSheet {
         var parsed = ParsedStyleSheet()
         let media = mediaQuery(media)
-        var start = input.startIndex
         if let imports {
-            let prelude = ImportPrelude(input[...])
-            start = prelude.end
-            compose(prelude, sheets: imports, media: media, layers: &layers, into: &parsed)
+            compose(imports.sequence, sheets: imports.sheets, media: media, layers: &layers, into: &parsed)
         }
         parseRules(
             input[...],
-            from: start,
             layer: .unlayered,
             media: media,
             containers: [],
@@ -71,30 +66,32 @@ final class CSSParser {
         return query
     }
 
-    /// Imported rules precede the sheet's own and take their place in its layer
-    /// order, including the named layer of a sheet that failed to load.
+    /// Replays the layers and sheets of an import sequence in the owner's layer order.
     private func compose(
-        _ prelude: ImportPrelude,
-        sheets: [ParsedAuthorStyleSheet?],
+        _ sequence: ImportSequence,
+        sheets: [ParsedAuthorStyleSheet],
         media: MediaQuery?,
         layers: inout LayerRegistry,
         into parsed: inout ParsedStyleSheet
     ) {
-        var index = 0
-        for statement in prelude.statements {
-            switch statement {
-            case .layers(let names):
-                for name in names { _ = layers.resolve(name, in: .unlayered) }
-            case .sheet(let rule):
-                defer { index += 1 }
-                guard rule.isSupported else { continue }
-                let layer = rule.layer.flatMap { layers.resolve($0, in: .unlayered) } ?? .unlayered
-                guard index < sheets.count, let sheet = sheets[index] else { continue }
+        var opened: [Layer] = []
+        var queries: [String: MediaQuery?] = [:]
+        for step in sequence.steps {
+            switch step {
+            case .layer(let name, let parent):
+                let outer = parent.map { opened[$0] } ?? .unlayered
+                opened.append(layers.resolve(name, in: outer) ?? outer)
+            case .sheet(let index, let layer, let conditions):
+                let sheet = sheets[index]
                 usesDisplayMode = usesDisplayMode || sheet.usesDisplayMode
                 parsed += sheet.imported(
-                    at: index,
-                    into: layer,
-                    media: MediaQuery.combining(media, mediaQuery(rule.media)),
+                    as: index,
+                    into: layer.map { opened[$0] } ?? .unlayered,
+                    media: conditions.reduce(media) { outer, condition in
+                        let query = queries[condition] ?? mediaQuery(condition)
+                        queries[condition] = .some(query)
+                        return MediaQuery.combining(outer, query)
+                    },
                     layers: &layers
                 )
             }
@@ -120,7 +117,6 @@ final class CSSParser {
 
     private func parseRules(
         _ source: Substring,
-        from start: String.Index? = nil,
         offset: Int = 0,
         layer: Layer,
         media: MediaQuery?,
@@ -134,7 +130,7 @@ final class CSSParser {
         var frames = [
             RuleFrame(
                 source: source,
-                index: start ?? source.startIndex,
+                index: source.startIndex,
                 offset: offset,
                 layer: layer,
                 media: media,

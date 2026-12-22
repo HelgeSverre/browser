@@ -76,7 +76,7 @@ final class DocumentStyleSheets {
         let originClean: Bool
         var rebased = false
         var referrerPolicy: ReferrerPolicy?
-        var imports: [ExternalStyleSheet?]?
+        var imports: ImportedStyleSheets?
     }
 
     struct Input {
@@ -155,7 +155,7 @@ final class DocumentStyleSheets {
     private var pending: Set<ObjectIdentifier> = []
     private var linked: [ObjectIdentifier: Sheet] = [:]
     /// The imports loaded for a style element apply until its text changes.
-    private var styleImports: [ObjectIdentifier: (source: String, sheets: [ExternalStyleSheet?])] = [:]
+    private var styleImports: [ObjectIdentifier: (source: String, sheets: ImportedStyleSheets)] = [:]
     private var edits: [ObjectIdentifier: (source: String, text: String)] = [:]
     private var cached: Snapshot? = Snapshot()
     private(set) var revision: UInt64 = 0
@@ -177,7 +177,7 @@ final class DocumentStyleSheets {
     }
 
     /// Records the sheets fetched for the text that the parser saw.
-    func setImports(_ sheets: [ExternalStyleSheet?], of style: Node, source: String) {
+    func setImports(_ sheets: ImportedStyleSheets, of style: Node, source: String) {
         styleImports[ObjectIdentifier(style)] = (source, sheets)
     }
 
@@ -298,7 +298,7 @@ final class DocumentStyleSheets {
             var css = sheet.source
             if node.tag == "style" { css = styleText(css) }
             if let edit = edits[id], edit.source == sheet.source {
-                css = sheet.imports == nil ? edit.text : StyleSheet.importPrelude(of: css) + edit.text
+                css = edit.text
             }
 
             let media = node["media"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -312,15 +312,15 @@ final class DocumentStyleSheets {
 }
 
 extension DocumentStyleSheets.Sheet {
-    init(node: Node, external: ExternalStyleSheet) {
+    init(node: Node, external: ExternalStyleSheet, imports: ImportedStyleSheets? = nil) {
         self.init(
             node: node,
-            source: external.content.css,
+            source: external.css,
             href: external.href,
             originClean: external.originClean,
             rebased: external.rebased,
             referrerPolicy: external.referrerPolicy,
-            imports: external.content.imports
+            imports: imports
         )
     }
 }

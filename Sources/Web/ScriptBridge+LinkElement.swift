@@ -27,9 +27,16 @@ extension ScriptBridge {
             let address = URLRecord.parse(link.href, base: base)?.href
             let blob =
                 address.flatMap { $0.lowercased().hasPrefix("blob:") ? policy.blobURLs.resolve($0) : nil }
+            let nonce = node.policyNonce
             loader.enqueueResource(node, highPriority: true) { [policy] resources in
                 guard let address, let url = URL(string: address) else { throw URLError(.badURL) }
-                let request = StyleSheetRequest(link, url: url, document: resources.base, policy: policy)
+                let request = StyleSheetRequest(
+                    link,
+                    nonce: nonce,
+                    url: url,
+                    document: resources.base,
+                    policy: policy
+                )
                 return try await resources.styleSheet(request, policy: policy, blob: blob)
             }
         }

@@ -259,8 +259,8 @@ public final class Page {
         }
         documentFonts?.referrers.removeAll(keepingCapacity: true)
         let bound = zip(snapshot.inputs, parsed).map { input, sheet in
-            sheet.resolvingFontSources { source, path in
-                let imported = input.content.imported(at: path)
+            sheet.resolvingFontSources { source, index in
+                let imported = index.flatMap { input.content.imports?.sheets[$0] }
                 let href = imported?.href ?? input.source?.href
                 let policy = imported?.referrerPolicy ?? input.source?.referrerPolicy
                 guard let target = Resources.resolve(source, relativeTo: href ?? inlineBase) else {
@@ -1358,7 +1358,7 @@ public final class Page {
             case "style" where node.isStyleSheetOwner && DocumentStyleSheets.isCSS(node):
                 let text = node.textContent
                 let css = authorSheets.styleText(text)
-                guard !StyleSheet.imports(in: css).isEmpty else { break }
+                guard !ImportPrelude(css: css).imports.isEmpty else { break }
                 sheetNodes.append((node, text))
                 sheetOwners.append(.style(css: css, base: linkBaseURL, policy: sheetPolicies.count - 1))
             case "link":
@@ -1367,6 +1367,7 @@ public final class Page {
                 {
                     let request = StyleSheetRequest(
                         link,
+                        nonce: node.policyNonce,
                         url: url,
                         document: resources.base,
                         policy: discoveryPolicy
@@ -1442,8 +1443,13 @@ public final class Page {
                 activateStyleSheet(node)
             case "link":
                 reportSheets(of: node)
-                let external = sheets[ObjectIdentifier(node)]?.sheet
-                activateStyleSheet(node, externalSheet: external.map { .init(node: node, external: $0) })
+                let loaded = sheets[ObjectIdentifier(node)]
+                activateStyleSheet(
+                    node,
+                    externalSheet: loaded?.sheet.map {
+                        .init(node: node, external: $0, imports: loaded?.imports)
+                    }
+                )
             case "meta" where node.root(composed: false) === document:
                 metadata[ObjectIdentifier(node)]?.apply(to: &network.clientHints)
                 if let bridge {

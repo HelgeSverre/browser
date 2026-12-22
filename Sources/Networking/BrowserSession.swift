@@ -414,6 +414,8 @@ public actor BrowserSession {
     /// For a form submission, `referrer` is the submitting document URL,
     /// before applying its referrer policy. An opaque initiator still has a
     /// document URL for cookie checks but sends no referrer.
+    /// A `credentialless` subresource request omits cookies from every hop that
+    /// is not same-origin with the document.
     public func fetch(
         _ url: URL,
         topLevel: URL? = nil,
@@ -427,7 +429,8 @@ public actor BrowserSession {
         formPost: FormPost? = nil,
         opaqueInitiator: Bool = false,
         clientHints: ClientHintContext? = nil,
-        timingForDocument: Bool = false
+        timingForDocument: Bool = false,
+        credentialless: Bool = false
     ) async throws -> Response {
         // An off-site child cannot submit with the top-level document's
         // SameSite privileges, even when the action points back to that site.
@@ -457,7 +460,8 @@ public actor BrowserSession {
                 maxBytes: maxBytes,
                 inspector: inspector,
                 clientHints: clientHints,
-                timingForDocument: timingForDocument
+                timingForDocument: timingForDocument,
+                credentialless: credentialless
             )
         ).response
     }
@@ -533,6 +537,7 @@ public actor BrowserSession {
     package func fetchScriptResource(
         _ url: URL,
         from owner: URL,
+        opaqueOrigin: Bool = false,
         credentials: ScriptCredentials,
         fetchMode: ScriptFetchMode? = nil,
         referrer: RequestReferrer?,
@@ -547,6 +552,7 @@ public actor BrowserSession {
             url,
             options: ScriptRequestOptions(
                 owner: owner,
+                opaqueOrigin: opaqueOrigin,
                 credentials: credentials,
                 fetchMode: fetchMode,
                 referrer: referrer,
@@ -653,6 +659,7 @@ public actor BrowserSession {
     private struct ScriptRequestOptions {
         var owner: URL
         var topLevel: URL? = nil
+        var opaqueOrigin: Bool = false
         var credentials: ScriptCredentials
         var fetchMode: ScriptFetchMode? = nil
         var referrer: RequestReferrer? = nil
@@ -687,6 +694,7 @@ public actor BrowserSession {
         var inspector: NetworkLog.Source? = nil
         var clientHints: ClientHintContext? = nil
         var timingForDocument: Bool = false
+        var credentialless: Bool = false
     }
 
     private func scriptRequest(
@@ -698,6 +706,7 @@ public actor BrowserSession {
             script = try ScriptRequest(
                 documentURL: options.owner,
                 topLevel: options.topLevel,
+                opaqueOrigin: options.opaqueOrigin,
                 credentials: options.opaqueImport ? .sameOrigin : options.credentials,
                 cacheMode: options.cacheMode,
                 fetchMode: options.fetchMode,
@@ -829,7 +838,10 @@ public actor BrowserSession {
                 }
                 hop = inspector?.begin(current, method: method)
                 try Task.checkCancellation()
-                let sendsCredentials = script?.sendsCredentials ?? true
+                let sendsCredentials =
+                    script?.sendsCredentials
+                    ?? (!options.credentialless
+                        || (!crossedOrigin && HTTPOrigin(current) == clientOrigin))
                 try form?.apply(to: &request, target: current, policy: currentReferrer?.policy ?? .noReferrer)
                 if let header = referer {
                     request.setValue(header, forHTTPHeaderField: "Referer")

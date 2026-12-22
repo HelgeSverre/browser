@@ -148,7 +148,7 @@ struct Resources: Sendable {
             let hop = inspector?.begin(target)
             guard let resolved = blob ?? policy.blobURLs.resolve(target.absoluteString),
                 let response = resolved.response(url: target, range: nil),
-                policy.allowsResolvedBlobStyleSheet(target)
+                policy.allowsResolvedBlobStyleSheet(target, nonce: request.nonce)
             else {
                 let error = BrowserSessionError.policyRejected
                 hop?.fail(error)
@@ -162,11 +162,13 @@ struct Resources: Sendable {
         return try await linkedResource(
             target,
             kind: .styleSheet,
-            boundary: policy.styleSheetPolicy(cors: credentials != nil),
+            boundary: policy.styleSheetPolicy(cors: credentials != nil, nonce: request.nonce),
             credentials: credentials,
             referrer: (request.referrer, request.referrerPolicy),
             integrity: request.integrity,
-            hints: policy.network?.clientHints
+            hints: policy.network?.clientHints,
+            opaqueOrigin: policy.opaqueOrigin,
+            credentialless: policy.isCredentialless
         )
     }
 
@@ -177,7 +179,9 @@ struct Resources: Sendable {
         credentials: ScriptCredentials?,
         referrer: (source: URL, policy: ReferrerPolicy),
         integrity: String,
-        hints: ClientHintContext?
+        hints: ClientHintContext?,
+        opaqueOrigin: Bool = false,
+        credentialless: Bool = false
     ) async throws -> Response {
         try Task.checkCancellation()
         let inspector = network?.source(kind, from: referrer.source)
@@ -193,7 +197,9 @@ struct Resources: Sendable {
             collectTiming: kind == .styleSheet,
             referrer: referrer,
             defaultAccept: kind == .styleSheet ? Self.styleSheetAccept : nil,
-            hints: hints
+            hints: hints,
+            opaqueOrigin: opaqueOrigin,
+            credentialless: credentialless
         )
         try response.verifyScriptIntegrity(integrity, from: base)
         return response
@@ -341,7 +347,9 @@ struct Resources: Sendable {
         referrer: (source: URL, policy: ReferrerPolicy)? = nil,
         imageWidth: Int? = nil,
         defaultAccept: String? = nil,
-        hints override: ClientHintContext? = nil
+        hints override: ClientHintContext? = nil,
+        opaqueOrigin: Bool = false,
+        credentialless: Bool = false
     ) async throws -> Response {
         var hints = override ?? clientHints
         hints?.imageWidth = imageWidth
@@ -350,6 +358,7 @@ struct Resources: Sendable {
             response = try await session.fetchScriptResource(
                 url,
                 from: base,
+                opaqueOrigin: opaqueOrigin,
                 credentials: credentials,
                 referrer: referrer.map { RequestReferrer($0.source, policy: $0.policy) },
                 requestPolicy: policy,
@@ -376,7 +385,8 @@ struct Resources: Sendable {
                 defaultAccept: defaultAccept,
                 inspector: inspector,
                 clientHints: hints,
-                timingForDocument: collectTiming
+                timingForDocument: collectTiming,
+                credentialless: credentialless
             )
         }
         guard (200..<300).contains(response.status) else { throw URLError(.badServerResponse) }
