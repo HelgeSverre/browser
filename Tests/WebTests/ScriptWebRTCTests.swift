@@ -498,6 +498,7 @@ struct ScriptWebRTCTests {
         let session = BrowserSession()
         let page = Page(
             html: """
+                <title>pending</title>
                 <script>
                 (async () => {
                   const rejectName = async p => {
@@ -631,7 +632,7 @@ struct ScriptWebRTCTests {
         )
         defer { page.close() }
         try await page.prepare(session: session)
-        try await drainImports(on: page, session: session)
+        try await waitForResult(on: page, session: session)
         #expect(page.diagnostics.isEmpty)
         #expect(
             page.title
@@ -677,6 +678,7 @@ struct ScriptWebRTCTests {
         let session = BrowserSession()
         let page = Page(
             html: """
+                <title>pending</title>
                 <script>
                 (async () => {
                   const flushTasks = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -821,7 +823,7 @@ struct ScriptWebRTCTests {
         )
         defer { page.close() }
         try await page.prepare(session: session)
-        try await drainImports(on: page, session: session)
+        try await waitForResult(on: page, session: session)
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "true|true|true|true|true|true")
     }

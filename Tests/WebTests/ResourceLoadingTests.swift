@@ -2539,6 +2539,31 @@ private final class DynamicCSSImageProtocol: URLProtocol, @unchecked Sendable {
     }
 }
 
+/// Runs page tasks until script replaces the title "pending". `drainImports`
+/// stops once no task is due and nothing is being fetched, so it does not wait
+/// for a peer connection, whose events come from a background task.
+func waitForResult(on page: Page, session: BrowserSession) async throws {
+    let deadline = ContinuousClock.now + .seconds(20)
+    let (signals, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    defer { wake.finish() }
+    var iterator = signals.makeAsyncIterator()
+
+    while page.title == "pending", ContinuousClock.now < deadline {
+        let (nextDeadline, _) = page.observeTasks(wake)
+        if let nextDeadline, nextDeadline <= .now {
+            _ = try await page.runDueTask(session: session)
+            continue
+        }
+        let target = min(nextDeadline ?? deadline, deadline)
+        let alarm = Task {
+            try? await Task.sleep(until: target, clock: .continuous)
+            wake.yield()
+        }
+        _ = await iterator.next()
+        alarm.cancel()
+    }
+}
+
 /// Drain asynchronous document resources and report whether their arrival requested a new layout.
 @discardableResult
 func drainImports(on page: Page, session: BrowserSession, onUpdate: (Page.TaskUpdate) -> Void = { _ in })
