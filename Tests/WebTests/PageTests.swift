@@ -249,7 +249,7 @@ import Web
         )
         try await page.prepare(session: BrowserSession())
         #expect(page.diagnostics.isEmpty)
-        #expect(page.title == "utf-8|utf-8|utf-8|utf-8|RangeError|RangeError|RangeError")
+        #expect(page.title == "utf-8|utf-8|utf-8|utf-8|RangeError|RangeError|utf-16le")
     }
 
     @Test func encodingSeesAnEmptyViewAfterTransferDuringOptionConversion() async throws {

@@ -58,6 +58,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         private var closeRequested = false
         private var reportingError = false
         private var events: WorkerEvents?
+        private var promiseRejections: ScriptPromiseRejectionTracker?
         private var workers: WorkerHost?
         private var textEncoding: TextEncodingInstaller?
         private var webAssembly: WebAssemblyHost?
@@ -115,7 +116,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         }
 
         private func checkpoint(in context: JSContext, stopped: () -> Bool) throws {
-            while !stopped(), !closeRequested {
+            while !stopped(), !closeRequested, promiseRejections?.isNotifying != true {
                 var failure: JSError?
                 let checkpoint = try context.withExceptionCapture { take in
                     try context.performMicrotaskCheckpoint { error in
@@ -127,7 +128,13 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                     }
                 }
                 if let failure { throw failure }
-                if checkpoint.pendingJobs == 0 || checkpoint.jobsRun == 0 { return }
+                if checkpoint.pendingJobs == 0 || checkpoint.jobsRun == 0 {
+                    if promiseRejections?.hasPending == true {
+                        promiseRejections?.notify()
+                        continue
+                    }
+                    return
+                }
             }
         }
 
@@ -242,6 +249,8 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             modules = nil
             workers?.close()
             workers = nil
+            promiseRejections?.close()
+            promiseRejections = nil
             events = nil
             textEncoding = nil
             webAssembly = nil
@@ -293,7 +302,28 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             performance = shared.performance
             trustedTypes = shared.trustedTypes
             animationFrames.install(in: context)
-            events = WorkerEvents(object: context.globalObject, events: interfaces)
+            events = WorkerEvents(
+                object: context.globalObject,
+                events: interfaces,
+                globalHandlers: ["unhandledrejection", "rejectionhandled"]
+            )
+            promiseRejections = ScriptPromiseRejectionTracker(
+                events: interfaces,
+                receiver: context.globalObject,
+                taskOwner: context.globalObject,
+                timers: timers,
+                reportException: { [weak self] error in
+                    self?.reportFailure(error as? JSError ?? .host(String(describing: error)))
+                },
+                reportUnhandled: { [weak self] rejection in self?.console.record(rejection) }
+            )
+            context.promiseRejectionTracker = { [weak self, weak context] event in
+                guard let self, let context else { return }
+                self.promiseRejections?.track(
+                    event,
+                    report: { PageConsole.Rejection($0, frames: context.rejectionFrames) }
+                )
+            }
             // Check the whole owner chain when a child requests or delivers
             // a frame, even while asynchronous worker teardown is in flight.
             workers = WorkerHost(

@@ -524,6 +524,108 @@ struct WorkerMessagingPageTests {
         #expect(!page.console.snapshot.contains { $0.level == .error })
     }
 
+    @Test func workerDispatchesUnhandledPromiseRejectionWithItsPromiseAndReason() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const worker = new Worker('rejection.js');
+                  worker.onmessage = event => document.title = event.data;
+                </script>
+                """,
+            url: URL(string: "https://example.invalid/document")!
+        )
+        defer { page.close() }
+        page.workerScriptLoader = { _ in
+            """
+            const pending = Promise.reject('reason');
+            self.onunhandledrejection = event => {
+              event.preventDefault();
+              postMessage([event.type, event.reason, event.promise === pending].join('/'));
+            };
+            """
+        }
+
+        try await run(page, until: "unhandledrejection/reason/true")
+        #expect(page.console.snapshot.isEmpty)
+    }
+
+    @Test func workerDoesNotDispatchRejectionHandledInTheSameTurn() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const worker = new Worker('caught.js');
+                  worker.onmessage = event => document.title = event.data;
+                </script>
+                """,
+            url: URL(string: "https://example.invalid/document")!
+        )
+        defer { page.close() }
+        page.workerScriptLoader = { _ in
+            """
+            self.onunhandledrejection = () => postMessage('unhandled');
+            self.onrejectionhandled = () => postMessage('handled');
+            Promise.reject('caught').catch(() => {});
+            postMessage('done');
+            """
+        }
+
+        try await run(page, until: "done")
+        #expect(page.console.snapshot.isEmpty)
+    }
+
+    @Test func workerNotifiesWhenAReportedRejectionIsHandledLater() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const worker = new Worker('late.js');
+                  worker.onmessage = event => document.title = event.data;
+                </script>
+                """,
+            url: URL(string: "https://example.invalid/document")!
+        )
+        defer { page.close() }
+        page.workerScriptLoader = { _ in
+            """
+            const pending = Promise.reject('reason');
+            self.onunhandledrejection = event => {
+              event.preventDefault();
+              setTimeout(() => pending.catch(() => {}));
+            };
+            self.onrejectionhandled = event => {
+              postMessage([event.type, event.reason, event.promise === pending].join('/'));
+            };
+            """
+        }
+
+        try await run(page, until: "rejectionhandled/reason/true")
+        #expect(page.console.snapshot.isEmpty)
+    }
+
+    @Test func workerReportsAnUncanceledPromiseRejectionToItsOwnerConsole() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const worker = new Worker('reported.js');
+                  worker.onmessage = event => document.title = event.data;
+                </script>
+                """,
+            url: URL(string: "https://example.invalid/document")!
+        )
+        defer { page.close() }
+        page.workerScriptLoader = { _ in
+            """
+            Promise.reject(new Error('reported'));
+            postMessage('done');
+            """
+        }
+
+        try await run(page, until: "done")
+        let rejection = try #require(page.console.snapshot.last)
+        #expect(rejection.origin == .exception)
+        #expect(rejection.errorClass == "Error")
+        #expect(rejection.message == "reported")
+    }
+
     @Test func unsupportedOwnerMessageDataThrowsDataCloneError() async throws {
         let page = Page(
             html: """
