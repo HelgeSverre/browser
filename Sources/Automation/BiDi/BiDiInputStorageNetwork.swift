@@ -478,7 +478,10 @@ extension BiDiRouter {
     // MARK: - permissions.*
 
     /// W3C Permissions, automation extension: `permissions.setPermission`.
-    func handlePermissionsSetPermission(params: [String: JSONValue]) async throws -> JSONValue {
+    func handlePermissionsSetPermission(
+        params: [String: JSONValue],
+        client: any WebSocketClient
+    ) async throws -> JSONValue {
         guard case .object(let descriptor)? = params["descriptor"], let name = descriptor["name"]?.stringValue
         else {
             throw AutomationError.invalidParams("Parameter 'descriptor' requires a name")
@@ -489,7 +492,7 @@ extension BiDiRouter {
         guard let origin = params["origin"]?.stringValue else {
             throw AutomationError.invalidParams("Parameter 'origin' is required")
         }
-        try await backend.setPermission(name, to: state, origin: origin)
+        try await permissionClients.set([name], to: state, origin: origin, for: client.id)
         return [:]
     }
 

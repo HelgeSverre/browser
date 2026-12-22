@@ -39,18 +39,33 @@ public protocol ScriptPermissionProvider: AnyObject, Sendable {
 final class ScriptPermissionGate: ScriptMediaRequestQueue {
     var provider: (any ScriptPermissionProvider)?
     private let replies = ScriptMediaRequests<ScriptPermissionState>()
-    /// Continuations sharing the one host prompt that is open for a name.
-    private var waiting: [String: [(ScriptPermissionState) -> Void]] = [:]
+    /// The continuations that share one host request.
+    private final class Waiting {
+        let hasActivation: Bool
+        var continuations: [(ScriptPermissionState) -> Void]
+
+        init(hasActivation: Bool, _ first: @escaping (ScriptPermissionState) -> Void) {
+            self.hasActivation = hasActivation
+            continuations = [first]
+        }
+    }
+
+    /// The host request that is open for a name.
+    private var waiting: [String: Waiting] = [:]
     private let origin: () -> String
+    private let isAllowed: (String) -> Bool
     private let hasTransientActivation: () -> Bool
     private let now: @Sendable () -> ContinuousClock.Instant
 
+    /// - Parameter isAllowed: Whether the document may ask for a permission at all, by its name.
     init(
         origin: @escaping () -> String,
+        isAllowed: @escaping (String) -> Bool = { _ in true },
         hasTransientActivation: @escaping () -> Bool,
         now: @escaping @Sendable () -> ContinuousClock.Instant
     ) {
         self.origin = origin
+        self.isAllowed = isAllowed
         self.hasTransientActivation = hasTransientActivation
         self.now = now
     }
@@ -64,9 +79,10 @@ final class ScriptPermissionGate: ScriptMediaRequestQueue {
         replies.cancelAll()
     }
 
-    /// The host's current answer, or nil when the engine default applies.
+    /// The current answer: denied when the document may not ask, and nil when the engine default applies.
     func state(for name: String) -> ScriptPermissionState? {
-        provider?.permissionState(for: name, origin: origin())
+        guard isAllowed(name) else { return .denied }
+        return provider?.permissionState(for: name, origin: origin())
     }
 
     /// Returns a decided state, or nil when the engine default applies. When
@@ -76,23 +92,26 @@ final class ScriptPermissionGate: ScriptMediaRequestQueue {
         _ name: String,
         whenAsked decided: @escaping (ScriptPermissionState) -> Void
     ) -> ScriptPermissionState? {
-        guard let provider else { return nil }
-        let origin = origin()
-        guard let state = provider.permissionState(for: name, origin: origin) else { return nil }
-        guard state == .prompt else { return state }
-        if waiting[name] != nil {
-            waiting[name]?.append(decided)
+        guard let state = state(for: name) else { return nil }
+        guard state == .prompt, let provider else { return state }
+        let hasActivation = hasTransientActivation()
+        // A request after a click may interrupt the user where an earlier one could not, so the host
+        // hears about it.
+        if let open = waiting[name], open.hasActivation || !hasActivation {
+            open.continuations.append(decided)
             return .prompt
         }
-        waiting[name] = [decided]
+        let group = Waiting(hasActivation: hasActivation, decided)
+        waiting[name] = group
         let request = replies.register { [weak self] state in
-            for decided in self?.waiting.removeValue(forKey: name) ?? [] { decided(state) }
+            if self?.waiting[name] === group { self?.waiting[name] = nil }
+            for decided in group.continuations { decided(state) }
         }
         provider.requestPermission(
             ScriptPermissionRequest(
                 name: name,
-                origin: origin,
-                hasTransientActivation: hasTransientActivation()
+                origin: origin(),
+                hasTransientActivation: hasActivation
             )
         ) { [replies, now] state in
             replies.reply(state, for: request, at: now())

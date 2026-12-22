@@ -62,6 +62,10 @@ struct HeadlessBrowserHostTests {
     @Test func aPageSeesThePermissionAnswersTheClientSetAndLosesThemOnReset() async throws {
         let host = HeadlessBrowserHost()
         defer { Task { await host.closeBrowser() } }
+        // Only a secure context may ask, which a file is.
+        let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).html")
+        try Data("<title>Asks</title>".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
         let target = try await host.createTarget(
             url: "about:blank",
             width: 800,
@@ -70,7 +74,7 @@ struct HeadlessBrowserHostTests {
         )
         _ = try await host.navigate(
             targetId: target.id,
-            url: "data:text/html,<title>Asks</title>",
+            url: file.absoluteString,
             frameId: nil,
             waitUntil: .complete
         )

@@ -408,6 +408,8 @@ private actor MockAutomationBackend: AutomationBackend {
         permissions.append("\(name)=\(state.rawValue)@\(origin ?? "*")")
     }
 
+    func resetPermissions() async throws { permissions.append("reset") }
+
     func setOffline(targetId: String, offline: Bool) async throws {
         offlineByTarget[targetId] = offline
     }
@@ -511,7 +513,17 @@ struct BiDiProtocolTests {
         #expect(unknown["type"]?.stringValue == "error")
         #expect(unknown["error"]?.stringValue == "unknown command")
 
+        _ = try await sendCommand(
+            router,
+            client: client,
+            id: 5,
+            method: "permissions.setPermission",
+            params: [
+                "descriptor": ["name": "geolocation"], "state": "granted", "origin": "https://example.test",
+            ]
+        )
         let ended = try await sendCommand(router, client: client, id: 4, method: "session.end")
+        #expect(await backend.permissions.last == "reset", "A session's permission answers end with it.")
         #expect(ended["type"]?.stringValue == "success")
         #expect(ended["result"] == [:])
     }

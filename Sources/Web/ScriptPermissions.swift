@@ -144,9 +144,7 @@ enum ScriptPermissions {
                         let permissionState: String
                         if let override = marker.stateOverride(name) {
                             permissionState = override
-                        } else if (name == "clipboard-read" || name == "clipboard-write")
-                            && !policyAllows(name)
-                        {
+                        } else if name == "clipboard-write", !policyAllows(name) {
                             permissionState = "denied"
                         } else if hostAnswered.contains(name), let state = host?.state(for: name) {
                             permissionState = state.rawValue

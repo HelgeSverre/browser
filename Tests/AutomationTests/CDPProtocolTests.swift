@@ -727,6 +727,25 @@ struct CDPProtocolTests {
         #expect(invalid["error"] != nil)
     }
 
+    @Test func permissionAnswersEndWithTheClientThatSetThem() async throws {
+        let backend = MockAutomationBackend()
+        let router = CDPRouter(backend: backend)
+        let setter = MockWebSocketClient(path: "/devtools/browser/default")
+        let bystander = MockWebSocketClient(path: "/devtools/browser/default")
+        for client in [setter, bystander] { await router.clientConnected(client) }
+        _ = try await sendCommand(
+            router,
+            client: setter,
+            id: 1,
+            method: "Browser.grantPermissions",
+            params: ["permissions": ["geolocation"]]
+        )
+        await router.clientDisconnected(bystander.id)
+        #expect(await backend.permissions == ["geolocation=granted@*"])
+        await router.clientDisconnected(setter.id)
+        #expect(await backend.permissions == ["geolocation=granted@*", "reset"])
+    }
+
     @Test func browserVersionTargetAttachAndSessionScopedPageCommands() async throws {
         let backend = MockAutomationBackend()
         let router = CDPRouter(backend: backend)

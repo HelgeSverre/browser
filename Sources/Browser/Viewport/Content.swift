@@ -228,11 +228,16 @@ actor Content {
         return try await nextTask(input: input)
     }
 
-    func installInitialPage(in context: AuxiliaryContext) -> Navigation? {
+    func installInitialPage(
+        in context: AuxiliaryContext,
+        mediaCapture: any ScriptMediaCaptureProvider,
+        permissions: any ScriptPermissionProvider
+    ) -> Navigation? {
         guard !Task.isCancelled, !context.isClosed, let initial = context.takeInitialPage() else {
             return nil
         }
         initial.clipboard = clipboard
+        initial.updateProviders(mediaCapture: mediaCapture, permissions: permissions)
         initial.updateVisibility(hidden: visibility.hidden)
         return install(initial)
     }

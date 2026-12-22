@@ -133,4 +133,51 @@ extension ViewportTests {
         tab.permissions.answer(request, allow: false, remember: true)
         #expect(browser.profile.permissions.value.answer(for: .location, site: origin) == .block)
     }
+
+    @Test func answeringOnePromptOpensTheNextAndAFragmentNavigationKeepsBoth() async throws {
+        let browser = makeBrowser()
+        let (window, tab) = try openWindow(browser)
+        defer { tab.close() }
+        await load("/start", in: tab)
+        window.window?.orderFront(nil)
+        for capability in [SiteCapability.location, .clipboardRead] {
+            tab.permissions.request([capability], origin: origin, hasActivation: true) { _ in }
+        }
+        await eventually { tab.permissions.pending.count == 2 }
+        await load("/start#part", in: tab)
+        let waiting = tab.permissions.pending
+        try #require(waiting.map(\.capabilities) == [[.location], [.clipboardRead]])
+
+        window.presentWaitingRequest()
+        #expect(window.permissionPanel.subject == .request(waiting[0].id))
+        try promptButton("allow", in: window).performPress()
+        #expect(window.permissionPanel.subject == .request(waiting[1].id))
+        #expect(window.permissionPanel.isShown)
+        await load("/two", in: tab)
+        #expect(tab.permissions.pending.isEmpty)
+        #expect(window.permissionPanel.subject == nil)
+    }
+
+    @Test func aWindowsInitialDocumentAsksInItsOwnTab() async throws {
+        let browser = makeBrowser()
+        let (window, opener) = try openWindow(browser)
+        defer { for tab in browser.tabs { tab.close() } }
+        await load("/start", in: opener)
+        // A page may open a window only after the user acted in it.
+        opener.viewport.keyDown(with: try keyEvent("a", code: 0, in: try #require(window.window)))
+        await opener.viewport.pageTasks?.value
+        let console = try #require(await opener.viewport.content.console)
+        _ = try await opener.viewport.content.evaluateConsole("window.open('')", in: console)
+        try await waitFor { browser.tabs.count == 2 }
+        let popup = try #require(browser.tabs.first { $0 !== opener })
+        await settle(popup)
+        let popupConsole = try #require(await popup.viewport.content.console)
+        _ = try await popup.viewport.content.evaluateConsole(
+            "navigator.geolocation.getCurrentPosition(() => {}, () => {})",
+            in: popupConsole
+        )
+        try await waitFor { !popup.permissions.pending.isEmpty || !opener.permissions.pending.isEmpty }
+        #expect(popup.permissions.pending.map(\.origin) == [origin])
+        #expect(opener.permissions.pending.isEmpty)
+    }
 }

@@ -168,6 +168,13 @@ final class PermissionPanel {
         guard let tab else { return }
         let request = shownRequest
         let remember = prompt?.isRemembering == true
+        let choice = choice
+        if action == "stop" {
+            tab.stopCapture(Set(tab.permissions.live.map(\.capability)))
+            return
+        }
+        // Answering shows the next waiting request at once, so this one has to be gone first.
+        close()
         switch action {
         case "allow":
             if let request { tab.permissions.answer(request, allow: true, remember: remember) }
@@ -189,12 +196,8 @@ final class PermissionPanel {
             if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") {
                 NSWorkspace.shared.open(url)
             }
-        case "stop":
-            tab.stopCapture(Set(tab.permissions.live.map(\.capability)))
-            return
         default: break
         }
-        close()
     }
 
     private func pickDevice(_ identifier: String, at index: Int) {

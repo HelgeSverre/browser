@@ -57,6 +57,14 @@ struct ScriptPolicy: Sendable {
         return copy
     }
 
+    /// Whether a document of `origin` under this policy is a secure context. A window's initial document
+    /// has no address of its own, so the origin it took from its opener decides.
+    func isSecureContext(for origin: WindowOrigin) -> Bool {
+        if isSecureContext { return true }
+        guard ancestorURLs.isEmpty, let origin = origin.httpOrigin else { return false }
+        return URL(string: origin.serialized).map(Self.isTrustworthy) == true
+    }
+
     /// Secure Contexts §3.1. Trust numeric loopback addresses, never a DNS
     /// suffix. Our transport does not pin localhost names to loopback.
     private static func isTrustworthy(_ url: URL) -> Bool {

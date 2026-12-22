@@ -1884,6 +1884,21 @@ public final class Page {
         scripts?.rtcConnections.hasActiveConnections == true
     }
 
+    /// Hands the document and its frames to another host. A window's initial document starts with its
+    /// opener's providers, and moves to its own tab's once that tab shows it.
+    package func updateProviders(
+        mediaCapture: (any ScriptMediaCaptureProvider)?,
+        permissions: (any ScriptPermissionProvider)?
+    ) {
+        self.mediaCapture = mediaCapture
+        self.permissions = permissions
+        scripts?.mediaCapture = mediaCapture
+        scripts?.permissions = permissions
+        for child in inlineFrames.values {
+            child.page.updateProviders(mediaCapture: mediaCapture, permissions: permissions)
+        }
+    }
+
     /// Each active document gets its own task and microtask checkpoint. Keep
     /// the requested value with the task even if the tab switches back first.
     package func updateVisibility(hidden: Bool) {

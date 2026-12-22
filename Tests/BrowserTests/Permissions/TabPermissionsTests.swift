@@ -105,7 +105,71 @@ private final class Answers: Sendable {
         #expect(permissions.pending.first?.isQuiet == false)
     }
 
-    @Test func repeatedRequestsShareOnePromptAndANavigationRefusesWhatTheOldDocumentAsked() async throws {
+    @Test func aClickTurnsAQuietRequestIntoAPrompt() async throws {
+        let permissions = service()
+        let quiet = await ask(permissions, [.notifications], hasActivation: false)
+        let clicked = Answers()
+        permissions.request([.notifications], origin: site, hasActivation: true) { clicked.record($0) }
+        await eventually { permissions.pending.first?.isQuiet == false }
+        #expect(permissions.pending.map(\.isQuiet) == [false])
+        permissions.answer(try #require(permissions.pending.first), allow: true, remember: false)
+        #expect(quiet.all == [.granted])
+        #expect(clicked.all == [.granted])
+    }
+
+    @Test func anAnswerHoldsForTheVisitWhenTheProfileCannotBeWritten() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let owner = UserProfile(location: .directory(directory))
+        let locked = UserProfile(location: .directory(directory))
+        try #require(!owner.permissions.isReadOnly && locked.permissions.isReadOnly)
+        let permissions = TabPermissions(remembered: locked.permissions)
+        for (capability, allow) in [(SiteCapability.camera, true), (.notifications, false)] {
+            _ = await ask(permissions, [capability])
+            permissions.answer(try #require(permissions.pending.first), allow: allow, remember: true)
+            #expect(permissions.state(of: capability, origin: site) == (allow ? .granted : .denied))
+        }
+        permissions.set(.block, for: .camera, origin: site)
+        #expect(permissions.standing(of: .camera, origin: site) == .blockedThisVisit)
+        permissions.committed(origin: other)
+        #expect(permissions.state(of: .camera, origin: site) == .prompt)
+    }
+
+    @Test func anOpaqueOriginIsRefusedWithoutAPrompt() async throws {
+        let client = AutomationPermissions()
+        let permissions = TabPermissions(remembered: profile.permissions, automation: client)
+        let refused = await ask(permissions, [.location], origin: "null")
+        #expect(refused.all == [.denied])
+        let picked = Mutex<[Int?]>([])
+        permissions.choose(.soundOutput, from: ["Built-in"], selected: 0, origin: "null") { index in
+            picked.withLock { $0.append(index) }
+        }
+        #expect(picked.withLock { $0 } == [nil])
+        #expect(permissions.pending.isEmpty)
+        client.set("geolocation", to: .granted, origin: nil)
+        #expect(permissions.state(of: .location, origin: "null") == .granted)
+    }
+
+    @Test func anAnswerAlsoSettlesTheOtherRequestsItDecides() async throws {
+        let permissions = service()
+        let both = await ask(permissions, [.camera, .microphone])
+        let camera = await ask(permissions, [.camera])
+        let location = await ask(permissions, [.location])
+        permissions.answer(try #require(permissions.pending.first), allow: true, remember: false)
+        #expect(both.all == [.granted])
+        #expect(camera.all == [.granted])
+        #expect(location.all.isEmpty)
+        #expect(permissions.pending.map(\.capabilities) == [[.location]])
+    }
+
+    /// The next document may ask for the same thing, and from the same site.
+    @Test(arguments: [
+        ("https://other.example", SiteCapability.clipboardRead), ("https://example.test", .location),
+    ])
+    func repeatedRequestsShareOnePromptAndANavigationRefusesWhatTheOldDocumentAsked(
+        next: String,
+        capability: SiteCapability
+    ) async throws {
         let permissions = service()
         let first = await ask(permissions, [.location])
         let second = Answers()
@@ -114,13 +178,27 @@ private final class Answers: Sendable {
         #expect(permissions.pending.count == 1)
 
         permissions.navigationBegan()
-        let late = await ask(permissions, [.clipboardRead], origin: other)
-        permissions.committed(origin: other)
+        let late = await ask(permissions, [capability], origin: next)
+        permissions.committed(origin: next)
         #expect(first.all == [.prompt])
         #expect(second.all == [.prompt])
-        #expect(permissions.pending.map(\.capabilities) == [[.clipboardRead]])
+        #expect(permissions.pending.map(\.capabilities) == [[capability]])
         #expect(late.all.isEmpty)
 
+        // This request reaches the main actor after its document is gone.
+        let overtaken = Answers()
+        permissions.request([.microphone], origin: next, hasActivation: true) { overtaken.record($0) }
+        permissions.navigationBegan()
+        permissions.committed(origin: next)
+        await eventually { !overtaken.all.isEmpty }
+        #expect(overtaken.all == [.prompt])
+        #expect(late.all == [.prompt])
+        #expect(permissions.pending.isEmpty)
+    }
+
+    @Test func aClosedTabRefusesWhatWaits() async throws {
+        let permissions = service()
+        let late = await ask(permissions, [.clipboardRead])
         permissions.reset()
         #expect(late.all == [.prompt])
         #expect(permissions.pending.isEmpty)

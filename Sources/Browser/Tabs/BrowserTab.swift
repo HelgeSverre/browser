@@ -347,10 +347,15 @@ final class BrowserTab: Hashable {
     func open(_ context: AuxiliaryContext) async {
         self.context = context
         request(.page)
+        let captureProvider = self.captureProvider
+        let permissions = self.permissions
         loading = Task { [weak self, content = viewport.content] in
-            guard let page = await content.installInitialPage(in: context), let self, !Task.isCancelled else {
-                return
-            }
+            let installed = await content.installInitialPage(
+                in: context,
+                mediaCapture: captureProvider,
+                permissions: permissions
+            )
+            guard let page = installed, let self, !Task.isCancelled else { return }
             commit(page, requested: "")
         }
         await loading?.value
@@ -454,10 +459,13 @@ final class BrowserTab: Hashable {
 
     private func commit(_ document: Content.Navigation, requested: String?, focusPage: Bool = false) {
         history = document.history
-        // Answers for one visit and granted outputs end when the tab leaves the origin.
-        let origin = HTTPOrigin(document.url)?.serialized
-        mediaCapture.left(keeping: origin)
-        permissions.committed(origin: origin)
+        // Answers for one visit and granted outputs end when the tab leaves the origin. A navigation
+        // within the document keeps what that document asked for.
+        if document.console !== documentConsole {
+            let origin = HTTPOrigin(document.url)?.serialized
+            mediaCapture.left(keeping: origin)
+            permissions.committed(origin: origin)
+        }
         observeDocument(document)
         showConsole(of: document.console)
         page = nil

@@ -71,11 +71,9 @@ extension CDPRouter {
 
         case "grantPermissions":
             let origin = try params.optionalString("origin")
-            for type in try params.requireStringArray("permissions") {
-                for name in AutomationPermissions.names(forProtocolType: type) {
-                    try await backend.setPermission(name, to: .granted, origin: origin)
-                }
-            }
+            let names = try params.requireStringArray("permissions")
+                .flatMap(AutomationPermissions.names(forProtocolType:))
+            try await permissionClients.set(names, to: .granted, origin: origin, for: context.clientId)
             return .object([:])
 
         case "setPermission":
@@ -85,11 +83,12 @@ extension CDPRouter {
             guard let state = ScriptPermissionState(rawValue: try params.requireString("setting")) else {
                 throw CDPError.invalidParams("Parameter 'setting' must be granted, denied or prompt")
             }
-            try await backend.setPermission(name, to: state, origin: try params.optionalString("origin"))
+            let origin = try params.optionalString("origin")
+            try await permissionClients.set([name], to: state, origin: origin, for: context.clientId)
             return .object([:])
 
         case "resetPermissions":
-            try await backend.resetPermissions()
+            try await permissionClients.reset()
             return .object([:])
 
         case "setDownloadBehavior", "cancelDownload":

@@ -36,8 +36,9 @@ final class TabPermissions: @unchecked Sendable {
         let origin: String
         let capabilities: [SiteCapability]
         let kind: Kind
-        /// A quiet request shows only a chip until the user opens it.
-        let isQuiet: Bool
+        /// A quiet request shows only a chip until the user opens it, or until the page asks again after
+        /// a click.
+        fileprivate(set) var isQuiet: Bool
         fileprivate let epoch: Int
         fileprivate var answers: [@Sendable (State) -> Void] = []
         fileprivate var choice: (@Sendable (Int?) -> Void)?
@@ -68,7 +69,13 @@ final class TabPermissions: @unchecked Sendable {
         var devices: [SiteCapability: String] = [:]
         /// Counts navigations, so a request made by a replaced document can be told apart.
         var epoch = 0
+        /// Requests from before this epoch come from a document the tab no longer shows.
+        var oldestEpoch = 0
     }
+
+    /// How every opaque origin is serialized. Sandboxed documents share it without sharing an identity,
+    /// so an answer for one of them would reach all the others.
+    private static let opaqueOrigin = "null"
 
     private let lock = NSLock()
     private var answers = Answers()
@@ -99,6 +106,7 @@ final class TabPermissions: @unchecked Sendable {
             case .prompt: break
             }
         }
+        guard origin != Self.opaqueOrigin else { return .denied }
         if let allowed = lock.withLock({ answers.visit[origin]?[capability] }) {
             return allowed ? .granted : .denied
         }
@@ -137,8 +145,13 @@ final class TabPermissions: @unchecked Sendable {
         Task { @MainActor in
             if let waiting = self.pending.first(where: {
                 $0.origin == origin && $0.capabilities == unanswered && $0.choice == nil
+                    && $0.epoch == epoch
             }) {
                 waiting.answers.append(completion)
+                if waiting.isQuiet, !isQuiet {
+                    waiting.isQuiet = false
+                    self.onChange?()
+                }
                 return
             }
             let request = Request(
@@ -162,6 +175,7 @@ final class TabPermissions: @unchecked Sendable {
         origin: String,
         completion: @escaping @Sendable (Int?) -> Void
     ) {
+        guard origin != Self.opaqueOrigin else { return completion(nil) }
         let epoch = lock.withLock { answers.epoch }
         Task { @MainActor in
             let request = Request(
@@ -244,12 +258,13 @@ final class TabPermissions: @unchecked Sendable {
         }
     }
 
-    /// Answers a waiting request. Remembering applies to capabilities whose answer can be stored.
+    /// Answers a waiting request. Remembering applies to capabilities whose answer can be stored; when
+    /// the profile cannot be written, the answer holds for this visit.
     @MainActor func answer(_ request: Request, allow: Bool, remember: Bool) {
         guard remove(request) else { return }
         // A remembered answer lives in the profile alone, so editing it later takes effect at once.
         let remembered = request.capabilities.filter {
-            $0.stored != nil && (remember || $0.isAlwaysRemembered)
+            $0.stored != nil && (remember || $0.isAlwaysRemembered) && !ledger.isReadOnly
         }
         lock.withLock {
             for capability in request.capabilities {
@@ -264,6 +279,7 @@ final class TabPermissions: @unchecked Sendable {
             ledger.set(allow ? .allow : .block, for: stored, site: request.origin)
         }
         for completion in request.answers { completion(allow ? .granted : .denied) }
+        settleDecided()
         onChange?()
     }
 
@@ -281,10 +297,14 @@ final class TabPermissions: @unchecked Sendable {
         onChange?()
     }
 
-    /// Changes the site's answer from the site panel or Settings. `nil` goes back to asking.
+    /// Changes the site's answer from the site panel. `nil` goes back to asking. When the profile cannot
+    /// be written, the answer holds for this visit.
     @MainActor func set(_ answer: SitePermissions.Answer?, for capability: SiteCapability, origin: String) {
         lock.withLock {
             answers.visit[origin]?[capability] = nil
+            if let answer, ledger.isReadOnly {
+                answers.visit[origin, default: [:]][capability] = answer == .allow
+            }
             answers.refused[origin]?.remove(capability)
         }
         if let stored = capability.stored { ledger.set(answer, for: stored, site: origin) }
@@ -293,6 +313,12 @@ final class TabPermissions: @unchecked Sendable {
 
     /// An automation client changed its answers. Requests it now decides stop waiting.
     @MainActor func automationChanged() {
+        settleDecided()
+        onChange?()
+    }
+
+    /// Completes the waiting requests that no longer need the user.
+    @MainActor private func settleDecided() {
         for request in pending {
             guard case .answer = request.kind else { continue }
             let states = request.capabilities.map { state(of: $0, origin: request.origin) }
@@ -300,7 +326,6 @@ final class TabPermissions: @unchecked Sendable {
             let state: State = states.contains(.denied) ? .denied : .granted
             for completion in request.answers { completion(state) }
         }
-        onChange?()
     }
 
     /// A navigation started. Requests made from now on belong to the next document.
@@ -308,12 +333,13 @@ final class TabPermissions: @unchecked Sendable {
         lock.withLock { answers.epoch += 1 }
     }
 
-    /// A document was committed. Answers for one visit last while the tab stays on the same origin;
+    /// The tab replaced its document. Answers for one visit last while the tab stays on the same origin;
     /// requests the replaced document left waiting are refused.
     @MainActor func committed(origin: String?) {
         let epoch = lock.withLock { () -> Int in
             answers.visit = answers.visit.filter { $0.key == origin }
             answers.refused = answers.refused.filter { $0.key == origin }
+            answers.oldestEpoch = answers.epoch
             return answers.epoch
         }
         let stale = pending.filter { $0.epoch < epoch }
@@ -329,6 +355,7 @@ final class TabPermissions: @unchecked Sendable {
             answers.refused.removeAll()
             answers.live.removeAll()
             answers.epoch += 1
+            answers.oldestEpoch = answers.epoch
         }
         let waiting = pending
         pending.removeAll()
@@ -337,6 +364,8 @@ final class TabPermissions: @unchecked Sendable {
     }
 
     @MainActor private func enqueue(_ request: Request) {
+        // The document that asked may be gone by the time its request reaches the main actor.
+        guard request.epoch >= lock.withLock({ answers.oldestEpoch }) else { return finish(request) }
         pending.append(request)
         onChange?()
     }

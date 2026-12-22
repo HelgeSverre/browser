@@ -32,6 +32,9 @@ final class PermissionLedger: @unchecked Sendable {
         lock.withLock { answers.fallback(for: capability) }
     }
 
+    /// Whether the profile cannot take new answers, for instance because another process holds it.
+    @MainActor var isReadOnly: Bool { store.isReadOnly }
+
     /// Remembers `answer`, or forgets the site's answer when it is nil.
     @MainActor func set(
         _ answer: SitePermissions.Answer?,
