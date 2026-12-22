@@ -1,3 +1,4 @@
+import CSS
 import DOM
 import Foundation
 import Networking
@@ -75,11 +76,12 @@ final class DocumentStyleSheets {
         let originClean: Bool
         var rebased = false
         var referrerPolicy: ReferrerPolicy?
+        var imports: ImportedStyleSheets?
     }
 
     struct Input {
         let identifier: ObjectIdentifier
-        let css: String
+        let content: StyleSheetContent
         let source: Sheet?
     }
 
@@ -114,16 +116,18 @@ final class DocumentStyleSheets {
         var links: [(Node, Link)] = []
         var fontLinks: [Node] = []
         var baseHref: String?
-        var text: String { inputs.map { $0.css + "\n" }.joined() }
+        var text: String { inputs.map { $0.content.text + "\n" }.joined() }
         var sheets: [Sheet] = []
         var inputs: [Input] = []
         var shadows: [ObjectIdentifier: Snapshot] = [:]
 
         mutating func append(_ id: ObjectIdentifier, css: String, media: String, source: Sheet?) {
-            let input =
-                media.isEmpty || media.lowercased() == "all"
-                ? css : "@media \(media) {\n\(css)\n}"
-            inputs.append(Input(identifier: id, css: input, source: source))
+            let content = StyleSheetContent(
+                css: css,
+                media: media.lowercased() == "all" ? "" : media,
+                imports: source?.imports
+            )
+            inputs.append(Input(identifier: id, content: content, source: source))
         }
 
         func sheet(for node: Node) -> Sheet? {
@@ -150,6 +154,8 @@ final class DocumentStyleSheets {
     private var requested: [ObjectIdentifier: Link] = [:]
     private var pending: Set<ObjectIdentifier> = []
     private var linked: [ObjectIdentifier: Sheet] = [:]
+    /// The imports loaded for a style element apply until its text changes.
+    private var styleImports: [ObjectIdentifier: (source: String, sheets: ImportedStyleSheets)] = [:]
     private var edits: [ObjectIdentifier: (source: String, text: String)] = [:]
     private var cached: Snapshot? = Snapshot()
     private(set) var revision: UInt64 = 0
@@ -164,9 +170,15 @@ final class DocumentStyleSheets {
             requested[ObjectIdentifier(node)] = Link(node)
         }
         linked.removeAll()
+        styleImports.removeAll()
         edits.removeAll()
         pending = Set(elements.lazy.filter(\.isStyleSheetOwner).map(ObjectIdentifier.init))
         invalidate()
+    }
+
+    /// Records the sheets fetched for the text that the parser saw.
+    func setImports(_ sheets: ImportedStyleSheets, of style: Node, source: String) {
+        styleImports[ObjectIdentifier(style)] = (source, sheets)
     }
 
     func activate(_ node: Node, externalSheet: Sheet? = nil) {
@@ -231,6 +243,23 @@ final class DocumentStyleSheets {
         return result
     }
 
+    static func isCSS(_ style: Node) -> Bool {
+        let type = style["type"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        return type.isEmpty || type == "text/css"
+    }
+
+    private var isXHTML: Bool {
+        document.children.first { $0.tag == "html" }?["xmlns"] == "http://www.w3.org/1999/xhtml"
+    }
+
+    /// The CSS in the text of a style element.
+    func styleText(_ source: String) -> String {
+        guard isXHTML else { return source }
+        let text = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.hasPrefix("<![CDATA["), text.hasSuffix("]]>") else { return source }
+        return String(text.dropFirst(9).dropLast(3))
+    }
+
     func snapshot(for root: Node) -> Snapshot {
         if root === document { return current }
         if let cached = current.shadows[ObjectIdentifier(root)] { return cached }
@@ -240,7 +269,6 @@ final class DocumentStyleSheets {
 
     private func snapshot(for root: Node, collecting roots: inout [Node]) -> Snapshot {
         var result = Snapshot()
-        let xhtml = document.children.first { $0.tag == "html" }?["xmlns"] == "http://www.w3.org/1999/xhtml"
         for node in root.descendants {
             if let shadow = node.shadowRoot { roots.append(shadow) }
             if node.tag == "base", node.namespace == .html, result.baseHref == nil {
@@ -257,9 +285,10 @@ final class DocumentStyleSheets {
             guard !pending.contains(id) else { continue }
             let sheet: Sheet
             if node.tag == "style" {
-                let type = node["type"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-                guard type.isEmpty || type == "text/css" else { continue }
-                sheet = Sheet(node: node, source: node.textContent, href: nil, originClean: true)
+                guard Self.isCSS(node) else { continue }
+                let source = node.textContent
+                let imports = styleImports[id].flatMap { $0.source == source ? $0.sheets : nil }
+                sheet = Sheet(node: node, source: source, href: nil, originClean: true, imports: imports)
             } else {
                 guard let external = linked[id] else { continue }
                 sheet = external
@@ -267,13 +296,9 @@ final class DocumentStyleSheets {
             result.sheets.append(sheet)
 
             var css = sheet.source
-            if let edit = edits[id], edit.source == css {
+            if node.tag == "style" { css = styleText(css) }
+            if let edit = edits[id], edit.source == sheet.source {
                 css = edit.text
-            } else if xhtml, node.tag == "style" {
-                let text = css.trimmingCharacters(in: .whitespacesAndNewlines)
-                if text.hasPrefix("<![CDATA["), text.hasSuffix("]]>") {
-                    css = String(text.dropFirst(9).dropLast(3))
-                }
             }
 
             let media = node["media"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -283,5 +308,19 @@ final class DocumentStyleSheets {
             result.append(ObjectIdentifier(sheet), css: sheet.text, media: sheet.media, source: nil)
         }
         return result
+    }
+}
+
+extension DocumentStyleSheets.Sheet {
+    init(node: Node, external: ExternalStyleSheet, imports: ImportedStyleSheets? = nil) {
+        self.init(
+            node: node,
+            source: external.css,
+            href: external.href,
+            originClean: external.originClean,
+            rebased: external.rebased,
+            referrerPolicy: external.referrerPolicy,
+            imports: imports
+        )
     }
 }

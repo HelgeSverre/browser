@@ -1,0 +1,83 @@
+#!/bin/bash
+# Build only the test bundles that declare the named suites or tests, then run those tests.
+#
+#   agent/test SelectorTests NavigatorCoordinationTests   find each bundle under Tests/
+#   agent/test -p LayoutTests [<pattern>...]              name the bundle; without patterns, run all of it
+#   agent/test SelectorTests -- --skip-build              pass the rest to swift test
+#
+# `swift test --filter` builds every test bundle and executable before it filters. `--test-product`
+# builds one bundle; `swift test --help` does not list it in Swift 6.4.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+usage() {
+    sed -n '4,6s/^# *//p' "$0" >&2
+    exit 64
+}
+
+bundle=
+names=()
+while (($#)); do
+    case $1 in
+        -p) [[ $# -ge 2 ]] || usage; bundle=$2; shift 2 ;;
+        --) shift; break ;;
+        -*) usage ;;
+        *) IFS='|' read -ra parts <<<"$1"; names+=("${parts[@]}"); shift ;;
+    esac
+done
+[[ -n $bundle || ${#names[@]} -gt 0 ]] || usage
+[[ -z $bundle || -d Tests/$bundle ]] || { echo "agent/test: no bundle Tests/$bundle" >&2; exit 64; }
+
+# Prints the bundles that declare a name given as Bundle, Bundle.Suite, Suite, Suite/test or test.
+bundles_declaring() {
+    local name=$1
+    if [[ -d Tests/${name%%.*} ]]; then
+        echo "${name%%.*}"
+        return
+    fi
+    name=${name%%/*}
+    name=${name%%(*}
+    [[ $name =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || return 0
+    { grep -rlE --include='*.swift' "(struct|class|enum|actor|extension|func) +$name([^A-Za-z0-9_]|\$)" Tests/*Tests || true; } \
+        | cut -d/ -f2 | sort -u
+}
+
+# One "bundle<TAB>filter" line for each pair to run.
+plan=
+if [[ -n $bundle ]]; then
+    ((${#names[@]})) || plan="$bundle"$'\t'
+    for name in ${names[@]+"${names[@]}"}; do plan+="$bundle"$'\t'"$name"$'\n'; done
+else
+    for name in "${names[@]}"; do
+        found=$(bundles_declaring "$name")
+        if [[ -z $found ]]; then
+            echo "agent/test: nothing under Tests/ declares '$name'; for a pattern, name the bundle with -p" >&2
+            exit 64
+        fi
+        while read -r owner; do plan+="$owner"$'\t'"$name"$'\n'; done <<<"$found"
+    done
+fi
+
+Tools/BuildWebRTCOpenSSL.sh >/dev/null
+log=$(mktemp -t agent-test)
+trap 'rm -f "$log"' EXIT
+
+result=0
+for product in $(cut -f1 <<<"$plan" | sort -u); do
+    command=(swift test --test-product "$product")
+    while IFS=$'\t' read -r owner filter; do
+        if [[ $owner == "$product" && -n $filter ]]; then command+=(--filter "$filter"); fi
+    done <<<"$plan"
+    command+=("$@")
+    echo "agent/test: ${command[*]}" >&2
+    code=0
+    "${command[@]}" 2>&1 | tee "$log" || code=${PIPESTATUS[0]}
+    if ((code)); then
+        result=$code
+    elif ! grep -qE '(Test run with|Executed) [1-9][0-9]* test' "$log"; then
+        # swift test exits 0 when a filter matches nothing.
+        echo "agent/test: no test ran in $product" >&2
+        result=1
+    fi
+done
+exit "$result"

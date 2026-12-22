@@ -256,7 +256,8 @@
 (function () {
   "use strict";
 
-  var TEST_TIMEOUT_MS = 5000;
+  // Only a hang should reach this. A busy machine can stretch a check to several seconds.
+  var TEST_TIMEOUT_MS = 30000;
   var dbSequence = 0;
   var activeFilter = "all";
   var running = false;

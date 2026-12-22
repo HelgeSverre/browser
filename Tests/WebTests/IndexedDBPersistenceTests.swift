@@ -547,13 +547,8 @@ struct IndexedDBPersistenceTests {
             )
             defer { page2.close() }
             try await page2.prepare(session: session2)
-            let deadline = ContinuousClock.now + .seconds(2)
-            while page2.title != "reloaded-ok" && !page2.title.hasPrefix("mismatch"),
-                ContinuousClock.now < deadline
-            {
-                if try await page2.runDueTask(session: session2) == nil {
-                    try await Task.sleep(for: .milliseconds(5))
-                }
+            try await waitForResult(on: page2, session: session2) {
+                $0.title == "reloaded-ok" || $0.title.hasPrefix("mismatch")
             }
             #expect(page2.diagnostics.isEmpty)
             #expect(page2.title == "reloaded-ok")

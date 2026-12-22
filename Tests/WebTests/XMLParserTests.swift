@@ -10,11 +10,8 @@ struct XMLParserTests {
     private let pageURL = URL(string: "https://xml.example.test/dir/page")!
 
     private func waitForTitle(_ page: Page, _ expected: String, session: BrowserSession) async throws {
-        let deadline = ContinuousClock.now + .seconds(2)
-        while page.title != expected, ContinuousClock.now < deadline, page.diagnostics.isEmpty {
-            if try await page.runDueTask(session: session) == nil {
-                try await Task.sleep(for: .milliseconds(1))
-            }
+        try await waitForResult(on: page, session: session) {
+            $0.title == expected || !$0.diagnostics.isEmpty
         }
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == expected)
@@ -25,13 +22,8 @@ struct XMLParserTests {
         let page = Page(html: "<script>\(script)</script>", url: pageURL)
         defer { page.close() }
         try await page.prepare(session: activeSession)
-        let deadline = ContinuousClock.now + .seconds(2)
-        while page.title == pageURL.absoluteString || page.title.isEmpty,
-            ContinuousClock.now < deadline, page.diagnostics.isEmpty
-        {
-            if try await page.runDueTask(session: activeSession) == nil {
-                try await Task.sleep(for: .milliseconds(1))
-            }
+        try await waitForResult(on: page, session: activeSession) {
+            $0.title != pageURL.absoluteString && !$0.title.isEmpty || !$0.diagnostics.isEmpty
         }
         #expect(page.diagnostics.isEmpty)
         return page.title

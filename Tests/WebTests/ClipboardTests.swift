@@ -196,7 +196,7 @@ import Testing
         )
         let readButton = try #require(page.document.descendants.first { $0["id"] == "read" })
         try await clickElement(readButton, on: page, session: session)
-        try await runTasks(on: page, session: session) { page.title.hasPrefix("text:") }
+        try await waitForResult(on: page, session: session) { $0.title.hasPrefix("text:") }
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == expected)
         // Both reads were waiting on the same question, so the host is asked once.

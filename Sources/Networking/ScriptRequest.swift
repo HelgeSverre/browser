@@ -123,6 +123,7 @@ struct ScriptRequest {
     init(
         documentURL: URL,
         topLevel: URL? = nil,
+        opaqueOrigin: Bool = false,
         credentials: ScriptCredentials,
         cacheMode: FetchCacheMode = .default,
         fetchMode: ScriptFetchMode? = nil,
@@ -138,6 +139,8 @@ struct ScriptRequest {
         self.headers = headers
         guard let origin = HTTPOrigin(documentURL) else { throw BrowserSessionError.policyRejected }
         self.origin = origin
+        // An opaque origin is cross-origin with every target.
+        if opaqueOrigin { originHeader = "null" }
         self.credentials = credentials
         self.cacheMode = cacheMode
     }

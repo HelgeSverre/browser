@@ -246,8 +246,12 @@ public struct StyleSheet: Sendable {
         hasContainerQueries = indexed.hasContainerQueries
     }
 
+    /// `imports` supplies the sheets that `ImportGraph` numbers for the owner.
+    /// Without them, as in a constructed sheet, imports are ignored.
     package static func parseAuthorSheet(
         _ css: String,
+        media: String = "",
+        imports: (sequence: ImportSequence, sheets: [ParsedAuthorStyleSheet])? = nil,
         viewportWidth: Double,
         preferences: MediaPreferences = .init(),
         unsupported: ((String, Int, Int) -> Void)? = nil
@@ -275,7 +279,7 @@ public struct StyleSheet: Sendable {
             }
         }
         var layers = LayerRegistry()
-        let parsed = parser.parse(origin: .author, layers: &layers)
+        let parsed = parser.parse(origin: .author, layers: &layers, media: media, imports: imports)
         return ParsedAuthorStyleSheet(
             parsed: parsed,
             layers: layers.entries,
@@ -1719,7 +1723,7 @@ struct Rule: Sendable {
     let selectors: [Selector]
     let declarations: [Declaration]
     var layer: Layer
-    let media: MediaQuery?
+    var media: MediaQuery?
     let containers: [ContainerQuery]
     let origin: Origin
     func mediaMatches(_ width: Double, height: Double? = nil) -> Bool {
@@ -1730,7 +1734,7 @@ struct Rule: Sendable {
 struct RegisteredPropertyRule: Sendable {
     let name: String
     let registration: PropertyRegistration
-    let media: MediaQuery?
+    var media: MediaQuery?
 
     func mediaMatches(_ width: Double, height: Double? = nil) -> Bool {
         media?.matches(width, height: height) ?? true
@@ -1758,36 +1762,58 @@ package struct ParsedAuthorStyleSheet: Sendable {
     package let usesDisplayMode: Bool
 
     /// Bind resource references when attaching a sheet, without changing CSSOM text.
-    package func resolvingFontSources(_ resolve: (String) -> String) -> Self {
+    /// The index identifies the imported sheet that declares the font.
+    package func resolvingFontSources(_ resolve: (_ source: String, _ importedSheet: Int?) -> String) -> Self
+    {
         guard !parsed.fontFaces.isEmpty else { return self }
         var result = parsed
         for index in result.fontFaces.indices {
-            result.fontFaces[index].source = resolve(parsed.fontFaces[index].source)
+            let face = parsed.fontFaces[index]
+            result.fontFaces[index].source = resolve(face.source, face.importedSheet)
         }
         return Self(parsed: result, layers: layers, usesDisplayMode: usesDisplayMode)
     }
 
     /// Layer IDs are local to this parse. Replay declarations in source order, including
     /// empty statements, so named layers reopen and anonymous layers get distinct IDs.
-    fileprivate func resolved(in registry: inout LayerRegistry) -> ParsedStyleSheet {
-        guard !layers.isEmpty else { return parsed }
+    /// An import nests all of them, and its unlayered rules, in the layer it names.
+    fileprivate func resolved(
+        in registry: inout LayerRegistry,
+        under parent: Layer = .unlayered
+    ) -> ParsedStyleSheet {
+        guard !layers.isEmpty || parent != .unlayered else { return parsed }
         var ids: [Int] = []
         ids.reserveCapacity(layers.count)
         for layer in layers {
-            let parent = layer.parent.map { ids[$0] }
-            ids.append(registry.register(layer.name, parent: parent))
+            let outer = layer.parent.map { ids[$0] } ?? parent.path.last
+            ids.append(registry.register(layer.name, parent: outer))
         }
-        guard !ids.elementsEqual(layers.indices) else { return parsed }
+        guard parent != .unlayered || !ids.elementsEqual(layers.indices) else { return parsed }
 
+        func nested(_ layer: Layer) -> Layer { Layer(path: parent.path + layer.path.map { ids[$0] }) }
         var result = parsed
-        for i in result.rules.indices where result.rules[i].layer != .unlayered {
-            let path = result.rules[i].layer.path.map { ids[$0] }
-            result.rules[i].layer = Layer(path: path)
+        for i in result.rules.indices { result.rules[i].layer = nested(result.rules[i].layer) }
+        for i in result.keyframes.indices { result.keyframes[i].layer = nested(result.keyframes[i].layer) }
+        return result
+    }
+
+    /// Applies the layer and media conditions of an import. The index identifies the sheet.
+    func imported(
+        as index: Int,
+        into layer: Layer,
+        media: MediaQuery?,
+        layers registry: inout LayerRegistry
+    ) -> ParsedStyleSheet {
+        var result = resolved(in: &registry, under: layer)
+        for i in result.fontFaces.indices { result.fontFaces[i].importedSheet = index }
+        guard let media else { return result }
+        func condition(_ inner: MediaQuery?) -> MediaQuery? { MediaQuery.combining(media, inner) }
+        for i in result.rules.indices { result.rules[i].media = condition(result.rules[i].media) }
+        for i in result.registrations.indices {
+            result.registrations[i].media = condition(result.registrations[i].media)
         }
-        for i in result.keyframes.indices where result.keyframes[i].layer != .unlayered {
-            let path = result.keyframes[i].layer.path.map { ids[$0] }
-            result.keyframes[i].layer = Layer(path: path)
-        }
+        for i in result.keyframes.indices { result.keyframes[i].media = condition(result.keyframes[i].media) }
+        for i in result.fontFaces.indices { result.fontFaces[i].media = condition(result.fontFaces[i].media) }
         return result
     }
 }

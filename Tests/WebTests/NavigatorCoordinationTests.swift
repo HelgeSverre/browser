@@ -49,16 +49,6 @@ final class TestPermissionProvider: ScriptPermissionProvider, Sendable {
     }
 }
 
-/// Runs document tasks until `done`. A host reply posted from another thread
-/// is not pending document work, so this waits for it between tasks.
-func runTasks(on page: Page, session: BrowserSession, until done: () -> Bool) async throws {
-    for _ in 0..<400 where !done() {
-        if try await page.runDueTask(session: session) == nil {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-    }
-}
-
 private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
     struct Stub: Sendable {
         let status: Int
@@ -158,7 +148,6 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
         _ script: String,
         url: URL,
         session: BrowserSession = BrowserSession(),
-        maxTicks: Int = 200,
         configure: (Page) -> Void = { _ in }
     ) async throws -> String {
         let page = Page(
@@ -179,13 +168,7 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
         configure(page)
         defer { page.close() }
         try await page.prepare(session: session)
-        for _ in 0..<maxTicks {
-            if page.title != "pending" { break }
-            let ran = try await page.runDueTask(session: session)
-            if ran == nil {
-                try await Task.sleep(for: .milliseconds(5))
-            }
-        }
+        try await waitForResult(on: page, session: session)
         #expect(page.diagnostics.isEmpty, Comment(rawValue: "diagnostics: \(page.diagnostics)"))
         return page.title
     }
@@ -643,8 +626,7 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
             await held;
             """,
             url: origin,
-            session: session,
-            maxTicks: 200
+            session: session
         )
         #expect(result == "ok", Comment(rawValue: result))
     }
@@ -835,8 +817,7 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
             assertEq((await navigator.storage.estimate()).usage, 0, "reclaim removed bytes");
             """,
             url: origin,
-            session: session,
-            maxTicks: 400
+            session: session
         )
         #expect(worker == "ok", Comment(rawValue: worker))
     }

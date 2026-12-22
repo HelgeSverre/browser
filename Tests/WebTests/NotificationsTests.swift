@@ -274,7 +274,7 @@ struct NotificationsTests {
         page.permissions = provider
         defer { page.close() }
         try await page.prepare(session: session)
-        try await runTasks(on: page, session: session) { page.title.hasPrefix("default|") }
+        try await waitForResult(on: page, session: session) { $0.title.hasPrefix("default|") }
         #expect(page.diagnostics.isEmpty)
         let state = reply == .prompt ? "prompt" : permission
         #expect(page.title == "default|\(permission)|\(permission)|\(permission)|\(state)|\(shown)")

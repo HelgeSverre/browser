@@ -122,6 +122,102 @@ import Testing
         #expect(page.diagnostics.isEmpty)
     }
 
+    /// A frame's scripts run before its page joins the tab's audio.
+    @Test(arguments: [true, false])
+    func videoInALoadingFrameStaysSilentUntilTheTabControlsIt(isTabMuted: Bool) async throws {
+        let url = URL(string: "https://example.test/")!
+        let page = Page(html: "", url: url)
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        if isTabMuted { page.toggleAudioMute() }
+        try await activate(page, session)
+
+        var context = page.inlineFrameContext.descendant(
+            embeddedBy: url,
+            sandboxedOrigin: false,
+            allowsForms: true,
+            allowedNavigation: .unrestricted,
+            name: "",
+            sessionStorage: page.sessionStorage
+        )
+        context.window = WindowIdentity(embedder: page.windowDocument)
+        let child = Page(
+            html: "<video preload=none src=clip.mp4></video>",
+            url: url,
+            scripting: true,
+            navigationContext: .sameSite,
+            inlineFrameContext: context
+        )
+        defer { child.close() }
+        let hints = try #require(page.framePolicy?.network?.clientHints)
+        try await child.prepare(
+            response: Response(data: Data(), url: url, status: 200, mimeType: "text/html"),
+            hintContainer: hints.policy?.container(allow: "autoplay", src: url, sandboxed: false),
+            session: session,
+            viewport: nil,
+            screen: nil,
+            network: DocumentNetwork(navigation: nil, hints: hints),
+            timeOrigin: .now
+        )
+        let bridge = try #require(child.scripts)
+        let output = RecordingVideo()
+        bridge.video.makeOutput = { _, _, _, callback in
+            output.notify = callback
+            return output
+        }
+        _ = try bridge.context.evaluate("document.querySelector('video').play()")
+        try await drain(child, session)
+        output.notify?(.ready(duration: 4, naturalSize: CGSize(width: 32, height: 24), hasAudio: true))
+        output.notify?(.playing)
+        try await drain(child, session)
+        #expect(output.playing && output.muted)
+        #expect(!page.isPlayingAudio)
+
+        page.audio.attachDescendant(child.audio)
+        #expect(output.playing && output.muted == isTabMuted)
+        #expect(page.isPlayingAudio && page.isAudible == !isTabMuted)
+        page.toggleAudioMute()
+        #expect(output.muted == !isTabMuted)
+    }
+
+    @Test func activationInsideAFrameAllowsASilentStreamWithoutDelegation() async throws {
+        let page = Page(
+            html: """
+                <iframe allow="autoplay 'none'" srcdoc="<video></video><script>
+                const video = document.querySelector('video');
+                video.srcObject = new MediaStream();
+                const play = () => {
+                  video.play().catch(error => { document.title += error.name + '/'; });
+                  document.title += video.paused + '/';
+                };
+                play();
+                document.onkeydown = () => setTimeout(play);
+                </script>"></iframe>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let deadline = ContinuousClock.now + .seconds(10)
+        while page.inlineFrames.values.first?.page.title.contains("Error") != true, .now < deadline {
+            if try await page.runDueTask(session: session) == nil {
+                try await Task.sleep(for: .milliseconds(1))
+            }
+        }
+        let frame = try #require(page.inlineFrames.values.first).page
+        #expect(frame.title == "true/NotAllowedError/")
+        try await activate(page, session, in: frame)
+        while frame.title == "true/NotAllowedError/", .now < deadline {
+            if try await page.runDueTask(session: session) == nil {
+                try await Task.sleep(for: .milliseconds(1))
+            }
+        }
+        try await drain(page, session)
+        #expect(frame.title == "true/NotAllowedError/false/")
+    }
+
     @Test(arguments: ["innerHTML", "insertAdjacentHTML"])
     func insertedVideoSelectsItsSourceWithoutAScriptReference(method: String) async throws {
         let page = Page(
@@ -247,9 +343,9 @@ import Testing
         #expect(page.diagnostics.isEmpty)
     }
 
-    private func activate(_ page: Page, _ session: BrowserSession) async throws {
+    private func activate(_ page: Page, _ session: BrowserSession, in target: Page? = nil) async throws {
         let input = DocumentInput(
-            documentID: ObjectIdentifier(page.document),
+            documentID: ObjectIdentifier((target ?? page).document),
             action: .key(KeyboardEventDetails(key: "Enter", code: "Enter"), down: true)
         )
         _ = try await page.runDueTask(session: session, input: input)

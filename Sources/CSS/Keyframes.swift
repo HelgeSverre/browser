@@ -15,7 +15,7 @@ struct KeyframesRule: Sendable {
 
     let name: String
     var layer: Layer
-    let media: MediaQuery?
+    var media: MediaQuery?
     let origin: Origin
     private let frames: [(offset: Double, frame: Frame)]
 

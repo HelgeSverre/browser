@@ -122,7 +122,7 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
 
     private let notify: @Sendable (VideoOutputEvent) -> Void
     private let synchronizer = AVSampleBufferRenderSynchronizer()
-    private let audioRenderer = AVSampleBufferAudioRenderer()
+    private var audioRenderer = AVSampleBufferAudioRenderer()
     private let feed = DispatchQueue(label: "browser.media-source.feed")
     private let feedKey = DispatchSpecificKey<Bool>()
     private let frames = Mutex<[Frame]>([])
@@ -198,11 +198,31 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
 
     func setOutputDevice(_ routingID: String?) throws {
         try serialized {
+            guard !stopped, audioRenderer.audioOutputDeviceUniqueID != routingID else { return }
+            guard let routingID else {
+                resetAudioRenderer()
+                return
+            }
             audioRenderer.audioOutputDeviceUniqueID = routingID
-            guard routingID == nil || audioRenderer.audioOutputDeviceUniqueID == routingID else {
+            guard audioRenderer.audioOutputDeviceUniqueID == routingID else {
                 throw ScriptAudioOutputError.notReadable
             }
         }
+    }
+
+    /// A renderer uses the default output until it is given a device. Its
+    /// setter raises for nil, so only a new renderer can return to the default.
+    private func resetAudioRenderer() {
+        let previous = audioRenderer
+        audioRenderer = AVSampleBufferAudioRenderer()
+        audioRenderer.isMuted = previous.isMuted
+        audioRenderer.volume = previous.volume
+        previous.flush()
+        synchronizer.removeRenderer(previous, at: .invalid, completionHandler: nil)
+        synchronizer.addRenderer(audioRenderer)
+        // The new renderer needs the samples that the old one had queued.
+        audio.seek(to: currentTime, video: false)
+        service()
     }
 
     func buffered(for stream: Stream) -> [ClosedRange<Double>] {

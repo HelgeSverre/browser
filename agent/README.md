@@ -5,6 +5,7 @@ Work from a [GitHub issue](https://github.com/HelgeSverre/browser/issues) with a
 * [Research synthesis](research/README.md) links the individual reports.
 * [Pinned inputs](specs) carry source links, notices and checksums. Preserve upstream bytes. Review changes to generator inputs and output together.
 * Keep website captures and their assets outside Git. Place local comparisons in ignored `agent/output/sites/` or set `ACCEPTANCE_FIXTURES`. The [comparison plan](fixtures/acceptance.json) pins only metadata and manifest hashes. Use tiny self-authored, single-file examples for regressions. Never load reference pixels, recorded Chrome geometry or site-specific rules into the browser.
+* [`agent/worktree`](worktree) manages up to eight reusable worktrees in the ignored `.worktrees/`, about 2.4 GB each when fully built. After merging, the integrator runs `agent/worktree warm` to build `origin/main` in the free ones. `list` shows who holds a slot; `gc` lists idle build output in other worktrees, and `gc --delete` removes it.
 * [Release procedure](release.md) covers tag checks and signing.
 * [Driving the built shell](qa/README.md) repeats the live run of the shell with real input: test pages, a local server and a driver for the accessibility tree, keys and the pointer.
 * [Remote browser automation](automation.md) documents `--remote-debugging-port`, `--headless`, CDP (`agent-browser`), and WebDriver BiDi (`browse`).

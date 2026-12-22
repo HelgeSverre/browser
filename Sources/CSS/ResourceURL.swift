@@ -54,8 +54,7 @@ private func beginsURLFunction(_ css: String, at index: String.Index) -> Bool {
     return cursor < css.endIndex && css[cursor] == "("
 }
 
-private func parseURLFunction(_ css: String, from start: String.Index) -> (value: String, end: String.Index)?
-{
+func parseURLFunction(_ css: String, from start: String.Index) -> (value: String, end: String.Index)? {
     guard beginsURLFunction(css, at: start) else { return nil }
     var index = css.index(start, offsetBy: 4)
     skipCSSWhitespace(css, &index)

@@ -35,9 +35,10 @@ final class ScriptBridge {
     let mediaEndRequests = ScriptMediaRequests<Void>()
     let displayCaptureRequests = ScriptMediaRequests<Result<ScriptDisplayCaptureResult, any Error>>()
     let audioOutputRequests = ScriptMediaRequests<Result<ScriptAudioOutputDevice, any Error>>()
+    let webAudio = ScriptWebAudioTasks()
     lazy var mediaRequests: [any ScriptMediaRequestQueue] = [
         mediaCapturePermissions, displayCaptureRequests, audioOutputRequests, mediaEndRequests,
-        permissionGate,
+        permissionGate, webAudio,
     ]
     /// Set by the browser shell after it has recorded a per-origin media grant.
     /// It remains nil for every document until that explicit decision is made.
@@ -371,8 +372,9 @@ final class ScriptBridge {
         selection.install(in: self)
         mediaSources.install(in: self)
         ScriptBeacon.install(on: shared.navigator, in: self)
+        let streams = ScriptMedia.installStreams(in: self, domException: shared.domException)
         if policy.isSecureContext {
-            ScriptMedia.install(on: shared.navigator, in: self, domException: shared.domException)
+            ScriptMedia.install(on: shared.navigator, in: self, using: streams)
             ScriptCookieStore.install(in: self)
             let clipboardObject = ScriptClipboard.install(in: self)
             let navigatorObject = shared.navigator.object

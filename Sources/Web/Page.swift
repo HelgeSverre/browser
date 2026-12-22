@@ -89,13 +89,13 @@ public final class Page {
     public var styles: String { authorSheets.current.text }
     private struct SheetCacheKey: Equatable {
         let identifier: ObjectIdentifier
-        let css: String
+        let content: StyleSheetContent
         let base: URL
         let referrerPolicy: ReferrerPolicy?
     }
 
     private struct ParsedAuthorSheetVariants {
-        let css: String
+        let content: StyleSheetContent
         var sheets: [MediaPreferences: ParsedAuthorStyleSheet]
 
         func sheet(for preferences: MediaPreferences) -> ParsedAuthorStyleSheet? {
@@ -113,7 +113,7 @@ public final class Page {
     }
     package var isFullscreenDisplayMode: Bool { fullscreenDisplayMode }
     private var composedSheet: (inputs: [SheetCacheKey], sheet: StyleSheet)?
-    private var shadowSheets: [[String]: StyleSheet] = [:]
+    private var shadowSheets: [[StyleSheetContent]: StyleSheet] = [:]
     package private(set) var authorSheetParseCount = 0
     private(set) var screenMetrics = ScreenMetrics(size: .zero)
     package private(set) var windowMetrics = WindowMetrics()
@@ -168,19 +168,15 @@ public final class Page {
         let main = documentStyleSheet(snapshot)
         // Shadow roots sharing the same ordered sources can share the parsed
         // cascade. Selector matching still happens against each actual tree.
-        var active: [[String]: StyleSheet] = [:]
+        var active: [[StyleSheetContent]: StyleSheet] = [:]
         var scopes: [ObjectIdentifier: StyleSheet] = [:]
         for (id, shadow) in snapshot.shadows {
-            let sources = shadow.inputs.map(\.css)
+            let sources = shadow.inputs.map(\.content)
             let sheet =
                 active[sources] ?? shadowSheets[sources]?.resized(to: viewportWidth)
                 ?? LayoutEngine.styleSheet(
                     authorSheets: sources.map {
-                        StyleSheet.parseAuthorSheet(
-                            $0,
-                            viewportWidth: viewportWidth,
-                            preferences: mediaPreferences
-                        )
+                        $0.parse(viewportWidth: viewportWidth, preferences: mediaPreferences)
                     },
                     scriptingEnabled: scriptingEnabled,
                     viewportWidth: viewportWidth
@@ -203,7 +199,7 @@ public final class Page {
         let inputs = snapshot.inputs.map {
             SheetCacheKey(
                 identifier: $0.identifier,
-                css: $0.css,
+                content: $0.content,
                 base: $0.source?.href ?? inlineBase,
                 referrerPolicy: $0.source?.referrerPolicy
             )
@@ -212,16 +208,20 @@ public final class Page {
         let preferences = mediaPreferences
         let parsed = snapshot.inputs.map { input -> ParsedAuthorStyleSheet in
             active.insert(input.identifier)
-            if let cached = parsedAuthorSheets[input.identifier], cached.css == input.css,
+            if let cached = parsedAuthorSheets[input.identifier], cached.content == input.content,
                 let sheet = cached.sheet(for: preferences)
             {
                 return sheet
             }
             let source = input.source
-            let report: (String, Int, Int) -> Void = { [console, url] name, line, column in
-                // Media wrappers, rewritten URLs and CSSOM edits have no source map.
+            let report: StyleSheetContent.Report = { [console, url] name, line, column, imported in
+                // Rewritten URLs and CSSOM edits have no source map.
                 var position: PageConsole.Position?
-                if let source, input.css == source.source, !source.rebased {
+                if let imported {
+                    if !imported.rebased {
+                        position = .init(address: imported.href.absoluteString, line: line, column: column)
+                    }
+                } else if let source, input.content.css == source.source, !source.rebased {
                     if let href = source.href {
                         position = .init(address: href.absoluteString, line: line, column: column)
                     } else if let start = source.node.sourceStart {
@@ -241,17 +241,17 @@ public final class Page {
                 )
             }
             let sheet =
-                linkedSheetPreparation?.sheet(for: input, unsupported: report)
-                ?? StyleSheet.parseAuthorSheet(
-                    input.css,
+                linkedSheetPreparation?.sheet(for: input, report: report)
+                ?? input.content.parse(
                     viewportWidth: viewportWidth,
                     preferences: preferences,
-                    unsupported: report
+                    report: report
                 )
             var sheets =
-                parsedAuthorSheets[input.identifier].flatMap { $0.css == input.css ? $0.sheets : nil } ?? [:]
+                parsedAuthorSheets[input.identifier]
+                .flatMap { $0.content == input.content ? $0.sheets : nil } ?? [:]
             sheets[preferences] = sheet
-            parsedAuthorSheets[input.identifier] = .init(css: input.css, sheets: sheets)
+            parsedAuthorSheets[input.identifier] = .init(content: input.content, sheets: sheets)
             authorSheetParseCount += 1
             return sheet
         }
@@ -263,13 +263,15 @@ public final class Page {
         }
         documentFonts?.referrers.removeAll(keepingCapacity: true)
         let bound = zip(snapshot.inputs, parsed).map { input, sheet in
-            sheet.resolvingFontSources { source in
-                let href = input.source?.href
+            sheet.resolvingFontSources { source, index in
+                let imported = index.flatMap { input.content.imports?.sheets[$0] }
+                let href = imported?.href ?? input.source?.href
+                let policy = imported?.referrerPolicy ?? input.source?.referrerPolicy
                 guard let target = Resources.resolve(source, relativeTo: href ?? inlineBase) else {
                     return source
                 }
                 let key = target.absoluteString
-                documentFonts?.referrers[key] = href.map { ($0, input.source?.referrerPolicy) }
+                documentFonts?.referrers[key] = href.map { ($0, policy) }
                 return key
             }
         }
@@ -1233,6 +1235,7 @@ public final class Page {
         now: @escaping @Sendable () -> ContinuousClock.Instant
     ) async throws {
         close()
+        if windowDocument.window.embedder != nil { audio.muteUntilAttached() }
         documentNetwork = network
         documentReferrer = policies.referrer
         // Headless renders use the initial output canvas as a fixed virtual display.
@@ -1345,28 +1348,46 @@ public final class Page {
         defer { if !prepared { fonts.close() } }
         // Discover hints in parser order, before waiting for blocking stylesheets.
         var discoveryPolicy = policy
-        var sheetSettings = [network.clientHints]
         discoveryPolicy.network = network.snapshot()
+        var sheetPolicies = [discoveryPolicy]
         baseHref = nil
-        var sheets: [ObjectIdentifier: Resources.SheetRequest] = [:]
+        var sheetOwners: [StyleSheetLoader.Owner] = []
+        var sheetNodes: [(node: Node, text: String?)] = []
         for node in elements {
             switch node.tag {
             case "base"
             where node.namespace == .html && baseHref == nil && node.root(composed: false) === document:
                 baseHref = node["href"]
             case "meta" where node.root(composed: false) === document:
+                var changed = false
                 if let update = metadata[ObjectIdentifier(node)], let current = discoveryPolicy.network {
                     let next = current.snapshot()
                     update.apply(to: &next.clientHints)
                     discoveryPolicy.network = next
-                    sheetSettings.append(next.clientHints)
+                    changed = true
                 }
-                discoveryPolicy.applyParserPolicy(node)
+                if discoveryPolicy.applyParserPolicy(node) || changed {
+                    sheetPolicies.append(discoveryPolicy)
+                }
+            case "style" where node.isStyleSheetOwner && DocumentStyleSheets.isCSS(node):
+                let text = node.textContent
+                let css = authorSheets.styleText(text)
+                guard !ImportPrelude(css: css).imports.isEmpty else { break }
+                sheetNodes.append((node, text))
+                sheetOwners.append(.style(css: css, base: linkBaseURL, policy: sheetPolicies.count - 1))
             case "link":
                 if let link = DocumentStyleSheets.Link(node),
                     let url = Resources.resolve(link.href, relativeTo: linkBaseURL)
                 {
-                    sheets[ObjectIdentifier(node)] = .init(url: url, settings: sheetSettings.count - 1)
+                    let request = StyleSheetRequest(
+                        link,
+                        nonce: node.policyNonce,
+                        url: url,
+                        document: resources.base,
+                        policy: discoveryPolicy
+                    )
+                    sheetNodes.append((node, nil))
+                    sheetOwners.append(.link(request, policy: sheetPolicies.count - 1))
                 }
                 fonts.preloads.discover(
                     node,
@@ -1377,13 +1398,22 @@ public final class Page {
             default: break
             }
         }
-        let addresses = Set(sheets.values)
-        let fetched = try await resources.fetchStyleSheets(addresses, settings: sheetSettings).filter {
-            Self.supportsStyleSheet($0.value)
-        }
+        var sheetLoader = StyleSheetLoader(
+            resources: resources,
+            policies: sheetPolicies,
+            opaqueOrigin: sandboxedOrigin
+        )
+        let loadedSheets = try await sheetLoader.load(sheetOwners)
         await progress(.stylesLoaded)
         guard documentFonts === fonts else { throw CancellationError() }
-        if fetched.count != addresses.count { record(.resourceLoadFailure) }
+        if loadedSheets.contains(where: \.failed) { record(.resourceLoadFailure) }
+        var sheets: [ObjectIdentifier: StyleSheetLoader.Loaded] = [:]
+        for ((node, text), loaded) in zip(sheetNodes, loadedSheets) {
+            sheets[ObjectIdentifier(node)] = loaded
+            if let text, let imports = loaded.imports {
+                authorSheets.setImports(imports, of: node, source: text)
+            }
+        }
         let bridge = needsScripts ? try installScripts(policy: policy, session: session) : nil
         if bridge != nil { inlineFrameContext.acceptMessages(in: windowDocument) }
         if let bridge, !automationOptions.preloadScripts.isEmpty {
@@ -1394,7 +1424,25 @@ public final class Page {
             }
         }
         // Publish in parser order. Links sharing one request also share one timing entry.
-        var reportedSheets: Set<Resources.SheetRequest> = []
+        var reportedSheets: Set<StyleSheetLoader.Key> = []
+        func reportSheets(of node: Node) {
+            guard let transfers = sheets[ObjectIdentifier(node)]?.transfers, !transfers.isEmpty else {
+                return
+            }
+            let media = node["media"] ?? ""
+            let blocking =
+                node.parent?.tag == "head"
+                && (media.isEmpty
+                    || MediaQuery(media, preferences: mediaPreferences)
+                        .matches(viewportWidth: viewportWidth, viewportHeight: viewportHeight))
+            for transfer in transfers where reportedSheets.insert(transfer.key).inserted {
+                recordStyleSheetTiming(
+                    transfer.response,
+                    initiator: transfer.isImport ? "css" : "link",
+                    renderBlocking: blocking
+                )
+            }
+        }
         var pendingFrameScripts: [Node] = []
         var deferred: [(Node, DocumentScript, ScriptPolicy)] = []
         var original = elements.makeIterator()
@@ -1405,24 +1453,17 @@ public final class Page {
             if node.tag == "video", node.namespace == .html { _ = bridge?.video.element(for: node) }
             switch node.tag {
             case "style":
+                reportSheets(of: node)
                 activateStyleSheet(node)
             case "link":
-                var externalSheet: DocumentStyleSheets.Sheet?
-                if let path = sheets[ObjectIdentifier(node)],
-                    let response = fetched[path]
-                {
-                    if reportedSheets.insert(path).inserted {
-                        let media = node["media"] ?? ""
-                        let blocking =
-                            node.parent?.tag == "head"
-                            && (media.isEmpty
-                                || MediaQuery(media, preferences: mediaPreferences)
-                                    .matches(viewportWidth: viewportWidth, viewportHeight: viewportHeight))
-                        recordStyleSheetTiming(response, renderBlocking: blocking)
+                reportSheets(of: node)
+                let loaded = sheets[ObjectIdentifier(node)]
+                activateStyleSheet(
+                    node,
+                    externalSheet: loaded?.sheet.map {
+                        .init(node: node, external: $0, imports: loaded?.imports)
                     }
-                    externalSheet = styleSheet(for: node, response: response)
-                }
-                activateStyleSheet(node, externalSheet: externalSheet)
+                )
             case "meta" where node.root(composed: false) === document:
                 metadata[ObjectIdentifier(node)]?.apply(to: &network.clientHints)
                 if let bridge {
@@ -1477,9 +1518,9 @@ public final class Page {
             try document.dispatchEvent(DOMEvent(type: "readystatechange"))
         }
         if pendingFrameScripts.isEmpty { try await runTask(using: bridge, session: session, interactive) }
-        if !deferred.isEmpty, !fetched.isEmpty {
+        if !deferred.isEmpty, loadedSheets.contains(where: { $0.sheet != nil }) {
             let inputs = authorSheets.current.inputs.filter {
-                $0.source?.href != nil && parsedAuthorSheets[$0.identifier]?.css != $0.css
+                $0.source?.href != nil && parsedAuthorSheets[$0.identifier]?.content != $0.content
             }
             linkedSheetPreparation = LinkedSheetPreparation(
                 inputs,
@@ -1631,10 +1672,14 @@ public final class Page {
         prepared = true
     }
 
-    private func recordStyleSheetTiming(_ response: Response, renderBlocking: Bool) {
+    private func recordStyleSheetTiming(
+        _ response: Response,
+        initiator: String = "link",
+        renderBlocking: Bool
+    ) {
         guard permitsScripting,
             let timing = PerformanceTimeline.ResourceTiming(
-                element: "link",
+                element: initiator,
                 response: response,
                 client: url,
                 clock: scripts?.performance.clock ?? PerformanceClock(now: frameClock, origin: timeOrigin),
@@ -1647,20 +1692,6 @@ public final class Page {
         } else {
             pendingSheetTimings.append(timing)
         }
-    }
-
-    private func styleSheet(for node: Node, response: Response) -> DocumentStyleSheets.Sheet {
-        let original = String(decoding: response.data, as: UTF8.self)
-        let source = Self.rebaseStyleSheet(original, at: response.url)
-        let sameOrigin = !sandboxedOrigin && !response.crossedOrigin && matchesCSPOrigin(response.url, url)
-        return DocumentStyleSheets.Sheet(
-            node: node,
-            source: source,
-            href: response.url,
-            originClean: response.isCORS || sameOrigin,
-            rebased: source != original,
-            referrerPolicy: response.referrerPolicy ?? .strictOriginWhenCrossOrigin
-        )
     }
 
     private func activateStyleSheet(_ node: Node, externalSheet: DocumentStyleSheets.Sheet? = nil) {
@@ -2130,7 +2161,7 @@ public final class Page {
             let hasVideo = scripts.video.observeTasks(wake)
             fetching =
                 fetching || scripts.fetches.hasPending
-                || scripts.workers?.hasPending == true || hasAudio || hasVideo
+                || scripts.workers?.hasPending == true || scripts.webAudio.hasPending || hasAudio || hasVideo
             if waitForPaint {
                 scripts.scrollWake = wake
                 scripts.intersectionObservers.wake = wake
@@ -2880,9 +2911,10 @@ public final class Page {
         using bridge: ScriptBridge
     ) throws {
         guard scripts === bridge, authorSheets.hasCurrentRequest(for: node) else { return }
-        if case .success(let response) = result, Self.supportsStyleSheet(response) {
+        if case .success(let response) = result, response.isStyleSheet {
             recordStyleSheetTiming(response, renderBlocking: false)
-            activateStyleSheet(node, externalSheet: styleSheet(for: node, response: response))
+            let external = ExternalStyleSheet(response, client: (url, sandboxedOrigin))
+            activateStyleSheet(node, externalSheet: .init(node: node, external: external))
             bridge.needsLayout = true
             try node.dispatchEvent(DOMEvent(type: "load"))
             return
@@ -3375,16 +3407,6 @@ public final class Page {
             image.width == width, image.height == height
         else { return nil }
         return BitmapMip.image(from: image, maximumSide: maximumSide, keepCropSource: keepCropSource)
-    }
-
-    private static func supportsStyleSheet(_ response: Response) -> Bool {
-        guard response.url.isWebAddress else {
-            // Local files have no media type metadata and use the stylesheet default.
-            return response.mimeType == "text/css" || (response.url.isFileURL && response.mimeType == nil)
-        }
-        if let type = response.mimeType { return type == "text/css" }
-        // The stylesheet default applies to absent or invalid metadata unless Fetch requires nosniff.
-        return !response.requiresNoSniff
     }
 
     /// External styles resolve relative references against the sheet's final response URL.

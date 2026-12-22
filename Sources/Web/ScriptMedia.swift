@@ -367,6 +367,7 @@ final class ScriptMediaTrack: ScriptEventTarget {
     func registerInput(in bridge: ScriptBridge) {
         guard let sourceLease else { return }
         bridge.activeInputLeases.add(sourceLease)
+        bridge.webAudio.permissionChanged()
         sourceLease.observeEnd(in: bridge)
     }
     private var remoteAudioOutput: RemoteAudioOutput?
@@ -679,7 +680,7 @@ private final class ScriptMediaDeviceBox {
     }
 }
 
-/// W3C Media Capture and Streams bindings for secure Window realms. The shell
+/// W3C Media Capture and Streams bindings for Window realms. The shell
 /// must provide a capture provider before any hardware can be queried or opened.
 enum ScriptMedia {
     static let canvasCaptureElementSlot = JSHostSlot("canvasCaptureElement")
@@ -690,11 +691,18 @@ enum ScriptMedia {
     private static let streamTrackEventPrototype = JSHostSlot("mediaStreamTrackEventPrototype")
     private static let streamTrackEventTrack = JSHostSlot("mediaStreamTrackEventTrack")
 
-    static func install(
-        on navigator: Navigator.Installed,
+    struct StreamInterfaces {
+        fileprivate let track: JSObject
+        fileprivate let stream: JSObject
+        fileprivate let constraintError: JSObject?
+    }
+
+    /// Tracks and streams exist in every Window realm. Only device access
+    /// requires a secure context.
+    static func installStreams(
         in bridge: ScriptBridge,
         domException: JSHostExceptionType?
-    ) {
+    ) -> StreamInterfaces {
         let context = bridge.context
         let constraintError = installOverconstrainedError(in: context, inheriting: domException)
         let trackPrototype = installTrack(
@@ -712,15 +720,28 @@ enum ScriptMedia {
         bridge.canvases.installCaptureTrack(inheriting: trackPrototype)
         ScriptWebAudio.install(in: bridge)
         installTrackEvent(in: context, events: bridge.events)
+        return StreamInterfaces(
+            track: trackPrototype,
+            stream: streamPrototype,
+            constraintError: constraintError
+        )
+    }
+
+    static func install(
+        on navigator: Navigator.Installed,
+        in bridge: ScriptBridge,
+        using interfaces: StreamInterfaces
+    ) {
+        let context = bridge.context
         let devicePrototypes = installDeviceInfo(in: context)
         baseDevicePrototype[context.globalObject] = .object(devicePrototypes.device)
         let devices = installDevices(
             in: context,
             bridge: bridge,
-            streamPrototype: streamPrototype,
-            trackPrototype: trackPrototype,
+            streamPrototype: interfaces.stream,
+            trackPrototype: interfaces.track,
             devicePrototype: devicePrototypes.input,
-            constraintError: constraintError
+            constraintError: interfaces.constraintError
         )
         ScriptDisplayCapture.install(on: devices, in: bridge)
         ScriptAudioOutput.install(on: devices, in: bridge)

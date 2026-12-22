@@ -80,26 +80,4 @@ struct ScriptRTCPeerConnectionConnectivityTests {
         #expect(state[5] == "0")
         #expect(page.diagnostics.isEmpty)
     }
-
-    private func waitForResult(on page: Page, session: BrowserSession) async throws {
-        let deadline = ContinuousClock.now + .seconds(4)
-        let (signals, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        defer { wake.finish() }
-        var iterator = signals.makeAsyncIterator()
-
-        while page.title == "pending", ContinuousClock.now < deadline {
-            let (nextDeadline, _) = page.observeTasks(wake)
-            if let nextDeadline, nextDeadline <= .now {
-                _ = try await page.runDueTask(session: session)
-                continue
-            }
-            let target = min(nextDeadline ?? deadline, deadline)
-            let alarm = Task {
-                try? await Task.sleep(until: target, clock: .continuous)
-                wake.yield()
-            }
-            _ = await iterator.next()
-            alarm.cancel()
-        }
-    }
 }

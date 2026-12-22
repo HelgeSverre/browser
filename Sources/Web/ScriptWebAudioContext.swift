@@ -1,0 +1,434 @@
+import Foundation
+import JavaScript
+import Synchronization
+import WebRTC
+
+/// The rendering graph behind one BaseAudioContext. Script edits it on the
+/// document thread, and live rendering advances it under the same lock.
+class ScriptAudioGraph: @unchecked Sendable {
+    let identifier = UUID()
+    let sampleRate: Double
+    private let graphLock = NSLock()
+    private var graph: AudioGraph
+
+    init(sampleRate: Double) {
+        self.sampleRate = sampleRate
+        graph = AudioGraph(sampleRate: sampleRate)
+    }
+
+    /// The body must not release a node handle, whose teardown takes the lock.
+    final func withGraph<Result>(_ body: (inout AudioGraph) throws -> Result) rethrows -> Result {
+        try graphLock.withLock { try body(&graph) }
+    }
+
+    final var currentTime: Double {
+        synchronize()
+        return withGraph { $0.currentTime }
+    }
+
+    /// Bring a graph that nobody is rendering up to the present, before script
+    /// reads or edits it. Must not be called from within `withGraph`.
+    func synchronize() {}
+
+    /// Stop rendering for good. Nothing is delivered afterwards.
+    func close() {}
+}
+
+/// Keeps one graph node available to script. Dropping the handle lets the
+/// graph discard the node as soon as nothing audible depends on it.
+class ScriptAudioNode: @unchecked Sendable {
+    let graph: ScriptAudioGraph
+    let id: AudioGraph.NodeID
+
+    init(
+        _ processor: AudioGraph.Processor,
+        in graph: ScriptAudioGraph,
+        inputs: Int,
+        channels: AudioGraph.Channels = .init(),
+        params: [AudioGraph.Param] = []
+    ) {
+        self.graph = graph
+        id = graph.withGraph { $0.add(processor, inputs: inputs, channels: channels, params: params) }
+    }
+
+    deinit { graph.withGraph { $0.release(id) } }
+
+    final func connect(to node: ScriptAudioNode, input: Int = 0) {
+        graph.withGraph { $0.connect(id, to: node.id, input: input) }
+    }
+}
+
+final class ScriptWebAudioOscillator: ScriptAudioNode, @unchecked Sendable {
+    init(context: ScriptAudioGraph, waveform: AudioWaveform = .sine) {
+        let nyquist = Float(context.sampleRate / 2)
+        super.init(
+            .oscillator(AudioOscillator(waveform: waveform)),
+            in: context,
+            inputs: 0,
+            params: [
+                .init(default: 440, range: -nyquist...nyquist, isCompound: true),
+                .init(default: 0, range: -153_600...153_600, isCompound: true),
+            ]
+        )
+    }
+
+    func start(at time: Double = 0) throws {
+        try graph.withGraph { graph in
+            guard !graph.isStarted(id) else {
+                throw JSHostException("InvalidStateError", "The source has already started")
+            }
+            graph.start(id, at: time)
+        }
+    }
+}
+
+/// The live graph of an AudioContext. No speaker output exists yet. MediaStream
+/// destinations being read are rendered in step with their stream. Without one,
+/// a started context renders into a silent sink that follows the clock.
+///
+/// Only a playing source or a stream needs the timer. While neither exists,
+/// time passes without any work until script looks at the graph.
+///
+/// The render cadence is ten milliseconds, which is the native frame duration
+/// accepted by the RTP audio packetizer at the stream sample rate.
+final class ScriptWebAudioContext: ScriptAudioGraph, @unchecked Sendable {
+    /// The rate of every MediaStream destination, whatever the context rate is.
+    static let sampleRate = 48_000
+    static let framesPerRender = 480
+
+    enum Change: Sendable {
+        case state
+        case ended([AudioGraph.NodeID])
+    }
+
+    private struct WeakDestination { weak var source: ScriptWebAudioDestinationSource? }
+
+    private let lock = NSLock()
+    private let automaticallyRenders: Bool
+    private var observer: (@Sendable (Change) -> Void)?
+    private var destinations: [WeakDestination] = []
+    private var timer: DispatchSourceTimer?
+    private var timestamp: UInt32 = 0
+    private var isClosed = false
+    private var isSuspended = false
+    /// The context was allowed to start, with or without a stream consumer.
+    private var isStarted = false
+    private var reported = (isRunning: false, isBusy: false)
+    /// Where the silent sink began to follow the clock. It stands still during
+    /// system sleep, as an audio device does.
+    private var anchor: (time: SuspendingClock.Instant, frame: Int)?
+    /// Rendered mono samples not delivered yet, all `pendingCount` long.
+    private var pending: [AudioGraph.NodeID: [Float]] = [:]
+    private var pendingCount = 0
+    /// Where the next stream frame falls within the pending samples.
+    private var position = 0.0
+
+    init(automaticallyRenders: Bool = true, sampleRate: Double = Double(ScriptWebAudioContext.sampleRate)) {
+        self.automaticallyRenders = automaticallyRenders
+        super.init(sampleRate: sampleRate)
+    }
+
+    deinit { timer?.cancel() }
+
+    var currentState: String {
+        lock.withLock { isClosed ? "closed" : isRunning ? "running" : "suspended" }
+    }
+
+    /// Something other than the passing of time can still reach script or a stream.
+    var isBusy: Bool { lock.withLock { hasWork } }
+
+    /// The timer runs. An idle context has none.
+    var isRendering: Bool { lock.withLock { timer != nil } }
+
+    /// Requires the lock.
+    private var isRunning: Bool { !isClosed && !isSuspended && (isStarted || hasConsumer) }
+
+    /// Requires the lock.
+    private var hasConsumer: Bool { destinations.contains { $0.source?.hasHandlers == true } }
+
+    /// Requires the lock.
+    private var hasWork: Bool { isRunning && (hasConsumer || withGraph { $0.isPlaying }) }
+
+    /// Changes arrive on whichever thread caused them.
+    func observe(_ observer: @escaping @Sendable (Change) -> Void) {
+        lock.withLock { self.observer = observer }
+    }
+
+    func makeDestination() -> ScriptWebAudioDestinationSource {
+        let destination = ScriptWebAudioDestinationSource(context: self)
+        lock.withLock {
+            destinations.removeAll { $0.source == nil }
+            destinations.append(WeakDestination(source: destination))
+        }
+        return destination
+    }
+
+    /// The caller has checked that the context is allowed to start.
+    func start() {
+        lock.withLock { isStarted = true }
+        updateRendering()
+    }
+
+    func setSuspended(_ value: Bool) {
+        lock.withLock { isSuspended = value }
+        updateRendering()
+    }
+
+    override func close() {
+        let sources = lock.withLock { () -> [ScriptWebAudioDestinationSource] in
+            guard !isClosed else { return [] }
+            isClosed = true
+            defer { destinations = [] }
+            return destinations.compactMap(\.source)
+        }
+        sources.forEach { $0.suspendOutput() }
+        updateRendering()
+    }
+
+    func updateRendering() {
+        let (stopped, notify) = lock.withLock { () -> (DispatchSourceTimer?, (@Sendable (Change) -> Void)?) in
+            skipIdleTime()
+            let current = (isRunning: isRunning, isBusy: hasWork)
+            if !current.isRunning || hasConsumer {
+                anchor = nil
+            } else if anchor == nil {
+                anchor = (.now, withGraph { $0.frame })
+                pending = [:]
+                pendingCount = 0
+                position = 0
+            }
+            var stopped: DispatchSourceTimer?
+            if current.isBusy, automaticallyRenders, timer == nil {
+                let timer = DispatchSource.makeTimerSource(queue: .global(qos: .userInitiated))
+                timer.schedule(deadline: .now(), repeating: .milliseconds(10))
+                timer.setEventHandler { [weak self] in self?.render() }
+                self.timer = timer
+                timer.resume()
+            } else if !current.isBusy {
+                stopped = timer
+                timer = nil
+            }
+            defer { reported = current }
+            return (stopped, current == reported ? nil : observer)
+        }
+        stopped?.setEventHandler {}
+        stopped?.cancel()
+        notify?(.state)
+    }
+
+    override func synchronize() { lock.withLock { skipIdleTime() } }
+
+    /// Requires the lock.
+    private func skipIdleTime() {
+        guard let anchor, timer == nil else { return }
+        let target = frame(at: .now, from: anchor)
+        withGraph { graph in
+            if !graph.isPlaying { graph.skip(to: target) }
+        }
+    }
+
+    private func frame(
+        at time: SuspendingClock.Instant,
+        from anchor: (time: SuspendingClock.Instant, frame: Int)
+    ) -> Int {
+        anchor.frame + Int((time - anchor.time) / .seconds(1) * sampleRate)
+    }
+
+    /// Requires the lock. Returns the sources that finished.
+    private func renderSilently() -> [AudioGraph.NodeID]? {
+        guard let anchor else { return nil }
+        let now = SuspendingClock.now
+        let target = frame(at: now, from: anchor)
+        return withGraph { graph in
+            // A graph too heavy to keep up falls behind, as it would on a
+            // device. Catching up without a bound would hold the lock forever.
+            let limit = min(target, graph.frame + Int(sampleRate / 20))
+            var ended: [AudioGraph.NodeID] = []
+            while graph.isPlaying, graph.frame + AudioGraph.quantum <= limit { ended += graph.render() }
+            if limit < target { self.anchor = (now, graph.frame) }
+            return ended
+        }
+    }
+
+    /// Render the next ten milliseconds for every stream being read, or
+    /// whatever the clock calls for when there is none.
+    func render() {
+        if let ended = lock.withLock({ renderSilently() }) {
+            if !ended.isEmpty { lock.withLock { observer }?(.ended(ended)) }
+            if !isBusy { updateRendering() }
+            return
+        }
+        guard let work = lock.withLock({ renderFrames() }) else {
+            updateRendering()
+            return
+        }
+        for (source, samples) in work.output {
+            guard
+                let pcm = try? RTCPCMFrame(samples: samples, sampleRate: Self.sampleRate, channelCount: 1)
+            else { continue }
+            source.deliver(.audio(pcm, timestamp: work.timestamp))
+        }
+        if !work.ended.isEmpty { lock.withLock { observer }?(.ended(work.ended)) }
+    }
+
+    private struct Work {
+        var output: [(ScriptWebAudioDestinationSource, [Int16])]
+        var timestamp: UInt32
+        var ended: [AudioGraph.NodeID]
+    }
+
+    /// Requires the lock.
+    private func renderFrames() -> Work? {
+        guard !isClosed, !isSuspended else { return nil }
+        let sources = destinations.compactMap(\.source).filter(\.hasHandlers)
+        guard !sources.isEmpty else { return nil }
+        let identifiers = sources.map(\.id)
+        let step = sampleRate / Double(Self.sampleRate)
+        let end = position + Double(Self.framesPerRender) * step
+        // Interpolating the last frame also reads the sample after it.
+        let needed = max(Int((end - step).rounded(.up)) + 1, Int(end))
+        pending = pending.filter { identifiers.contains($0.key) }
+        for id in identifiers where pending[id] == nil {
+            pending[id] = [Float](repeating: 0, count: pendingCount)
+        }
+        var ended: [AudioGraph.NodeID] = []
+        withGraph { graph in
+            while pendingCount < needed {
+                ended += graph.render()
+                for id in identifiers {
+                    var mono = AudioBus(channelCount: 1)
+                    mono.add(graph.output(of: id), interpretation: .speakers)
+                    pending[id]! += mono.samples
+                }
+                pendingCount += AudioGraph.quantum
+            }
+        }
+        let output = sources.map { source in
+            let samples = pending[source.id]!
+            return (
+                source,
+                (0..<Self.framesPerRender).map { frame -> Int16 in
+                    let place = position + Double(frame) * step
+                    let index = Int(place)
+                    var sample = Double(samples[index])
+                    let fraction = place - Double(index)
+                    if fraction > 0 { sample += (Double(samples[index + 1]) - sample) * fraction }
+                    guard !sample.isNaN else { return 0 }
+                    return Int16((min(max(sample, -1), 1) * Double(Int16.max)).rounded())
+                }
+            )
+        }
+        let consumed = Int(end)
+        for id in identifiers { pending[id]!.removeFirst(consumed) }
+        pendingCount -= consumed
+        position = end - Double(consumed)
+        defer { timestamp &+= UInt32(Self.framesPerRender) }
+        return Work(output: output, timestamp: timestamp, ended: ended)
+    }
+}
+
+/// Feeds a MediaStream track from a graph node. The track keeps the source,
+/// and with it the context, for as long as it can still be read.
+final class ScriptWebAudioDestinationSource: ScriptAudioNode, ScriptMediaRawFrameSource, @unchecked Sendable {
+    private let context: ScriptWebAudioContext
+    private let lock = NSLock()
+    private var handlers: [UUID: (RTCTrackRawFrame) -> Void] = [:]
+    private var outputSuspended = false
+    private var stopped = false
+
+    fileprivate init(context: ScriptWebAudioContext) {
+        self.context = context
+        super.init(.destination, in: context, inputs: 1, channels: .init(count: 2, mode: .explicit))
+    }
+
+    var audioSettings: ScriptAudioSettings? {
+        .init(
+            sampleRate: Double(ScriptWebAudioContext.sampleRate),
+            sampleSize: Int(MemoryLayout<Int16>.size * 8),
+            channelCount: 1,
+            latency: Double(ScriptWebAudioContext.framesPerRender) / Double(ScriptWebAudioContext.sampleRate)
+        )
+    }
+
+    var hasHandlers: Bool { lock.withLock { !handlers.isEmpty && !outputSuspended && !stopped } }
+
+    func addRawFrameHandler(_ handler: @escaping (RTCTrackRawFrame) -> Void) -> UUID {
+        let identifier = UUID()
+        lock.withLock { handlers[identifier] = handler }
+        context.updateRendering()
+        return identifier
+    }
+
+    func removeRawFrameHandler(_ identifier: UUID) {
+        _ = lock.withLock { handlers.removeValue(forKey: identifier) }
+        context.updateRendering()
+    }
+
+    fileprivate func deliver(_ frame: RTCTrackRawFrame) {
+        let handlers = lock.withLock { stopped || outputSuspended ? [] : Array(handlers.values) }
+        handlers.forEach { $0(frame) }
+    }
+
+    fileprivate func suspendOutput() { lock.withLock { outputSuspended = true } }
+
+    func stop() {
+        let didStop = lock.withLock { () -> Bool in
+            guard !stopped else { return false }
+            stopped = true
+            handlers.removeAll()
+            return true
+        }
+        if didStop { context.updateRendering() }
+    }
+}
+
+/// The graph of an OfflineAudioContext, rendered once and as fast as possible.
+final class ScriptOfflineAudioGraph: ScriptAudioGraph, @unchecked Sendable {
+    struct Result: Sendable {
+        let channels: [[Float]]
+        /// Sources in the order in which they finished.
+        let ended: [AudioGraph.NodeID]
+        fileprivate let graph: AudioGraph
+    }
+
+    let channelCount: Int
+    let length: Int
+    private let isCancelled = Atomic(false)
+
+    init(channelCount: Int, length: Int, sampleRate: Double) {
+        self.channelCount = channelCount
+        self.length = length
+        super.init(sampleRate: sampleRate)
+    }
+
+    override func close() { isCancelled.store(true, ordering: .relaxed) }
+
+    /// Renders the graph as it is now. Later edits do not reach the result.
+    /// The completion runs on the rendering thread, and never after `close()`
+    /// was seen between two quanta.
+    func render(_ destination: AudioGraph.NodeID, completion: @escaping @Sendable (Result) -> Void) {
+        let snapshot = withGraph { $0 }
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            var graph = snapshot
+            var channels = Array(repeating: [Float](repeating: 0, count: length), count: channelCount)
+            var ended: [AudioGraph.NodeID] = []
+            while graph.frame < length {
+                guard !isCancelled.load(ordering: .relaxed) else { return }
+                let start = graph.frame
+                ended += graph.render()
+                let output = graph.output(of: destination)
+                guard output.isActive else { continue }
+                let count = min(AudioGraph.quantum, length - start)
+                for channel in channels.indices {
+                    channels[channel].replaceSubrange(
+                        start..<start + count,
+                        with: output.channel(channel).prefix(count)
+                    )
+                }
+            }
+            completion(Result(channels: channels, ended: ended, graph: graph))
+        }
+    }
+
+    func adopt(_ result: Result) { withGraph { $0.adoptProgress(of: result.graph) } }
+}

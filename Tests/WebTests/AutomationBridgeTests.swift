@@ -606,7 +606,7 @@ struct AutomationBridgeTests {
                 awaitPromise: true,
                 returnByValue: true,
                 session: session,
-                timeout: .seconds(5)
+                timeout: eventWaitLimit
             )
             #expect(io.exceptionDetails == nil)
             if case .double(let ratio) = io.result.value {

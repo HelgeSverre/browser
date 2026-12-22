@@ -59,36 +59,6 @@ struct Resources: Sendable {
         return URLRecord.resolve(reference, relativeTo: base)
     }
 
-    /// A link discovered before an opt-in can select a different response
-    /// from a later link with the same href, including after a redirect.
-    struct SheetRequest: Sendable, Hashable, Comparable {
-        let url: URL
-        let settings: Int
-
-        static func < (lhs: Self, rhs: Self) -> Bool {
-            if lhs.settings != rhs.settings { return lhs.settings < rhs.settings }
-            return lhs.url.absoluteString < rhs.url.absoluteString
-        }
-    }
-
-    func fetchStyleSheets(_ requests: Set<SheetRequest>, settings: [ClientHintContext]) async throws
-        -> [SheetRequest: Response]
-    {
-        try await fetch(
-            requests,
-            resolving: { $0 },
-            using: { [self] request in
-                try await load(
-                    request.url,
-                    inspector: network?.source(.styleSheet, from: base),
-                    collectTiming: true,
-                    defaultAccept: Self.styleSheetAccept,
-                    hints: settings[request.settings]
-                )
-            }
-        )
-    }
-
     func fetch(_ references: Set<String>, using request: @escaping @Sendable (URL) async throws -> Response)
         async throws -> [String: Response]
     {
@@ -168,36 +138,37 @@ struct Resources: Sendable {
     }
 
     func styleSheet(
-        _ address: String?,
-        link: DocumentStyleSheets.Link,
+        _ request: StyleSheetRequest,
         policy: ScriptPolicy,
         blob: BlobURLStore.Blob? = nil
     ) async throws -> Response {
-        guard let address, let target = URL(string: address) else { throw URLError(.badURL) }
+        let target = request.url
         if target.scheme?.lowercased() == "blob" {
-            let inspector = network?.source(.styleSheet, from: base)
+            let inspector = network?.source(.styleSheet, from: request.referrer)
             let hop = inspector?.begin(target)
             guard let resolved = blob ?? policy.blobURLs.resolve(target.absoluteString),
                 let response = resolved.response(url: target, range: nil),
-                policy.allowsResolvedBlobStyleSheet(target)
+                policy.allowsResolvedBlobStyleSheet(target, nonce: request.nonce)
             else {
                 let error = BrowserSessionError.policyRejected
                 hop?.fail(error)
                 throw error
             }
-            try response.verifyScriptIntegrity(link.integrity, from: base)
+            try response.verifyScriptIntegrity(request.integrity, from: base)
             hop?.finish(response)
             return response
         }
-        let credentials = target.isWebAddress ? link.credentials : nil
+        let credentials = target.isWebAddress ? request.credentials : nil
         return try await linkedResource(
             target,
             kind: .styleSheet,
-            boundary: policy.styleSheetPolicy(cors: credentials != nil),
+            boundary: policy.styleSheetPolicy(cors: credentials != nil, nonce: request.nonce),
             credentials: credentials,
-            referrer: (base, link.referrerPolicy ?? policy.referrerPolicy),
-            integrity: link.integrity,
-            hints: policy.network?.clientHints
+            referrer: (request.referrer, request.referrerPolicy),
+            integrity: request.integrity,
+            hints: policy.network?.clientHints,
+            opaqueOrigin: policy.opaqueOrigin,
+            credentialless: policy.isCredentialless
         )
     }
 
@@ -208,7 +179,9 @@ struct Resources: Sendable {
         credentials: ScriptCredentials?,
         referrer: (source: URL, policy: ReferrerPolicy),
         integrity: String,
-        hints: ClientHintContext?
+        hints: ClientHintContext?,
+        opaqueOrigin: Bool = false,
+        credentialless: Bool = false
     ) async throws -> Response {
         try Task.checkCancellation()
         let inspector = network?.source(kind, from: referrer.source)
@@ -224,7 +197,9 @@ struct Resources: Sendable {
             collectTiming: kind == .styleSheet,
             referrer: referrer,
             defaultAccept: kind == .styleSheet ? Self.styleSheetAccept : nil,
-            hints: hints
+            hints: hints,
+            opaqueOrigin: opaqueOrigin,
+            credentialless: credentialless
         )
         try response.verifyScriptIntegrity(integrity, from: base)
         return response
@@ -372,7 +347,9 @@ struct Resources: Sendable {
         referrer: (source: URL, policy: ReferrerPolicy)? = nil,
         imageWidth: Int? = nil,
         defaultAccept: String? = nil,
-        hints override: ClientHintContext? = nil
+        hints override: ClientHintContext? = nil,
+        opaqueOrigin: Bool = false,
+        credentialless: Bool = false
     ) async throws -> Response {
         var hints = override ?? clientHints
         hints?.imageWidth = imageWidth
@@ -381,6 +358,7 @@ struct Resources: Sendable {
             response = try await session.fetchScriptResource(
                 url,
                 from: base,
+                opaqueOrigin: opaqueOrigin,
                 credentials: credentials,
                 referrer: referrer.map { RequestReferrer($0.source, policy: $0.policy) },
                 requestPolicy: policy,
@@ -407,7 +385,8 @@ struct Resources: Sendable {
                 defaultAccept: defaultAccept,
                 inspector: inspector,
                 clientHints: hints,
-                timingForDocument: collectTiming
+                timingForDocument: collectTiming,
+                credentialless: credentialless
             )
         }
         guard (200..<300).contains(response.status) else { throw URLError(.badServerResponse) }

@@ -102,7 +102,7 @@ No commit, branch or PR: the probe lives outside the checkout and was not merged
 |---|---|
 | Uncommitted work in `Sources/CSS` and `Sources/Web` (Map 2, Plans 1 and 3) | Stale. `git status` at `748c01c1` shows `Tests/WebTests/PageTests.swift` and `agent/specs/wpt/MANIFEST.json` modified and four untracked files under `agent/specs/wpt/tests/css/css-syntax/`. No plan slice touches them. |
 | `Tools/Bundle.swift` copies no resource bundles | True. It copies the binary (`Tools/Bundle.swift:39-42`) and the icon (`:56-59`), and writes the plist (`:43-51`). Tokens and icons must be code. |
-| The bundle id literal is banned in `Sources/` | True. `helgesverre` is line 2 of `agent/fixtures/site-markers.txt`, and the scan reads every file under `Sources` and `Tests` (`Tests/BrowserTests/SourceIndependenceTests.swift:8-31`). |
+| The bundle id literal is banned in `Sources/` | True. `helgesverre` is line 2 of `agent/fixtures/site-markers.txt`, and the scan reads every file under `Sources` and `Tests` (`Tests/SourceIndependenceTests/SourceIndependenceTests.swift`). |
 | Debug and installed bundles share one bundle id | True. One `identifier` serves both (`Tools/Bundle.swift:5`, `:44`), and CI asserts it for the development bundle (`.github/workflows/ci.yml:48`). See section 4. |
 | A `--profile=<dir>` flag will not be read as an address | True. `initialAddress` skips arguments starting with `-` (`Sources/Browser/App/Browser.swift:32-34`). |
 | "About 20" title assertions to migrate | 15 `window?.title` uses in `Tests/BrowserTests/Viewport/ViewportTests.swift`. The tests also use `tab.window` for events and first responder (`:283`, `:301`, `:398`, `:459`), `tab.close()` (`:150` and 9 more, including `:390`, `:453`, `:490`), `tabGroup` (`:464`), `selectTab` (`:476`, `:482`), `browser.tabs ==` (`:405`, `:493`) and `window.title` after a tab close (`:495`). |
@@ -156,7 +156,7 @@ No commit, branch or PR: the probe lives outside the checkout and was not merged
 
 - **Two model targets, not one.** The strip model needs no persistence and `Store` needs no tab types; `Browser` instantiates the session store itself.
 - **Dependencies:** `Browser` depends on the three libraries and the engine, and gains one new engine edge, `HTML`, for bookmark import (today: `Web`, `Rendering`, `Networking`, `Layout`, `DOM`, `Package.swift:35-38`). The integrator adds it in M0. The three libraries depend on nothing in the package. No engine target gains an edge.
-- **Enforcement:** one parameterised case in `Tests/BrowserTests/SourceIndependenceTests.swift` scans import lines as an allowlist.
+- **Enforcement:** one parameterised case in `Tests/SourceIndependenceTests/SourceIndependenceTests.swift` scans import lines as an allowlist.
   - Only `Sources/Browser`, `Sources/Gallery`, `Tests/BrowserTests` and each library's own test directory may import `Interface`, `Workspace` or `Profile`.
   - Every other directory under `Sources` fails on those imports and on `SwiftUI`. This covers `Graphics`, `Commands`, `PixelTest`, `Snapshot`, `SpecGen`, `JavaScriptShell`, `JavaScriptTesting` and any target added later.
   - `Sources/Interface`: no package modules.
@@ -180,7 +180,7 @@ The targets stay as in the table. Folders inside a target only group its files.
   - `Sources/Browser`: `App` (entry point, menus, theme bridge), `Window` (window, chrome, page container), `Tabs`, `Address`, `Bookmarks`, `Pages` (start page, settings, favorites), `Developer` (console and network tools), `Session`, `Viewport` (the web view: content actor, input, scrolling, selection, keyboard navigation, history, link status).
   - `Sources/Interface`: `Tokens`, `Foundation` (`KitView`, `InteractiveView`, `KitControl`, theme root), `Controls`, `Lists`, `Panels`, `Menus`, `Tabs`, `Developer`.
   - `Workspace`, `Profile` and `Gallery` stay flat, with 5 to 14 files each.
-  - Test targets mirror the source folders, and keep their shared helpers in `Support/`. `SourceIndependenceTests.swift` stays at the root of `Tests/BrowserTests` because it finds the repository from `#filePath`.
+  - Test targets mirror the source folders, and keep their shared helpers in `Support/`. `SourceIndependenceTests.swift` stays at the root of its own target, `Tests/SourceIndependenceTests`, because it finds the repository from `#filePath`. That target depends on no package module, so the check runs without building the engine or `Browser`.
 - **One primary type per file, named after it:**
   - Every public or internal class, actor and protocol has its own file, and so does a value type with tests of its own.
   - A kit component keeps its `XState`, `XAppearance` and `XStyle` with it. A type also keeps its small model types and the private helpers only it uses.
@@ -464,7 +464,7 @@ public enum Elevation { static func popover(_: Theme) -> Shadow; static func too
 
 **Preview and sample data**
 - `swift run Gallery` opens boards mirroring the kit files (Tokens, Controls, Menus, Tabs, Settings rows), dark and light side by side. `--render <dir>` writes PNGs; `--probe <dir>` writes the region measurements of section 8.
-- `Sources/Gallery` is scanned by `SourceIndependenceTests` like all of `Sources` (`SourceIndependenceTests.swift:8-31`). Gallery boards, tests, default bookmarks and start-page tiles use neutral names only (`example.org`, "Reading", "Work").
+- `Sources/Gallery` is scanned by `SourceIndependenceTests` like all of `Sources` (`noSiteIdentifiersOrFixturePaths`). Gallery boards, tests, default bookmarks and start-page tiles use neutral names only (`example.org`, "Reading", "Work").
 - `agent/design/` is outside the scan. Before the kit is committed there, M0 greps it for every line of `agent/fixtures/site-markers.txt` and for real site names, and replaces hits with neutral names (D2).
 
 ## 6. Window chrome
