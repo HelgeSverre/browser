@@ -6,8 +6,9 @@ import Testing
 
 @Suite("WebRTC peer connection transport")
 struct ScriptRTCPeerConnectionConnectivityTests {
-    @Test(.timeLimit(.minutes(1)))
-    func exchangedHostCandidatesConnectTwoDocumentPeerConnections() async throws {
+    /// `waitForResult` limits the wait. A time limit on the test would also count the time before its
+    /// page gets a first turn on the threads it shares with the other tests.
+    @Test func exchangedHostCandidatesConnectTwoDocumentPeerConnections() async throws {
         let session = BrowserSession()
         let page = Page(
             html: """
