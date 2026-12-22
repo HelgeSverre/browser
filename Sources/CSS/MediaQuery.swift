@@ -96,6 +96,11 @@ public struct MediaQuery: Sendable {
         )
     }
 
+    static func combining(_ outer: MediaQuery?, _ inner: MediaQuery?) -> MediaQuery? {
+        guard let outer, let inner else { return outer ?? inner }
+        return outer.combined(with: inner)
+    }
+
     private init(expression: MediaQueryExpression, usesDisplayMode: Bool = false) {
         self.expression = expression
         self.usesDisplayMode = usesDisplayMode

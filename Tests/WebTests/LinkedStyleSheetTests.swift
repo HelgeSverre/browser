@@ -212,10 +212,221 @@ struct LinkedStyleSheetTests {
         #expect(LinkedSheetProtocol.requests.withLock { $0.isEmpty })
     }
 
-    private func prepareLinks(_ html: String, beforeDelivery: String? = nil) async throws -> Page {
+    @Test("Parser-inserted links honor the policy, credentials mode and integrity of their element")
+    func parserInsertedLinksApplyRequestPolicy() async throws {
+        let denied = try await prepareLinks(
+            """
+            <link rel=stylesheet href="/direct.css">
+            <meta name=referrer content=no-referrer>
+            <meta http-equiv="Content-Security-Policy" content="style-src https://other.example.test">
+            <link rel=stylesheet href="/same-final.css">
+            <link rel=stylesheet href="https://other.example.test/opaque.css">
+            """
+        )
+        #expect(denied.diagnostics == [.resourceLoadFailure])
+        #expect(
+            LinkedSheetProtocol.requests.withLock { Set($0) } == [
+                "origin.example.test/direct.css", "other.example.test/opaque.css",
+            ]
+        )
+        #expect(LinkedSheetProtocol.referrers.withLock { $0["other.example.test/opaque.css"] } == nil)
+
+        let checked = try await prepareLinks(
+            """
+            <link rel=stylesheet integrity="sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" href="/direct.css">
+            <link rel=stylesheet crossorigin href="https://other.example.test/plain.css">
+            <link rel=stylesheet crossorigin href="https://other.example.test/opaque.css">
+            <script>
+              document.title = [document.styleSheets.length, document.styleSheets[0].cssRules.length].join("|");
+            </script>
+            """,
+            routes: ["other.example.test/plain.css": .init("p { color: red }")]
+        )
+        #expect(checked.diagnostics == [.resourceLoadFailure])
+        #expect(checked.title == "1|1")
+    }
+
+    @Test("Imports negotiate CSS, resolve against the final URL and survive failed siblings")
+    func importsLoadThroughTheStyleSheetPolicy() async throws {
+        let page = try await prepareLinks(
+            """
+            <link rel=stylesheet href="/entry.css"><p>sample</p>
+            <script>
+              const sheet = document.styleSheets[0], style = getComputedStyle(document.querySelector("p"));
+              const read = () => [sheet.cssRules.length, style.color, style.width, style.height].join("|");
+              document.title = read();
+              sheet.insertRule("p { height: 17px }", 1);
+              document.title += "/" + read();
+            </script>
+            """,
+            routes: [
+                "origin.example.test/entry.css": .init(status: 302, headers: ["Location": "/theme/main.css"]),
+                "origin.example.test/theme/main.css": .init(
+                    """
+                    @import "part.css"; @import url(module.css); @import "missing.css";
+                    p { color: red }
+                    """
+                ),
+                "origin.example.test/theme/part.css": .init(
+                    "@import '../shared/deep.css'; p { color: blue; width: 21px }",
+                    negotiated: true
+                ),
+                "origin.example.test/theme/module.css": .init(
+                    "p { height: 90px }",
+                    headers: ["Content-Type": "text/javascript"]
+                ),
+                "origin.example.test/shared/deep.css": .init("p { width: 5px; height: 13px }"),
+            ]
+        )
+        #expect(page.diagnostics == [.resourceLoadFailure])
+        #expect(page.title == "1|rgb(255, 0, 0)|21px|13px/2|rgb(255, 0, 0)|21px|17px")
+        let accepts = LinkedSheetProtocol.accepts.withLock { $0 }
+        let referrers = LinkedSheetProtocol.referrers.withLock { $0 }
+        for (path, referrer) in [
+            ("theme/part.css", "theme/main.css"), ("theme/module.css", "theme/main.css"),
+            ("shared/deep.css", "theme/part.css"),
+        ] {
+            #expect(accepts["origin.example.test/" + path] == "text/css,*/*;q=0.1")
+            #expect(referrers["origin.example.test/" + path] == "https://origin.example.test/" + referrer)
+        }
+    }
+
+    @Test("Inline imports use the document base, end at cycles and skip unsupported conditions")
+    func inlineImportsTerminate() async throws {
+        let page = try await prepareLinks(
+            """
+            <base href="/folder/">
+            <style>
+              @import "first.css" layer(low); @import "second.css" screen;
+              @import "unused.css" supports(unknown-property: 1);
+              p { color: green }
+              @import "late.css";
+            </style>
+            <p>sample</p>
+            <script>
+              const style = getComputedStyle(document.querySelector("p"));
+              const imports = performance.getEntriesByType("resource").map(entry => entry.initiatorType);
+              document.title = [style.color, style.width, style.height, new Set(imports).size, imports[0]].join("|");
+            </script>
+            """,
+            routes: [
+                "origin.example.test/folder/first.css": .init(
+                    "@import 'first.css#again'; @import 'second.css'; p { width: 11px; height: 12px }"
+                ),
+                "origin.example.test/folder/second.css": .init(
+                    "@import 'redirect.css'; p { width: 31px; color: red }"
+                ),
+                "origin.example.test/folder/redirect.css": .init(
+                    status: 302,
+                    headers: ["Location": "second.css"]
+                ),
+            ]
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "rgb(0, 128, 0)|31px|12px|1|css")
+        #expect(
+            LinkedSheetProtocol.requests.withLock { Set($0) } == [
+                "origin.example.test/folder/first.css", "origin.example.test/folder/second.css",
+                "origin.example.test/folder/redirect.css",
+            ]
+        )
+    }
+
+    @Test("Content security policy checks imports where their owner was parsed")
+    func policyBlocksImports() async throws {
+        let page = try await prepareLinks(
+            """
+            <meta http-equiv="Content-Security-Policy" content="style-src https://other.example.test">
+            <style>
+              @import "/direct.css"; @import "https://other.example.test/nested.css";
+              p { width: 7px }
+            </style>
+            <p>sample</p>
+            """,
+            routes: [
+                "other.example.test/nested.css": .init(
+                    "@import 'https://origin.example.test/direct.css'; p { height: 19px }"
+                )
+            ],
+            beforeDelivery: """
+                const style = getComputedStyle(document.querySelector("p"));
+                document.title = [style.color, style.width, style.height].join("|");
+                """
+        )
+        #expect(page.title == "rgb(0, 0, 0)|7px|19px")
+        #expect(page.diagnostics == [.resourceLoadFailure])
+        #expect(LinkedSheetProtocol.requests.withLock { $0 } == ["other.example.test/nested.css"])
+    }
+
+    @Test("The media of an owner applies to its imports")
+    func ownerMediaIncludesImports() async throws {
+        let page = try await prepareLinks(
+            """
+            <style>p { height: 10px }</style>
+            <link rel=stylesheet href="/wide.css" media="(min-width: 400px)">
+            <p id=target>sample</p>
+            """,
+            routes: [
+                "origin.example.test/wide.css": .init(
+                    "@import 'tall.css' (max-width: 600px); p { width: 9px }"
+                ),
+                "origin.example.test/tall.css": .init("p { height: 40px }"),
+            ]
+        )
+        let target = try #require(page.document.descendants.first { $0["id"] == "target" })
+        for (width, height) in [(300, 10), (500, 40), (700, 10)] as [(CGFloat, CGFloat)] {
+            let layout = page.layout(viewport: CGSize(width: width, height: 100))
+            #expect(layout.frames[ObjectIdentifier(target)]?.height == height)
+        }
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test("Identical shadow styles keep the imports loaded for each base URL")
+    func equalSourcesKeepSeparateImports() async throws {
+        let shadow =
+            "<template shadowrootmode=open><style>@import 'tone.css';</style><p>sample</p></template>"
+        let page = try await prepareLinks(
+            """
+            <div>\(shadow)</div><base href="/folder/"><div>\(shadow)</div>
+            <script>
+              document.title = [...document.querySelectorAll("div")]
+                .map(host => getComputedStyle(host.shadowRoot.querySelector("p")).height).join("|");
+            </script>
+            """,
+            routes: [
+                "origin.example.test/tone.css": .init("p { height: 14px }"),
+                "origin.example.test/folder/tone.css": .init("p { height: 28px }"),
+            ]
+        )
+        #expect(page.title == "14px|28px")
+    }
+
+    @Test("A stalled import neither hides its parent nor outlives the request timeout")
+    func stalledImportLeavesTheParentSheet() async throws {
+        let page = try await prepareLinks(
+            "<link rel=stylesheet href='/parent.css'><p>sample</p>",
+            routes: [
+                "origin.example.test/parent.css": .init("@import 'stalled.css'; p { height: 23px }"),
+                "origin.example.test/stalled.css": .init(stalled: true),
+            ],
+            requestTimeout: 0.2,
+            beforeDelivery: "document.title = getComputedStyle(document.querySelector('p')).height"
+        )
+        #expect(page.title == "23px")
+        #expect(page.diagnostics == [.resourceLoadFailure])
+    }
+
+    private func prepareLinks(
+        _ html: String,
+        routes: [String: LinkedSheetProtocol.Route] = [:],
+        requestTimeout: TimeInterval? = nil,
+        beforeDelivery: String? = nil
+    ) async throws -> Page {
         LinkedSheetProtocol.reset()
+        LinkedSheetProtocol.routes.withLock { $0 = routes }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [LinkedSheetProtocol.self]
+        if let requestTimeout { configuration.timeoutIntervalForRequest = requestTimeout }
         let session = BrowserSession(configuration: configuration)
         let page = Page(html: html, url: URL(string: "https://origin.example.test/document")!)
         try await page.prepare(session: session)
@@ -332,8 +543,36 @@ struct LinkedStyleSheetTests {
 private final class LinkedSheetProtocol: URLProtocol, @unchecked Sendable {
     static let requests = Mutex<[String]>([])
     static let accepts = Mutex<[String: String]>([:])
+    static let referrers = Mutex<[String: String]>([:])
+    /// Responses for one test, consulted before the shared ones.
+    static let routes = Mutex<[String: Route]>([:])
+
+    struct Route {
+        let status: Int
+        let headers: [String: String]
+        let body: String
+        /// Serves a script unless the request prefers CSS.
+        let negotiated: Bool
+        let stalled: Bool
+
+        init(
+            _ body: String = "",
+            status: Int = 200,
+            headers: [String: String] = [:],
+            negotiated: Bool = false,
+            stalled: Bool = false
+        ) {
+            self.status = status
+            self.headers = headers
+            self.body = body
+            self.negotiated = negotiated
+            self.stalled = stalled
+        }
+    }
 
     static func reset() {
+        routes.withLock { $0.removeAll() }
+        referrers.withLock { $0.removeAll() }
         requests.withLock { $0.removeAll() }
         accepts.withLock { $0.removeAll() }
     }
@@ -349,9 +588,23 @@ private final class LinkedSheetProtocol: URLProtocol, @unchecked Sendable {
         if let accept = request.value(forHTTPHeaderField: "Accept") {
             Self.accepts.withLock { $0[path] = accept }
         }
+        if let referrer = request.value(forHTTPHeaderField: "Referer") {
+            Self.referrers.withLock { $0[path] = referrer }
+        }
+        let route = Self.routes.withLock { $0[path] }
+        if route?.stalled == true { return }
         let response: HTTPURLResponse
         let data: Data
         switch (url.host, url.path) {
+        case _ where route != nil:
+            let prefersCSS = request.value(forHTTPHeaderField: "Accept")?.hasPrefix("text/css") == true
+            let script = route!.negotiated && !prefersCSS ? ["Content-Type": "text/javascript"] : [:]
+            response = httpResponse(
+                url,
+                status: route!.status,
+                headers: route!.headers.merging(script) { $1 }
+            )
+            data = Data(route!.body.utf8)
         case ("origin.example.test", "/warning.css"):
             response = httpResponse(url, status: 200)
             data = Data("p { linked-unknown: 1 }".utf8)

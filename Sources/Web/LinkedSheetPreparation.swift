@@ -4,18 +4,20 @@ import Synchronization
 /// Prepare only immutable CSS. The document still decides which sheets to
 /// consume and where to report their diagnostics on its first style read.
 final class LinkedSheetPreparation {
+    private typealias Warning = (String, Int, Int, ExternalStyleSheet?)
+
     private struct Result: Sendable {
         let sheet: ParsedAuthorStyleSheet
-        let warnings: [(String, Int, Int)]
+        let warnings: [Warning]
     }
 
     private final class Job: Sendable {
-        let css: String
+        let content: StyleSheetContent
         let preferences: MediaPreferences
         private let result = Mutex<Result?>(nil)
 
-        init(_ css: String, preferences: MediaPreferences) {
-            self.css = css
+        init(_ content: StyleSheetContent, preferences: MediaPreferences) {
+            self.content = content
             self.preferences = preferences
         }
 
@@ -24,9 +26,9 @@ final class LinkedSheetPreparation {
         func parse(at width: Double) -> Result {
             result.withLock { result in
                 if let result { return result }
-                var warnings: [(String, Int, Int)] = []
-                let sheet = StyleSheet.parseAuthorSheet(css, viewportWidth: width, preferences: preferences) {
-                    warnings.append(($0, $1, $2))
+                var warnings: [Warning] = []
+                let sheet = content.parse(viewportWidth: width, preferences: preferences) {
+                    warnings.append(($0, $1, $2, $3))
                 }
                 let parsed = Result(sheet: sheet, warnings: warnings)
                 result = parsed
@@ -42,7 +44,7 @@ final class LinkedSheetPreparation {
     init?(_ inputs: [DocumentStyleSheets.Input], viewportWidth: Double, preferences: MediaPreferences) {
         guard !inputs.isEmpty else { return nil }
         width = viewportWidth
-        let ordered = inputs.map { Job($0.css, preferences: preferences) }
+        let ordered = inputs.map { Job($0.content, preferences: preferences) }
         jobs = Dictionary(uniqueKeysWithValues: zip(inputs.map(\.identifier), ordered))
         worker = Task(executorPreference: DocumentExecutor.shared) {
             for job in ordered {
@@ -54,12 +56,12 @@ final class LinkedSheetPreparation {
 
     deinit { worker.cancel() }
 
-    func sheet(for input: DocumentStyleSheets.Input, unsupported: (String, Int, Int) -> Void)
+    func sheet(for input: DocumentStyleSheets.Input, report: StyleSheetContent.Report)
         -> ParsedAuthorStyleSheet?
     {
-        guard let job = jobs[input.identifier], job.css == input.css else { return nil }
+        guard let job = jobs[input.identifier], job.content == input.content else { return nil }
         let result = job.parse(at: width)
-        for (name, line, column) in result.warnings { unsupported(name, line, column) }
+        for (name, line, column, sheet) in result.warnings { report(name, line, column, sheet) }
         return result.sheet
     }
 }

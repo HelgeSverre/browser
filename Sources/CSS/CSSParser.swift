@@ -33,12 +33,27 @@ final class CSSParser {
         let depth: Int
     }
 
-    func parse(origin: Origin = .author, layers: inout LayerRegistry) -> ParsedStyleSheet {
+    /// `imports` holds a loaded sheet, or nil after a failure, for each statement
+    /// that `ImportPrelude` finds. Without a list every import is ignored.
+    func parse(
+        origin: Origin = .author,
+        layers: inout LayerRegistry,
+        media: String = "",
+        imports: [ParsedAuthorStyleSheet?]? = nil
+    ) -> ParsedStyleSheet {
         var parsed = ParsedStyleSheet()
+        let media = mediaQuery(media)
+        var start = input.startIndex
+        if let imports {
+            let prelude = ImportPrelude(input[...])
+            start = prelude.end
+            compose(prelude, sheets: imports, media: media, layers: &layers, into: &parsed)
+        }
         parseRules(
             input[...],
+            from: start,
             layer: .unlayered,
-            media: nil,
+            media: media,
             containers: [],
             layers: &layers,
             origin: origin,
@@ -48,8 +63,64 @@ final class CSSParser {
         return parsed
     }
 
+    private func mediaQuery(_ list: String) -> MediaQuery? {
+        let text = CSSComponentScanner.strippingComments(list).trimmingCSSWhitespace()
+        guard !text.isEmpty, text.asciiLowercased != "all" else { return nil }
+        let query = MediaQuery(text, preferences: preferences)
+        usesDisplayMode = usesDisplayMode || query.usesDisplayMode
+        return query
+    }
+
+    /// Imported rules precede the sheet's own and take their place in its layer
+    /// order, including the named layer of a sheet that failed to load.
+    private func compose(
+        _ prelude: ImportPrelude,
+        sheets: [ParsedAuthorStyleSheet?],
+        media: MediaQuery?,
+        layers: inout LayerRegistry,
+        into parsed: inout ParsedStyleSheet
+    ) {
+        var index = 0
+        for statement in prelude.statements {
+            switch statement {
+            case .layers(let names):
+                for name in names { _ = layers.resolve(name, in: .unlayered) }
+            case .sheet(let rule):
+                defer { index += 1 }
+                guard rule.isSupported else { continue }
+                let layer = rule.layer.flatMap { layers.resolve($0, in: .unlayered) } ?? .unlayered
+                guard index < sheets.count, let sheet = sheets[index] else { continue }
+                usesDisplayMode = usesDisplayMode || sheet.usesDisplayMode
+                parsed += sheet.imported(
+                    at: index,
+                    into: layer,
+                    media: MediaQuery.combining(media, mediaQuery(rule.media)),
+                    layers: &layers
+                )
+            }
+        }
+    }
+
+    static func topLevelPrelude(_ source: Substring) -> String {
+        var prelude = CSSComponentScanner.strippingComments(source).trimmingCSSWhitespace()
+        while prelude.hasPrefix("<!--") || prelude.hasPrefix("-->") {
+            prelude = prelude.dropFirst(prelude.hasPrefix("<!--") ? 4 : 3).trimmingCSSWhitespace()
+        }
+        return prelude
+    }
+
+    /// The names of an `@layer` statement, or nil if any of them is invalid.
+    static func layerNames(_ list: String) -> [String]? {
+        let names = splitTopLevel(list, separator: ",")
+        guard !names.isEmpty, !list.hasSuffix(","),
+            names.allSatisfy({ !$0.isEmpty && LayerRegistry.validName($0) })
+        else { return nil }
+        return names
+    }
+
     private func parseRules(
         _ source: Substring,
+        from start: String.Index? = nil,
         offset: Int = 0,
         layer: Layer,
         media: MediaQuery?,
@@ -63,7 +134,7 @@ final class CSSParser {
         var frames = [
             RuleFrame(
                 source: source,
-                index: source.startIndex,
+                index: start ?? source.startIndex,
                 offset: offset,
                 layer: layer,
                 media: media,
@@ -77,14 +148,11 @@ final class CSSParser {
                 frames.removeLast()
                 continue
             }
-            var prelude = CSSComponentScanner.strippingComments(source[frame.index..<boundary])
-                .trimmingCSSWhitespace()
-            if frame.depth == 0 {
-                while prelude.hasPrefix("<!--") || prelude.hasPrefix("-->") {
-                    prelude = prelude.dropFirst(prelude.hasPrefix("<!--") ? 4 : 3)
-                        .trimmingCSSWhitespace()
-                }
-            }
+            let text = source[frame.index..<boundary]
+            let prelude =
+                frame.depth == 0
+                ? Self.topLevelPrelude(text)
+                : CSSComponentScanner.strippingComments(text).trimmingCSSWhitespace()
             var nextIndex = source.index(after: boundary)
             let isAtRule = prelude.utf8.first == 0x40
             let keyword = isAtRule ? String(prelude.prefix(6)).asciiLowercased : ""
@@ -94,10 +162,7 @@ final class CSSParser {
             if source.utf8[boundary] == 0x3B {
                 // Statements and blocks establish order at their first appearance.
                 if isLayer {
-                    let names = splitTopLevel(String(suffix), separator: ",")
-                    if !names.isEmpty, !suffix.hasSuffix(","),
-                        names.allSatisfy({ !$0.isEmpty && LayerRegistry.validName($0) })
-                    {
+                    if let names = Self.layerNames(String(suffix)) {
                         if purpose == .cssOM {
                             let statement = "@layer " + names.joined(separator: ", ") + ";"
                             parsed.styleRules.append(
@@ -695,7 +760,7 @@ private func matching(
     CSSComponentScanner.matching(in: source, from: open, open: openCharacter, close: closeCharacter)
 }
 
-private func nextBlockBoundary(in source: Substring, from start: String.Index) -> String.Index? {
+func nextBlockBoundary(in source: Substring, from start: String.Index) -> String.Index? {
     var index = start
     while let boundary = CSSComponentScanner.ruleBoundary(in: source, from: index) {
         if source.utf8[boundary] == 0x7B { return boundary }

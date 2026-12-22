@@ -59,36 +59,6 @@ struct Resources: Sendable {
         return URLRecord.resolve(reference, relativeTo: base)
     }
 
-    /// A link discovered before an opt-in can select a different response
-    /// from a later link with the same href, including after a redirect.
-    struct SheetRequest: Sendable, Hashable, Comparable {
-        let url: URL
-        let settings: Int
-
-        static func < (lhs: Self, rhs: Self) -> Bool {
-            if lhs.settings != rhs.settings { return lhs.settings < rhs.settings }
-            return lhs.url.absoluteString < rhs.url.absoluteString
-        }
-    }
-
-    func fetchStyleSheets(_ requests: Set<SheetRequest>, settings: [ClientHintContext]) async throws
-        -> [SheetRequest: Response]
-    {
-        try await fetch(
-            requests,
-            resolving: { $0 },
-            using: { [self] request in
-                try await load(
-                    request.url,
-                    inspector: network?.source(.styleSheet, from: base),
-                    collectTiming: true,
-                    defaultAccept: Self.styleSheetAccept,
-                    hints: settings[request.settings]
-                )
-            }
-        )
-    }
-
     func fetch(_ references: Set<String>, using request: @escaping @Sendable (URL) async throws -> Response)
         async throws -> [String: Response]
     {
@@ -168,14 +138,13 @@ struct Resources: Sendable {
     }
 
     func styleSheet(
-        _ address: String?,
-        link: DocumentStyleSheets.Link,
+        _ request: StyleSheetRequest,
         policy: ScriptPolicy,
         blob: BlobURLStore.Blob? = nil
     ) async throws -> Response {
-        guard let address, let target = URL(string: address) else { throw URLError(.badURL) }
+        let target = request.url
         if target.scheme?.lowercased() == "blob" {
-            let inspector = network?.source(.styleSheet, from: base)
+            let inspector = network?.source(.styleSheet, from: request.referrer)
             let hop = inspector?.begin(target)
             guard let resolved = blob ?? policy.blobURLs.resolve(target.absoluteString),
                 let response = resolved.response(url: target, range: nil),
@@ -185,18 +154,18 @@ struct Resources: Sendable {
                 hop?.fail(error)
                 throw error
             }
-            try response.verifyScriptIntegrity(link.integrity, from: base)
+            try response.verifyScriptIntegrity(request.integrity, from: base)
             hop?.finish(response)
             return response
         }
-        let credentials = target.isWebAddress ? link.credentials : nil
+        let credentials = target.isWebAddress ? request.credentials : nil
         return try await linkedResource(
             target,
             kind: .styleSheet,
             boundary: policy.styleSheetPolicy(cors: credentials != nil),
             credentials: credentials,
-            referrer: (base, link.referrerPolicy ?? policy.referrerPolicy),
-            integrity: link.integrity,
+            referrer: (request.referrer, request.referrerPolicy),
+            integrity: request.integrity,
             hints: policy.network?.clientHints
         )
     }

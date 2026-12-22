@@ -818,6 +818,73 @@ struct StyleSheetTests {
         #expect(reordered["top"] == "2px")
     }
 
+    @Test(
+        "Imports are valid only before other rules",
+        arguments: [
+            ("@charset 'utf-8'; @layer base, top; @import 'a'; @import url(b) screen;", ["a", "b"]),
+            ("<!-- @import/**/url( \"a;b\" )layer; --> @import\"c\"", ["a;b", "c"]),
+            ("@unknown { p {} } $ { } @import bad; @import 'a';", ["a"]),
+            ("p {} @import 'a';", []),
+            ("@media print {} @import 'a';", []),
+            ("@namespace url(x); @import 'a';", []),
+            ("@import 'a'; @layer base; @import 'b';", ["a"]),
+            ("@layer base { @import 'a'; }", []),
+            ("@import 'a' { } p {}", []),
+        ]
+    )
+    func importPlacement(css: String, urls: [String]) {
+        #expect(StyleSheet.imports(in: css).map(\.url) == urls)
+    }
+
+    @Test("Imported rules take the layer, conditions and position of their import")
+    func importedRulesFollowTheirImport() {
+        func style(_ css: String, _ imports: [String?], width: Double = 320) -> [String: String] {
+            let parent = StyleSheet.parseAuthorSheet(
+                css,
+                imports: imports.map { $0.map { StyleSheet.parseAuthorSheet($0, viewportWidth: 320) } },
+                viewportWidth: 320
+            )
+            return StyleSheet(authorSheets: [parent], userAgent: "", viewportWidth: width)
+                .style(for: Node(tag: "p"))
+        }
+        let red = "p { color: red }"
+        let blue = "p { color: blue }"
+        // Position, then layer order. Unlayered rules win over any layer.
+        #expect(style("@import 'a'; @import 'b';", [red, blue])["color"] == "blue")
+        #expect(style("@import 'a'; p { color: teal }", [red])["color"] == "teal")
+        #expect(style("@import 'a'; @import 'b' layer;", [red, blue])["color"] == "red")
+        #expect(
+            style("@layer x, y; @import 'a' layer(y); @import 'b' LAYER( x );", [red, blue])["color"] == "red"
+        )
+        // A nested sheet's layers stay inside the layer of its import.
+        #expect(
+            style(
+                "@import 'a' layer(outer); @layer outer.inner { p { color: teal } }",
+                ["@layer inner { p { color: red; width: 2px } } @layer last { p { color: blue } }"]
+            )["color"] == "blue"
+        )
+        // A failed sheet still establishes its layer. An unsupported import does not.
+        let layers = "@layer late { p { color: red } } @layer early { p { color: blue } }"
+        #expect(style("@import 'a' layer(early); " + layers, [nil])["color"] == "red")
+        #expect(
+            style("@import 'a' layer(early) supports(unknown-property: 1); " + layers, [nil])["color"]
+                == "blue"
+        )
+        // Conditions combine with those inside the imported sheet.
+        let conditional = "@import 'a' supports(display: block) (min-width: 400px);"
+        let nested = "@media (max-width: 600px) { p { color: red } }"
+        #expect(
+            [300.0, 500, 700].map { style(conditional, [nested], width: $0)["color"] } == [nil, "red", nil]
+        )
+        #expect(style("@import 'a' layer(a b);", [red])["color"] == nil)
+        // Without loaded sheets, imports are ignored.
+        let ignored = StyleSheet.parseAuthorSheet("@import 'a' layer(early); " + layers, viewportWidth: 320)
+        #expect(
+            StyleSheet(authorSheets: [ignored], userAgent: "", viewportWidth: 320)
+                .style(for: Node(tag: "p"))["color"] == "blue"
+        )
+    }
+
     @Test("descendant, child, attribute, ID, class and tag selectors")
     func selectors() {
         let root = Node(tag: "article", attributes: ["class": "article-content"])
