@@ -29,6 +29,25 @@ enum InlineFrameSource: Equatable {
     }
 }
 
+/// The documents whose scripts have had access to each other, directly or through
+/// another document. A script may keep the nodes it got, so access never ends.
+final class ScriptAccess {
+    private var next: ScriptAccess?
+
+    private var representative: ScriptAccess {
+        var current = self
+        while let next = current.next { current = next }
+        return current
+    }
+
+    func isJoined(to other: ScriptAccess) -> Bool { representative === other.representative }
+
+    func join(_ other: ScriptAccess) {
+        let (own, target) = (representative, other.representative)
+        if own !== target { own.next = target }
+    }
+}
+
 /// Synchronous script access is confined to pages that have committed to
 /// the same frame tree. A navigation preparing on another task is invisible.
 struct FrameAccess {
@@ -71,7 +90,9 @@ struct FrameAccess {
         var pending = [root]
         while let current = pending.popLast() {
             if matches(current) {
-                return current.windowDocument.origin == page.windowDocument.origin ? current : nil
+                guard current.windowDocument.origin == page.windowDocument.origin else { return nil }
+                page.scriptAccess.join(current.scriptAccess)
+                return current
             }
             for frame in current.inlineFrames.values { pending.append(frame.page) }
         }
@@ -88,7 +109,14 @@ extension Page {
         guard let frame = embeddingFrame, frame.page === self,
             let parent = frame.parent, parent.windowDocument.origin == windowDocument.origin
         else { return nil }
+        scriptAccess.join(parent.scriptAccess)
         return frame.element
+    }
+
+    /// Whether a script of the frame, or of a frame inside it, can have changed this document.
+    func canBeChanged(from frame: InlineFrameDocument) -> Bool {
+        frame.page.scriptAccess.isJoined(to: scriptAccess)
+            || frame.page.inlineFrames.values.contains(where: canBeChanged)
     }
 }
 

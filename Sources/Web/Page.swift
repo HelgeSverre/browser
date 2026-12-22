@@ -145,6 +145,7 @@ public final class Page {
     private(set) var windowDocument: WindowDocument
     weak var embeddingFrame: InlineFrameDocument?
     var inlineFrames: [ObjectIdentifier: InlineFrameDocument] = [:]
+    let scriptAccess = ScriptAccess()
 
     // Scope visits to this embedding document. Do not import profile history
     // or share URLs with unrelated top-level documents.
@@ -2602,8 +2603,13 @@ public final class Page {
         if let navigation = update.navigation {
             child.navigate(navigation, parent: self, session: session)
         }
+        // Painting asks the frame for its current picture, so a change inside
+        // the frame leaves this layout intact. Scripts with access to both
+        // documents can also have changed this one.
+        let childChanged = child.updateAfterTask(update)
         return TaskUpdate(
-            needsLayout: child.updateAfterTask(update) || wasFullscreen != isFullscreen,
+            needsLayout: wasFullscreen != isFullscreen || (childChanged && canBeChanged(from: child)),
+            needsPaint: childChanged,
             styleAttributesChanged: false,
             userActions: [],
             focus: update.focus,
