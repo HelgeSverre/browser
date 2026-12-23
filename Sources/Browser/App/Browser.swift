@@ -168,7 +168,9 @@ final class Browser: NSObject, NSApplicationDelegate {
 
         Task.detached {
             let (defaultSession, storageDirectory, isReadOnly) = await MainActor.run {
-                (makeSession(profile: profile), profile.storageDirectory, profile.isReadOnly)
+                let session = makeSession(profile: profile)
+                ServerSetting.apply(profile, to: session)
+                return (session, profile.storageDirectory, profile.isReadOnly)
             }
             let viewport = options.windowSize ?? CGSize(width: 1280, height: 800)
             let host = HeadlessBrowserHost(

@@ -418,6 +418,16 @@ actor BrowserAutomationAdapter: AutomationBackend {
         }
 
         let snapshot = try await resolveSnapshot(for: targetId)
+        if let page = InternalPage(url: url) {
+            let result = await snapshot.content.automationShow(
+                page,
+                snapshot: snapshot,
+                historyMode: historyMode,
+                eventBus: eventBus
+            )
+            eventBus.emit(.targetInfoChanged(await MainActor.run { Self.targetInfo(for: snapshot.tab) }))
+            return result
+        }
         let globalPreloads = globalPreloadScripts.map(\.source)
         let requestedAddress = url.absoluteString
 
@@ -1068,6 +1078,8 @@ actor BrowserAutomationAdapter: AutomationBackend {
         case .none:
             break
         case .navigate(let url, let replace, let source):
+            // Only the client may open a page the shell draws. A document may not.
+            guard Self.resolveNavigationURL(url).flatMap(InternalPage.init(url:)) == nil else { return }
             _ = try await performNavigate(
                 targetId: snapshot.targetId,
                 rawURL: url,
@@ -1477,43 +1489,12 @@ extension Content {
         state.nextContextID += 1
         state.currentContextID = contextId
 
-        let entry = AutomationNavigationEntry(
-            id: state.nextHistoryEntryID,
+        recordHistory(
             url: loadedPage.url.absoluteString,
-            title: loadedPage.title
+            title: loadedPage.title,
+            mode: historyMode,
+            in: state
         )
-        switch historyMode {
-        case .push:
-            state.nextHistoryEntryID += 1
-            if state.historyIndex >= 0 && state.historyIndex + 1 < state.historyEntries.count {
-                state.historyEntries.removeSubrange((state.historyIndex + 1)...)
-            }
-            state.historyEntries.append(entry)
-            state.historyIndex = state.historyEntries.count - 1
-        case .replace:
-            if state.historyEntries.indices.contains(state.historyIndex) {
-                let preserved = state.historyEntries[state.historyIndex].id
-                state.historyEntries[state.historyIndex] = AutomationNavigationEntry(
-                    id: preserved,
-                    url: loadedPage.url.absoluteString,
-                    title: loadedPage.title
-                )
-            } else {
-                state.nextHistoryEntryID += 1
-                state.historyEntries.append(entry)
-                state.historyIndex = state.historyEntries.count - 1
-            }
-        case .selectIndex(let idx):
-            if state.historyEntries.indices.contains(idx) {
-                state.historyIndex = idx
-                let preserved = state.historyEntries[idx].id
-                state.historyEntries[idx] = AutomationNavigationEntry(
-                    id: preserved,
-                    url: loadedPage.url.absoluteString,
-                    title: loadedPage.title
-                )
-            }
-        }
 
         let now = Date().timeIntervalSince1970
         let frame = buildFrameTree(
@@ -1581,6 +1562,105 @@ extension Content {
             errorText: nil
         )
         return NavigateOutcome(navigation: navigation, result: result)
+    }
+
+    /// Shows a page the shell draws itself. It has no document, so the client gets its address and
+    /// load events but no execution context.
+    fileprivate func automationShow(
+        _ internalPage: InternalPage,
+        snapshot: LiveViewportSnapshot,
+        historyMode: LiveHistoryUpdateMode,
+        eventBus: LiveAutomationEventBus
+    ) async -> AutomationNavigateResult {
+        let state = automation
+        let targetId = snapshot.targetId
+        let url = internalPage.url.absoluteString
+        let loaderId = "loader-\(state.nextLoaderID)"
+        state.nextLoaderID += 1
+        state.currentLoaderID = loaderId
+        eventBus.emit(
+            .navigationStarted(targetId: targetId, frameId: targetId, url: url, navigationId: loaderId)
+        )
+        state.consoleTask?.cancel()
+        if let oldContext = state.currentContextID {
+            eventBus.emit(.executionContextDestroyed(targetId: targetId, contextId: oldContext))
+            state.currentContextID = nil
+        }
+        await MainActor.run {
+            if snapshot.tab.page != internalPage { snapshot.tab.show(internalPage) }
+        }
+        // The tab closes the document in a task of its own. Close it before the client goes on.
+        close()
+        recordHistory(url: url, title: internalPage.title, mode: historyMode, in: state)
+
+        let now = Date().timeIntervalSince1970
+        eventBus.emit(
+            .frameNavigated(
+                targetId: targetId,
+                frame: AutomationFrameInfo(id: targetId, loaderId: loaderId, url: url)
+            )
+        )
+        eventBus.emit(
+            .domContentLoaded(targetId: targetId, frameId: targetId, url: url, timestamp: now)
+        )
+        eventBus.emit(.loadEventFired(targetId: targetId, frameId: targetId, url: url, timestamp: now))
+        for name in ["DOMContentLoaded", "load"] {
+            eventBus.emit(
+                .lifecycleEvent(
+                    targetId: targetId,
+                    frameId: targetId,
+                    loaderId: loaderId,
+                    name: name,
+                    timestamp: now
+                )
+            )
+        }
+        return AutomationNavigateResult(frameId: targetId, loaderId: loaderId, url: url)
+    }
+
+    private func recordHistory(
+        url: String,
+        title: String,
+        mode: LiveHistoryUpdateMode,
+        in state: LiveContentAutomation
+    ) {
+        let entry = AutomationNavigationEntry(
+            id: state.nextHistoryEntryID,
+            url: url,
+            title: title
+        )
+        switch mode {
+        case .push:
+            state.nextHistoryEntryID += 1
+            if state.historyIndex >= 0 && state.historyIndex + 1 < state.historyEntries.count {
+                state.historyEntries.removeSubrange((state.historyIndex + 1)...)
+            }
+            state.historyEntries.append(entry)
+            state.historyIndex = state.historyEntries.count - 1
+        case .replace:
+            if state.historyEntries.indices.contains(state.historyIndex) {
+                let preserved = state.historyEntries[state.historyIndex].id
+                state.historyEntries[state.historyIndex] = AutomationNavigationEntry(
+                    id: preserved,
+                    url: url,
+                    title: title
+                )
+            } else {
+                state.nextHistoryEntryID += 1
+                state.historyEntries.append(entry)
+                state.historyIndex = state.historyEntries.count - 1
+            }
+        case .selectIndex(let idx):
+            if state.historyEntries.indices.contains(idx) {
+                state.historyIndex = idx
+                let preserved = state.historyEntries[idx].id
+                state.historyEntries[idx] = AutomationNavigationEntry(
+                    id: preserved,
+                    url: url,
+                    title: title
+                )
+            }
+        }
     }
 
     fileprivate func automationNavigationHistory(

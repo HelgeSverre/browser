@@ -2,22 +2,28 @@ import Networking
 import Profile
 
 /// Applies the profile's credentials and Gemini proxy to every request made from then on.
+@MainActor
 enum ServerSetting {
-    @MainActor
+    static func apply(_ profile: UserProfile, to session: BrowserSession) {
+        apply(profile.credentials.value, to: session)
+        apply(profile.settings.value, to: session)
+    }
+
     static func follow(_ profile: UserProfile, for session: BrowserSession) -> [Profile.Observation] {
-        func apply(_ credentials: Credentials) {
-            session.credentials.withLock { $0 = credentials }
-        }
-        func apply(_ settings: Settings) {
-            let proxy = settings.geminiProxy.flatMap(GeminiProxy.init)
-            session.geminiProxy.withLock { $0 = proxy }
-        }
-        apply(profile.credentials.value)
-        apply(profile.settings.value)
+        apply(profile, to: session)
         // The handlers hold no store, or it would keep itself and the profile's lock.
         return [
-            profile.credentials.observe { _, new in apply(new) },
-            profile.settings.observe { _, new in apply(new) },
+            profile.credentials.observe { _, new in apply(new, to: session) },
+            profile.settings.observe { _, new in apply(new, to: session) },
         ]
+    }
+
+    private static func apply(_ credentials: Credentials, to session: BrowserSession) {
+        session.credentials.withLock { $0 = credentials }
+    }
+
+    private static func apply(_ settings: Settings, to session: BrowserSession) {
+        let proxy = settings.geminiProxy.flatMap(GeminiProxy.init)
+        session.geminiProxy.withLock { $0 = proxy }
     }
 }
