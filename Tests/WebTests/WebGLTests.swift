@@ -149,6 +149,35 @@ import Testing
         )
     }
 
+    @Test func constantsAreFixedEnumerablePropertiesOfTheInterfaceAndItsPrototype() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const results = [];
+                  for (const type of [WebGLRenderingContext, WebGL2RenderingContext]) {
+                    for (const object of [type, type.prototype]) {
+                      const keys = Object.keys(object);
+                      const { value, writable, enumerable, configurable } =
+                        Object.getOwnPropertyDescriptor(object, 'TRIANGLES');
+                      object.LINES = 9;
+                      results.push(
+                        value, writable, enumerable, configurable, object.LINES, delete object.POINTS,
+                        keys[0], keys.includes('READ_BUFFER'), new Set(keys).size === keys.length
+                      );
+                    }
+                  }
+                  document.title = results.join();
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        let common = "4,false,true,false,1,false,DEPTH_BUFFER_BIT"
+        let webGL1 = common + ",false,true"
+        let webGL2 = common + ",true,true"
+        #expect(page.title == [webGL1, webGL1, webGL2, webGL2].joined(separator: ","))
+    }
+
     @Test func webGL1TriangleRendersToReadPixelsToDataURL2DCanvasAndPageLayout() async throws {
         let page = Page(
             html: """

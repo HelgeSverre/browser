@@ -4,6 +4,9 @@ import JavaScript
 
 /// Installs `WebGLRenderingContext`, `WebGL2RenderingContext`, and all WebGL object interfaces.
 final class WebGLBindings {
+    private static let constants1Schema = JSLazyPropertySchema(WebGLConstants.webgl1.map { JSString($0.0) })
+    private static let constants2Schema = JSLazyPropertySchema(WebGLConstants.webgl2.map { JSString($0.0) })
+
     let types: WebGLTypePrototypes
     let context1Prototype: JSObject
     let context2Prototype: JSObject
@@ -11,7 +14,7 @@ final class WebGLBindings {
     init(_ realm: CanvasRealm) {
         types = WebGLTypePrototypes(in: realm.context)
         context1Prototype = realm.context.installHostInterface("WebGLRenderingContext") { api in
-            api.defineConstants(WebGLConstants.webgl1.map { ($0.0, .number($0.1)) })
+            api.lazyConstants(schema: Self.constants1Schema) { .number(WebGLConstants.webgl1[$0].1) }
             Self.installCommonProperties(on: api, realm: realm)
             Self.installStateAndCapabilities(on: api, realm: realm, isWebGL2Interface: false)
             Self.installBufferMethods(on: api, realm: realm, isWebGL2Interface: false)
@@ -23,7 +26,7 @@ final class WebGLBindings {
             Self.installDrawAndClearMethods(on: api, realm: realm, isWebGL2Interface: false)
         }
         context2Prototype = realm.context.installHostInterface("WebGL2RenderingContext") { api in
-            api.defineConstants(WebGLConstants.webgl2.map { ($0.0, .number($0.1)) })
+            api.lazyConstants(schema: Self.constants2Schema) { .number(WebGLConstants.webgl2[$0].1) }
             Self.installCommonProperties(on: api, realm: realm)
             Self.installStateAndCapabilities(on: api, realm: realm, isWebGL2Interface: true)
             Self.installBufferMethods(on: api, realm: realm, isWebGL2Interface: true)
