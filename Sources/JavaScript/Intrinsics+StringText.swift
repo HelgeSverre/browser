@@ -67,10 +67,11 @@ extension JSInterpreter {
         method(stringPrototype, "codePointAt", 1) { interpreter, this, arguments, _ in
             let text = try interpreter.thisString(this, "String.prototype.codePointAt")
             let position = try interpreter.toIntegerOrInfinity(arguments.at(0))
-            guard let index = Int(exactly: position), let first = text.codeUnit(at: index) else {
-                return .undefined
-            }
-            guard UTF16.isLeadSurrogate(first), let second = text.codeUnit(at: index + 1),
+            guard let index = Int(exactly: position),
+                let first = text.codeUnit(at: index, cache: &interpreter.codeUnits)
+            else { return .undefined }
+            guard UTF16.isLeadSurrogate(first),
+                let second = text.codeUnit(at: index + 1, cache: &interpreter.codeUnits),
                 UTF16.isTrailSurrogate(second)
             else { return .number(Double(first)) }
             return .number(Double(UTF16.decode(UTF16.EncodedScalar([first, second])).value))
@@ -81,7 +82,7 @@ extension JSInterpreter {
             let relative = try interpreter.toIntegerOrInfinity(arguments.at(0))
             let position = relative >= 0 ? relative : count + relative
             guard position >= 0, position < count else { return .undefined }
-            return .string(text.character(at: Int(position)) ?? "")
+            return .string(text.character(at: Int(position), cache: &interpreter.codeUnits) ?? "")
         }
         for (name, atStart) in [("padStart", true), ("padEnd", false)] {
             method(stringPrototype, name, 1) { interpreter, this, arguments, _ in

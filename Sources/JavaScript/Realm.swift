@@ -192,6 +192,8 @@ final class JSRealm {
         // An in-script pass preserves the host's caches and the turn's kept
         // objects. Revisit those roots at the usual outermost boundary.
         needsIdleCollection = interpreter.activations > 0
+        // A string that is still indexed is transcoded again, and any other one is let go.
+        interpreter.codeUnits.removeAll()
         flushRecent()
         objects.compact()
         scopes.compact()

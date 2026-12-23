@@ -196,6 +196,10 @@ final class JSInterpreter {
     /// `%Array.prototype.values%`, which arguments objects share as their iterator method.
     var arrayValues: JSObject?
     var arrayPush: JSObject?
+    /// The string that a script indexes repeatedly.
+    var codeUnits = JSCodeUnitCache()
+    /// Emptied argument lists of calls to built-in functions, for the next such calls.
+    var argumentLists: [[JSValue]] = []
     /// Initial `%ArrayIteratorPrototype%.next`, used to guard fast array destructuring.
     var initialArrayIteratorNext: JSObject?
     var generatorPrototypeObject = JSObject(prototype: nil)
@@ -428,6 +432,8 @@ final class JSInterpreter {
         throwTypeError = nil
         arrayValues = nil
         arrayPush = nil
+        codeUnits.removeAll()
+        argumentLists = []
         promiseConstructor = nil
     }
 
@@ -967,8 +973,8 @@ final class JSInterpreter {
             }
             return nil
         case .string(let text):
-            guard index < text.length else { return nil }
-            return .string(text.character(at: index) ?? "")
+            guard let character = text.character(at: index, cache: &codeUnits) else { return nil }
+            return .string(character)
         default:
             return nil
         }

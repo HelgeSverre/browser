@@ -220,6 +220,98 @@ struct FunctionBodyTests {
         )
     }
 
+    @Test(
+        "Indexing a string finds the same code units however often it is indexed",
+        arguments: [false, true]
+    )
+    func stringIndexing(traced: Bool) throws {
+        let context = JSContext()
+        if traced { context.enableSourceTracking() }
+        let result = try context.evaluate(
+            """
+            (function () {
+              const out = [];
+              // Indexing a string that is not ASCII, before and after it has been indexed often.
+              var plain = 'ab\\u00e9\\u65e5\\u672c-\\ud83d\\ude00z', long = '';
+              for (var i = 0; i < 40; i++) long += plain + i;
+              function scan(s) { var t = 0; for (var i = -2; i < s.length + 2; i++) { var c = s.charCodeAt(i); t = (t * 31 + (c === c ? c : 7)) % 1000003; } return t; }
+              function probe(s) {
+                var n = s.length;
+                return [s.charCodeAt(0), s.charCodeAt(n - 1), s.charCodeAt(n), s.charCodeAt(-1), s.charCodeAt(2.9), s.charCodeAt('3'), s.charCodeAt(NaN), s.charCodeAt(Infinity),
+                  s.charAt(3), s.charAt(n), s.charAt(-1), s[2], s[n], s[6].charCodeAt(0), s[7].charCodeAt(0), s.codePointAt(6), s.codePointAt(7), s.codePointAt(n), s.at(-1), s.at(-n), s.at(n), s.charAt(6) + s.charAt(7) === '\\ud83d\\ude00'].join('|');
+              }
+              out.push(probe(plain), probe(long));
+              for (var round = 0; round < 3; round++) out.push(scan(long), scan(plain));
+              out.push(probe(long), probe(plain));
+              // Two long strings indexed in turn, and a string made from the indexed one.
+              var other = long.split('').reverse().join('') + '\\u00e5';
+              var mixed = 0;
+              for (var i = 0; i < long.length; i++) mixed = (mixed * 7 + long.charCodeAt(i) - other.charCodeAt(i) + 65536) % 1000003;
+              out.push(mixed, scan(other), scan(long + 'x'), scan(long.slice(3)), probe(other).length);
+              return out.join();
+            })()
+            """
+        )
+        #expect(
+            result.description
+                == "97|122|NaN|NaN|233|26085|97|NaN|日|||é||55357|56832|128512|56832||z|a||true,97|57|NaN"
+                + "|NaN|233|26085|97|NaN|日|||é||55357|56832|128512|56832||9|a||true,217042,221558,21704"
+                + "2,221558,217042,221558,97|57|NaN|NaN|233|26085|97|NaN|日|||é||55357|56832|128512|5683"
+                + "2||9|a||true,97|122|NaN|NaN|233|26085|97|NaN|日|||é||55357|56832|128512|56832||z|a||t"
+                + "rue,216139,874947,836884,358819,74"
+        )
+    }
+
+    @Test(
+        "Primitives find their methods, and built-in functions their arguments, at each call",
+        arguments: [false, true]
+    )
+    func primitiveMethods(traced: Bool) throws {
+        let context = JSContext()
+        if traced { context.enableSourceTracking() }
+        let result = try context.evaluate(
+            """
+            (function () {
+              const out = [];
+              // Methods of primitives are found on the prototype of their type, as it is at the call.
+              'use strict';
+              var s = 'a\\u00e9b', n = 5.5;
+              out.push(s.charCodeAt(1), n.toFixed(0), s.length, s[1], s.constructor === String, n.constructor === Number, typeof s.hasOwnProperty, s.missing, n.missing);
+              var kept = String.prototype.charCodeAt, keptFixed = Number.prototype.toFixed;
+              String.prototype.charCodeAt = function (i) { return typeof this + i; };
+              Number.prototype.toFixed = function () { return typeof this; };
+              out.push(s.charCodeAt(1), n.toFixed(0));
+              Object.defineProperty(String.prototype, 'charCodeAt', { get() { 'use strict'; return function () { return 'g' + typeof this; }; }, configurable: true });
+              out.push(s.charCodeAt(1));
+              delete String.prototype.charCodeAt;
+              try { out.push(s.charCodeAt(1)); } catch (e) { out.push(e.name); }
+              String.prototype.charCodeAt = kept; Number.prototype.toFixed = keptFixed;
+              Object.defineProperty(String.prototype, 'charCodeAt', { enumerable: false });
+              Object.defineProperty(Number.prototype, 'twice', { get() { 'use strict'; return typeof this + this * 2; }, configurable: true });
+              String.prototype.shout = function () { 'use strict'; return typeof this + this.toUpperCase(); };
+              out.push(s.charCodeAt(1), n.toFixed(0), n.twice, s.shout(), (7).twice);
+              delete Number.prototype.twice; delete String.prototype.shout;
+              // Built-in functions get their own arguments, also when calls nest, fail or keep the list.
+              function sum() { var t = 0; for (var i = 0; i < arguments.length; i++) t += arguments[i]; return t; }
+              var bound = sum.bind(null, 1, 2), of = Array.of(4, 5, 6), cat = [0].concat([1], 2, [3, [4]]);
+              out.push(Math.max(Math.min(1, 2), Math.abs(-3), Math.pow(2, 3)), bound(3), of.join(''), cat.length, String.fromCharCode(97, 98, 99));
+              try { Math.max(1, (function () { throw new RangeError('x'); })(), 3); } catch (e) { out.push(e.name); }
+              out.push(Math.max(1, 2, 3), bound(4), of.join(''), JSON.stringify({ a: [1, { b: 2 }] }, null, 1).length);
+              function depth(k) { return k === 0 ? 0 : 1 + Math.max(depth(k - 1), [k].map(function (v) { return Math.min(v, 0); })[0]); }
+              out.push(depth(40), Object.assign({}, { a: 1 }, { b: 2 }).b, [3, 1, 2].sort(function (a, b) { return Math.sign(a - b); }).join(''), bound(5), Reflect.apply(Math.max, null, [1, 9]), Math.max.call(null, 2, 8), Math.max.apply(null, [3, 7]));
+              var kept2 = []; [1, 2, 3].forEach(function (v) { kept2.push(sum.bind(null, v, Math.max(v, 2))); });
+              out.push(kept2.map(function (f) { return f(Math.min(1, 9)); }).join(''));
+              return out.join();
+            })()
+            """
+        )
+        #expect(
+            result.description
+                == "233,6,3,é,true,true,function,,,object1,object,gstring,TypeError,233,6,number11,strin"
+                + "gAÉB,number14,8,6,456,5,abc,RangeError,3,7,456,37,40,2,123,8,9,8,7,457"
+        )
+    }
+
     @Test("Array access follows integrity levels and prototype changes", arguments: [false, true])
     func arrays(traced: Bool) throws {
         let context = JSContext()

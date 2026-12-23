@@ -408,6 +408,16 @@ struct JSCompiledName {
                 return method
             }
         }
+        // A string has its length and its indexes itself, and a number has no property.
+        if let packed, !isLength, !packed.startsWithDigit {
+            if case .string = base {
+                if let member = interpreter.stringPrototype.inheritedPrimitiveMember(packed) { return member }
+            } else if case .number = base,
+                let member = interpreter.numberPrototype.inheritedPrimitiveMember(packed)
+            {
+                return member
+            }
+        }
         return try readSlowly(base, interpreter)
     }
 

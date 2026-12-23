@@ -845,6 +845,14 @@ public final class JSObject: CustomStringConvertible {
         return arrayPrototype.storage.packedDataValue(packed)
     }
 
+    /// A data property that a primitive value inherits from this object, the prototype of its
+    /// type. Nil when the ordinary property machinery must decide, as for an accessor.
+    @inline(__always)
+    func inheritedPrimitiveMember(_ packed: PackedASCII) -> JSValue? {
+        guard hostProperties == nil else { return nil }
+        return storage.packedDataValue(packed)
+    }
+
     /// An array whose elements all are plain data in `elements` and whose length can change.
     var isPlainArray: Bool {
         kind == .array && proxy == nil && storage.isEmpty && lengthWritable && elements.count == arrayLength

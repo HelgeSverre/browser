@@ -414,6 +414,18 @@ extension JSInterpreter {
         {
             return result
         }
+        if arguments.spreads == nil, arguments.operands.count > 0, case .object(let object) = function,
+            case .builtin(let body, _, _) = object.callable
+        {
+            // The function gets a list that an earlier call emptied, where one is at hand.
+            var values = argumentLists.popLast() ?? []
+            defer { recycle(&values) }
+            for index in 0..<arguments.operands.count {
+                values.append(try arguments.value(index, self, frame))
+            }
+            try checkStack()
+            return try body(self, receiver, values, nil)
+        }
         let values = try arguments.values(self, frame)
         if case .object(let object) = function, case .builtin(let body, _, _) = object.callable {
             try checkStack()
@@ -423,6 +435,17 @@ extension JSInterpreter {
             throw JSError.type("\(JSInterpreter.describe(callee.syntax)) is not a function")
         }
         return try call(function, this: receiver, values)
+    }
+
+    /// Keeps the storage of an argument list for a later call. A function that kept the list
+    /// has a copy, which emptying this one leaves alone.
+    @inline(__always)
+    private func recycle(_ values: inout [JSValue]) {
+        // Removing them one by one is the way that stays out of the generic code of arrays.
+        while !values.isEmpty { values.removeLast() }
+        // Calls nest as deep as the script recurses, and the lists of the outermost ones
+        // serve the calls that follow. Deeper ones allocate theirs, as every call did.
+        if argumentLists.count < 8 { argumentLists.append(values) }
     }
 
     // MARK: Forwarded calls
