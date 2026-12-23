@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// The outcome of one cycle pass over a realm.
 package struct JSCycleCollection: Equatable, Sendable {
@@ -39,7 +40,14 @@ extension JSReferenceHolder {
 /// a holder with more retains than the references reported to it is held from outside the graph
 /// and is a root. Whatever no root reaches is garbage that only a reference cycle keeps alive.
 package struct JSReferenceGraph {
+    private static let passes = Atomic<UInt64>(0)
+
     private var holders: [any JSReferenceHolder] = []
+    /// Objects and scopes keep the position this pass gives them, marked with the number of
+    /// the pass, so that reporting a reference to one reads a field. A mark from another
+    /// pass, on any thread, never equals this number.
+    private let pass = JSReferenceGraph.passes.add(1, ordering: .relaxed).newValue
+    /// The positions of the internal records, which have no field for one.
     private var positions: [ObjectIdentifier: Int] = [:]
     /// The reported targets of every holder, concatenated in holder order.
     private var targets: [Int] = []
@@ -58,8 +66,25 @@ package struct JSReferenceGraph {
     private var hostEntries: [HostEntry] = []
     private var hostLinks: [(target: Int, next: Int?)] = []
 
+    @inline(__always)
+    private func position(of object: JSObject) -> Int? {
+        object.graphPass == pass ? Int(object.graphPosition) : nil
+    }
+
+    @inline(__always)
+    private func position(of scope: JSScope) -> Int? {
+        scope.graphPass == pass ? Int(scope.graphPosition) : nil
+    }
+
+    /// The position of a holder of any type.
+    private func position(ofAny holder: AnyObject) -> Int? {
+        if let object = holder as? JSObject { return position(of: object) }
+        if let scope = holder as? JSScope { return position(of: scope) }
+        return positions[ObjectIdentifier(holder)]
+    }
+
     private mutating func hostIndex(_ holder: some JSReferenceHolder) -> Int? {
-        guard let index = positions[ObjectIdentifier(holder)] else { return nil }
+        guard let index = position(ofAny: holder) else { return nil }
         // Internal records can be enrolled while visiting the graph.
         if index >= hostEntries.count {
             hostEntries.append(
@@ -77,8 +102,7 @@ package struct JSReferenceGraph {
     /// A host may expose another object without holding a Swift reference to
     /// its wrapper. These links propagate reachability without counting retains.
     package mutating func link(_ source: some JSReferenceHolder, to target: JSObject) {
-        guard let source = hostIndex(source), let destination = positions[ObjectIdentifier(target)]
-        else { return }
+        guard let source = hostIndex(source), let destination = position(of: target) else { return }
         hostLinks.append((destination, hostEntries[source].firstLink))
         hostEntries[source].firstLink = hostLinks.count - 1
     }
@@ -87,7 +111,6 @@ package struct JSReferenceGraph {
         // The compact registries give a lower bound on the graph size.
         // Reserve space for their entries and the calibration holder.
         holders.reserveCapacity(registeredCount + 1)
-        positions.reserveCapacity(registeredCount + 1)
         firstTarget.reserveCapacity(registeredCount + 2)
         targets.reserveCapacity(registeredCount)
         // A holder nothing else references measures the retains the pass itself adds.
@@ -96,26 +119,46 @@ package struct JSReferenceGraph {
 
     /// Adds a holder to the graph. Registered objects and scopes are enrolled before the pass runs.
     mutating func enroll(_ holder: (some JSReferenceHolder)?) {
-        guard let holder, positions[ObjectIdentifier(holder)] == nil else { return }
+        guard let holder else { return }
+        if let object = holder as? JSObject { return enroll(object) }
+        if let scope = holder as? JSScope { return enroll(scope) }
+        guard positions[ObjectIdentifier(holder)] == nil else { return }
         positions[ObjectIdentifier(holder)] = holders.count
         holders.append(holder)
+    }
+
+    mutating func enroll(_ object: JSObject) {
+        // A position takes the 32 bits that are free in an object. A graph that large does not
+        // fit in memory, and a holder left out of one is only kept alive.
+        guard object.graphPass != pass, let position = Int32(exactly: holders.count) else { return }
+        object.graphPass = pass
+        object.graphPosition = position
+        holders.append(object)
+    }
+
+    mutating func enroll(_ scope: JSScope) {
+        // As for an object.
+        guard scope.graphPass != pass, let position = Int32(exactly: holders.count) else { return }
+        scope.graphPass = pass
+        scope.graphPosition = position
+        holders.append(scope)
     }
 
     /// Reports a reference to an object. One that no realm registry enrolled is skipped, which
     /// leaves everything it references pinned.
     mutating func visit(_ object: JSObject?) {
-        guard let object, let position = positions[ObjectIdentifier(object)] else { return }
+        guard let object, let position = position(of: object) else { return }
         targets.append(position)
     }
 
     mutating func visit(_ scope: JSScope?) {
-        guard let scope, let position = positions[ObjectIdentifier(scope)] else { return }
+        guard let scope, let position = position(of: scope) else { return }
         targets.append(position)
     }
 
     private func position(of value: JSValue?) -> Int? {
         guard case .object(let object) = value else { return nil }
-        return positions[ObjectIdentifier(object)]
+        return position(of: object)
     }
 
     package mutating func visit(_ value: JSValue?) {
@@ -135,7 +178,7 @@ package struct JSReferenceGraph {
     /// Reports a value the holder being visited stores for a key it does not retain.
     mutating func visit(_ value: JSValue, heldFor key: AnyObject?) {
         // A key outside the graph can never be shown unreachable, so the value is held outright.
-        guard let key, let keyPosition = positions[ObjectIdentifier(key)] else {
+        guard let key, let keyPosition = position(ofAny: key) else {
             visit(value)
             return
         }
@@ -146,7 +189,7 @@ package struct JSReferenceGraph {
     package mutating func visit(record: (some JSReferenceHolder)?) {
         guard let record else { return }
         enroll(record)
-        if let position = positions[ObjectIdentifier(record)] { targets.append(position) }
+        if let position = position(ofAny: record) { targets.append(position) }
     }
 
     var holderCount: Int { holders.count }

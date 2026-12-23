@@ -450,9 +450,7 @@ extension JSInterpreter {
         let copy = makeScope(parent: scope.parent)
         copy.layoutID = scope.layoutID
         copy.hasDynamicLayout = scope.hasDynamicLayout
-        copy.bindings = scope.bindings
-        // Compiled functions write through pointers into a table, which has to have one owner.
-        copy.bindings.claimStorage()
+        copy.copyBindings(of: scope)
         return copy
     }
 

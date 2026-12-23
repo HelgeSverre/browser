@@ -196,6 +196,10 @@ final class JSInterpreter {
     /// `%Array.prototype.values%`, which arguments objects share as their iterator method.
     var arrayValues: JSObject?
     var arrayPush: JSObject?
+    /// The string that a script indexes repeatedly.
+    var codeUnits = JSCodeUnitCache()
+    /// Emptied argument lists of calls to built-in functions, for the next such calls.
+    var argumentLists: [[JSValue]] = []
     /// Initial `%ArrayIteratorPrototype%.next`, used to guard fast array destructuring.
     var initialArrayIteratorNext: JSObject?
     var generatorPrototypeObject = JSObject(prototype: nil)
@@ -428,6 +432,8 @@ final class JSInterpreter {
         throwTypeError = nil
         arrayValues = nil
         arrayPush = nil
+        codeUnits.removeAll()
+        argumentLists = []
         promiseConstructor = nil
     }
 
@@ -587,6 +593,17 @@ final class JSInterpreter {
             try checkPeriodicGuards(remaining)
         }
         executionState.pointee.stepsRemaining = remaining &- 1
+    }
+
+    /// Two steps with nothing between them.
+    @inline(__always) func stepTwice() throws {
+        let remaining = executionState.pointee.stepsRemaining
+        // Each step alone ends the budget and polls at its interval.
+        guard remaining > 1, remaining & 63 > 1 else {
+            try step()
+            return try step()
+        }
+        executionState.pointee.stepsRemaining = remaining &- 2
     }
 
     @inline(never) private func checkPeriodicGuards(_ remaining: Int) throws {
@@ -776,22 +793,28 @@ final class JSInterpreter {
         -> JSValue
     {
         if case .object(let object) = base, let packed, object.supportsPackedLookup {
-            if let site {
-                let entry = memberCacheEntry(site: site, packed: packed)
-                // Replacing the prototype of `object` advances the structure epoch.
-                if entry.pointee.object === object,
-                    entry.pointee.site == site,
-                    entry.pointee.structEpoch == executionState.pointee.memberStructEpoch,
-                    entry.pointee.ownEpoch == entry.pointee.ownEpochSlot?.pointee,
-                    Self.packedEqual(entry.pointee.packed, packed)
-                {
-                    return entry.pointee.value
-                }
-                return try getNamedSlow(object, name, packed: packed, site: site)
-            }
+            // Replacing the prototype of `object` advances the structure epoch.
+            if let site { return try getNamed(object: object, name, packed: packed, site: site) }
             if let value = object.fastOwnDataValue(packed: packed) { return value }
         }
         return try getValue(base, .string(name), packed: packed)
+    }
+
+    /// Reads a named property of an ordinary object through the cache of `site`.
+    @inline(__always)
+    func getNamed(object: JSObject, _ name: JSString, packed: PackedASCII, site: UnsafeRawPointer) throws
+        -> JSValue
+    {
+        let entry = memberCacheEntry(site: site, packed: packed)
+        if entry.pointee.object === object,
+            entry.pointee.site == site,
+            entry.pointee.structEpoch == executionState.pointee.memberStructEpoch,
+            entry.pointee.ownEpoch == entry.pointee.ownEpochSlot?.pointee,
+            Self.packedEqual(entry.pointee.packed, packed)
+        {
+            return entry.pointee.value
+        }
+        return try getNamedSlow(object, name, packed: packed, site: site)
     }
 
     @inline(__always)
@@ -959,10 +982,14 @@ final class JSInterpreter {
                     at: view.byteOffset + index * view.elementKind.byteWidth
                 )
             }
+            // An ordinary object keeps an integer key under its decimal spelling.
+            if object.supportsPackedLookup, let packed = PackedASCII.integer(index) {
+                return object.fastOwnDataValue(packed: packed)
+            }
             return nil
         case .string(let text):
-            guard index < text.length else { return nil }
-            return .string(text.character(at: index) ?? "")
+            guard let character = text.character(at: index, cache: &codeUnits) else { return nil }
+            return .string(character)
         default:
             return nil
         }
@@ -986,6 +1013,12 @@ final class JSInterpreter {
                 return true
             }
             _ = try typedArraySet(object, index: index, value: value)
+            return true
+        }
+        // An ordinary object keeps an integer key under its decimal spelling.
+        if object.supportsPackedLookup, let packed = PackedASCII.integer(index),
+            assignOrdinaryData(object, JSString.unpackPackedASCII(packed), packed: packed, value)
+        {
             return true
         }
         return nil

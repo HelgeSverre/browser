@@ -64,11 +64,11 @@ struct JSFunctionCompiler {
             scopes.append(declared)
             environment = .full
         } else {
-            let variables = declareFunctionNames(captured, parameterCount: parameterCount)
+            let layout = declareFunctionNames(captured, parameterCount: parameterCount)
             if !captured.isEmpty || node.usesDynamicImport
                 || (!node.isArrow && (node.usesFunctionObject || (node.usesThis && names.capturesThis)))
             {
-                environment = .captured(variables)
+                environment = .captured(layout)
             }
             prologue = try parameters(formals, captured)
             if let functions = try functions(node.declarations) { prologue.append(functions) }
@@ -106,10 +106,12 @@ struct JSFunctionCompiler {
 
     /// Gives every function-level name its place and lists those of the environment record.
     private mutating func declareFunctionNames(_ captured: Set<JSString>, parameterCount: Int)
-        -> JSCapturedNames
+        -> JSEnvironmentLayout
     {
         var declared: [JSString: Name] = [:]
-        var result = JSCapturedNames()
+        var variables: [JSIdentifier] = []
+        var lexicals: [JSLexicalName] = []
+        var functions: [String] = []
         if let formals = node.formals {
             // A plain parameter stays in the register that receives its argument.
             var plain: [JSString: Int] = [:]
@@ -121,7 +123,7 @@ struct JSFunctionCompiler {
             for name in node.parameters where declared[JSString(name)] == nil {
                 if captured.contains(JSString(name)) {
                     declared[JSString(name)] = Name(register: nil)
-                    result.lexicals.append(JSLexicalName(name: name, isConstant: false))
+                    lexicals.append(JSLexicalName(name: name, isConstant: false))
                 } else {
                     declared[JSString(name)] = Name(
                         register: plain[JSString(name)] ?? register(),
@@ -133,7 +135,7 @@ struct JSFunctionCompiler {
             // The last of several parameters with one name provides its value.
             for (index, name) in node.parameters.enumerated() {
                 if captured.contains(JSString(name)) {
-                    if declared[JSString(name)] == nil { result.variables.append(JSIdentifier(name)) }
+                    if declared[JSString(name)] == nil { variables.append(JSIdentifier(name)) }
                     declared[JSString(name)] = Name(register: nil)
                 } else {
                     declared[JSString(name)] = Name(register: index)
@@ -143,7 +145,7 @@ struct JSFunctionCompiler {
         for name in node.varNames where declared[JSString(name)] == nil {
             if captured.contains(JSString(name)) {
                 declared[JSString(name)] = Name(register: nil)
-                result.variables.append(JSIdentifier(name))
+                variables.append(JSIdentifier(name))
             } else {
                 declared[JSString(name)] = Name(register: register())
             }
@@ -151,7 +153,7 @@ struct JSFunctionCompiler {
         for lexical in node.declarations.lexicals {
             if captured.contains(JSString(lexical.name)) {
                 declared[JSString(lexical.name)] = Name(register: nil, isConstant: lexical.isConstant)
-                result.lexicals.append(lexical)
+                lexicals.append(lexical)
             } else {
                 declared[JSString(lexical.name)] = Name(
                     register: register(),
@@ -165,13 +167,19 @@ struct JSFunctionCompiler {
             let name = function.declarationName
             if captured.contains(JSString(name)) {
                 declared[JSString(name)] = Name(register: nil)
-                result.functionCount += 1
+                functions.append(name)
             } else {
                 declared[JSString(name)] = Name(register: register())
             }
         }
         scopes.append(declared)
-        return result
+        // A parameter list with expressions runs before the functions of the body exist.
+        return JSEnvironmentLayout(
+            variables: variables,
+            lexicals: lexicals,
+            functions: functions,
+            declaresFunctionsLater: node.formals != nil
+        )
     }
 
     private mutating func parameters(_ formals: [JSParameter], _ captured: Set<JSString>) throws
@@ -278,10 +286,13 @@ struct JSFunctionCompiler {
         }
         let result = try body(&self)
         guard !captured.isEmpty else { return (nil, result) }
+        // A block declares its functions before any of its other code runs.
         let environment = JSBlockEnvironment(
-            lexicals: lexicals.filter { captured.contains(JSString($0.name)) },
-            layout: JSLayoutToken(),
-            functionCount: functions.count
+            names: JSEnvironmentLayout(
+                lexicals: lexicals.filter { captured.contains(JSString($0.name)) },
+                functions: functions.map(\.declarationName).filter { captured.contains(JSString($0)) }
+            ),
+            layout: JSLayoutToken()
         )
         return (environment, result)
     }
@@ -358,6 +369,9 @@ struct JSFunctionCompiler {
         switch statement {
         case .located(let position, let body):
             guard let compiled = try optionalStatement(body, labels: labels) else { return nil }
+            if let statement = compiled as? JSExpressionStatement {
+                return JSLocatedExpression(JSSourceSite(position), statement.expression)
+            }
             return JSLocatedStatement(JSSourceSite(position), compiled)
         case .empty, .debugger, .function: return nil
         case .expression(let expression): return JSExpressionStatement(try self.expression(expression))
@@ -769,7 +783,11 @@ struct JSFunctionCompiler {
         if let found = resolve(name), let register = found.register, found.isInitialized, !found.isConstant {
             return JSRegisterAssignment(register, value)
         }
-        return JSVariableAssignment(variable(name), value)
+        let variable = variable(name)
+        if let environment = variable as? JSEnvironmentVariable {
+            return JSEnvironmentAssignment(environment, value)
+        }
+        return JSVariableAssignment(variable, value)
     }
 
     private mutating func assignment(
@@ -783,6 +801,12 @@ struct JSFunctionCompiler {
             let variable = variable(identifier.name)
             guard let binary = operation.binary else {
                 return JSVariableLogicalAssignment(variable, operation, value)
+            }
+            if let register = variable as? JSRegisterVariable, register.constant == nil {
+                return JSRegisterCompoundAssignment(register.index, binary, value)
+            }
+            if let environment = variable as? JSEnvironmentVariable {
+                return JSEnvironmentCompoundAssignment(environment, binary, value)
             }
             return JSVariableCompoundAssignment(variable, binary, value)
         }

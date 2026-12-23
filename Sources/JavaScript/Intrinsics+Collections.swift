@@ -616,15 +616,17 @@ extension JSInterpreter {
         method(stringPrototype, "charAt", 1) { interpreter, this, arguments, _ in
             let text = try interpreter.thisString(this, "String.prototype.charAt")
             let position = try interpreter.toIntegerOrInfinity(arguments.at(0))
-            guard position >= 0, position < Double(text.length) else { return .string("") }
-            return .string(text.character(at: Int(position)) ?? "")
+            guard let index = Int(exactly: position),
+                let character = text.character(at: index, cache: &interpreter.codeUnits)
+            else { return .string("") }
+            return .string(character)
         }
         method(stringPrototype, "charCodeAt", 1) { interpreter, this, arguments, _ in
             let text = try interpreter.thisString(this, "String.prototype.charCodeAt")
             let position = try interpreter.toIntegerOrInfinity(arguments.at(0))
-            guard let index = Int(exactly: position), let unit = text.codeUnit(at: index) else {
-                return .number(.nan)
-            }
+            guard let index = Int(exactly: position),
+                let unit = text.codeUnit(at: index, cache: &interpreter.codeUnits)
+            else { return .number(.nan) }
             return .number(Double(unit))
         }
         method(stringPrototype, "indexOf", 1) { interpreter, this, arguments, _ in

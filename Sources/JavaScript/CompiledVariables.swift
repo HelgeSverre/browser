@@ -1,9 +1,13 @@
 /// A name in an environment record, resolved from the frame's current record.
 ///
 /// The distance and slot are cached against the layout of the starting record, as
-/// `JSIdentifier` does for evaluated code. The slot's key is checked on every use.
+/// `JSIdentifier` does for evaluated code. A record that compiled code created keeps each
+/// name in one bucket, which is read directly. In any other record the slot's key is
+/// checked on every use.
 final class JSEnvironmentName {
     private struct Cache {
+        /// The starting layout from which the name is in a record with fixed buckets.
+        var fixedStart: UnsafeMutableRawPointer?
         var startLayout: UnsafeMutableRawPointer?
         var targetLayout: UnsafeMutableRawPointer?
         var distance = 0
@@ -34,7 +38,39 @@ final class JSEnvironmentName {
     func binding(_ interpreter: JSInterpreter, _ frame: JSFramePointer) -> UnsafeMutablePointer<
         JSScope.Binding
     >? {
-        var current = Unmanaged<JSScope>.fromOpaque(frame.pointee.scope)
+        if let fixedStart = cache.pointee.fixedStart,
+            let binding = JSScope.fixedBinding(
+                from: frame.pointee.scope,
+                startLayout: fixedStart,
+                distance: cache.pointee.distance,
+                targetLayout: cache.pointee.targetLayout.unsafelyUnwrapped,
+                slot: cache.pointee.slot
+            ), binding.pointee.initialized
+        {
+            assert(isInFixedBucket(binding, frame))
+            return binding
+        }
+        return checkedBinding(interpreter, frame)
+    }
+
+    /// Whether the cached bucket of the cached record holds this name at `binding`.
+    private func isInFixedBucket(_ binding: UnsafeMutablePointer<JSScope.Binding>, _ frame: JSFramePointer)
+        -> Bool
+    {
+        var record = frame.pointee.environment
+        for _ in 0..<cache.pointee.distance {
+            guard let parent = record.parent else { return false }
+            record = parent
+        }
+        return record.bindings.slotIndex(for: packed) == cache.pointee.slot
+            && record.bindings.bindingPointer(slot: cache.pointee.slot, expecting: packed) == binding
+    }
+
+    /// The binding of a record whose buckets are not fixed, or that has to be resolved.
+    private func checkedBinding(_ interpreter: JSInterpreter, _ frame: JSFramePointer)
+        -> UnsafeMutablePointer<JSScope.Binding>?
+    {
+        var current = Unmanaged.passUnretained(frame.pointee.environment)
         guard let startLayout = cache.pointee.startLayout, cache.pointee.epoch == interpreter.bindingEpoch,
             current._withUnsafeGuaranteedRef({ $0.layoutID }) == startLayout
         else {
@@ -66,8 +102,7 @@ final class JSEnvironmentName {
     func globalValue(_ interpreter: JSInterpreter, _ frame: JSFramePointer) -> JSValue? {
         guard cache.pointee.globalSlot >= 0, let generalLayout = cache.pointee.generalLayout,
             cache.pointee.generalEpoch == interpreter.bindingEpoch,
-            Unmanaged<JSScope>.fromOpaque(frame.pointee.scope)
-                ._withUnsafeGuaranteedRef({ $0.layoutID }) == generalLayout
+            JSScope.layoutID(of: frame.pointee.scope) == generalLayout
         else { return nil }
         if let value = interpreter.globalObject.storage.dataValue(
             slot: cache.pointee.globalSlot,
@@ -85,6 +120,7 @@ final class JSEnvironmentName {
         JSScope.Binding
     >? {
         cache.pointee.startLayout = nil
+        cache.pointee.fixedStart = nil
         guard let packed = identifier.packed else { return nil }
         let start = frame.pointee.environment
         guard let layout = start.layoutID, !start.hasDynamicLayout, !start.hasWith else { return nil }
@@ -109,12 +145,23 @@ final class JSEnvironmentName {
                 cache.pointee.distance = steps
                 cache.pointee.slot = index
                 cache.pointee.epoch = interpreter.bindingEpoch
+                // No record below one with fixed buckets can gain or lose a name.
+                if current.hasFixedLayout(target) { cache.pointee.fixedStart = layout }
                 return binding
             }
             guard let parent = current.parent else { return nil }
             current = parent
             steps += 1
         }
+    }
+}
+
+extension UnsafeMutablePointer<JSScope.Binding> {
+    /// The storage of the value, which is the first field of a binding.
+    @inline(__always)
+    var valueStorage: UnsafeMutablePointer<JSValue> {
+        assert(MemoryLayout<JSScope.Binding>.offset(of: \.value) == 0)
+        return UnsafeMutableRawPointer(self).assumingMemoryBound(to: JSValue.self)
     }
 }
 
@@ -199,7 +246,7 @@ final class JSUninitializedVariable: JSCompiledVariable {
 
 final class JSEnvironmentVariable: JSCompiledVariable {
     /// Marks a reference that the cached binding resolves.
-    private static var cached: UnsafeMutableRawPointer? { UnsafeMutableRawPointer(bitPattern: 8) }
+    fileprivate static var cached: UnsafeMutableRawPointer? { UnsafeMutableRawPointer(bitPattern: 8) }
     let name: JSEnvironmentName
 
     init(_ name: String) { self.name = JSEnvironmentName(name) }
@@ -271,6 +318,11 @@ final class JSConstant: JSCompiledExpression {
     }
 
     override func discard(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws {}
+
+    override func plainNumber(_ interpreter: JSInterpreter, _ frame: JSFramePointer) -> Double? {
+        if case .number(let number) = constant { return number }
+        return nil
+    }
 }
 
 final class JSRegisterRead: JSCompiledExpression {
@@ -293,6 +345,17 @@ final class JSRegisterRead: JSCompiledExpression {
     }
 
     override func discard(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws {}
+
+    override func storage(_ interpreter: JSInterpreter, _ frame: JSFramePointer) -> UnsafeMutablePointer<
+        JSValue
+    >? {
+        frame.pointee.registers + index
+    }
+
+    override func plainNumber(_ interpreter: JSInterpreter, _ frame: JSFramePointer) -> Double? {
+        if case .number(let number) = frame.pointee.registers[index] { return number }
+        return nil
+    }
 }
 
 final class JSUninitializedRead: JSCompiledExpression {
@@ -316,6 +379,7 @@ final class JSEnvironmentRead: JSCompiledExpression {
         return try interpreter.readIdentifier(name.identifier, in: frame.pointee.environment)
     }
 
+    @inline(__always)
     override func number(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> Double? {
         if let binding = name.binding(interpreter, frame), case .number(let number) = binding.pointee.value {
             return number
@@ -328,6 +392,21 @@ final class JSEnvironmentRead: JSCompiledExpression {
             return value
         }
         return JSInterpreter.toBoolean(try value(interpreter, frame))
+    }
+
+    @inline(__always)
+    override func storage(_ interpreter: JSInterpreter, _ frame: JSFramePointer) -> UnsafeMutablePointer<
+        JSValue
+    >? {
+        name.binding(interpreter, frame)?.valueStorage
+    }
+
+    @inline(__always)
+    override func plainNumber(_ interpreter: JSInterpreter, _ frame: JSFramePointer) -> Double? {
+        if let binding = name.binding(interpreter, frame), case .number(let number) = binding.pointee.value {
+            return number
+        }
+        return nil
     }
 }
 
@@ -411,6 +490,103 @@ final class JSVariableAssignment: JSCompiledExpression {
     override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
         let holder = try variable.resolve(interpreter, frame)
         let value = try operand.value(interpreter, frame)
+        try variable.write(value, interpreter, frame, holder)
+        return value
+    }
+}
+
+/// `name = value` for a name in an environment record.
+final class JSEnvironmentAssignment: JSCompiledExpression {
+    let variable: JSEnvironmentVariable
+    let operand: JSCompiledExpression
+
+    init(_ variable: JSEnvironmentVariable, _ operand: JSCompiledExpression) {
+        self.variable = variable
+        self.operand = operand
+    }
+
+    override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        let holder = try variable.resolve(interpreter, frame)
+        let value = try operand.value(interpreter, frame)
+        try variable.write(value, interpreter, frame, holder)
+        return value
+    }
+
+    override func discard(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws {
+        let holder = try variable.resolve(interpreter, frame)
+        try variable.write(try operand.value(interpreter, frame), interpreter, frame, holder)
+    }
+}
+
+/// `register op= value` for a register that is not a constant.
+final class JSRegisterCompoundAssignment: JSCompiledExpression {
+    let index: Int
+    let numeric: JSNumericOperation?
+    let operation: JSBinaryOperator
+    let operand: JSCompiledExpression
+
+    init(_ index: Int, _ operation: JSBinaryOperator, _ operand: JSCompiledExpression) {
+        self.index = index
+        numeric = JSNumericOperation(operation)
+        self.operation = operation
+        self.operand = operand
+    }
+
+    override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        let value = try result(interpreter, frame)
+        // The operand can have assigned the register.
+        (frame.pointee.registers + index).store(value)
+        return value
+    }
+
+    override func discard(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws {
+        (frame.pointee.registers + index).store(try result(interpreter, frame))
+    }
+
+    @inline(__always)
+    private func result(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        if let numeric, case .number(let x) = frame.pointee.registers[index] {
+            if let y = try operand.number(interpreter, frame) { return .number(numeric.apply(x, y)) }
+            return try interpreter.applyBinary(operation, .number(x), interpreter.takeOperand())
+        }
+        let existing = frame.pointee.registers[index]
+        let operand = try operand.value(interpreter, frame)
+        return try interpreter.applyBinary(operation, existing, operand)
+    }
+}
+
+/// `name op= value` for a name in an environment record.
+final class JSEnvironmentCompoundAssignment: JSCompiledExpression {
+    let variable: JSEnvironmentVariable
+    let numeric: JSNumericOperation?
+    let operation: JSBinaryOperator
+    let operand: JSCompiledExpression
+
+    init(_ variable: JSEnvironmentVariable, _ operation: JSBinaryOperator, _ operand: JSCompiledExpression) {
+        self.variable = variable
+        numeric = JSNumericOperation(operation)
+        self.operation = operation
+        self.operand = operand
+    }
+
+    override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        if let numeric, let binding = variable.name.binding(interpreter, frame),
+            case .number(let x) = binding.pointee.value
+        {
+            // The binding is found again, because the operand can run code.
+            let value: JSValue
+            if let y = try operand.number(interpreter, frame) {
+                value = .number(numeric.apply(x, y))
+            } else {
+                value = try interpreter.applyBinary(operation, .number(x), interpreter.takeOperand())
+            }
+            try variable.write(value, interpreter, frame, JSEnvironmentVariable.cached)
+            return value
+        }
+        let holder = try variable.resolve(interpreter, frame)
+        let existing = try variable.read(interpreter, frame, holder)
+        let operand = try operand.value(interpreter, frame)
+        let value = try interpreter.applyBinary(operation, existing, operand)
         try variable.write(value, interpreter, frame, holder)
         return value
     }
@@ -508,6 +684,12 @@ final class JSRegisterUpdate: JSCompiledExpression {
         (frame.pointee.registers + index).store(new)
         return prefix ? new : old
     }
+
+    override func plainNumber(_ interpreter: JSInterpreter, _ frame: JSFramePointer) -> Double? {
+        guard case .number(let number) = frame.pointee.registers[index] else { return nil }
+        (frame.pointee.registers + index).initialize(to: .number(number + delta))
+        return prefix ? number + delta : number
+    }
 }
 
 final class JSEnvironmentUpdate: JSCompiledExpression {
@@ -532,6 +714,98 @@ final class JSEnvironmentUpdate: JSCompiledExpression {
         let (old, new) = try interpreter.updated(try variable.read(interpreter, frame, holder), by: delta)
         try variable.write(new, interpreter, frame, holder)
         return prefix ? new : old
+    }
+
+    @inline(__always)
+    override func plainNumber(_ interpreter: JSInterpreter, _ frame: JSFramePointer) -> Double? {
+        guard let binding = variable.name.binding(interpreter, frame), binding.pointee.mutable,
+            case .number(let number) = binding.pointee.value
+        else { return nil }
+        binding.pointee.value = .number(number + delta)
+        return prefix ? number + delta : number
+    }
+}
+
+/// How a node reaches one of its operands. An operand that reads a variable, updates one in an
+/// environment record or is a number is evaluated in place, which saves a dynamic call for the
+/// operands that most nodes have. The node keeps the operand itself, and with it these
+/// references.
+enum JSOperand {
+    case register(Int)
+    case environment(Unmanaged<JSEnvironmentRead>)
+    case update(Unmanaged<JSEnvironmentUpdate>)
+    case constant(Double)
+    case other(Unmanaged<JSCompiledExpression>)
+
+    init(_ node: JSCompiledExpression) {
+        if let read = node as? JSRegisterRead {
+            self = .register(read.index)
+        } else if let read = node as? JSEnvironmentRead {
+            self = .environment(.passUnretained(read))
+        } else if let update = node as? JSEnvironmentUpdate {
+            self = .update(.passUnretained(update))
+        } else if let constant = node as? JSConstant, case .number(let number) = constant.constant {
+            self = .constant(number)
+        } else {
+            self = .other(.passUnretained(node))
+        }
+    }
+
+    /// As `JSCompiledExpression.value`.
+    @inline(__always)
+    func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        switch self {
+        case .register(let index): return frame.pointee.registers[index]
+        case .environment(let read):
+            return try read._withUnsafeGuaranteedRef { try $0.value(interpreter, frame) }
+        case .update(let update):
+            return try update._withUnsafeGuaranteedRef { try $0.value(interpreter, frame) }
+        case .constant(let number): return .number(number)
+        case .other(let node): return try node._withUnsafeGuaranteedRef { try $0.value(interpreter, frame) }
+        }
+    }
+
+    /// As `JSCompiledExpression.storage`.
+    @inline(__always)
+    func storage(_ interpreter: JSInterpreter, _ frame: JSFramePointer) -> UnsafeMutablePointer<JSValue>? {
+        switch self {
+        case .register(let index): return frame.pointee.registers + index
+        case .environment(let read): return read._withUnsafeGuaranteedRef { $0.storage(interpreter, frame) }
+        case .update, .constant: return nil
+        case .other(let node): return node._withUnsafeGuaranteedRef { $0.storage(interpreter, frame) }
+        }
+    }
+
+    /// As `JSCompiledExpression.plainNumber`.
+    @inline(__always)
+    func plainNumber(_ interpreter: JSInterpreter, _ frame: JSFramePointer) -> Double? {
+        switch self {
+        case .register(let index):
+            if case .number(let number) = frame.pointee.registers[index] { return number }
+            return nil
+        case .environment(let read):
+            return read._withUnsafeGuaranteedRef { $0.plainNumber(interpreter, frame) }
+        case .update(let update):
+            return update._withUnsafeGuaranteedRef { $0.plainNumber(interpreter, frame) }
+        case .constant(let number): return number
+        case .other(let node): return node._withUnsafeGuaranteedRef { $0.plainNumber(interpreter, frame) }
+        }
+    }
+
+    /// As `JSCompiledExpression.number`.
+    @inline(__always)
+    func number(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> Double? {
+        switch self {
+        case .register(let index):
+            if case .number(let number) = frame.pointee.registers[index] { return number }
+            return interpreter.operand(frame.pointee.registers[index])
+        case .environment(let read):
+            return try read._withUnsafeGuaranteedRef { try $0.number(interpreter, frame) }
+        case .update(let update):
+            return try update._withUnsafeGuaranteedRef { try $0.number(interpreter, frame) }
+        case .constant(let number): return number
+        case .other(let node): return try node._withUnsafeGuaranteedRef { try $0.number(interpreter, frame) }
+        }
     }
 }
 

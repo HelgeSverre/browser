@@ -159,6 +159,9 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
         let capacity: Int
         var count = 0
         var tombstones = 0
+        /// The layout whose names this table holds in the buckets every table of that layout
+        /// gives them. Nil once a name has been added or removed since.
+        var fixedLayout: UnsafeMutableRawPointer?
         private let buffer: UnsafeMutableRawPointer
         let slots: UnsafeMutablePointer<PackedASCII>
         let values: UnsafeMutablePointer<Value>
@@ -265,6 +268,7 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
             let clone = ShortTable(capacity: capacity)
             clone.count = count
             clone.tombstones = tombstones
+            clone.fixedLayout = fixedLayout
             for index in 0..<capacity {
                 let slot = slots[index]
                 clone.slots[index] = slot
@@ -337,6 +341,7 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
         guard let value else {
             guard table != nil, let index = table!.find(packed) else { return }
             ensureUniqueTable()
+            table!.fixedLayout = nil
             table!.slots[index].state = 2
             table!.values[index] = .fastMapEmpty
             table!.count -= 1
@@ -391,6 +396,7 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
         } else {
             ensureUniqueTable()
         }
+        table!.fixedLayout = nil
         return table!.reserveSlot(for: packed).index
     }
 
@@ -479,6 +485,7 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
         if keepingCapacity, table != nil {
             ensureUniqueTable()
             let t = table!
+            t.fixedLayout = nil
             for index in 0..<t.capacity {
                 t.slots[index].state = 0
                 t.values[index] = .fastMapEmpty
@@ -773,6 +780,45 @@ extension FastStringMap where Key == JSString, Value == JSScope.Binding {
         let binding = table.values.advanced(by: slot)
         guard binding.pointee.imported == nil, binding.pointee.initialized else { return nil }
         return body(binding)
+    }
+
+    /// The number of buckets for `count` names, as `reserveCapacity` chooses it for a new map.
+    static func capacity(forNames count: Int) -> Int {
+        var capacity = 4
+        while capacity * 3 < count * 4 { capacity <<= 1 }
+        return capacity
+    }
+
+    /// Fills an empty map with the bindings of `layout`, whose names are distinct and packed.
+    ///
+    /// The table has `capacity` buckets whatever the map held before, so every map of one
+    /// layout stores a name in the same bucket.
+    mutating func install(
+        _ names: [JSEnvironmentLayout.Name],
+        capacity: Int,
+        layout: UnsafeMutableRawPointer
+    ) {
+        let target: ShortTable
+        if let existing = table, existing.capacity == capacity, existing.count == 0,
+            existing.tombstones == 0, isKnownUniquelyReferenced(&table)
+        {
+            target = existing
+        } else {
+            target = ShortTable(capacity: capacity)
+            table = target
+        }
+        for index in 0..<names.count {
+            let slot = target.insertFreshSlot(names[index].packed)
+            target.values[slot] = names[index].initial
+        }
+        target.fixedLayout = layout
+        structureVersion &+= 1
+    }
+
+    /// The layout whose names the table holds in fixed buckets, with the values of the table.
+    var fixedStorage: (layout: UnsafeMutableRawPointer?, values: UnsafeMutablePointer<JSScope.Binding>?) {
+        guard let table, let layout = table.fixedLayout else { return (nil, nil) }
+        return (layout, table.values)
     }
 
     /// The initialized binding at a resolved slot, or nil when the slot holds something else.

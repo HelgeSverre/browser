@@ -75,11 +75,25 @@ enum JSNumericComparison {
     }
 }
 
+extension JSCompiledExpression {
+    /// Whether evaluation only reads constants and variables, so that `plainNumber` changes
+    /// nothing even when it succeeds.
+    fileprivate var onlyReads: Bool {
+        self is JSConstant || self is JSRegisterRead || self is JSEnvironmentRead
+            || (self as? JSNumericBinary)?.operandsOnlyRead == true
+    }
+}
+
 final class JSNumericBinary: JSCompiledExpression {
     let left: JSCompiledExpression
     let right: JSCompiledExpression
     let numeric: JSNumericOperation
     let operation: JSBinaryOperator
+    /// The left operand has no effect that a failing right operand would leave behind.
+    private let leftOnlyReads: Bool
+    private let leftOperand: JSOperand
+    private let rightOperand: JSOperand
+    fileprivate let operandsOnlyRead: Bool
 
     init(
         _ left: JSCompiledExpression,
@@ -91,26 +105,37 @@ final class JSNumericBinary: JSCompiledExpression {
         self.numeric = numeric
         self.operation = operation
         self.right = right
+        leftOperand = JSOperand(left)
+        rightOperand = JSOperand(right)
+        leftOnlyReads = left.onlyReads
+        operandsOnlyRead = leftOnlyReads && right.onlyReads
+    }
+
+    override func plainNumber(_ interpreter: JSInterpreter, _ frame: JSFramePointer) -> Double? {
+        guard leftOnlyReads, let x = leftOperand.plainNumber(interpreter, frame),
+            let y = rightOperand.plainNumber(interpreter, frame)
+        else { return nil }
+        return numeric.apply(x, y)
     }
 
     override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
-        guard let x = try left.number(interpreter, frame) else {
+        guard let x = try leftOperand.number(interpreter, frame) else {
             let left = interpreter.takeOperand()
             return try interpreter.applyBinary(operation, left, try right.value(interpreter, frame))
         }
-        guard let y = try right.number(interpreter, frame) else {
+        guard let y = try rightOperand.number(interpreter, frame) else {
             return try interpreter.applyBinary(operation, .number(x), interpreter.takeOperand())
         }
         return .number(numeric.apply(x, y))
     }
 
     override func number(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> Double? {
-        guard let x = try left.number(interpreter, frame) else {
+        guard let x = try leftOperand.number(interpreter, frame) else {
             let left = interpreter.takeOperand()
             let right = try right.value(interpreter, frame)
             return interpreter.operand(try interpreter.applyBinary(operation, left, right))
         }
-        guard let y = try right.number(interpreter, frame) else {
+        guard let y = try rightOperand.number(interpreter, frame) else {
             let right = interpreter.takeOperand()
             return interpreter.operand(try interpreter.applyBinary(operation, .number(x), right))
         }
@@ -123,6 +148,8 @@ final class JSComparison: JSCompiledExpression {
     let right: JSCompiledExpression
     let numeric: JSNumericComparison
     let operation: JSBinaryOperator
+    private let leftOperand: JSOperand
+    private let rightOperand: JSOperand
 
     init(
         _ left: JSCompiledExpression,
@@ -134,6 +161,8 @@ final class JSComparison: JSCompiledExpression {
         self.numeric = numeric
         self.operation = operation
         self.right = right
+        leftOperand = JSOperand(left)
+        rightOperand = JSOperand(right)
     }
 
     override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
@@ -141,12 +170,12 @@ final class JSComparison: JSCompiledExpression {
     }
 
     override func test(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> Bool {
-        guard let x = try left.number(interpreter, frame) else {
+        guard let x = try leftOperand.number(interpreter, frame) else {
             let left = interpreter.takeOperand()
             let right = try right.value(interpreter, frame)
             return JSInterpreter.toBoolean(try interpreter.applyBinary(operation, left, right))
         }
-        guard let y = try right.number(interpreter, frame) else {
+        guard let y = try rightOperand.number(interpreter, frame) else {
             let right = interpreter.takeOperand()
             return JSInterpreter.toBoolean(try interpreter.applyBinary(operation, .number(x), right))
         }
@@ -387,13 +416,55 @@ struct JSCompiledName {
                 return method
             }
         }
+        // A string has its length and its indexes itself, and a number has no property.
+        if let packed, !isLength, !packed.startsWithDigit {
+            if case .string = base {
+                if let member = interpreter.stringPrototype.inheritedPrimitiveMember(packed) { return member }
+            } else if case .number = base,
+                let member = interpreter.numberPrototype.inheritedPrimitiveMember(packed)
+            {
+                return member
+            }
+        }
         return try readSlowly(base, interpreter)
+    }
+
+    /// Reads the property of an object that the caller keeps alive in a variable.
+    @inline(__always)
+    func read(object: JSObject, _ interpreter: JSInterpreter, site: AnyObject) throws -> JSValue {
+        if let packed {
+            if object.supportsPackedLookup {
+                if let value = object.fastOwnDataValue(packed: packed) { return value }
+                if caches {
+                    return try interpreter.getNamed(
+                        object: object,
+                        name,
+                        packed: packed,
+                        site: UnsafeRawPointer(Unmanaged.passUnretained(site).toOpaque())
+                    )
+                }
+            } else if object.kind == .array {
+                if isLength { return .number(Double(object.arrayLength)) }
+                if let method = object.inheritedArrayMethod(packed, from: interpreter.arrayPrototype) {
+                    return method
+                }
+            }
+        }
+        // A getter can replace the variable, so the lookup holds the object itself.
+        return try readSlowly(.object(object), interpreter)
     }
 
     @inline(never)
     private func readSlowly(_ base: JSValue, _ interpreter: JSInterpreter) throws -> JSValue {
         if JSInterpreter.isNullish(base) { _ = try interpreter.propertyKey(.string(name), of: base) }
         return try interpreter.getValue(base, .string(name), packed: packed)
+    }
+
+    /// Writes the property of an object that the caller keeps alive.
+    @inline(__always)
+    func write(object: JSObject, _ value: JSValue, _ interpreter: JSInterpreter) throws {
+        if interpreter.assignOrdinaryData(object, name, packed: packed, value) { return }
+        try interpreter.put(.object(object), .string(name), value)
     }
 
     @inline(__always)
@@ -434,6 +505,28 @@ extension JSInterpreter {
         return try getValue(base, try propertyKey(key, of: base))
     }
 
+    /// Reads an element of an object that the caller keeps alive in a variable.
+    @inline(__always)
+    func readElement(of object: JSObject, _ number: Double) throws -> JSValue {
+        if object.kind == .array, let index = Int(exactly: number), index >= 0, index < object.elements.count
+        {
+            return object.elements[index]
+        }
+        // A getter can replace the variable, so the lookup holds the object itself.
+        return try readElementSlowly(.object(object), .number(number))
+    }
+
+    /// Writes an element of an object that the caller keeps alive in a variable.
+    @inline(__always)
+    func writeElement(of object: JSObject, _ number: Double, _ value: JSValue) throws {
+        if object.kind == .array, let index = Int(exactly: number), index >= 0,
+            object.elements.replace(at: index, with: value)
+        {
+            return
+        }
+        try writeElementSlowly(.object(object), .number(number), value)
+    }
+
     @inline(__always)
     func writeElement(_ base: JSValue, _ key: JSValue, _ value: JSValue) throws {
         if case .number(let number) = key, case .object(let object) = base, object.kind == .array,
@@ -454,13 +547,18 @@ extension JSInterpreter {
 final class JSNamedMember: JSCompiledExpression {
     let object: JSCompiledExpression
     let name: JSCompiledName
+    private let objectOperand: JSOperand
 
     init(_ object: JSCompiledExpression, _ name: JSCompiledName) {
         self.object = object
         self.name = name
+        objectOperand = JSOperand(object)
     }
 
     override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        if let base = objectOperand.storage(interpreter, frame)?.unretainedObject {
+            return try base._withUnsafeGuaranteedRef { try name.read(object: $0, interpreter, site: self) }
+        }
         let base = try object.value(interpreter, frame)
         return try name.read(base, interpreter, site: self)
     }
@@ -469,16 +567,58 @@ final class JSNamedMember: JSCompiledExpression {
 final class JSElement: JSCompiledExpression {
     let object: JSCompiledExpression
     let key: JSCompiledExpression
+    private let objectOperand: JSOperand
+    private let keyOperand: JSOperand
 
     init(_ object: JSCompiledExpression, _ key: JSCompiledExpression) {
         self.object = object
         self.key = key
+        objectOperand = JSOperand(object)
+        keyOperand = JSOperand(key)
     }
 
     override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        if let base = objectOperand.storage(interpreter, frame)?.unretainedObject {
+            // An object in a variable stays alive while a plain key is read.
+            if let number = keyOperand.plainNumber(interpreter, frame) {
+                return try base._withUnsafeGuaranteedRef { try interpreter.readElement(of: $0, number) }
+            }
+            // Any other key can run code that replaces the variable.
+            let target = base.takeUnretainedValue()
+            guard let number = try keyOperand.number(interpreter, frame) else {
+                return try interpreter.readElement(.object(target), interpreter.takeOperand())
+            }
+            return try interpreter.readElement(of: target, number)
+        }
         let base = try object.value(interpreter, frame)
         let key = try key.value(interpreter, frame)
         return try interpreter.readElement(base, key)
+    }
+
+    override func number(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> Double? {
+        if let base = objectOperand.storage(interpreter, frame)?.unretainedObject {
+            if let number = keyOperand.plainNumber(interpreter, frame) {
+                return try base._withUnsafeGuaranteedRef { try self.number(of: $0, number, interpreter) }
+            }
+            let target = base.takeUnretainedValue()
+            guard let number = try keyOperand.number(interpreter, frame) else {
+                let key = interpreter.takeOperand()
+                return interpreter.operand(try interpreter.readElement(.object(target), key))
+            }
+            return try self.number(of: target, number, interpreter)
+        }
+        return interpreter.operand(try value(interpreter, frame))
+    }
+
+    @inline(__always)
+    private func number(of object: JSObject, _ number: Double, _ interpreter: JSInterpreter) throws -> Double?
+    {
+        if object.kind == .array, let index = Int(exactly: number), index >= 0,
+            index < object.elements.count, case .number(let element) = object.elements[index]
+        {
+            return element
+        }
+        return interpreter.operand(try interpreter.readElement(of: object, number))
     }
 }
 
@@ -504,14 +644,31 @@ final class JSNamedAssignment: JSCompiledExpression {
     let object: JSCompiledExpression
     let name: JSCompiledName
     let operand: JSCompiledExpression
+    private let objectOperand: JSOperand
+    private let valueOperand: JSOperand
 
     init(_ object: JSCompiledExpression, _ name: JSCompiledName, _ operand: JSCompiledExpression) {
         self.object = object
         self.name = name
         self.operand = operand
+        objectOperand = JSOperand(object)
+        valueOperand = JSOperand(operand)
     }
 
     override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        // An object in a variable stays alive while another variable is read.
+        if let base = objectOperand.storage(interpreter, frame)?.unretainedObject {
+            if let source = valueOperand.storage(interpreter, frame) {
+                let value = source.pointee
+                try base._withUnsafeGuaranteedRef { try name.write(object: $0, value, interpreter) }
+                return value
+            }
+            // The value can run code that replaces the variable.
+            let target = base.takeUnretainedValue()
+            let value = try operand.value(interpreter, frame)
+            try name.write(object: target, value, interpreter)
+            return value
+        }
         let base = try object.value(interpreter, frame)
         let value = try operand.value(interpreter, frame)
         if JSInterpreter.isNullish(base) { _ = try interpreter.propertyKey(.string(name.name), of: base) }
@@ -524,14 +681,46 @@ final class JSElementAssignment: JSCompiledExpression {
     let object: JSCompiledExpression
     let key: JSCompiledExpression
     let operand: JSCompiledExpression
+    private let objectOperand: JSOperand
+    private let keyOperand: JSOperand
+    private let valueOperand: JSOperand
 
     init(_ object: JSCompiledExpression, _ key: JSCompiledExpression, _ operand: JSCompiledExpression) {
         self.object = object
         self.key = key
         self.operand = operand
+        objectOperand = JSOperand(object)
+        keyOperand = JSOperand(key)
+        valueOperand = JSOperand(operand)
     }
 
     override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        if let base = objectOperand.storage(interpreter, frame)?.unretainedObject {
+            // An object in a variable stays alive while a plain key and a variable are read.
+            if let number = keyOperand.plainNumber(interpreter, frame) {
+                if let source = valueOperand.storage(interpreter, frame) {
+                    let value = source.pointee
+                    try base._withUnsafeGuaranteedRef { try interpreter.writeElement(of: $0, number, value) }
+                    return value
+                }
+                // The key has been evaluated, and the value can run code that replaces the variable.
+                let target = base.takeUnretainedValue()
+                let value = try operand.value(interpreter, frame)
+                try interpreter.writeElement(of: target, number, value)
+                return value
+            }
+            // Any other key can run such code as well.
+            let target = base.takeUnretainedValue()
+            if let number = try keyOperand.number(interpreter, frame) {
+                let value = try operand.value(interpreter, frame)
+                try interpreter.writeElement(of: target, number, value)
+                return value
+            }
+            let key = interpreter.takeOperand()
+            let value = try operand.value(interpreter, frame)
+            try interpreter.writeElement(.object(target), key, value)
+            return value
+        }
         let base = try object.value(interpreter, frame)
         let key = try key.value(interpreter, frame)
         let value = try operand.value(interpreter, frame)

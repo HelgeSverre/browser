@@ -51,6 +51,26 @@ final class JSLocatedStatement: JSCompiledStatement {
     }
 }
 
+/// An expression statement with a source position for traces.
+final class JSLocatedExpression: JSCompiledStatement {
+    let site: JSSourceSite
+    let expression: JSCompiledExpression
+
+    init(_ site: JSSourceSite, _ expression: JSCompiledExpression) {
+        self.site = site
+        self.expression = expression
+    }
+
+    override func run(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSFlow {
+        if interpreter.executionState.pointee.hasUnwinding { interpreter.sourceStack?.unwinding = nil }
+        let enclosing = frame.pointee.site
+        frame.pointee.site = Unmanaged.passUnretained(site)
+        try expression.discard(interpreter, frame)
+        frame.pointee.site = enclosing
+        return .normal
+    }
+}
+
 /// Deeply nested statements check the native stack at intervals.
 final class JSCheckedStatement: JSCompiledStatement {
     let statement: JSCompiledStatement
@@ -230,9 +250,8 @@ final class JSLabeledStatement: JSCompiledStatement {
 
 /// The bindings of a block that closures can reach.
 struct JSBlockEnvironment {
-    let lexicals: [JSLexicalName]
+    let names: JSEnvironmentLayout
     let layout: JSLayoutToken
-    let functionCount: Int
 }
 
 extension JSInterpreter {
@@ -240,8 +259,7 @@ extension JSInterpreter {
     func makeScope(_ environment: JSBlockEnvironment, parent: JSScope) -> JSScope {
         let scope = makeScope(parent: parent)
         setStaticLayout(scope, environment.layout)
-        scope.reserveBindings(environment.lexicals.count + environment.functionCount)
-        declareUninitialized(environment.lexicals, in: scope)
+        scope.install(environment.names, token: Unmanaged.passUnretained(environment.layout).toOpaque())
         return scope
     }
 
@@ -249,7 +267,7 @@ extension JSInterpreter {
     @inline(__always)
     func with<T>(_ scope: JSScope, _ frame: JSFramePointer, _ body: () throws -> T) rethrows -> T {
         let enclosing = frame.pointee.scope
-        frame.pointee.scope = Unmanaged.passUnretained(scope).toOpaque()
+        frame.pointee.scope = scope.reference
         defer { frame.pointee.scope = enclosing }
         return try withExtendedLifetime(scope) { try body() }
     }
@@ -354,12 +372,12 @@ final class JSForStatement: JSCompiledStatement {
             frame.pointee.scope = enclosing
             interpreter.recycleScopeIfUnregistered(scope)
         }
-        frame.pointee.scope = Unmanaged.passUnretained(scope).toOpaque()
+        frame.pointee.scope = scope.reference
         func advance() {
             let copy = interpreter.copyBindings(of: scope)
             interpreter.recycleScopeIfUnregistered(scope)
             scope = copy
-            frame.pointee.scope = Unmanaged.passUnretained(copy).toOpaque()
+            frame.pointee.scope = copy.reference
         }
         _ = try initializer?.run(interpreter, frame)
         advance()
@@ -448,7 +466,12 @@ final class JSSwitchStatement: JSCompiledStatement {
     let functions: JSCompiledStatement?
     /// The first clause for each number, when every test is a number literal.
     let literals: [Double: Int]?
+    /// The clause of each integer from `denseBase` on, or -1, when the literals are integers
+    /// in a range that a table covers without hashing.
+    let dense: [Int32]?
+    let denseBase: Int
     let tests: JSNodeList<JSCompiledExpression>
+    private let testOperands: [JSOperand]
     /// The clause of each test, which skips `default`.
     let clauses: [Int]
     let fallback: Int?
@@ -477,10 +500,31 @@ final class JSSwitchStatement: JSCompiledStatement {
             }
         }
         self.literals = literals
+        (dense, denseBase) = Self.table(for: literals)
         self.tests = JSNodeList(present)
+        testOperands = present.map { JSOperand($0) }
         self.clauses = clauses
         fallback = tests.firstIndex { $0 == nil }
         self.bodies = JSNodeList(bodies)
+    }
+
+    private static func table(for literals: [Double: Int]?) -> ([Int32]?, Int) {
+        guard let literals, !literals.isEmpty else { return (nil, 0) }
+        var integers: [(Int, Int)] = []
+        for (number, clause) in literals {
+            guard let integer = Int(exactly: number), let clause = Int32(exactly: clause) else {
+                return (nil, 0)
+            }
+            integers.append((integer, Int(clause)))
+        }
+        let low = integers.map(\.0).min() ?? 0
+        let high = integers.map(\.0).max() ?? 0
+        // A sparse set of literals keeps the dictionary, so that the table stays in proportion.
+        guard high.subtractingReportingOverflow(low).overflow == false, high - low < 4 * integers.count + 16
+        else { return (nil, 0) }
+        var table = [Int32](repeating: -1, count: high - low + 1)
+        for (integer, clause) in integers { table[integer - low] = Int32(clause) }
+        return (table, low)
     }
 
     override func run(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSFlow {
@@ -511,11 +555,16 @@ final class JSSwitchStatement: JSCompiledStatement {
         -> Int?
     {
         if case .number(let number) = value {
+            if let dense {
+                // Negative zero is the integer zero, which the same clause matches.
+                guard let integer = Int(exactly: number), integer >= denseBase,
+                    integer <= denseBase + (dense.count - 1), dense[integer - denseBase] >= 0
+                else { return fallback }
+                return Int(dense[integer - denseBase])
+            }
             if let literals { return literals[number] ?? fallback }
             for index in 0..<tests.count {
-                let candidate = try tests.nodes[index]._withUnsafeGuaranteedRef {
-                    try $0.number(interpreter, frame)
-                }
+                let candidate = try testOperands[index].number(interpreter, frame)
                 if candidate == number { return clauses[index] }
                 if candidate == nil { interpreter.dropOperand() }
             }

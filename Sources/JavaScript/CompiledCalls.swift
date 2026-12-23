@@ -126,16 +126,23 @@ final class JSCompiledArguments {
     let spreads: [Bool]?
     /// The only operand when it is a regular expression literal.
     let pattern: JSExpression?
+    /// The elements of the last operand when it is an array literal without holes or spread
+    /// elements. A call that only passes the elements on needs no array for them.
+    let lastElements: JSNodeList<JSCompiledExpression>?
+    /// What each operand is, for evaluating it in place.
+    private let kinds: [JSOperand]
 
     init(_ operands: [JSCompiledExpression], spreads: [Bool]?, pattern: JSExpression?) {
         self.operands = JSNodeList(operands)
+        kinds = operands.map { JSOperand($0) }
         self.spreads = spreads
         self.pattern = pattern
+        lastElements = spreads == nil ? (operands.last as? JSArrayLiteral)?.operands : nil
     }
 
     @inline(__always)
     func value(_ index: Int, _ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
-        try operands.value(index, interpreter, frame)
+        try kinds[index].value(interpreter, frame)
     }
 
     func values(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> [JSValue] {
@@ -201,10 +208,40 @@ final class JSFunctionCall: JSCompiledExpression {
     override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
         let caller = frame.pointee.site
         if let site { frame.pointee.site = Unmanaged.passUnretained(site) }
-        try interpreter.step()
-        let function = try function.value(interpreter, frame)
-        try interpreter.step()
-        let result = try interpreter.call(function, .undefined, arguments, frame, describedBy: callee)
+        // The call holds the function while its arguments and its body run. The function is
+        // read through its class: reading it in place makes this method too large for the
+        // entry below to be inlined, and a call then takes two native frames.
+        let function: JSObject
+        if let object = self.function.storage(interpreter, frame)?.unretainedObject {
+            function = object.takeUnretainedValue()
+            // Reading the variable ran no code, so the step before it and the one after it
+            // are taken together.
+            try interpreter.stepTwice()
+        } else {
+            try interpreter.step()
+            let value = try self.function.value(interpreter, frame)
+            try interpreter.step()
+            guard case .object(let object) = value else {
+                let result = try interpreter.callWithList(
+                    value,
+                    .undefined,
+                    arguments,
+                    frame,
+                    describedBy: callee
+                )
+                frame.pointee.site = caller
+                return result
+            }
+            function = object
+        }
+        // Both ways meet here, so that the entry into the function is in this frame once.
+        let result = try interpreter.call(
+            object: function,
+            .undefined,
+            arguments,
+            frame,
+            describedBy: callee
+        )
         frame.pointee.site = caller
         return result
     }
@@ -277,8 +314,21 @@ extension JSInterpreter {
         _ frame: JSFramePointer,
         describedBy callee: JSCompiledCallee
     ) throws -> JSValue {
-        if arguments.spreads == nil, case .object(let object) = function, let nodeRaw = object.userNodeRaw,
-            let closureRaw = object.userClosureRaw
+        if case .object(let object) = function {
+            return try call(object: object, receiver, arguments, frame, describedBy: callee)
+        }
+        return try callWithList(function, receiver, arguments, frame, describedBy: callee)
+    }
+
+    @inline(__always)
+    fileprivate func call(
+        object: JSObject,
+        _ receiver: JSValue,
+        _ arguments: JSCompiledArguments,
+        _ frame: JSFramePointer,
+        describedBy callee: JSCompiledCallee
+    ) throws -> JSValue {
+        if arguments.spreads == nil, let nodeRaw = object.userNodeRaw, let closureRaw = object.userClosureRaw
         {
             // `function` keeps its node, code and closure alive for the call.
             let node = Unmanaged<JSFunctionNode>.fromOpaque(nodeRaw)
@@ -303,17 +353,23 @@ extension JSInterpreter {
                 }
             }
         }
-        return try callWithList(function, receiver, arguments, frame, describedBy: callee)
+        return try callWithList(.object(object), receiver, arguments, frame, describedBy: callee)
     }
 
     /// The code of a function that takes its arguments in registers.
     @inline(__always)
-    private func directCode(for node: JSFunctionNode) -> Unmanaged<JSCompiledFunction>? {
-        guard node.kind == .normal else { return nil }
-        if node.compiledRaw == nil, compiledCode(for: node) == nil { return nil }
-        guard let raw = node.compiledRaw else { return nil }
-        let code = Unmanaged<JSCompiledFunction>.fromOpaque(raw)
-        return code._withUnsafeGuaranteedRef { $0.needsArguments } ? nil : code
+    func directCode(for node: JSFunctionNode) -> Unmanaged<JSCompiledFunction>? {
+        if let raw = node.directCodeRaw { return Unmanaged.fromOpaque(raw) }
+        return compiledDirectCode(for: node)
+    }
+
+    /// Compiles `node` on its first call.
+    @inline(never)
+    private func compiledDirectCode(for node: JSFunctionNode) -> Unmanaged<JSCompiledFunction>? {
+        guard node.kind == .normal, node.compiledRaw == nil, compiledCode(for: node) != nil else {
+            return nil
+        }
+        return node.directCodeRaw.map { Unmanaged.fromOpaque($0) }
     }
 
     /// Evaluates the arguments into the registers of the function they are for.
@@ -327,26 +383,34 @@ extension JSInterpreter {
         _ arguments: JSCompiledArguments,
         _ frame: JSFramePointer
     ) throws -> JSValue {
-        let registers = executionState.pointee.registerStack.reserve(code.registerCount)
-        defer { executionState.pointee.registerStack.release(registers, count: code.registerCount) }
-        for index in 0..<arguments.operands.count {
-            let value = try arguments.value(index, self, frame)
-            if index < code.parameterCount { (registers + index).initialize(to: value) }
+        let state = executionState
+        let count = code.registerCount
+        let registers = state.pointee.registerStack.reserve(count)
+        do {
+            for index in 0..<arguments.operands.count {
+                let value = try arguments.value(index, self, frame)
+                if index < code.parameterCount { (registers + index).initialize(to: value) }
+            }
+            let result = try enter(
+                code,
+                node: node,
+                registers: registers,
+                closure: closure,
+                function: function,
+                this: receiver,
+                arguments: nil,
+                newTarget: nil
+            )
+            state.pointee.registerStack.release(registers, count: count)
+            return result
+        } catch {
+            state.pointee.registerStack.release(registers, count: count)
+            throw error
         }
-        return try enter(
-            code,
-            node: node,
-            registers: registers,
-            closure: closure,
-            function: function,
-            this: receiver,
-            arguments: nil,
-            newTarget: nil
-        )
     }
 
     @inline(never)
-    private func callWithList(
+    fileprivate func callWithList(
         _ function: JSValue,
         _ receiver: JSValue,
         _ arguments: JSCompiledArguments,
@@ -364,6 +428,23 @@ extension JSInterpreter {
             if appendElement(value, to: array) { return .number(Double(array.arrayLength)) }
             return try call(function, this: receiver, [value])
         }
+        if case .object(let method) = function, arguments.spreads == nil,
+            let result = try forward(method, receiver, arguments, frame)
+        {
+            return result
+        }
+        if arguments.spreads == nil, arguments.operands.count > 0, case .object(let object) = function,
+            case .builtin(let body, _, _) = object.callable
+        {
+            // The function gets a list that an earlier call emptied, where one is at hand.
+            var values = argumentLists.popLast() ?? []
+            defer { recycle(&values) }
+            for index in 0..<arguments.operands.count {
+                values.append(try arguments.value(index, self, frame))
+            }
+            try checkStack()
+            return try body(self, receiver, values, nil)
+        }
         let values = try arguments.values(self, frame)
         if case .object(let object) = function, case .builtin(let body, _, _) = object.callable {
             try checkStack()
@@ -373,5 +454,175 @@ extension JSInterpreter {
             throw JSError.type("\(JSInterpreter.describe(callee.syntax)) is not a function")
         }
         return try call(function, this: receiver, values)
+    }
+
+    /// Keeps the storage of an argument list for a later call. A function that kept the list
+    /// has a copy, which emptying this one leaves alone.
+    @inline(__always)
+    private func recycle(_ values: inout [JSValue]) {
+        // Removing them one by one is the way that stays out of the generic code of arrays.
+        while !values.isEmpty { values.removeLast() }
+        // Calls nest as deep as the script recurses, and the lists of the outermost ones
+        // serve the calls that follow. Deeper ones allocate theirs, as every call did.
+        if argumentLists.count < 8 { argumentLists.append(values) }
+    }
+
+    // MARK: Forwarded calls
+
+    /// The parts of a function that a call enters with its arguments in registers.
+    private struct DirectTarget {
+        let code: Unmanaged<JSCompiledFunction>
+        let node: Unmanaged<JSFunctionNode>
+        let closure: Unmanaged<JSScope>
+    }
+
+    /// `function` keeps the parts alive.
+    @inline(__always)
+    private func directTarget(_ function: JSObject) -> DirectTarget? {
+        guard let nodeRaw = function.userNodeRaw, let closureRaw = function.userClosureRaw else { return nil }
+        let node = Unmanaged<JSFunctionNode>.fromOpaque(nodeRaw)
+        let closure = Unmanaged<JSScope>.fromOpaque(closureRaw)
+        guard let code = node._withUnsafeGuaranteedRef({ directCode(for: $0) }),
+            !closure._withUnsafeGuaranteedRef({ $0.hasWith })
+        else { return nil }
+        return DirectTarget(code: code, node: node, closure: closure)
+    }
+
+    /// Enters `function` after `fill` has put the arguments in its registers. `fill` receives
+    /// the registers and the number of them that take arguments, and returns the receiver.
+    private func enter(
+        _ target: DirectTarget,
+        _ function: JSObject,
+        fill: (UnsafeMutablePointer<JSValue>, Int) throws -> JSValue
+    ) throws -> JSValue {
+        try target.code._withUnsafeGuaranteedRef { code in
+            let state = executionState
+            let count = code.registerCount
+            let registers = state.pointee.registerStack.reserve(count)
+            defer { state.pointee.registerStack.release(registers, count: count) }
+            let this = try fill(registers, code.parameterCount)
+            return try target.node._withUnsafeGuaranteedRef { node in
+                try target.closure._withUnsafeGuaranteedRef { closure in
+                    try enter(
+                        code,
+                        node: node,
+                        registers: registers,
+                        closure: closure,
+                        function: function,
+                        this: this,
+                        arguments: nil,
+                        newTarget: nil
+                    )
+                }
+            }
+        }
+    }
+
+    /// Carries out a call of `call`, `apply`, `Reflect.apply` or a bound function, whose only
+    /// effect is another call. The operands go into the registers of the function they are
+    /// for, in the order the built-in would have received them. Nil when the built-in has
+    /// to run, and then no operand has been evaluated.
+    private func forward(
+        _ method: JSObject,
+        _ receiver: JSValue,
+        _ arguments: JSCompiledArguments,
+        _ frame: JSFramePointer
+    ) throws -> JSValue? {
+        let operands = arguments.operands
+        switch method.forwarding {
+        case .none:
+            guard case .bound(let function, let this, let bound)? = method.callable,
+                let target = directTarget(function)
+            else { return nil }
+            return try enter(target, function) { registers, parameterCount in
+                for index in 0..<min(bound.count, parameterCount) {
+                    (registers + index).initialize(to: bound[index])
+                }
+                for index in 0..<operands.count {
+                    let value = try operands.value(index, self, frame)
+                    if bound.count + index < parameterCount {
+                        (registers + bound.count + index).initialize(to: value)
+                    }
+                }
+                return this
+            }
+        case .call:
+            guard case .object(let function) = receiver else { return nil }
+            guard let target = directTarget(function) else {
+                // Another callable takes a list, which needs no copy without its first value.
+                guard function.callable != nil else { return nil }
+                var this = JSValue.undefined
+                var rest: [JSValue] = []
+                rest.reserveCapacity(max(operands.count - 1, 0))
+                for index in 0..<operands.count {
+                    let value = try operands.value(index, self, frame)
+                    if index == 0 { this = value } else { rest.append(value) }
+                }
+                try checkStack()
+                return try call(receiver, this: this, rest)
+            }
+            return try enter(target, function) { registers, parameterCount in
+                var this = JSValue.undefined
+                for index in 0..<operands.count {
+                    let value = try operands.value(index, self, frame)
+                    if index == 0 {
+                        this = value
+                    } else if index <= parameterCount {
+                        (registers + index - 1).initialize(to: value)
+                    }
+                }
+                return this
+            }
+        case .apply:
+            guard operands.count == 2, case .object(let function) = receiver,
+                let target = directTarget(function)
+            else { return nil }
+            return try enter(target, function) { registers, parameterCount in
+                let this = try operands.value(0, self, frame)
+                try spread(arguments, at: 1, into: registers, parameterCount, frame, allowsNullish: true)
+                return this
+            }
+        case .reflectApply:
+            guard operands.count == 3 else { return nil }
+            let function = try operands.value(0, self, frame)
+            let this = try operands.value(1, self, frame)
+            guard case .object(let object) = function, let target = directTarget(object) else {
+                let list = try operands.value(2, self, frame)
+                try checkStack()
+                guard case .builtin(let body, _, _)? = method.callable else {
+                    preconditionFailure("Reflect.apply is a built-in")
+                }
+                return try body(self, receiver, [function, this, list], nil)
+            }
+            return try enter(target, object) { registers, parameterCount in
+                try spread(arguments, at: 2, into: registers, parameterCount, frame, allowsNullish: false)
+                return this
+            }
+        }
+    }
+
+    /// Puts the elements of the array-like operand at `index`, which is the last one, into `registers`.
+    private func spread(
+        _ arguments: JSCompiledArguments,
+        at index: Int,
+        into registers: UnsafeMutablePointer<JSValue>,
+        _ parameterCount: Int,
+        _ frame: JSFramePointer,
+        allowsNullish: Bool
+    ) throws {
+        if let elements = arguments.lastElements {
+            // The array of the literal would hold these values and nothing could see it.
+            for element in 0..<elements.count {
+                let value = try elements.value(element, self, frame)
+                if element < parameterCount { (registers + element).initialize(to: value) }
+            }
+            return
+        }
+        let value = try arguments.value(index, self, frame)
+        if allowsNullish, JSInterpreter.isNullish(value) { return }
+        let list = try list(fromArrayLike: value)
+        for element in 0..<min(list.count, parameterCount) {
+            (registers + element).initialize(to: list[element])
+        }
     }
 }

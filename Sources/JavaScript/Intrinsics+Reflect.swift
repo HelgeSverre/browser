@@ -16,7 +16,7 @@ extension JSInterpreter {
             }
             let list = try interpreter.list(fromArrayLike: arguments.at(2))
             return try interpreter.call(arguments.at(0), this: arguments.at(1), list)
-        }
+        }.forwarding = .reflectApply
         method(reflect, "construct", 2) { interpreter, _, arguments, _ in
             guard case .object(let constructor) = arguments.at(0), JSInterpreter.isConstructor(constructor)
             else { throw JSError.type("Reflect.construct requires a constructor") }

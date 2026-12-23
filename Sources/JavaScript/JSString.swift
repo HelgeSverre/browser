@@ -273,8 +273,29 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
 
     func character(at index: Int) -> JSString? {
         guard let unit = codeUnit(at: index) else { return nil }
+        return Self.character(unit)
+    }
+
+    private static func character(_ unit: UInt16) -> JSString {
         if unit < 128 { return Self.asciiCharacters[Int(unit)] }
         return JSString(utf16: [unit])
+    }
+
+    /// The code unit at `index`, found in constant time once `cache` holds this string.
+    @inline(__always)
+    func codeUnit(at index: Int, cache: inout JSCodeUnitCache) -> UInt16? {
+        guard case .unicode(let text) = storage else { return codeUnit(at: index) }
+        switch cache.codeUnit(of: text, at: index) {
+        case .found(let unit): return unit
+        case .outside: return nil
+        case .notHeld: return codeUnit(at: index)
+        }
+    }
+
+    @inline(__always)
+    func character(at index: Int, cache: inout JSCodeUnitCache) -> JSString? {
+        guard let unit = codeUnit(at: index, cache: &cache) else { return nil }
+        return Self.character(unit)
     }
 
     /// Apply scalar algorithms to each well-formed run. A lone surrogate
@@ -494,4 +515,65 @@ extension JSString: FastStringKey {
     static func unpackPackedASCII(_ packed: PackedASCII) -> JSString {
         JSString(storage: .packed(packed.word0, packed.word1, packed.length))
     }
+}
+
+/// The UTF-16 code units of the string that a script indexes repeatedly.
+///
+/// A string that is not ASCII is kept as UTF-8, where finding a code unit takes a walk from
+/// the nearest marker that the text keeps. A loop over such a string pays for that walk at
+/// every index, so a string that is indexed often enough is transcoded once.
+struct JSCodeUnitCache {
+    enum Result {
+        case found(UInt16)
+        /// The index is outside the string.
+        case outside
+        /// The string is not held, so the caller walks the text.
+        case notHeld
+    }
+
+    /// Keeps the bytes alive and unchanged, so that their address names the text.
+    private var text = ""
+    private var bytes: UnsafeRawPointer?
+    private var byteCount = 0
+    private var units: [UInt16] = []
+    /// The text that was indexed last without being held, and how often in a row.
+    private var candidate: UnsafeRawPointer?
+    private var uses = 0
+
+    @inline(__always)
+    mutating func codeUnit(of text: String, at index: Int) -> Result {
+        let found = text.utf8.withContiguousStorageIfAvailable { buffer in
+            (UnsafeRawPointer(buffer.baseAddress), buffer.count)
+        }
+        guard let (base, count) = found, let base else { return .notHeld }
+        if base == bytes, count == byteCount {
+            return index >= 0 && index < units.count ? .found(units[index]) : .outside
+        }
+        return consider(text, base, count)
+    }
+
+    @inline(never)
+    private mutating func consider(_ text: String, _ base: UnsafeRawPointer, _ count: Int) -> Result {
+        // A short string is stored inside the value, at no address of its own.
+        guard count > 15 else { return .notHeld }
+        if base == candidate {
+            uses += 1
+        } else {
+            candidate = base
+            uses = 1
+        }
+        // A walk covers up to 64 code units and transcoding covers them all, so transcoding
+        // costs no more than the walks so far. A string that is indexed less keeps walking.
+        guard uses > count / 32 else { return .notHeld }
+        self.text = text
+        bytes = base
+        byteCount = count
+        units = Array(text.utf16)
+        candidate = nil
+        uses = 0
+        return .notHeld
+    }
+
+    /// Lets go of the held string.
+    mutating func removeAll() { self = JSCodeUnitCache() }
 }

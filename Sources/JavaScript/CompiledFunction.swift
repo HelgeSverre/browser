@@ -18,8 +18,10 @@ final class JSCompiledFunction {
     /// The register that receives `this`, or -1.
     let thisRegister: Int
     let environment: JSCompiledEnvironment
+    /// The call needs no receiver and no environment record of its own.
+    let entersPlainly: Bool
     /// Runs the parameter list and instantiates declarations.
-    let prologue: [JSCompiledStatement]
+    let prologue: JSNodeList<JSCompiledStatement>
     let body: JSCompiledStatement
     /// The value of a body that is one `return` statement.
     let result: JSCompiledExpression?
@@ -49,7 +51,12 @@ final class JSCompiledFunction {
         self.needsArguments = needsArguments
         self.thisRegister = thisRegister
         self.environment = environment
-        self.prologue = prologue
+        if case .none = environment {
+            entersPlainly = !needsReceiver && thisRegister < 0
+        } else {
+            entersPlainly = false
+        }
+        self.prologue = JSNodeList(prologue)
         self.body = body
         self.result = result
     }
@@ -60,23 +67,85 @@ enum JSCompiledEnvironment {
     /// No name or `this` value has to outlive the frame.
     case none
     /// Only the names that closures can reach.
-    case captured(JSCapturedNames)
+    case captured(JSEnvironmentLayout)
     /// `arguments`, or parameter expressions that create closures, use the full record.
     case full
 }
 
-struct JSCapturedNames {
-    /// Parameters and variables, which start as `undefined`.
-    var variables: [JSIdentifier] = []
-    var lexicals: [JSLexicalName] = []
-    var functionCount = 0
+/// The bindings that a compiled environment record starts with.
+///
+/// Every record of one layout declares the same names in the same order in a table of the same
+/// size, which gives each name one bucket. A reference that has found the bucket in one record
+/// reads it in every other without comparing the name again.
+final class JSEnvironmentLayout {
+    struct Name {
+        let identifier: JSIdentifier
+        let packed: PackedASCII
+        /// The binding before any code of the scope has run.
+        let initial: JSScope.Binding
+    }
+
+    let names: [Name]
+    /// Functions that the scope declares after other code of it can have run. The table only
+    /// reserves room for them, so that a use before the declaration finds an outer binding.
+    let reserved: Int
+    let capacity: Int
+    /// Whether every record has its names in the same buckets.
+    let isFixed: Bool
+
+    /// `variables` and `functions` start as `undefined`, `lexicals` without a value.
+    init(
+        variables: [JSIdentifier] = [],
+        lexicals: [JSLexicalName] = [],
+        functions: [String] = [],
+        declaresFunctionsLater: Bool = false
+    ) {
+        var seen = Set<String>()
+        var names: [Name] = []
+        var isFixed = true
+        func add(_ identifier: JSIdentifier, _ initial: JSScope.Binding) {
+            guard seen.insert(identifier.name).inserted else { return }
+            if identifier.packed == nil { isFixed = false }
+            names.append(
+                Name(identifier: identifier, packed: identifier.packed ?? PackedASCII(), initial: initial)
+            )
+        }
+        for identifier in variables { add(identifier, JSScope.Binding(value: .undefined)) }
+        for lexical in lexicals {
+            add(
+                JSIdentifier(lexical.name),
+                JSScope.Binding(
+                    value: .undefined,
+                    initialized: false,
+                    mutable: !lexical.isConstant,
+                    lexical: true
+                )
+            )
+        }
+        var reserved = 0
+        for name in functions where !seen.contains(name) {
+            if declaresFunctionsLater {
+                seen.insert(name)
+                reserved += 1
+            } else {
+                add(JSIdentifier(name), JSScope.Binding(value: .undefined))
+            }
+        }
+        self.names = names
+        self.reserved = reserved
+        self.isFixed = isFixed && reserved == 0
+        capacity = FastStringMap<JSString, JSScope.Binding>.capacity(forNames: names.count)
+    }
+
+    var isEmpty: Bool { names.isEmpty && reserved == 0 }
 }
 
 /// The state of one running compiled function. Every field is plain memory, so entering and
 /// leaving a function counts no references for the frame itself.
 struct JSFrame {
     let registers: UnsafeMutablePointer<JSValue>
-    /// The innermost environment record. A block that creates one holds it while this points to it.
+    /// The header of the innermost environment record, from `JSScope.reference`. A block that
+    /// creates a record holds it while this points to it.
     var scope: UnsafeMutableRawPointer
     /// The source site being evaluated, for traces.
     var site: Unmanaged<JSSourceSite>?
@@ -92,9 +161,7 @@ struct JSFrame {
     /// The number of evaluated functions below this one.
     let sourceDepth: Int
 
-    @inline(__always) var environment: JSScope {
-        Unmanaged<JSScope>.fromOpaque(scope).takeUnretainedValue()
-    }
+    @inline(__always) var environment: JSScope { JSScope.record(of: scope) }
 }
 
 typealias JSFramePointer = UnsafeMutablePointer<JSFrame>
@@ -128,6 +195,18 @@ class JSCompiledExpression {
     func discard(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws {
         _ = try value(interpreter, frame)
     }
+
+    /// Where the value is kept, when evaluation only reads a variable. The value stays there
+    /// until other code runs, so a caller can use it without a reference of its own. Nil when
+    /// the read can throw or run other code, which is left to `value`.
+    func storage(_ interpreter: JSInterpreter, _ frame: JSFramePointer) -> UnsafeMutablePointer<JSValue>? {
+        nil
+    }
+
+    /// The value when it is a number that a constant or a variable provides, which includes
+    /// the result of incrementing one. No other code runs and no reference is released.
+    /// Nil when evaluation needs more than that, and then nothing has happened.
+    func plainNumber(_ interpreter: JSInterpreter, _ frame: JSFramePointer) -> Double? { nil }
 }
 
 class JSCompiledStatement {
@@ -186,6 +265,14 @@ extension JSNodeList<JSCompiledExpression> {
 }
 
 extension UnsafeMutablePointer<JSValue> {
+    /// The object that the value is, without a reference of its own. It lives for as long
+    /// as the value stays in this storage.
+    @inline(__always)
+    var unretainedObject: Unmanaged<JSObject>? {
+        if case .object(let object) = pointee { return Unmanaged.passUnretained(object) }
+        return nil
+    }
+
     /// Whether the value holds no reference, so that it can be overwritten without releasing it.
     @inline(__always)
     var holdsPlainData: Bool {
@@ -211,7 +298,7 @@ struct JSRegisterStack {
 
     @inline(__always)
     mutating func reserve(_ count: Int) -> UnsafeMutablePointer<JSValue> {
-        if let start = top, let end, end - start >= count {
+        if let start = top, let end, start + count <= end {
             top = start + count
             start.initialize(repeating: .undefined, count: count)
             return start
@@ -281,20 +368,10 @@ extension JSInterpreter {
         arguments: UnsafePointer<[JSValue]>?,
         newTarget: JSObject?
     ) throws -> JSValue {
-        try checkStack()
         let state = executionState
-        let savedDepth = state.pointee.callDepth
-        guard savedDepth < limits.maximumCallDepth else { throw JSError.range("maximumCallDepth reached") }
-        let savedStrict = state.pointee.strict
-        state.pointee.callDepth = savedDepth + 1
-        state.pointee.strict = code.strict
-        defer {
-            state.pointee.callDepth = savedDepth
-            state.pointee.strict = savedStrict
-        }
         var frame = JSFrame(
             registers: registers,
-            scope: Unmanaged.passUnretained(closure).toOpaque(),
+            scope: closure.reference,
             arguments: arguments,
             result: registers + code.resultRegister,
             function: Unmanaged.passUnretained(code),
@@ -302,9 +379,25 @@ extension JSInterpreter {
             sourceDepth: state.pointee.sourceDepth
         )
         return try withUnsafeMutablePointer(to: &frame) { frame in
+            // The frame is the newest value on the native stack.
+            guard UInt(bitPattern: frame) > state.pointee.stackLimit.lowerBound else {
+                throw JSError.range("native stack nesting is too deep")
+            }
+            let savedDepth = state.pointee.callDepth
+            guard savedDepth < limits.maximumCallDepth else {
+                throw JSError.range("maximumCallDepth reached")
+            }
+            let savedStrict = state.pointee.strict
+            state.pointee.callDepth = savedDepth + 1
+            state.pointee.strict = code.strict
             state.pointee.frame = frame
-            defer { state.pointee.frame = frame.pointee.caller }
+            defer {
+                state.pointee.frame = frame.pointee.caller
+                state.pointee.callDepth = savedDepth
+                state.pointee.strict = savedStrict
+            }
             do {
+                if code.entersPlainly { return try runBody(code, frame) }
                 return try run(
                     code,
                     node: node,
@@ -354,13 +447,21 @@ extension JSInterpreter {
 
     @inline(__always)
     private func runBody(_ code: JSCompiledFunction, _ frame: JSFramePointer) throws -> JSValue {
-        for index in 0..<code.prologue.count { _ = try code.prologue[index].run(self, frame) }
+        if code.prologue.count > 0 { try runPrologue(code, frame) }
         try step()
         if let result = code.result {
             return try result.value(self, frame)
         }
         guard try code.body.run(self, frame) == .returned else { return .undefined }
         return frame.pointee.result.pointee
+    }
+
+    @inline(never)
+    private func runPrologue(_ code: JSCompiledFunction, _ frame: JSFramePointer) throws {
+        let prologue = code.prologue
+        for index in 0..<prologue.count {
+            _ = try prologue.nodes[index]._withUnsafeGuaranteedRef { try $0.run(self, frame) }
+        }
     }
 
     @inline(never)
@@ -374,7 +475,7 @@ extension JSInterpreter {
         arguments: UnsafePointer<[JSValue]>?,
         newTarget: JSObject?
     ) throws -> JSValue {
-        guard case .captured(let names) = code.environment else {
+        guard case .captured(let layout) = code.environment else {
             guard let function else { preconditionFailure("a full environment needs its function") }
             let environments = try prepareUser(
                 node,
@@ -390,26 +491,22 @@ extension JSInterpreter {
                     recycleScopeIfUnregistered(environments.function)
                 }
             }
-            frame.pointee.scope = Unmanaged.passUnretained(environments.body).toOpaque()
+            frame.pointee.scope = environments.body.reference
             return try withExtendedLifetime(environments) { try runBody(code, frame) }
         }
         let scope = makeScope(parent: closure)
-        scope.reserveBindings(names.variables.count + names.lexicals.count + names.functionCount)
         if node.usesDynamicImport { scope.dynamicImportReferrer = node.dynamicImportReferrer }
         scope.isVarScope = true
         scope.varScopeRaw = Unmanaged.passUnretained(scope).toOpaque()
-        setStaticLayout(scope, raw: Unmanaged.passUnretained(code).toOpaque())
+        let token = Unmanaged.passUnretained(code).toOpaque()
+        setStaticLayout(scope, raw: token)
         if !code.isArrow {
             if node.usesFunctionObject || node.isMethod { scope.function = function }
             if node.usesFunctionObject { scope.newTarget = newTarget }
             if code.needsReceiver { scope.thisValue = this }
         }
-        for identifier in names.variables {
-            var value = JSValue.undefined
-            scope.bindValue(named: identifier, &value)
-        }
-        declareUninitialized(names.lexicals, in: scope)
-        frame.pointee.scope = Unmanaged.passUnretained(scope).toOpaque()
+        if !layout.isEmpty { scope.install(layout, token: token) }
+        frame.pointee.scope = scope.reference
         defer { recycleScopeIfUnregistered(scope) }
         return try withExtendedLifetime(scope) { try runBody(code, frame) }
     }
@@ -421,20 +518,6 @@ extension JSInterpreter {
         case .object: return this
         case .undefined, .null: return .object(globalObject)
         default: return .object(try toObject(this))
-        }
-    }
-
-    func declareUninitialized(_ names: [JSLexicalName], in scope: JSScope) {
-        for lexical in names {
-            scope.setBinding(
-                named: lexical.name,
-                JSScope.Binding(
-                    value: .undefined,
-                    initialized: false,
-                    mutable: !lexical.isConstant,
-                    lexical: true
-                )
-            )
         }
     }
 

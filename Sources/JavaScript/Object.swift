@@ -198,10 +198,14 @@ public final class JSObject: CustomStringConvertible {
         case suppressed = "SuppressedError"
     }
     var nativeError: NativeError?
-    var realm: JSRealm?
     /// Intrinsic prototypes are retained by the interpreter, so releasing a
     /// reference to one cannot trigger nested object destruction.
     var isIntrinsicPrototype = false
+    /// The position that the cycle pass `graphPass` gave this object. The fields above and
+    /// this one share a word, which keeps the object the size it had without them.
+    var graphPosition: Int32 = 0
+    var graphPass: UInt64 = 0
+    var realm: JSRealm?
     var prototype: JSObject? {
         didSet {
             if prototype !== oldValue { baseShapeID &+= 1 }
@@ -389,6 +393,19 @@ public final class JSObject: CustomStringConvertible {
     /// Own `length`, `name` and `prototype` properties of a function that have
     /// not yet been materialized into `storage`. Bits: 1 length, 2 name, 4 prototype.
     private var lazyFunctionBits: UInt8 = 0
+    /// A built-in whose call a compiled call site carries out itself, so that the arguments
+    /// of the function it calls go straight into that function's registers.
+    enum Forwarding: UInt8 {
+        case none
+        /// `Function.prototype.call`.
+        case call
+        /// `Function.prototype.apply`.
+        case apply
+        /// `Reflect.apply`.
+        case reflectApply
+    }
+    /// Shares the padding before `lazyBuiltinLength`.
+    var forwarding = Forwarding.none
     /// Packed into the padding before `lazyFunctionSequenceBase` so `JSObject` size does not grow.
     private var lazyBuiltinLength: UInt16 = 0
     private var lazyFunctionSequenceBase: Int32 = 0
@@ -826,6 +843,14 @@ public final class JSObject: CustomStringConvertible {
             !packed.startsWithDigit
         else { return nil }
         return arrayPrototype.storage.packedDataValue(packed)
+    }
+
+    /// A data property that a primitive value inherits from this object, the prototype of its
+    /// type. Nil when the ordinary property machinery must decide, as for an accessor.
+    @inline(__always)
+    func inheritedPrimitiveMember(_ packed: PackedASCII) -> JSValue? {
+        guard hostProperties == nil else { return nil }
+        return storage.packedDataValue(packed)
     }
 
     /// An array whose elements all are plain data in `elements` and whose length can change.
@@ -1511,7 +1536,18 @@ final class JSScope {
     /// The state every name lookup reads, stored outside class exclusivity tracking like
     /// `JSInterpreter.ExecutionState`. No access to it runs script or outlives the access.
     private struct Header {
+        /// The record this header belongs to.
+        var owner: UnsafeMutableRawPointer?
         var parentRaw: UnsafeMutableRawPointer?
+        /// The header of the parent, so a walk up the chain loads one pointer per record.
+        var parentHeader: UnsafeMutablePointer<Header>?
+        /// The layout whose names the table of `bindings` holds in fixed buckets, and the
+        /// values of that table. Both are nil for any other table.
+        var fixedLayout: UnsafeMutableRawPointer?
+        var fixedValues: UnsafeMutablePointer<Binding>?
+        /// The position that the cycle pass `graphPass` gave this record.
+        var graphPass: UInt64 = 0
+        var graphPosition: Int32 = 0
         var layoutID: UnsafeMutableRawPointer?
         var objectRaw: UnsafeMutableRawPointer?
         var varScopeRaw: UnsafeMutableRawPointer?
@@ -1526,18 +1562,55 @@ final class JSScope {
     /// Raw, non-owning pointer mirroring `parentStorage` so scope walks do not retain/release.
     var parentRaw: UnsafeMutableRawPointer? {
         @inline(__always) get { header.pointee.parentRaw }
-        @inline(__always) set { header.pointee.parentRaw = newValue }
     }
     var parent: JSScope? {
         @inline(__always) get { parentRaw.map { Unmanaged<JSScope>.fromOpaque($0).takeUnretainedValue() } }
         @inline(__always) set {
             parentStorage = newValue
-            parentRaw = newValue.map { Unmanaged.passUnretained($0).toOpaque() }
+            header.pointee.parentRaw = newValue.map { Unmanaged.passUnretained($0).toOpaque() }
+            header.pointee.parentHeader = newValue?.header
         }
     }
     var bindings: FastStringMap<JSString, Binding> {
         @inline(__always) _read { yield header.pointee.bindings }
-        @inline(__always) _modify { yield &header.pointee.bindings }
+        @inline(__always) _modify {
+            yield &header.pointee.bindings
+            // Adding or removing a name ends a fixed layout, and a copied table has other values.
+            if header.pointee.fixedLayout != nil { noteFixedLayout() }
+        }
+    }
+
+    /// Records whether the table still holds a layout in fixed buckets.
+    private func noteFixedLayout() {
+        (header.pointee.fixedLayout, header.pointee.fixedValues) = header.pointee.bindings.fixedStorage
+    }
+
+    var graphPass: UInt64 {
+        @inline(__always) get { header.pointee.graphPass }
+        @inline(__always) set { header.pointee.graphPass = newValue }
+    }
+    var graphPosition: Int32 {
+        @inline(__always) get { header.pointee.graphPosition }
+        @inline(__always) set { header.pointee.graphPosition = newValue }
+    }
+
+    /// The header, which a compiled frame keeps for the record it runs in.
+    var reference: UnsafeMutableRawPointer {
+        @inline(__always) get { UnsafeMutableRawPointer(header) }
+    }
+
+    /// The record of a header from `reference`.
+    @inline(__always)
+    static func record(of reference: UnsafeMutableRawPointer) -> JSScope {
+        Unmanaged<JSScope>.fromOpaque(
+            reference.assumingMemoryBound(to: Header.self).pointee.owner.unsafelyUnwrapped
+        ).takeUnretainedValue()
+    }
+
+    /// The layout of the record of a header from `reference`.
+    @inline(__always)
+    static func layoutID(of reference: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer? {
+        reference.assumingMemoryBound(to: Header.self).pointee.layoutID
     }
     var registeredInRealm = false
     /// Intrinsic prototypes are retained by the interpreter, so releasing a
@@ -1606,6 +1679,7 @@ final class JSScope {
     init(parent: JSScope?) {
         header = .allocate(capacity: 1)
         header.initialize(to: Header())
+        header.pointee.owner = Unmanaged.passUnretained(self).toOpaque()
         self.parent = parent
         self.hasWith = parent?.hasWith ?? false
         self.varScopeRaw = parent?.varScopeRaw
@@ -1740,6 +1814,65 @@ final class JSScope {
         bindings.removeAll(keepingCapacity: keepingCapacity)
     }
 
+    /// Declares the bindings of `layout` in this record, which holds none yet.
+    @inline(__always)
+    func install(_ layout: JSEnvironmentLayout, token: UnsafeMutableRawPointer) {
+        if layout.isFixed {
+            header.pointee.bindings.install(layout.names, capacity: layout.capacity, layout: token)
+            noteFixedLayout()
+        } else {
+            installSlowly(layout)
+        }
+    }
+
+    @inline(never)
+    private func installSlowly(_ layout: JSEnvironmentLayout) {
+        reserveBindings(layout.names.count + layout.reserved)
+        for name in layout.names { setBinding(named: name.identifier, name.initial) }
+    }
+
+    /// Whether the bindings are those of `layout`, each in the bucket the layout gives it.
+    func hasFixedLayout(_ layout: UnsafeMutableRawPointer) -> Bool { header.pointee.fixedLayout == layout }
+
+    /// Takes over the bindings of `other`, in a table of its own.
+    func copyBindings(of other: JSScope) {
+        header.pointee.bindings = other.header.pointee.bindings
+        // Compiled functions write through pointers into a table, which has to have one owner.
+        header.pointee.bindings.claimStorage()
+        noteFixedLayout()
+    }
+
+    /// The binding in bucket `slot` of the record `distance` links above the one of `start`,
+    /// a header from `reference`.
+    ///
+    /// A record of `startLayout` fixes the layout of each record above it. Nil when a record
+    /// on the way is another one, or when the bindings of the target have changed since they
+    /// were declared.
+    @inline(__always)
+    static func fixedBinding(
+        from start: UnsafeMutableRawPointer,
+        startLayout: UnsafeMutableRawPointer,
+        distance: Int,
+        targetLayout: UnsafeMutableRawPointer,
+        slot: Int
+    ) -> UnsafeMutablePointer<Binding>? {
+        var header = start.assumingMemoryBound(to: Header.self)
+        if distance > 0 {
+            guard header.pointee.layoutID == startLayout else { return nil }
+            var remaining = distance
+            repeat {
+                guard let parent = header.pointee.parentHeader else { return nil }
+                header = parent
+                remaining -= 1
+            } while remaining > 0
+        }
+        // The layout of the target is the starting one when the name is in the starting record.
+        guard header.pointee.fixedLayout == targetLayout, let values = header.pointee.fixedValues else {
+            return nil
+        }
+        return values + slot
+    }
+
     func releaseReferences() {
         bindings = FastStringMap()
         resources = []
@@ -1831,7 +1964,8 @@ extension JSScope {
                     || scope.function != nil || scope.newTarget != nil
             else { return nil }
             swap(&parent, &scope.parentStorage)
-            scope.parentRaw = nil
+            scope.header.pointee.parentRaw = nil
+            scope.header.pointee.parentHeader = nil
             swap(&bindings, &scope.bindings)
             swap(&resources, &scope.resources)
             swap(&object, &scope.objectStorage)
