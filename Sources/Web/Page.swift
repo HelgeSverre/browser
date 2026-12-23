@@ -3441,9 +3441,7 @@ public final class Page {
         var cursor = css.startIndex
         for reference in cssResourceURLs(in: css) {
             // An import keeps the URL that CSSOM exposes. Its loader knows the base.
-            let preceding = css[..<reference.range.lowerBound].reversed().drop(while: isCSSWhitespace)
-            guard String(preceding.prefix(7).reversed()).lowercased() != "@import",
-                let target = Resources.resolve(reference.value, relativeTo: base),
+            guard !reference.isImport, let target = Resources.resolve(reference.value, relativeTo: base),
                 target.absoluteString != reference.value
             else { continue }
             result += css[cursor..<reference.range.lowerBound]

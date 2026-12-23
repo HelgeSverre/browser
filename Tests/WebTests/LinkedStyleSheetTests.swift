@@ -393,7 +393,7 @@ struct LinkedStyleSheetTests {
               const sheet = document.styleSheets[0], style = getComputedStyle(document.querySelector("p"));
               const read = () => [sheet.cssRules.length, style.color, style.width, style.height].join("|");
               document.title = read();
-              sheet.insertRule("p { height: 17px }", 1);
+              sheet.insertRule("p { height: 17px }", 4);
               document.title += "/" + read();
             </script>
             """,
@@ -417,7 +417,7 @@ struct LinkedStyleSheetTests {
             ]
         )
         #expect(page.diagnostics == [.resourceLoadFailure])
-        #expect(page.title == "1|rgb(255, 0, 0)|21px|13px/2|rgb(255, 0, 0)|21px|17px")
+        #expect(page.title == "4|rgb(255, 0, 0)|21px|13px/5|rgb(255, 0, 0)|21px|17px")
         let accepts = LinkedSheetProtocol.accepts.withLock { $0 }
         let referrers = LinkedSheetProtocol.referrers.withLock { $0 }
         for (path, referrer) in [
@@ -468,6 +468,141 @@ struct LinkedStyleSheetTests {
                 "origin.example.test/folder/redirect.css",
             ]
         )
+    }
+
+    private static let importRoutes: [String: LinkedSheetProtocol.Route] = [
+        "origin.example.test/theme/main.css": .init(
+            """
+            @layer low, high;
+            @import url(part.css) layer(high) supports( display:block ) SCREEN;
+            @import "part.css" layer;
+            @import "missing.css"; @import "main.css";
+            @import "/part.css" supports(unknown-property: 1);
+            @import "https://other.example.test/opaque.css" print;
+            p { width: 7px }
+            """
+        ),
+        "origin.example.test/theme/part.css": .init("@import '/deep.css'; p { height: 11px }"),
+        "origin.example.test/deep.css": .init("p { height: 12px; color: red }"),
+        "other.example.test/opaque.css": .init("p { height: 90px }"),
+    ]
+
+    @Test("Import rules expose their parts and the sheets they loaded")
+    func importRules() async throws {
+        let page = try await prepareLinks(
+            """
+            <link rel=stylesheet href="/theme/main.css">
+            <script>
+              const sheet = document.styleSheets[0];
+              const rules = [...sheet.cssRules];
+              const imports = rules.filter(rule => rule instanceof CSSImportRule);
+              const attempt = action => { try { return action(); } catch (error) { return error.name; } };
+              const [part, again, missing, circular, unsupported, opaque] = imports;
+              const nested = part.styleSheet;
+              const lines = [
+                ...rules.map(rule => rule.type + " " + rule.cssText),
+                JSON.stringify(imports.map(rule => [rule.href, rule.layerName, rule.supportsText])),
+                part.media.mediaText + part.media.length,
+                [missing, circular, unsupported].every(rule => rule.styleSheet === null),
+                nested === part.styleSheet && nested !== again.styleSheet && nested instanceof CSSStyleSheet,
+                nested.ownerRule === part && nested.parentStyleSheet === sheet && nested.ownerNode === null,
+                part.parentStyleSheet === sheet && part.parentRule === null && sheet.ownerRule === null,
+                nested.href + " " + nested.cssRules[0].styleSheet.cssRules[0].cssText,
+                attempt(() => opaque.styleSheet.cssRules) + " " + attempt(() => opaque.styleSheet.insertRule("a {}")),
+                opaque.styleSheet.href + " " + document.styleSheets.length,
+              ];
+              document.title = lines.join("~");
+            </script>
+            """,
+            routes: Self.importRoutes
+        )
+        let expected = """
+            0 @layer low, high;
+            3 @import url("part.css") layer(high) supports(display:block) screen;
+            3 @import url("part.css") layer;
+            3 @import url("missing.css");
+            3 @import url("main.css");
+            3 @import url("/part.css") supports(unknown-property: 1);
+            3 @import url("https://other.example.test/opaque.css") print;
+            1 p { width: 7px; }
+            [["part.css","high","display:block"],["part.css","",null],["missing.css",null,null],\
+            ["main.css",null,null],["/part.css",null,"unknown-property: 1"],\
+            ["https://other.example.test/opaque.css",null,null]]
+            screen1
+            true
+            true
+            true
+            true
+            https://origin.example.test/theme/part.css p { height: 12px; color: red; }
+            SecurityError SecurityError
+            https://other.example.test/opaque.css 1
+            """
+        #expect(page.title.split(separator: "~") == expected.split(separator: "\n"))
+    }
+
+    @Test("Changes to import rules and imported sheets reach the cascade")
+    func importRuleChanges() async throws {
+        let page = try await prepareLinks(
+            """
+            <style>@import "/deep.css"; @import "/theme/part.css" layer(a); b { width: 1px }</style>
+            <p>sample</p>
+            <script>
+              const sheet = document.styleSheets[0];
+              const style = getComputedStyle(document.querySelector("p"));
+              const attempt = action => { try { return action(); } catch (error) { return error.name; } };
+              const steps = [];
+              const record = value => steps.push([value, style.height, style.color].join(" "));
+              record("loaded");
+              const [deep, part] = sheet.cssRules;
+              deep.media.mediaText = "print";
+              record("media");
+              // The same sheet is also imported by the first rule, which keeps its own copy.
+              const nested = part.styleSheet.cssRules[0].styleSheet;
+              nested.cssRules[0].style.color = "blue";
+              record("nested style");
+              deep.media = "";
+              record(deep.cssText);
+              sheet.deleteRule(0);
+              record(deep.parentStyleSheet + " " + deep.styleSheet.ownerRule);
+              deep.styleSheet.insertRule("p { height: 99px }", 1);
+              record("removed sheet");
+              part.styleSheet.deleteRule(1);
+              record("nested rule");
+              record(attempt(() => sheet.insertRule("p {}", 0)));
+              record(attempt(() => sheet.insertRule("@import 'x.css'", 2)));
+              record(attempt(() => sheet.insertRule("@import 'x.css'; p {}", 0)));
+              record(attempt(() => sheet.insertRule("@import 'x.css' layer(b)", 1)));
+              record(attempt(() => sheet.insertRule("@layer c;", 1)) + attempt(() => sheet.insertRule("@layer c;", 0)));
+              record([...sheet.cssRules].map(rule => rule.type) + " " + sheet.cssRules[2].styleSheet);
+              sheet.insertRule("@media all { p { color: green } }", 4);
+              record(attempt(() => sheet.cssRules[4].insertRule("@import 'x.css';", 0)));
+              const constructed = new CSSStyleSheet();
+              constructed.replaceSync("@import 'x.css'; p {}");
+              record(constructed.cssRules.length + attempt(() => constructed.insertRule("@import 'x.css';", 0)));
+              document.title = steps.join("~");
+            </script>
+            """,
+            routes: Self.importRoutes
+        )
+        let (red, blue, green) = ("rgb(255, 0, 0)", "rgb(0, 0, 255)", "rgb(0, 128, 0)")
+        let expected = [
+            "loaded 12px \(red)",
+            "media 11px \(red)",
+            "nested style 11px \(blue)",
+            "@import url(\"/deep.css\"); 12px \(red)",
+            "null null 11px \(blue)",
+            "removed sheet 11px \(blue)",
+            "nested rule 12px \(blue)",
+            "HierarchyRequestError 12px \(blue)",
+            "HierarchyRequestError 12px \(blue)",
+            "SyntaxError 12px \(blue)",
+            "1 12px \(blue)",
+            "HierarchyRequestError0 12px \(blue)",
+            "0,3,3,1 null 12px \(blue)",
+            "HierarchyRequestError 12px \(green)",
+            "1SyntaxError 12px \(green)",
+        ]
+        #expect(page.title.split(separator: "~").map(String.init) == expected)
     }
 
     @Test("Content security policy checks imports where their owner was parsed")
