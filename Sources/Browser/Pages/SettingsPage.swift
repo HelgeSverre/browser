@@ -1,5 +1,6 @@
 import AppKit
 import Interface
+import Networking
 import Profile
 
 extension InternalPage.SettingsSection {
@@ -26,6 +27,9 @@ final class SettingsPage: NSView {
     let navigation: SettingsNavigation
     let store: Store<Settings>
     let permissions: Store<SitePermissions>
+    let identities: Store<ClientIdentities>
+    /// How the user confirms that an identity is deleted.
+    var confirmDeletion = SettingsPage.askToDelete
     private let history: HistoryController
     private let scroll = NSScrollView()
     private let column: SettingsColumn
@@ -36,18 +40,21 @@ final class SettingsPage: NSView {
     private var observation: Profile.Observation?
     private var historyObservation: Profile.Observation?
     private var permissionsObservation: Profile.Observation?
+    private var identitiesObservation: Profile.Observation?
 
     /// - Parameter show: Shows another internal page in the tab, as choosing a section does.
     init(
         section: InternalPage.SettingsSection,
         settings: Store<Settings>,
         permissions: Store<SitePermissions>,
+        identities: Store<ClientIdentities>,
         history: HistoryController,
         show: @escaping @MainActor (InternalPage) -> Void
     ) {
         self.section = section
         store = settings
         self.permissions = permissions
+        self.identities = identities
         self.history = history
         navigation = SettingsNavigation(selected: section)
         column = SettingsColumn(title: section.title)
@@ -73,6 +80,10 @@ final class SettingsPage: NSView {
         build()
         observation = settings.observe { [weak self] _, new in self?.update(from: new) }
         if section == .privacy {
+            identitiesObservation = identities.observe { [weak self] _, _ in
+                self?.build()
+                self?.needsLayout = true
+            }
             // The list of remembered sites grows and shrinks; an answer that only changes moves its control.
             permissionsObservation = permissions.observe { [weak self] old, new in
                 guard let self else { return }
@@ -208,7 +219,7 @@ final class SettingsPage: NSView {
         case .search:
             [("Search engine", searchRows())]
         case .privacy:
-            privacyGroups() + [("Identity", userAgentRows())]
+            privacyGroups() + [("Identity", userAgentRows()), ("Gemini", geminiRows())]
         case .history:
             [("Saved visits", [historyRow(history)])]
         }

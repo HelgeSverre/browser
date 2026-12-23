@@ -6,18 +6,39 @@ import Networking
 /// in it can create an element.
 enum GeminiDocument {
     /// The document for a reply, or nil for a type that is shown as it is over HTTP.
-    static func content(for response: Response, reply: GeminiReply) -> Node? {
+    static func content(for response: Response, visit: GeminiVisit) -> Node? {
+        let reply = visit.reply
         switch reply.kind {
-        case .input: prompt(reply, at: response.url)
-        case .success: success(response)
+        case .input: return prompt(reply, at: response.url)
+        case .success:
+            guard let document = success(response) else { return nil }
+            if visit.isIncomplete { note(incomplete, in: document) }
+            return document
         case .redirect:
-            notice("This page moved to an address outside Gemini", link: reply.message, at: response.url)
-        case .temporaryFailure, .permanentFailure, .certificateNeeded: failure(reply, at: response.url)
+            return notice(
+                "This page moved to an address outside Gemini",
+                link: reply.message,
+                at: response.url
+            )
+        case .temporaryFailure, .permanentFailure, .certificateNeeded:
+            return failure(reply, isRelayed: visit.proxy != nil, at: response.url)
         }
+    }
+
+    private static let incomplete =
+        "The connection ended early. Part of this page may be missing."
+
+    /// Where the page breaks off is where the reader notices.
+    private static func note(_ text: String, in document: Node) {
+        let note = element("p", text, attributes: ["role": "note"])
+        document.descendants.first { $0.tag == "body" }?.append(note)
     }
 
     private static func success(_ response: Response) -> Node? {
         let type = response.mimeType ?? ""
+        if type.hasPrefix("image/"), type != "image/svg+xml" {
+            return NavigatedDocument.imageDocument(response)
+        }
         guard type.hasPrefix("text/"), type != "text/html", type != "text/xml" else { return nil }
         let text = WebTextEncoding.decode(response.data, charset: response.charset)
         let document =
@@ -107,20 +128,28 @@ enum GeminiDocument {
         return document
     }
 
-    private static func failure(_ reply: GeminiReply, at url: URL) -> Node {
+    private static func failure(_ reply: GeminiReply, isRelayed: Bool, at url: URL) -> Node {
         let title =
             switch reply.status {
             case 41: "The server is unavailable"
+            case 43: "The server could not reach another server"
             case 44: "The server asks you to slow down"
             case 51: "This page was not found"
             case 52: "This page is gone"
             case 53: "The server does not serve this address"
             case 59: "The server did not understand the request"
-            case 60...69: "This page needs a client certificate, which this browser does not support"
+            case 60...69 where isRelayed: "This page asks who you are, which does not work through a proxy"
+            case 61: "Your identity may not open this page"
+            case 62: "The server does not accept your identity"
+            case 60...69: "This page asks who you are"
             case 50...59: "The server cannot show this page"
             default: "The server cannot show this page right now"
             }
-        return notice(title, detail: reply.message, at: url)
+        let document = notice(title, detail: reply.message, at: url)
+        if reply.kind == .certificateNeeded, !isRelayed {
+            note("Reload the page to choose an identity.", in: document)
+        }
+        return document
     }
 
     private static func notice(_ title: String, detail: String = "", link: String? = nil, at url: URL) -> Node

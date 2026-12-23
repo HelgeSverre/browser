@@ -22,6 +22,7 @@ struct GeminiSessionTests {
             #expect(response.url == url)
             #expect(response.mimeType == "text/gemini")
             #expect(response.data == Data("# One\r\ntwo".utf8))
+            #expect(response.gemini?.isIncomplete == false)
             #expect(request.withLock { $0 } == Data("\(server.absoluteString)a?b\r\n".utf8))
             #expect(response.headers.keys.allSatisfy { !$0.contains("certificate") })
         }
@@ -45,8 +46,8 @@ struct GeminiSessionTests {
             #expect(moved.url == server.appending(path: "new"))
             #expect(moved.data == Data("Here".utf8))
             let outside = try await session.navigate(to: server.appending(path: "web"))
-            #expect(outside.gemini?.kind == .redirect)
-            #expect(outside.gemini?.message == "https://example.test/")
+            #expect(outside.gemini?.reply.kind == .redirect)
+            #expect(outside.gemini?.reply.message == "https://example.test/")
             requests.withLock { $0 = [] }
             await #expect(throws: BrowserSessionError.tooManyRedirects) {
                 try await session.navigate(to: server.appending(path: "loop"))
@@ -83,7 +84,7 @@ struct GeminiSessionTests {
         }
         let url = try #require(address)
         let requests = Mutex(0)
-        try await withGeminiServer(as: .second, port: url.port) { _ in
+        try await withGeminiServer(port: url.port) { _ in
             requests.withLock { $0 += 1 }
             return ServerReply("20 text/plain\r\nSecond")
         } run: { url in
@@ -118,6 +119,28 @@ struct GeminiSessionTests {
         }
     }
 
+    @Test func aBrokenConnectionLeavesAnIncompletePageButNoFile() async throws {
+        try await withGeminiServer { data in
+            let isFile = String(decoding: data, as: UTF8.self).contains("file")
+            return ServerReply("20 \(isFile ? "application/zip" : "text/plain")\r\nHalf", breaksOff: true)
+        } run: { server in
+            let session = BrowserSession()
+            let page = try await session.navigate(to: server)
+            #expect(page.data == Data("Half".utf8))
+            #expect(page.gemini?.isIncomplete == true)
+            let folder = FileManager.default.temporaryDirectory.appending(
+                path: UUID().uuidString,
+                directoryHint: .isDirectory
+            )
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let file = server.appending(path: "file")
+            let download = try await session.navigate(to: file, downloadFolder: folder).download
+            for await _ in try #require(download).updates {}
+            #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+        }
+    }
+
     @Test(arguments: ["", "20", "20 text\r\n", "99 a\r\n", "<html>\r\n", "31\r\n"])
     func aMalformedReplyFails(reply: String) async throws {
         try await withGeminiServer { _ in
@@ -141,6 +164,88 @@ struct GeminiSessionTests {
                 await #expect(throws: BrowserSessionError.self) { try await session.navigate(to: web) }
             }
             #expect(requests.withLock { $0 } == 0)
+        }
+    }
+
+    @Test func anIdentityIsSentOnlyWhereTheUserChoseIt() async throws {
+        let session = BrowserSession()
+        let identity = try ClientIdentity(named: "Reader")
+        var address: URL?
+        try await withGeminiServer { _ in
+            ServerReply("60 Who are you?\r\n")
+        } run: { server in
+            address = server
+            let page = server.appending(path: "private/")
+            let question = try await session.navigate(to: page)
+            #expect(question.gemini?.reply.kind == .certificateNeeded)
+            session.geminiSettings.withLock {
+                $0.identities.add(identity)
+                $0.identities.use(identity.id, for: page)
+            }
+            let inside = try await session.navigate(to: page)
+            #expect(inside.gemini?.identity == identity.id)
+            let outside = try await session.navigate(to: server)
+            #expect(outside.gemini?.identity == nil)
+        }
+        let clients = Mutex<[Data]>([])
+        let url = try #require(address)
+        // Another server on this port has another certificate, so start without the known one.
+        let next = BrowserSession()
+        next.geminiSettings.withLock { $0 = session.geminiSettings.withLock { $0 } }
+        try await withGeminiServer(
+            port: url.port,
+            client: { certificate in clients.withLock { $0.append(certificate) } }
+        ) { _ in
+            ServerReply("20 text/plain\r\nWelcome")
+        } run: { server in
+            let welcome = try await next.navigate(to: server.appending(path: "private/room"))
+            #expect(welcome.data == Data("Welcome".utf8))
+            #expect(clients.withLock { $0 } == [identity.certificate])
+            await #expect(throws: URLError.self) { try await next.navigate(to: server) }
+            #expect(clients.withLock(\.count) == 1)
+        }
+    }
+
+    @Test func anIdentityIsNotSentUnencryptedWithoutConsent() async throws {
+        let session = BrowserSession()
+        let identity = try ClientIdentity(named: "Reader")
+        let clients = Mutex(0)
+        try await withGeminiServer(maximumTLS: .TLSv12, client: { _ in clients.withLock { $0 += 1 } }) { _ in
+            ServerReply("20 text/plain\r\nWelcome")
+        } run: { server in
+            session.geminiSettings.withLock {
+                $0.identities.add(identity)
+                $0.identities.use(identity.id, for: server)
+            }
+            await #expect(throws: IdentityWouldBeExposed(url: server)) {
+                try await session.navigate(to: server)
+            }
+            #expect(clients.withLock { $0 } == 0)
+            session.geminiSettings.withLock { $0.identities.allowTLS12(for: server) }
+            let response = try await session.navigate(to: server)
+            #expect(response.data == Data("Welcome".utf8))
+            #expect(clients.withLock { $0 } == 1)
+        }
+    }
+
+    @Test func aProxyGetsTheAddressButNoIdentity() async throws {
+        let requests = Mutex<[String]>([])
+        try await withGeminiServer { data in
+            requests.withLock { $0.append(String(decoding: data, as: UTF8.self)) }
+            return ServerReply("20 text/plain\r\nRelayed")
+        } run: { server in
+            let session = BrowserSession()
+            let identity = try ClientIdentity(named: "Reader")
+            let url = try #require(URL(string: "gemini://example.test/a"))
+            session.geminiSettings.withLock {
+                $0.proxy = GeminiProxy("127.0.0.1:\(server.port ?? 0)")
+                $0.identities.add(identity)
+                $0.identities.use(identity.id, for: url)
+            }
+            let response = try await session.navigate(to: url)
+            #expect(response.url == url && response.data == Data("Relayed".utf8))
+            #expect(response.gemini?.proxy?.host == "127.0.0.1" && response.gemini?.identity == nil)
+            #expect(requests.withLock { $0 } == ["gemini://example.test/a\r\n"])
         }
     }
 }

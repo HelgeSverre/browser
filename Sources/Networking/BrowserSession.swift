@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// The SameSite result of the request that committed the active document.
 /// It can be carried into a user-interface reload without retaining an
@@ -59,8 +60,7 @@ public struct Response: Sendable {
     package fileprivate(set) var crossedOrigin = false
     package fileprivate(set) var isCORS = false
     package fileprivate(set) var isOpaque = false
-    /// The status line, for a response over Gemini.
-    package internal(set) var gemini: GeminiReply?
+    package internal(set) var gemini: GeminiVisit?
     package fileprivate(set) var referrer: String?
     package fileprivate(set) var headers: [String: [String]]
 
@@ -287,6 +287,8 @@ public actor BrowserSession {
     private let writeCookies: (@Sendable ([Cookie]) -> Bool)?
     private var savedCookies: [Cookie]
     var knownServers: KnownServers
+    /// Set from the main actor, so a choice applies to the next request.
+    package nonisolated let geminiSettings = Mutex(GeminiSettings())
     let writeKnownServers: (@Sendable (KnownServers) -> Bool)?
     var automation = SessionAutomationControls()
     private var clientHints = ClientHintStore()

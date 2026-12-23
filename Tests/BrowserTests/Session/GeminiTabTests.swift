@@ -3,6 +3,7 @@ import Carbon.HIToolbox
 import ConformanceSupport
 import Networking
 import Profile
+import Synchronization
 import Testing
 
 @testable import Browser
@@ -41,7 +42,7 @@ extension ViewportTests {
         let (window, tab) = try openWindow(browser)
         var accepts = false
         var questions = 0
-        window.confirmServerIdentity = { _, _, answer in
+        window.serverPrompts.trust = { _, _, answer in
             questions += 1
             answer(accepts)
         }
@@ -54,7 +55,7 @@ extension ViewportTests {
             await settle(tab)
         }
         #expect(tab.title == "First")
-        try await withGeminiServer(as: .second, port: address?.port) { _ in
+        try await withGeminiServer(port: address?.port) { _ in
             ServerReply("20 text/gemini\r\n# Second")
         } run: { url in
             tab.open(url)
@@ -67,6 +68,66 @@ extension ViewportTests {
             await settle(tab)
             #expect(questions == 2)
             #expect(tab.title == "Second")
+        }
+    }
+
+    @Test func anIdentityIsChosenOnceAndThenSentUntilTheUserStops() async throws {
+        let profile = UserProfile()
+        let browser = makeBrowser(serving: [], profile: profile)
+        defer { for tab in browser.tabs { tab.close() } }
+        let (window, tab) = try openWindow(browser)
+        var questions: [IdentityRequest] = []
+        window.serverPrompts.identify = { request, _, _, answer in
+            questions.append(request)
+            // The first question is canceled. A sheet never answers before the page is shown.
+            let choice =
+                questions.count == 1
+                ? nil : IdentityChoice(identity: .new(name: "Reader"), onWholeServer: false)
+            Task { answer(choice) }
+        }
+        window.serverPrompts.stopUsing = { _, _, _, answer in answer(true) }
+        let requests = Mutex(0)
+        try await withGeminiServer { _ in
+            let count = requests.withLock {
+                $0 += 1
+                return $0
+            }
+            return ServerReply(count < 3 ? "60 Members only\r\n" : "20 text/gemini\r\n# Welcome")
+        } run: { server in
+            tab.open(server)
+            await settle(tab)
+            #expect(questions == [IdentityRequest(url: server, message: "Members only")])
+            #expect(profile.identities.value.identities.isEmpty && window.address.chips.isEmpty)
+
+            tab.reload()
+            await eventually { tab.title == "Welcome" }
+            await settle(tab)
+            #expect(questions.count == 2)
+            let identity = try #require(profile.identities.value.use(for: server)?.identity)
+            #expect(tab.gemini?.identity == identity.id)
+            #expect(window.address.chips.map(\.title) == ["Reader"])
+
+            window.open(.identity(identity), of: tab)
+            await eventually { window.address.chips.isEmpty }
+            #expect(tab.gemini?.identity == nil)
+            #expect(profile.identities.value.uses.isEmpty)
+            #expect(profile.identities.value.identities == [identity])
+        }
+    }
+
+    @Test func aPageFromAProxyNamesIt() async throws {
+        let profile = UserProfile()
+        let browser = makeBrowser(serving: [], profile: profile)
+        defer { for tab in browser.tabs { tab.close() } }
+        let (window, tab) = try openWindow(browser)
+        try await withGeminiServer { _ in
+            ServerReply("20 text/gemini\r\n# Relayed")
+        } run: { server in
+            profile.settings.update { $0.geminiProxy = "127.0.0.1:\(server.port ?? 0)" }
+            tab.open(try #require(URL(string: "gemini://example.test/")))
+            await settle(tab)
+            #expect(tab.title == "Relayed")
+            #expect(window.address.chips.map(\.title) == ["Via 127.0.0.1"])
         }
     }
 }

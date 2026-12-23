@@ -5,16 +5,17 @@ struct GeminiRequest: LineExchange {
     static let defaultPort = 1965
     private static let longestAddress = 1024
 
+    /// Where to connect: the server of the address, or the proxy.
     let host: String
     let port: Int
     let request: Data
     let security: LineSecurity
-    /// Names the server among those already visited.
+    /// Names the server connected to among those already visited.
     var server: String { "\(host):\(port)" }
     private let path: Data
 
     /// Nil for an address that a server must reject: one with a user name or over 1024 bytes.
-    init?(_ url: URL, expecting known: ServerCertificate? = nil) {
+    init?(_ url: URL, over connection: GeminiConnection = GeminiConnection()) {
         guard url.isGeminiAddress, url.user == nil, url.password == nil, let host = url.serverName,
             url.port.map({ UInt16(exactly: $0) != nil }) ?? true
         else { return nil }
@@ -26,10 +27,10 @@ struct GeminiRequest: LineExchange {
         guard !authority.contains("@"), address.utf8.count <= Self.longestAddress,
             address.utf8.allSatisfy({ (0x21...0x7E).contains($0) })
         else { return nil }
-        self.host = host.lowercased()
-        port = url.port ?? Self.defaultPort
+        self.host = connection.proxy?.host ?? host.lowercased()
+        port = connection.proxy?.port ?? url.port ?? Self.defaultPort
         request = Data((address + "\r\n").utf8)
-        security = .tls(expecting: known)
+        security = .tls(connection)
         path = Data((url.path(percentEncoded: false)).utf8)
     }
 

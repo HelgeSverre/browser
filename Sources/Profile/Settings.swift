@@ -48,6 +48,8 @@ public struct Settings: Codable, Sendable, Equatable {
     public var userAgent = UserAgent.browser
     /// What `UserAgent.custom` sends.
     public var customUserAgent = ""
+    /// The `host` or `host:port` that fetches Gemini pages. Nil connects to each server.
+    public var geminiProxy: String?
     /// A custom absolute directory. Nil uses the system Downloads directory.
     public var downloadFolder: String?
 
@@ -62,7 +64,7 @@ public struct Settings: Codable, Sendable, Equatable {
         case colorMode, accent, bookmarksPosition, showsFullAddress, compactTabs, showsGroupLabels
         case newTabOpensInSameGroup, sidePanelWidth, downloadFolder, developerPanelIsOpen
         case developerPanelDock, developerPanelHeight, developerPanelWidth, searchTemplate
-        case allowsJavaScriptFromAppleEvents, userAgent, customUserAgent
+        case allowsJavaScriptFromAppleEvents, userAgent, customUserAgent, geminiProxy
     }
 
     public init() {}
@@ -82,6 +84,7 @@ public struct Settings: Codable, Sendable, Equatable {
         newTabOpensInSameGroup = value(.newTabOpensInSameGroup, or: defaults.newTabOpensInSameGroup)
         sidePanelWidth = value(.sidePanelWidth, or: defaults.sidePanelWidth)
         downloadFolder = try? container.decodeIfPresent(String.self, forKey: .downloadFolder)
+        geminiProxy = try? container.decodeIfPresent(String.self, forKey: .geminiProxy)
         developerPanelIsOpen = value(.developerPanelIsOpen, or: defaults.developerPanelIsOpen)
         developerPanelDock = value(.developerPanelDock, or: defaults.developerPanelDock)
         developerPanelHeight = value(.developerPanelHeight, or: defaults.developerPanelHeight)
@@ -113,6 +116,7 @@ public struct Settings: Codable, Sendable, Equatable {
         try container.encode(newTabOpensInSameGroup, forKey: .newTabOpensInSameGroup)
         try container.encode(sidePanelWidth, forKey: .sidePanelWidth)
         try container.encodeIfPresent(downloadFolder, forKey: .downloadFolder)
+        try container.encodeIfPresent(geminiProxy, forKey: .geminiProxy)
         try container.encode(developerPanelIsOpen, forKey: .developerPanelIsOpen)
         try container.encode(developerPanelDock, forKey: .developerPanelDock)
         try container.encode(developerPanelHeight, forKey: .developerPanelHeight)

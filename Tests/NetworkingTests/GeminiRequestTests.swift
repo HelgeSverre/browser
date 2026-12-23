@@ -53,4 +53,37 @@ struct GeminiRequestTests {
         #expect(servers.certificate(of: "example.test:1965", at: expiry) == nil)
         #expect(servers.certificate(of: "example.test:1966", at: expiry - 1) == nil)
     }
+
+    @Test func anIdentityCoversItsPathAndThePathsBelow() throws {
+        func url(_ text: String) throws -> URL { try #require(URL(string: "gemini://example.test" + text)) }
+        let first = try ClientIdentity(named: "First")
+        let second = try ClientIdentity(named: "Second")
+        var identities = ClientIdentities()
+        identities.add(first)
+        identities.add(second)
+        identities.use(first.id, for: try url("/a?query"))
+        identities.use(second.id, for: try url("/a/b/"))
+        for (address, name) in [
+            ("/a", "First"), ("/a/", "First"), ("/a/c", "First"), ("/a/b/c", "Second"), ("/a/b", "First"),
+            ("/a/b/../c", "First"), ("/c/%2e%2E/a/b/c", "Second"), ("/", nil), ("/ab", nil),
+            ("/a/../c", nil), ("/a/%2E%2e", nil), (":1966/a", nil),
+        ] {
+            #expect(identities.use(for: try url(address))?.identity.name == name, "\(address)")
+        }
+        identities.stopUsing(for: try url("/a/b/c"))
+        #expect(identities.use(for: try url("/a/b/c"))?.identity.name == "First")
+        identities.use(second.id, for: try url("/a/b/"), onWholeServer: true)
+        #expect(identities.use(for: try url("/a"))?.identity.name == "Second")
+        #expect(identities.uses.map(\.path) == ["/"])
+        identities.remove(second.id)
+        #expect(identities.uses.isEmpty && identities.identities == [first])
+    }
+
+    @Test func aProxyIsAHostWithAnOptionalPort() {
+        #expect(GeminiProxy("Proxy.test").map { [$0.host, "\($0.port)"] } == ["proxy.test", "1965"])
+        #expect(GeminiProxy("[::1]:1966").map { [$0.host, "\($0.port)"] } == ["::1", "1966"])
+        for text in ["", "a b", "proxy.test/path", "name@proxy.test", "proxy.test:99999"] {
+            #expect(GeminiProxy(text) == nil, "\(text)")
+        }
+    }
 }

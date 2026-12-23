@@ -9,7 +9,6 @@ protocol LineExchange: Sendable {
     var port: Int { get }
     /// The line with its line break.
     var request: Data { get }
-    /// Whether to use TLS, and the certificate to expect if one is known.
     var security: LineSecurity { get }
 
     /// The reply as an HTTP response would describe it, and the start of its body. Nil asks for more.
@@ -40,7 +39,7 @@ struct LineReply {
 
 enum LineSecurity {
     case none
-    case tls(expecting: ServerCertificate?)
+    case tls(GeminiConnection)
 }
 
 extension GopherAddress: LineExchange {
@@ -56,10 +55,18 @@ extension GopherAddress: LineExchange {
 /// Loads one item over TCP or TLS. As a URL protocol it shares response collection, downloads,
 /// cancellation and the network log with HTTP.
 final class LineProtocol: URLProtocol, @unchecked Sendable {
-    /// Carries a certificate between the session and the connection, in hexadecimal and seconds.
+    /// These tell the session about the connection. It removes them from the response.
     static let certificateField = "Server-Certificate"
-    /// Present when the connection refused the certificate and sent nothing.
-    static let refusalField = "Server-Certificate-Refused"
+    static let refusalField = "Connection-Refusal"
+
+    /// Why a connection sent nothing. The user decides whether to go on.
+    enum Refusal: String {
+        /// The server showed another certificate than the known one.
+        case changedCertificate
+        /// The server offers no TLS 1.3, and an identity was to be sent.
+        case exposedIdentity
+    }
+
     private static let chunkSize = 64 * 1024
 
     /// Everything below belongs to this queue. The network and security frameworks call back on it.
@@ -90,10 +97,7 @@ final class LineProtocol: URLProtocol, @unchecked Sendable {
     private static func exchange(for request: URLRequest) -> (any LineExchange)? {
         guard let url = request.url else { return nil }
         if url.isGopherAddress { return GopherAddress(url) }
-        let known = request.value(forHTTPHeaderField: certificateField).flatMap(
-            ServerCertificate.init(field:)
-        )
-        return GeminiRequest(url, expecting: known)
+        return GeminiRequest(url, over: GeminiConnection.attached(to: request) ?? GeminiConnection())
     }
 
     private func start() {
@@ -101,29 +105,60 @@ final class LineProtocol: URLProtocol, @unchecked Sendable {
         guard let exchange = Self.exchange(for: request),
             let port = UInt16(exactly: exchange.port).flatMap(NWEndpoint.Port.init(rawValue:))
         else { return complete(throwing: URLError(.badURL)) }
-        let parameters: NWParameters =
-            switch exchange.security {
-            case .none: .tcp
-            case .tls(let known): NWParameters(tls: tls(expecting: known))
+        let parameters: NWParameters
+        switch exchange.security {
+        case .none: parameters = .tcp
+        case .tls(let settings):
+            guard let options = tls(settings) else {
+                return complete(throwing: URLError(.clientCertificateRejected))
             }
+            parameters = NWParameters(tls: options)
+        }
         let connection = NWConnection(host: NWEndpoint.Host(exchange.host), port: port, using: parameters)
         self.connection = connection
         connection.stateUpdateHandler = { [weak self] state in
             switch state {
             case .ready: self?.send(exchange)
             // A refused connection waits for the network to change. Report it instead.
-            case .waiting(let error), .failed(let error): self?.complete(throwing: Self.urlError(error))
+            case .waiting(let error), .failed(let error): self?.fail(error, of: exchange)
             default: break
             }
         }
         connection.start(queue: queue)
     }
 
+    /// Without TLS 1.3 the connection ends before the server shows a certificate.
+    private func fail(_ error: NWError, of exchange: any LineExchange) {
+        if case .tls = error, certificate == nil, case .tls(let settings) = exchange.security,
+            settings.identity != nil, !settings.allowsTLS12
+        {
+            refuse(.exposedIdentity)
+        } else {
+            complete(throwing: Self.urlError(error))
+        }
+    }
+
+    private func refuse(_ refusal: Refusal) {
+        guard !finished else { return }
+        respond(with: LineReply(fields: [Self.refusalField: refusal.rawValue], body: Data()))
+        complete(throwing: nil)
+    }
+
     /// Accept any certificate from a server seen for the first time. Later only the same one, or one
     /// the system trusts for this host, is accepted. Nothing is sent before that is settled.
-    private func tls(expecting known: ServerCertificate?) -> NWProtocolTLS.Options {
+    private func tls(_ settings: GeminiConnection) -> NWProtocolTLS.Options? {
+        let known = settings.known
         let options = NWProtocolTLS.Options()
-        sec_protocol_options_set_min_tls_protocol_version(options.securityProtocolOptions, .TLSv12)
+        sec_protocol_options_set_min_tls_protocol_version(
+            options.securityProtocolOptions,
+            settings.identity == nil || settings.allowsTLS12 ? .TLSv12 : .TLSv13
+        )
+        // A resumed session skips the certificates of both sides.
+        sec_protocol_options_set_tls_resumption_enabled(options.securityProtocolOptions, false)
+        if let chosen = settings.identity {
+            guard let identity = chosen.securityIdentity else { return nil }
+            sec_protocol_options_set_local_identity(options.securityProtocolOptions, identity)
+        }
         sec_protocol_options_set_verify_block(
             options.securityProtocolOptions,
             { [weak self] _, trust, decide in
@@ -136,10 +171,7 @@ final class LineProtocol: URLProtocol, @unchecked Sendable {
                 let isAccepted =
                     known == nil || known?.fingerprint == presented.fingerprint
                     || SecTrustEvaluateWithError(trust, nil)
-                if !isAccepted {
-                    respond(with: LineReply(fields: [Self.refusalField: "1"], body: Data()))
-                    complete(throwing: nil)
-                }
+                if !isAccepted { refuse(.changedCertificate) }
                 decide(isAccepted)
             },
             queue
@@ -166,8 +198,11 @@ final class LineProtocol: URLProtocol, @unchecked Sendable {
                     try deliver(data, of: exchange, isComplete: false)
                     tail = (tail + data).suffix(4)
                 }
-                if (isComplete && error == nil) || exchange.ends(with: tail) || isUnannouncedEnd(error) {
+                if (isComplete && error == nil) || exchange.ends(with: tail) {
                     try deliver(Data(), of: exchange, isComplete: true)
+                    complete(throwing: nil)
+                } else if error != nil, responded, !isDownload, GeminiConnection.markIncomplete(request) {
+                    // Show what arrived. A file has to be whole.
                     complete(throwing: nil)
                 } else if let error {
                     complete(throwing: Self.urlError(error))
@@ -178,13 +213,6 @@ final class LineProtocol: URLProtocol, @unchecked Sendable {
                 complete(throwing: error)
             }
         }
-    }
-
-    /// A server that closes TLS without saying so may have been cut off. Show what arrived, but do not
-    /// save an incomplete file.
-    private func isUnannouncedEnd(_ error: NWError?) -> Bool {
-        guard case .tls(errSSLClosedNoNotify) = error else { return false }
-        return !isDownload
     }
 
     private func deliver(_ data: Data, of exchange: any LineExchange, isComplete: Bool) throws(URLError) {
@@ -246,5 +274,25 @@ extension ServerCertificate {
             fingerprint: digest.map { String(format: "%02x", $0) }.joined(),
             expires: SecCertificateCopyNotValidAfterDate(certificate) as Date? ?? .distantFuture
         )
+    }
+}
+
+extension ClientIdentity {
+    /// The identity for TLS, made in memory. It never enters a keychain.
+    package var securityIdentity: sec_identity_t? {
+        let attributes =
+            [
+                kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom, kSecAttrKeyClass: kSecAttrKeyClassPrivate,
+            ] as [CFString: Any]
+        guard let certificate = SecCertificateCreateWithData(nil, certificate as CFData),
+            let key = SecKeyCreateWithData(privateKey as CFData, attributes as CFDictionary, nil),
+            let identity = SecIdentityCreate(nil, certificate, key)
+        else { return nil }
+        return sec_identity_create(identity)
+    }
+
+    /// The digest a server knows the identity by.
+    package var fingerprint: String {
+        SHA256.hash(data: certificate).map { String(format: "%02x", $0) }.joined()
     }
 }

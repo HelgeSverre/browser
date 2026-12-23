@@ -64,7 +64,7 @@ let package = Package(
         ),
         .target(
             name: "WebRTC",
-            dependencies: ["CWebRTCDTLS", "VP8"],
+            dependencies: ["CWebRTCDTLS", "Platform", "VP8"],
             linkerSettings: [
                 .linkedFramework("AudioToolbox"),
                 .linkedFramework("CoreMedia"),
@@ -156,7 +156,7 @@ let package = Package(
             dependencies: ["WebAssemblyBindings", "WebAssembly", "JavaScript"]
         ),
         .testTarget(name: "NetworkingTests", dependencies: ["Networking", "ConformanceSupport"]),
-        .testTarget(name: "WebRTCTests", dependencies: ["WebRTC", "VP8"]),
+        .testTarget(name: "WebRTCTests", dependencies: ["WebRTC", "Platform", "VP8"]),
         .testTarget(name: "RenderingTests", dependencies: ["Rendering", "Graphics", "Layout", "HTML"]),
         .testTarget(name: "LayoutTests", dependencies: ["Layout", "Graphics", "CSS", "HTML", "DOM"]),
         .testTarget(

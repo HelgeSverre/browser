@@ -46,17 +46,34 @@ extension BrowserSession {
         while true {
             let hop = inspector?.begin(target)
             do {
-                guard let request = GeminiRequest(target) else { throw URLError(.badURL) }
-                try checkNavigation(to: target, port: request.port, requestPolicy: requestPolicy)
-                let known = knownServers.certificate(of: request.server, at: Date())
-                let result = try await exchange(target, requestPolicy, downloadFolder, hop, expecting: known)
+                var connection = GeminiConnection()
+                let settings = geminiSettings.withLock { $0 }
+                connection.proxy = settings.proxy
+                // An identity belongs to one server, and the proxy is another.
+                if settings.proxy == nil, let (identity, use) = settings.identities.use(for: target) {
+                    connection.identity = identity
+                    connection.allowsTLS12 = use.allowsTLS12
+                }
+                guard let request = GeminiRequest(target, over: connection) else {
+                    throw URLError(.badURL)
+                }
+                let port = target.port ?? GeminiRequest.defaultPort
+                try checkNavigation(to: target, port: port, requestPolicy: requestPolicy)
+                connection.known = knownServers.certificate(of: request.server, at: Date())
+                let result = try await exchange(target, requestPolicy, downloadFolder, hop, over: connection)
+                if result.refusal == .exposedIdentity { throw IdentityWouldBeExposed(url: target) }
                 if let presented = result.certificate {
-                    if let known, result.isRefused {
-                        throw ServerCertificateChanged(url: target, expected: known, presented: presented)
+                    if let known = connection.known, result.refusal == .changedCertificate {
+                        throw ServerCertificateChanged(
+                            url: target,
+                            server: request.server,
+                            expected: known,
+                            presented: presented
+                        )
                     }
                     remember(presented, of: request.server)
                 }
-                guard let reply = result.response.gemini else { throw URLError(.badServerResponse) }
+                guard let reply = result.response.gemini?.reply else { throw URLError(.badServerResponse) }
                 guard reply.kind == .redirect else { return result.response }
                 guard !reply.message.isEmpty,
                     var next = URL(string: reply.message, relativeTo: target)?.absoluteURL
@@ -80,8 +97,7 @@ extension BrowserSession {
 
     /// The user accepts the certificate that a server changed to.
     package func accept(_ change: ServerCertificateChanged) {
-        guard let request = GeminiRequest(change.url) else { return }
-        remember(change.presented, of: request.server)
+        remember(change.presented, of: change.server)
     }
 
     private func remember(_ certificate: ServerCertificate, of server: String) {
@@ -101,8 +117,7 @@ extension BrowserSession {
     private struct ExchangeResult {
         let response: Response
         let certificate: ServerCertificate?
-        /// Nothing was requested, because the certificate was not the expected one.
-        let isRefused: Bool
+        var refusal: LineProtocol.Refusal?
     }
 
     private func exchange(
@@ -110,11 +125,12 @@ extension BrowserSession {
         _ requestPolicy: ResourceRequestPolicy?,
         _ downloadFolder: URL?,
         _ hop: NetworkLog.Hop?,
-        expecting known: ServerCertificate? = nil
+        over connection: GeminiConnection? = nil
     ) async throws -> ExchangeResult {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         hop?.prepare(&request)
-        if let known { request.setValue(known.field, forHTTPHeaderField: LineProtocol.certificateField) }
+        let name = connection?.attach(to: &request)
+        defer { name.map { _ = GeminiConnection.remove($0) } }
         let collector = ResponseCollector(
             limit: .max,
             downloadFolder: downloadFolder,
@@ -133,11 +149,20 @@ extension BrowserSession {
         var fields = responseHeaders(result.response).fields
         let certificate = fields.removeValue(forKey: LineProtocol.certificateField.lowercased())?.first
             .flatMap(ServerCertificate.init(field:))
-        let isRefused = fields.removeValue(forKey: LineProtocol.refusalField.lowercased()) != nil
+        let refusal = fields.removeValue(forKey: LineProtocol.refusalField.lowercased())?.first
+            .flatMap(LineProtocol.Refusal.init)
+        let isIncomplete = name.flatMap(GeminiConnection.remove)?.isIncomplete ?? false
         var response = Self.document(url, fields: fields, data: result.data)
-        response.gemini = GeminiReply(result.response)
-        if isRefused {
-            return ExchangeResult(response: response, certificate: certificate, isRefused: true)
+        if let refusal {
+            return ExchangeResult(response: response, certificate: certificate, refusal: refusal)
+        }
+        response.gemini = GeminiReply(result.response).map {
+            GeminiVisit(
+                reply: $0,
+                identity: connection?.identity?.id,
+                proxy: connection?.proxy,
+                isIncomplete: isIncomplete
+            )
         }
         guard requestPolicy?.allows(response) ?? true else { throw BrowserSessionError.policyRejected }
         if let pending = result.pending {
@@ -155,7 +180,7 @@ extension BrowserSession {
                 result: result
             )
         }
-        return ExchangeResult(response: response, certificate: certificate, isRefused: false)
+        return ExchangeResult(response: response, certificate: certificate)
     }
 
     private static func document(_ url: URL, fields: [String: [String]], data: Data = Data()) -> Response {

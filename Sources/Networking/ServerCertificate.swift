@@ -41,9 +41,11 @@ package struct KnownServers: Codable, Equatable, Sendable {
 /// its owner replaced the certificate, or someone else answered.
 package struct ServerCertificateChanged: LocalizedError, Equatable, Sendable {
     package let url: URL
+    /// The server connected to, which is the proxy if there is one.
+    let server: String
     package let expected: ServerCertificate
     package let presented: ServerCertificate
 
-    package var host: String { url.serverName ?? "" }
+    package var host: String { String(server[..<(server.lastIndex(of: ":") ?? server.endIndex)]) }
     package var errorDescription: String? { "The identity of “\(host)” has changed." }
 }

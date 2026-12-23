@@ -30,8 +30,8 @@ enum NavigatedDocument {
         if let address = GopherAddress(response.url) {
             return GopherDocument.content(for: response, at: address)
         }
-        if let reply = response.gemini,
-            let document = GeminiDocument.content(for: response, reply: reply)
+        if let visit = response.gemini,
+            let document = GeminiDocument.content(for: response, visit: visit)
         {
             return document
         }

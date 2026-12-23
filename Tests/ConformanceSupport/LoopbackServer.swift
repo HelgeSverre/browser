@@ -1,5 +1,7 @@
 import Foundation
 import Network
+import Networking
+import Security
 import Synchronization
 
 package typealias LoopbackReply = LoopbackResponder<String>
@@ -50,13 +52,18 @@ package func withWebSocketEchoServer(
 package struct ServerReply: Sendable {
     let parts: [Data]
     let staysOpen: Bool
+    let breaksOff: Bool
 
-    package init(_ parts: Data..., staysOpen: Bool = false) {
+    /// - Parameter breaksOff: Drops the connection after the last part, without the end of TLS.
+    package init(_ parts: Data..., staysOpen: Bool = false, breaksOff: Bool = false) {
         self.parts = parts
         self.staysOpen = staysOpen
+        self.breaksOff = breaksOff
     }
 
-    package init(_ text: String) { self.init(Data(text.utf8)) }
+    package init(_ text: String, breaksOff: Bool = false) {
+        self.init(Data(text.utf8), breaksOff: breaksOff)
+    }
 }
 
 /// Serve Gopher on loopback. `reply` gets every byte of the request line, with its line break.
@@ -68,16 +75,44 @@ package func withGopherServer(
     try await withLineServer("gopher", parameters: .tcp, closed: closed, reply: reply, run: run)
 }
 
-/// Serve Gemini on loopback, on a given port to stand in for a server that changed its identity.
+/// Serve Gemini on loopback with a certificate of its own. On the port of an earlier server it stands in
+/// for one that changed its certificate.
+///
+/// - Parameter client: Gets the certificate of each client. A client without one is refused.
 package func withGeminiServer(
-    as identity: LoopbackIdentity = .first,
     port: Int? = nil,
+    maximumTLS version: tls_protocol_version_t = .TLSv13,
+    client: (@Sendable (Data) -> Void)? = nil,
     reply: @escaping @Sendable (Data) -> ServerReply,
     run: (URL) async throws -> Void
 ) async throws {
     let port = port.flatMap { UInt16(exactly: $0) }.flatMap(NWEndpoint.Port.init(rawValue:))
-    let parameters = try identity.parameters()
-    try await withLineServer("gemini", parameters: parameters, port: port ?? .any, reply: reply, run: run)
+    let tls = NWProtocolTLS.Options()
+    let options = tls.securityProtocolOptions
+    guard let identity = try ClientIdentity(named: "loopback.test").securityIdentity
+    else { throw URLError(.clientCertificateRejected) }
+    sec_protocol_options_set_local_identity(options, identity)
+    sec_protocol_options_set_max_tls_protocol_version(options, version)
+    if let client {
+        sec_protocol_options_set_peer_authentication_required(options, true)
+        sec_protocol_options_set_verify_block(
+            options,
+            { _, trust, decide in
+                let trust = sec_trust_copy_ref(trust).takeRetainedValue()
+                let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate]
+                if let leaf = chain?.first { client(SecCertificateCopyData(leaf) as Data) }
+                decide(chain?.isEmpty == false)
+            },
+            DispatchQueue(label: "loopback-clients")
+        )
+    }
+    try await withLineServer(
+        "gemini",
+        parameters: NWParameters(tls: tls),
+        port: port ?? .any,
+        reply: reply,
+        run: run
+    )
 }
 
 private func withLineServer(
@@ -96,7 +131,7 @@ private func withLineServer(
         connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, _, _ in
             guard let data else { return connection.cancel() }
             let reply = reply(data)
-            send(reply.parts[...], staysOpen: reply.staysOpen, on: connection, queue: queue)
+            send(reply.parts[...], of: reply, on: connection, queue: queue)
             guard reply.staysOpen else { return }
             connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, _, _ in closed() }
         }
@@ -106,12 +141,14 @@ private func withLineServer(
 /// Pause between the parts so that the client reads them separately.
 private func send(
     _ parts: ArraySlice<Data>,
-    staysOpen: Bool,
+    of reply: ServerReply,
     on connection: NWConnection,
     queue: DispatchQueue
 ) {
     guard let part = parts.first else {
-        if !staysOpen {
+        if reply.breaksOff {
+            connection.forceCancel()
+        } else if !reply.staysOpen {
             // The final message closes TLS properly, which tells the client that nothing is missing.
             connection.send(
                 content: nil,
@@ -126,7 +163,7 @@ private func send(
         content: part,
         completion: .contentProcessed { _ in
             queue.asyncAfter(deadline: .now() + .milliseconds(20)) {
-                send(parts.dropFirst(), staysOpen: staysOpen, on: connection, queue: queue)
+                send(parts.dropFirst(), of: reply, on: connection, queue: queue)
             }
         }
     )

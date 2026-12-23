@@ -1,0 +1,96 @@
+import AppKit
+import Interface
+import Networking
+
+extension BrowserWindow {
+    /// A label in the address field for how a Gemini page arrived.
+    enum ServerChip: Equatable {
+        case identity(ClientIdentity)
+        case proxy(String)
+
+        var icon: Icon {
+            switch self {
+            case .identity: .shield
+            case .proxy: .globe
+            }
+        }
+
+        var title: String {
+            switch self {
+            case .identity(let identity): identity.name
+            case .proxy(let host): "Via \(host)"
+            }
+        }
+    }
+
+    func serverChips(for tab: BrowserTab) -> [ServerChip] {
+        guard tab.page == nil, let visit = tab.gemini else { return [] }
+        let identity = visit.identity.flatMap { profile.identities.value[$0] }
+        return [identity.map(ServerChip.identity), visit.proxy.map { .proxy($0.host) }].compactMap { $0 }
+    }
+
+    func open(_ chip: ServerChip, of tab: BrowserTab) {
+        switch chip {
+        case .proxy: tab.show(.settings(.privacy))
+        case .identity(let identity):
+            guard let window, let url = tab.current else { return }
+            serverPrompts.stopUsing(identity, url, window) { [profile, weak tab] stops in
+                guard stops else { return }
+                profile.identities.update { $0.stopUsing(for: url) }
+                tab?.retry(url)
+            }
+        }
+    }
+
+    /// Asks the question of the tab in front. Another tab keeps its question until it is selected.
+    func tabAsksAboutServer(_ tab: BrowserTab) {
+        guard tab === shown, let window, let question = tab.takeServerQuestion() else { return }
+        switch question {
+        case .changedCertificate(let change):
+            serverPrompts.trust(change, window) { [session, weak tab] accepted in
+                guard accepted else { return }
+                Task {
+                    await session.accept(change)
+                    tab?.retry(change.url)
+                }
+            }
+        case .exposedIdentity(let exposure):
+            serverPrompts.expose(exposure, window) { [profile, weak tab] accepted in
+                guard accepted else { return }
+                profile.identities.update { $0.allowTLS12(for: exposure.url) }
+                tab?.retry(exposure.url)
+            }
+        case .identity(let request):
+            let identities = profile.identities.value
+            let used = identities.use(for: request.url)?.identity.id
+            let choices =
+                identities.identities.filter { $0.id == used }
+                + identities.identities.filter { $0.id != used }
+            serverPrompts.identify(request, choices, window) { [weak self, weak tab] choice in
+                if let self, let tab, let choice { use(choice, for: request.url, in: tab) }
+            }
+        }
+    }
+
+    private func use(_ choice: IdentityChoice, for url: URL, in tab: BrowserTab) {
+        do {
+            let created: ClientIdentity? =
+                if case .new(let name) = choice.identity { try ClientIdentity(named: name) } else { nil }
+            profile.identities.update { identities in
+                if let created { identities.add(created) }
+                let id = if case .existing(let id) = choice.identity { Optional(id) } else { created?.id }
+                if let id { identities.use(id, for: url, onWholeServer: choice.onWholeServer) }
+            }
+            tab.retry(url)
+        } catch {
+            presentError(error)
+        }
+    }
+}
+
+extension BrowserTab {
+    /// Loads the address with what the user just decided, in place if the tab already shows it.
+    fileprivate func retry(_ url: URL) {
+        if current == url, canReload { reload() } else { open(url) }
+    }
+}

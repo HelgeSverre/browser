@@ -65,11 +65,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     private(set) lazy var developer = DeveloperPanelController(window: self)
     /// How the user learns that the selected tab refused an address.
     var onRejectedInput: () -> Void = { NSSound.beep() }
-    /// How the user decides about a server that shows another certificate than before.
-    var confirmServerIdentity:
-        (ServerCertificateChanged, NSWindow, @escaping @MainActor (Bool) -> Void) -> Void = {
-            BrowserWindow.askToTrust($0, in: $1, answer: $2)
-        }
+    /// How the user answers questions about Gemini servers.
+    var serverPrompts = ServerPrompts()
     /// How groups are drawn and where a tab opened from a grouped tab goes.
     var tabStripPreferences = TabStripPreferences() {
         didSet {
@@ -328,6 +325,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
                 page,
                 settings: profile.settings,
                 permissions: profile.permissions,
+                identities: profile.identities,
                 history: history
             ) {
                 [weak tab] in tab?.show($0)
@@ -376,8 +374,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         refreshControls()
         applyFocus(of: next)
         next.loadRestored()
-        // A request that arrived while the tab was behind another opens now.
+        // A request or question that arrived while the tab was behind another opens now.
         presentWaitingRequest()
+        tabAsksAboutServer(next)
     }
 
     /// Hiding a document preserves its focused element.

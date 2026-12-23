@@ -24,12 +24,21 @@ struct GeminiDocumentTests {
         #expect(Gemtext.blocks("```\na") == [.preformatted(["a"], description: "")])
     }
 
-    private func document(_ status: String, _ body: Data = Data()) async throws -> Node {
+    private func document(
+        _ status: String,
+        _ body: Data = Data(),
+        breaksOff: Bool = false,
+        throughProxy: Bool = false
+    ) async throws -> Node {
         let result = Mutex<Response?>(nil)
         try await withGeminiServer { _ in
-            ServerReply(Data("\(status)\r\n".utf8) + body)
+            ServerReply(Data("\(status)\r\n".utf8) + body, breaksOff: breaksOff)
         } run: { url in
-            let response = try await BrowserSession().navigate(to: url)
+            let session = BrowserSession()
+            if throughProxy {
+                session.geminiSettings.withLock { $0.proxy = GeminiProxy("127.0.0.1:\(url.port ?? 0)") }
+            }
+            let response = try await session.navigate(to: url)
             result.withLock { $0 = response }
         }
         let response = try #require(result.withLock { $0 })
@@ -70,6 +79,27 @@ struct GeminiDocumentTests {
         #expect(nodes("p", in: failure).contains { $0.textContent == "No <b>such</b> page" })
         let redirect = try await document("30 https://example.test/")
         #expect(nodes("a", in: redirect).map { $0["href"] } == ["https://example.test/"])
+    }
+
+    @Test func aPageThatBreaksOffSaysSo() async throws {
+        let notes = nodes("p", in: try await document("20 text/gemini", Data("Half".utf8), breaksOff: true))
+            .filter { $0["role"] == "note" }
+        #expect(notes.count == 1)
+        let whole = try await document("20 text/gemini", Data("Whole".utf8))
+        #expect(!nodes("p", in: whole).contains { $0["role"] == "note" })
+    }
+
+    @Test func aRequestForAnIdentityNamesTheProblemAndOffersAChoiceOnlyWithoutAProxy() async throws {
+        var titles: Set<String> = []
+        for status in ["60", "61", "62"] {
+            let page = try await document("\(status) Members only")
+            titles.insert(try #require(nodes("title", in: page).first).textContent)
+            #expect(nodes("p", in: page).contains { $0.textContent == "Members only" })
+            #expect(nodes("p", in: page).contains { $0["role"] == "note" })
+        }
+        #expect(titles.count == 3)
+        let relayed = try await document("60 Members only", throughProxy: true)
+        #expect(!nodes("p", in: relayed).contains { $0["role"] == "note" })
     }
 
     @Test func aPromptSendsTheAnswerAsTheQuery() async throws {

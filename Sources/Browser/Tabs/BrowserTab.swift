@@ -95,6 +95,21 @@ final class BrowserTab: Hashable {
         return (current, committedTitle)
     }
 
+    /// How the document shown arrived, if a Gemini server sent it.
+    private(set) var gemini: GeminiVisit?
+    /// What the user has to decide before the page can load. The window takes it when it asks.
+    private var serverQuestion: ServerQuestion?
+
+    func takeServerQuestion() -> ServerQuestion? {
+        defer { serverQuestion = nil }
+        return serverQuestion
+    }
+
+    private func ask(_ question: ServerQuestion) {
+        serverQuestion = question
+        host?.tabAsksAboutServer(self)
+    }
+
     /// Addresses that hold the answer to a sensitive prompt, without fragments.
     private var sensitiveAddresses: Set<Substring> = []
     /// The address to keep after the tab closes. Like the address field, it leaves out a sensitive
@@ -474,6 +489,7 @@ final class BrowserTab: Hashable {
 
     private func commit(_ document: Content.Navigation, requested: String?, focusPage: Bool = false) {
         history = document.history
+        gemini = document.gemini
         // Answers for one visit and granted outputs end when the tab leaves the origin. A navigation
         // within the document keeps what that document asked for.
         if document.console !== documentConsole {
@@ -494,6 +510,10 @@ final class BrowserTab: Hashable {
         }
         if addressText == requested { addressText = shownAddress(for: document.url) }
         viewport.startPage()
+        // An identity goes to the server that asks, and never through a proxy.
+        if let gemini, gemini.reply.kind == .certificateNeeded, gemini.proxy == nil {
+            ask(.identity(IdentityRequest(url: document.url, message: gemini.reply.message)))
+        }
     }
 
     func beginAutomationNavigation(address: String) {
@@ -563,6 +583,7 @@ final class BrowserTab: Hashable {
             pendingAddress = shownAddress(for: url)
         }
         loading?.cancel()
+        serverQuestion = nil
         dismissPreview()
         awaitsRestoredLoad = false
         viewport.pausePageTasks()
@@ -624,7 +645,11 @@ final class BrowserTab: Hashable {
                 // The page that stays in place is a document unless an internal page is shown.
                 if self.page == nil { viewport.resumePageTasks() }
                 fail(error)
-                if let change = error as? ServerCertificateChanged { host?.tab(self, refused: change) }
+                switch error {
+                case let change as ServerCertificateChanged: ask(.changedCertificate(change))
+                case let exposure as IdentityWouldBeExposed: ask(.exposedIdentity(exposure))
+                default: break
+                }
                 if let current, addressText == pendingAddress {
                     addressText = shownAddress(for: current)
                 }
