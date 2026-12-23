@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// The SameSite result of the request that committed the active document.
 /// It can be carried into a user-interface reload without retaining an
@@ -38,7 +39,7 @@ public struct Response: Sendable {
     }
 
     /// For a streamed attachment the body is delivered here and data remains empty.
-    public fileprivate(set) var download: Download?
+    public internal(set) var download: Download?
     public let data: Data
     public let url: URL
     public let status: Int
@@ -47,7 +48,7 @@ public struct Response: Sendable {
     /// Fetch's internal response policy applies even when CORS does not expose the header to script.
     package let referrerPolicy: ReferrerPolicy?
     public let navigationContext: NavigationContext
-    package fileprivate(set) var navigationTiming: NavigationFetchTiming?
+    package internal(set) var navigationTiming: NavigationFetchTiming?
     /// Resource Timing names the initial request even after a redirect.
     package fileprivate(set) var timingRequestURL: URL?
     package fileprivate(set) var timingAllowOrigin: [String] = []
@@ -61,6 +62,7 @@ public struct Response: Sendable {
     package fileprivate(set) var crossedOrigin = false
     package fileprivate(set) var isCORS = false
     package fileprivate(set) var isOpaque = false
+    package internal(set) var gemini: GeminiVisit?
     package fileprivate(set) var referrer: String?
     package fileprivate(set) var headers: [String: [String]]
 
@@ -282,10 +284,17 @@ public actor BrowserSession {
 
     // Fetch's HTTP-redirect fetch algorithm rejects the next hop after twenty redirects.
     private static let maximumRedirects = 20
-    private let session: URLSession
+    let session: URLSession
     var cookieStore: CookieStore
     private let writeCookies: (@Sendable ([Cookie]) -> Bool)?
     private var savedCookies: [Cookie]
+    var knownServers: KnownServers
+    /// What the user saved and chose. The application sets both, and a change applies to the next request.
+    package nonisolated let credentials = Mutex(Credentials())
+    package nonisolated let geminiProxy = Mutex<GeminiProxy?>(nil)
+    /// The logins that file servers accepted since launch, by server.
+    var logins: [String: ServerLogin] = [:]
+    let writeKnownServers: (@Sendable (KnownServers) -> Bool)?
     var automation = SessionAutomationControls()
     private var clientHints = ClientHintStore()
     private let networkHints = NetworkHints()
@@ -326,7 +335,9 @@ public actor BrowserSession {
         isReadOnly: Bool = false,
         persistsLocalStorage: Bool = true,
         savedCookies: [Cookie],
-        writeCookies: (@Sendable ([Cookie]) -> Bool)?
+        writeCookies: (@Sendable ([Cookie]) -> Bool)?,
+        knownServers: KnownServers = KnownServers(),
+        writeKnownServers: (@Sendable (KnownServers) -> Bool)? = nil
     ) {
         let copied = configuration.copy() as! URLSessionConfiguration
         copied.httpShouldSetCookies = false
@@ -340,10 +351,15 @@ public actor BrowserSession {
             isReadOnly: isReadOnly,
             persists: persistsLocalStorage
         )
+        // The system's list has an FTP loader of its own, so ours comes first.
+        copied.protocolClasses =
+            [FileServerProtocol.self] + (copied.protocolClasses ?? []) + [LineProtocol.self]
         session = URLSession(configuration: copied)
         let restored = CookieStore(restoring: savedCookies)
         cookieStore = restored
         self.writeCookies = writeCookies
+        self.knownServers = knownServers
+        self.writeKnownServers = writeKnownServers
         // Remove cookies that expired between launches, even if this session makes no writes.
         if savedCookies != restored.entries, writeCookies?(restored.entries) == true {
             self.savedCookies = restored.entries
@@ -498,6 +514,30 @@ public actor BrowserSession {
         opaqueInitiator: Bool = false,
         clientHints: ClientHintContext? = nil
     ) async throws -> Response {
+        if url.isGopherAddress, formPost == nil {
+            return try await navigateGopher(
+                to: url,
+                requestPolicy: requestPolicy,
+                downloadFolder: downloadFolder,
+                inspector: inspector
+            )
+        }
+        if url.isGeminiAddress, formPost == nil {
+            return try await navigateGemini(
+                to: url,
+                requestPolicy: requestPolicy,
+                downloadFolder: downloadFolder,
+                inspector: inspector
+            )
+        }
+        if url.isFileServerAddress, formPost == nil {
+            return try await navigateFileServer(
+                to: url,
+                requestPolicy: requestPolicy,
+                downloadFolder: downloadFolder,
+                inspector: inspector
+            )
+        }
         // RFC 6265bis §5.2.1 uses the sandboxed document's URL for its
         // cookie site. An opaque origin sends Origin: null and no Referer.
         let provenance: (site: URL?, initiator: URL?) =
@@ -1856,7 +1896,7 @@ private func parseHTTPDate(_ text: String) -> Date? {
     return nil
 }
 
-private func responseHeaders(_ response: HTTPURLResponse) -> (fields: [String: [String]], cookies: [String]) {
+func responseHeaders(_ response: HTTPURLResponse) -> (fields: [String: [String]], cookies: [String]) {
     var fields = response.allHeaderFields.reduce(into: [String: [String]]()) { headers, field in
         let name = String(describing: field.key).lowercased()
         let values = field.value as? [String] ?? [String(describing: field.value)]

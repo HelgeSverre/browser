@@ -243,7 +243,7 @@ import Testing
         #expect(kept.added == Date(timeIntervalSince1970: 0))
     }
 
-    @Test func mergeFillsAnEmptyBarAndNestsTheRestKeepingOnlyWebLinks() throws {
+    @Test func mergeFillsAnEmptyBarAndNestsTheRestKeepingOnlyPageLinks() throws {
         var tree = BookmarkTree()
         let imported = folder("Imported")
         try tree.add(imported, to: tree.other, at: nil)
@@ -265,7 +265,7 @@ import Testing
                         ImportedBookmark(title: "Mail", url: URL(string: "mailto:someone@example.org")),
                     ]
                 ),
-                ImportedBookmark(title: "Loose", url: URL(string: "https://example.com/")),
+                ImportedBookmark(title: "Loose", url: URL(string: "gopher://example.com/")),
             ],
             into: imported.id,
             now: now

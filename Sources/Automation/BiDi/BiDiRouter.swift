@@ -577,6 +577,9 @@ public actor BiDiRouter: AutomationProtocolRouter {
                 params: .object(dict),
                 contexts: [targetId]
             )
+
+        case .downloadStarted, .downloadChanged:
+            break
         }
     }
 

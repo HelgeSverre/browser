@@ -33,6 +33,12 @@ package struct MediaType {
 
     package var boundary: String? { parameters.first { $0.name == "boundary" }?.value }
 
+    /// The first language tag of a `text/gemini` document.
+    package var language: String? {
+        parameters.first { $0.name == "lang" }?.value.split(separator: ",").first
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+
     package var codecs: String? { parameters.first { $0.name == "codecs" }?.value }
 
     package static func extract(from values: [String]) -> Self? {

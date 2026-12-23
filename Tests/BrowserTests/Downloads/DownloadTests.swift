@@ -1,4 +1,6 @@
 import AppKit
+import Automation
+import ConformanceSupport
 import Interface
 import Networking
 import Testing
@@ -169,6 +171,160 @@ extension ViewportTests {
         panel.dismiss()
         #expect(button.accessibilityValue() as? Int == 0)
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+    }
+
+    /// The two ways a client gives an address: directly, and by a click on a link.
+    @Test(arguments: [false, true])
+    func aFileOpenedThroughRemoteControlIsSavedAndLeavesThePageInPlace(byClick: Bool) async throws {
+        let browser = makeBrowser()
+        let tab = browser.openTab()
+        defer { tab.close() }
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let adapter = BrowserAutomationAdapter(browser: browser)
+        var events = await adapter.events().makeAsyncIterator()
+        let target = tab.id.raw.uuidString
+        func open(_ path: String) async throws -> AutomationNavigateResult {
+            try await adapter.navigate(
+                targetId: target,
+                url: "https://example.test" + path,
+                frameId: nil,
+                waitUntil: .complete
+            )
+        }
+        let page = try await open("/file-link")
+        try await adapter.setDownloadBehavior(.allow(folder: folder.path, namedByID: byClick))
+        if byClick {
+            for kind in [AutomationMouseEvent.Kind.pressed, .released] {
+                try await adapter.dispatchMouseEvent(
+                    targetId: target,
+                    event: AutomationMouseEvent(kind: kind, x: 5, y: 5, button: "left")
+                )
+            }
+        } else {
+            let result = try await open("/bytes-data")
+            #expect(result.isDownload && result.errorText == "net::ERR_ABORTED")
+        }
+        var started: AutomationEvent?
+        var finished: AutomationDownload?
+        while finished == nil, let event = await events.next() {
+            if case .downloadStarted = event { started = event }
+            if case .downloadChanged(let download) = event, download.state != .inProgress {
+                finished = download
+            }
+        }
+        let entry = try #require(browser.downloads.entries.first)
+        let id = entry.id.uuidString
+        #expect(
+            started
+                == .downloadStarted(
+                    targetId: target,
+                    id: id,
+                    url: "https://example.test/bytes-data",
+                    filename: entry.filename
+                )
+        )
+        let file = folder.appending(path: byClick ? id : entry.filename)
+        #expect(try Data(contentsOf: file) == Data([0, 1, 127, 255]))
+        #expect(
+            finished
+                == AutomationDownload(id: id, received: 4, total: 4, state: .completed, path: file.path)
+        )
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 1)
+
+        #expect(tab.load == .idle)
+        #expect(tab.current?.path == "/file-link")
+        #expect(tab.addressText == "https://example.test/file-link")
+        #expect(try await adapter.frameTree(targetId: target).loaderId == page.loaderId)
+        let history = try await adapter.navigationHistory(targetId: target)
+        #expect(history.entries.last?.url == "https://example.test/file-link")
+    }
+
+    @Test func aDeniedDownloadLeavesNoFile() async throws {
+        let browser = makeBrowser()
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        browser.profile.settings.update { $0.downloadFolder = folder.path }
+        let tab = browser.openTab()
+        defer { tab.close() }
+        let adapter = BrowserAutomationAdapter(browser: browser)
+        func download() async throws -> Download.State? {
+            let result = try await adapter.navigate(
+                targetId: tab.id.raw.uuidString,
+                url: "https://example.test/bytes-data",
+                frameId: nil,
+                waitUntil: .complete
+            )
+            #expect(result.isDownload)
+            await browser.downloads.waitForCompletion(of: try #require(browser.downloads.entries.first).id)
+            return browser.downloads.entries.first?.state
+        }
+        try await adapter.setDownloadBehavior(.deny)
+        #expect(try await download() == .cancelled)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+
+        try await adapter.setDownloadBehavior(.standard)
+        guard case .saved = try await download() else {
+            Issue.record("Expected the folder in Settings to be used again")
+            return
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 1)
+    }
+
+    @Test func aRemoteControlClientCancelsADownloadByItsID() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [PendingAttachment.self]
+        let browser = Browser(session: BrowserSession(configuration: config))
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let tab = browser.openTab()
+        defer { tab.close() }
+        let adapter = BrowserAutomationAdapter(browser: browser)
+        try await adapter.setDownloadBehavior(.allow(folder: folder.path, namedByID: false))
+        // The command answers while the file is still arriving.
+        _ = try await adapter.navigate(
+            targetId: tab.id.raw.uuidString,
+            url: "https://example.test/note",
+            frameId: nil,
+            waitUntil: .complete
+        )
+        #expect(browser.downloads.hasActiveDownloads)
+        await #expect(throws: AutomationError.self) { try await adapter.cancelDownload(UUID().uuidString) }
+        let entry = try #require(browser.downloads.entries.first)
+        try await adapter.cancelDownload(entry.id.uuidString)
+        await browser.downloads.waitForCompletion(of: entry.id)
+        #expect(browser.downloads.entries.first?.state == .cancelled)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+    }
+
+    @Test func aFileFromAFileServerIsSavedWithoutTheLoginInItsAddress() async throws {
+        let bytes = Data([0, 0x0D, 0x0A, 0xFF])
+        let login = ServerLogin(user: "name", password: "secret")
+        try await withFTPServer(files: ["data.bin": bytes], login: login) { server in
+            let browser = makeBrowser(serving: [])
+            let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let tab = browser.openTab()
+            defer { tab.close() }
+            let adapter = BrowserAutomationAdapter(browser: browser)
+            try await adapter.setDownloadBehavior(.allow(folder: folder.path, namedByID: false))
+            let file = server.appending(path: "data.bin")
+            var address = try #require(URLComponents(url: file, resolvingAgainstBaseURL: true))
+            address.user = login.user
+            address.password = login.password
+            let result = try await adapter.navigate(
+                targetId: tab.id.raw.uuidString,
+                url: try #require(address.string),
+                frameId: nil,
+                waitUntil: .complete
+            )
+            #expect(result.isDownload)
+            let entry = try #require(browser.downloads.entries.first)
+            await browser.downloads.waitForCompletion(of: entry.id)
+            #expect(entry.url == file)
+            #expect(try Data(contentsOf: folder.appending(path: "data.bin")) == bytes)
+        }
     }
 }
 

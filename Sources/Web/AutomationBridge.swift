@@ -1618,6 +1618,7 @@ extension Page {
         viewport: LayoutViewport,
         preferences: ClientHintPreferences? = nil,
         visibility: Visibility = Visibility(),
+        downloadFolder: URL? = nil,
         networkLog: NetworkLog? = nil,
         mediaCapture: (any ScriptMediaCaptureProvider)? = nil,
         permissions: (any ScriptPermissionProvider)? = nil,
@@ -1670,6 +1671,7 @@ extension Page {
                 screen: ScreenMetrics(size: viewport.size),
                 preferences: preferences,
                 visibility: visibility,
+                downloadFolder: downloadFolder,
                 mediaCapture: mediaCapture,
                 permissions: permissions
             ),

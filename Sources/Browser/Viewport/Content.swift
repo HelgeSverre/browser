@@ -201,6 +201,7 @@ actor Content {
         let icons: AsyncStream<CGImage?>?
         let audio: AudioUpdates
         let console: PageConsole
+        let gemini: GeminiVisit?
 
         init(_ page: Page) {
             url = page.url
@@ -209,6 +210,7 @@ actor Content {
             icons = page.iconUpdates
             audio = AudioUpdates(page: page)
             console = page.console
+            gemini = page.gemini
         }
     }
 
@@ -344,8 +346,13 @@ actor Content {
     }
 
     func close() {
-        automationState?.close()
         _ = page?.confirmUnload(session: session, prompting: false)
+        closeDocument()
+    }
+
+    /// Close a document that has already had its `beforeunload` event.
+    func closeDocument() {
+        automationState?.close()
         page?.unload(session: session)
         page?.close()
         page = nil

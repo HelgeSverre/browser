@@ -170,7 +170,7 @@ final class ScriptHistory {
         case .traverse(let delta):
             guard let target = location.history.entry(offset: delta) else { return }
             guard target.document == location.history.current?.document else {
-                if target.url.isWebAddress { location.pending = .traverse(target) }
+                if target.url.isNavigable { location.pending = .traverse(target) }
                 return
             }
             let old = location.url

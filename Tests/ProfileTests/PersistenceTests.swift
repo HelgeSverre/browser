@@ -28,18 +28,22 @@ let noteMigrations: [Migration] = [
         try? FileManager.default.removeItem(at: directory)
     }
 
-    @Test func historyKeepsAllWebVisitsInCommitOrder() throws {
+    @Test func historyKeepsAllPageVisitsInCommitOrder() throws {
         let history = UserProfile().history
         history.record(url: URL(string: "about:start")!, title: "Start")
         history.record(url: URL(string: "https://name:pass@example.test/")!, title: "Private")
+        history.record(url: URL(string: "gopher://name@example.test/")!, title: "Private")
         #expect(history.value.visits.isEmpty)
+        history.record(url: URL(string: "gopher://example.test/1/docs")!, title: "Menu", at: day)
+        history.record(url: URL(string: "gemini://example.test/docs")!, title: "Page", at: day)
+        history.record(url: URL(string: "sftp://example.test/docs/")!, title: "Files", at: day)
         let titles = (1...1_010).map { "Visit \($0)" }
         for title in titles {
             history.record(url: page("read"), title: title, at: day)
         }
         let saved = try JSONEncoder().encode(history.value)
         let restored = try JSONDecoder().decode(BrowsingHistory.self, from: saved)
-        #expect(restored.visits.map(\.title) == Array(titles.reversed()))
+        #expect(restored.visits.map(\.title) == titles.reversed() + ["Files", "Page", "Menu"])
     }
 
     @Test func historyIsReadOnlyUnderALockAndClearingCannotBeUndoneByAQueuedWrite() throws {

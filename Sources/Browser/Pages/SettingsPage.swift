@@ -1,5 +1,6 @@
 import AppKit
 import Interface
+import Networking
 import Profile
 
 extension InternalPage.SettingsSection {
@@ -13,6 +14,7 @@ extension InternalPage.SettingsSection {
         case .privacy: .shield
         case .history: .history
         case .downloads: .download
+        case .advanced: .sliders
         }
     }
 }
@@ -26,6 +28,13 @@ final class SettingsPage: NSView {
     let navigation: SettingsNavigation
     let store: Store<Settings>
     let permissions: Store<SitePermissions>
+    let credentials: any CredentialStoreBackend
+    /// How the user confirms that an identity is deleted.
+    var confirmDeletion = SettingsPage.askToDelete
+    /// Which application opens links from others, and how to become it.
+    var linkHandler = LinkHandler.system {
+        didSet { build() }
+    }
     private let history: HistoryController
     private let scroll = NSScrollView()
     private let column: SettingsColumn
@@ -36,18 +45,22 @@ final class SettingsPage: NSView {
     private var observation: Profile.Observation?
     private var historyObservation: Profile.Observation?
     private var permissionsObservation: Profile.Observation?
+    private var credentialsObservation: Profile.Observation?
+    private var responderWatch: NSKeyValueObservation?
 
     /// - Parameter show: Shows another internal page in the tab, as choosing a section does.
     init(
         section: InternalPage.SettingsSection,
         settings: Store<Settings>,
         permissions: Store<SitePermissions>,
+        credentials: any CredentialStoreBackend,
         history: HistoryController,
         show: @escaping @MainActor (InternalPage) -> Void
     ) {
         self.section = section
         store = settings
         self.permissions = permissions
+        self.credentials = credentials
         self.history = history
         navigation = SettingsNavigation(selected: section)
         column = SettingsColumn(title: section.title)
@@ -61,6 +74,7 @@ final class SettingsPage: NSView {
 
         scroll.drawsBackground = false
         scroll.contentView.drawsBackground = false
+        scroll.verticalScroller = SettingsScroller()
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
@@ -73,6 +87,10 @@ final class SettingsPage: NSView {
         build()
         observation = settings.observe { [weak self] _, new in self?.update(from: new) }
         if section == .privacy {
+            credentialsObservation = credentials.observe { [weak self] _, _ in
+                self?.build()
+                self?.needsLayout = true
+            }
             // The list of remembered sites grows and shrinks; an answer that only changes moves its control.
             permissionsObservation = permissions.observe { [weak self] old, new in
                 guard let self else { return }
@@ -114,6 +132,21 @@ final class SettingsPage: NSView {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         needsDisplay = true
+    }
+
+    /// Tab can reach a control below the edge of the window, so the page follows the keyboard.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        nonisolated(unsafe) weak let target = self
+        responderWatch = window?.observe(\.firstResponder, options: [.new]) { window, _ in
+            MainActor.assumeIsolated { target?.reveal(window.firstResponder as? NSView) }
+        }
+    }
+
+    private func reveal(_ focused: NSView?) {
+        guard let focused, let control = controls.first(where: focused.isDescendant(of:)) else { return }
+        let row = sequence(first: control, next: \.superview).first { $0 is SettingsRow } ?? control
+        row.scrollToVisible(row.bounds)
     }
 
     // MARK: Settings
@@ -208,9 +241,11 @@ final class SettingsPage: NSView {
         case .search:
             [("Search engine", searchRows())]
         case .privacy:
-            privacyGroups() + [("Identity", userAgentRows())]
+            privacyGroups() + [("Identity", userAgentRows()), ("Gemini", geminiRows())] + savedLogins()
         case .history:
             [("Saved visits", [historyRow(history)])]
+        case .advanced:
+            advancedGroups()
         }
     }
 
@@ -591,4 +626,21 @@ final class FieldColumn: NSView {
         field.setAccessibilityIdentifier(identifier)
     }
     override func accessibilityIdentifier() -> String { field.accessibilityIdentifier() }
+}
+
+/// A named scroll bar, which appears once a section is taller than the window.
+private final class SettingsScroller: NSScroller {
+    init() {
+        let width = Self.scrollerWidth(for: .regular, scrollerStyle: .overlay)
+        super.init(frame: CGRect(x: 0, y: 0, width: width, height: width * 2))
+        setAccessibilityLabel("Vertical scroll bar")
+        setAccessibilityIdentifier("settings-scroll-bar")
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override class var isCompatibleWithOverlayScrollers: Bool { true }
+
+    // One adjustable element. AppKit adds unnamed buttons for arrows that are not drawn.
+    override func accessibilityChildren() -> [Any]? { [] }
 }

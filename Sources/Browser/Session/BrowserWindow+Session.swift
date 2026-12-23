@@ -10,7 +10,7 @@ extension BrowserWindow {
     func snapshot(after previous: WindowSnapshot?) -> WindowSnapshot {
         let pages = strip.tabs.compactMap { entry -> SavedTab? in
             guard let tab = tabs[entry.id] else { return nil }
-            return SavedTab(id: entry.id, url: tab.current, title: tab.committedTitle)
+            return SavedTab(id: entry.id, url: tab.savedAddress, title: tab.committedTitle)
         }
         var frame = previous?.frame
         if let window, (window as? ChromeWindow)?.isFullScreen != true {

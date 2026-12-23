@@ -1,5 +1,6 @@
 import AppKit
 import Interface
+import Networking
 import Profile
 
 /// Makes the view a tab shows for an internal page.
@@ -12,6 +13,7 @@ enum InternalPageView {
         _ page: InternalPage,
         settings: Store<Settings>,
         permissions: Store<SitePermissions>,
+        credentials: any CredentialStoreBackend,
         history: HistoryController,
         show: @escaping @MainActor (InternalPage) -> Void
     ) -> NSView {
@@ -22,6 +24,7 @@ enum InternalPageView {
                 section: section,
                 settings: settings,
                 permissions: permissions,
+                credentials: credentials,
                 history: history,
                 show: show
             )

@@ -104,10 +104,18 @@ try {
 - **CDP 1.3 (`Sources/Automation/CDP/`):** `Browser`, `Target`, `Page`, `Runtime`, `DOM`, `Accessibility` (HTML-AAM 1.0 + AccName 1.2 with live form control state and `backendDOMNodeId`), `Input`, `Emulation`, `Network`, `Storage`, `Log`, plus compatibility stubs (`Security`, `Debugger`, `CSS`, `Overlay`, `Fetch.disable`, `ServiceWorker`, `Inspector`).
 - **W3C WebDriver BiDi (`Sources/Automation/BiDi/`):** `session`, `browser`, `browsingContext`, `script`, `input`, `storage`, `network`, `log`, `emulation`, and module/event/context-filtered subscriptions.
 
+## Downloads
+
+A navigation or a clicked link that leads to a file no tab can show starts a download. `Page.navigate` then answers with `errorText: "net::ERR_ABORTED"` and `isDownload: true`, and the tab keeps its page.
+
+- `Browser.setDownloadBehavior` takes `allow` or `allowAndName` with an absolute `downloadPath`, `deny`, or `default` (the folder in Settings). The choice holds for the whole browser, also when `browserContextId` is given, and ends when the client that made it disconnects.
+- `eventsEnabled` turns on `Browser.downloadWillBegin` and `Browser.downloadProgress` for that connection or session. `Browser.cancelDownload` takes the `guid` from these events.
+- WebDriver BiDi has no download events yet. A link to a file inside a frame still shows the file in the frame.
+
 ## Architecture
 
 - **`Sources/Automation/`** is an engine-layer module (cannot import `Interface`, `Workspace`, `Profile`, or `SwiftUI`, enforced by `SourceIndependenceTests`).
-  - `Core/`: `JSONValue`, `AutomationTypes`, `AutomationBackend` protocol, `NodeRegistry`, and `HeadlessBrowserHost`.
+  - `Core/`: `JSONValue`, `AutomationTypes`, `AutomationBackend` protocol, `NodeRegistry`, `AutomationDownloads`, and `HeadlessBrowserHost`.
   - `Server/`: `Network.framework` (`NWListener`) HTTP + RFC 6455 WebSocket server (`AutomationServer`, `HTTPDiscovery`, `WebSocketCodec`).
   - `Accessibility/`: `HTMLAAMRoles`, `AccessibleName`, and `AccessibilityTreeBuilder`.
   - `CDP/` and `BiDi/`: protocol routers operating solely against `AutomationBackend`.

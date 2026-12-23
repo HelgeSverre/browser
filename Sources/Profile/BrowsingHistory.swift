@@ -1,6 +1,6 @@
 import Foundation
 
-/// The last web navigations committed in this profile, newest first. A revisit is another visit.
+/// The last navigations committed in this profile, newest first. A revisit is another visit.
 public struct BrowsingHistory: Codable, Equatable, Sendable {
     public struct Visit: Codable, Equatable, Sendable {
         public let time: Date
@@ -9,9 +9,7 @@ public struct BrowsingHistory: Codable, Equatable, Sendable {
 
         // Internal pages and addresses containing credentials never belong in history.
         fileprivate var canSave: Bool {
-            guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
-                return false
-            }
+            guard url.hasPageScheme else { return false }
             return url.host?.isEmpty == false && url.user == nil && url.password == nil
         }
     }
@@ -31,6 +29,13 @@ public struct BrowsingHistory: Codable, Equatable, Sendable {
     mutating func record(_ visit: Visit) {
         guard visit.canSave else { return }
         visits.insert(visit, at: 0)
+    }
+}
+
+extension URL {
+    /// Whether the scheme is one a tab loads pages with, so that the address can be saved.
+    var hasPageScheme: Bool {
+        ["http", "https", "gopher", "gemini", "ftp", "ftpes", "ftps", "sftp"].contains(scheme?.lowercased())
     }
 }
 

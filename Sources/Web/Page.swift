@@ -42,6 +42,8 @@ public final class Page {
     /// Supplied by the browser shell beside `mediaCapture` and inherited the
     /// same way; each document asks with its own origin.
     package var permissions: (any ScriptPermissionProvider)?
+    /// How the document arrived, for one from a Gemini server.
+    package private(set) var gemini: GeminiVisit?
     private var requestedHidden = false
     public let document: Node
     let location: DocumentLocation
@@ -1130,6 +1132,7 @@ public final class Page {
         )
         page.mediaCapture = environment.mediaCapture
         page.permissions = environment.permissions
+        page.gemini = response.gemini
         if let windowMetrics = environment.windowMetrics { page.updateWindowMetrics(windowMetrics) }
         if let charset = content.charset { page.document.documentCharset = charset }
         page.document.documentLastModified = response.lastModified?.timeIntervalSince1970
@@ -2672,7 +2675,7 @@ public final class Page {
         )
         let initiators = elements + cssImages.sorted().map { (ImageResource($0), "css") }
         let sources = Set(initiators.map(\.source))
-        async let imageFiles = resources.fetchImages(sources, referrerPolicy: policy.referrerPolicy)
+        async let imageFiles = resources.fetchImages(sources, policy: policy)
         guard let fonts = documentFonts else { throw CancellationError() }
         fonts.policy = policy
         let target = viewport ?? LayoutViewport(size: .zero)

@@ -63,7 +63,22 @@ func build(_ configuration: String) throws {
                 "CFBundleURLName": "Web address",
                 "CFBundleTypeRole": "Viewer",
                 "CFBundleURLSchemes": ["http", "https"],
-            ]
+            ],
+            [
+                "CFBundleURLName": "Gopher address",
+                "CFBundleTypeRole": "Viewer",
+                "CFBundleURLSchemes": ["gopher"],
+            ],
+            [
+                "CFBundleURLName": "Gemini address",
+                "CFBundleTypeRole": "Viewer",
+                "CFBundleURLSchemes": ["gemini"],
+            ],
+            [
+                "CFBundleURLName": "File server address",
+                "CFBundleTypeRole": "Viewer",
+                "CFBundleURLSchemes": ["ftp", "ftpes", "ftps", "sftp"],
+            ],
         ],
         // Explicit HTTP navigations and their resources use URLSession in our own engine.
         "NSAppTransportSecurity": ["NSAllowsArbitraryLoads": true],

@@ -32,6 +32,7 @@ public actor CDPRouter: AutomationProtocolRouter {
         var discoverTargets: Bool = false
         var autoAttach: Bool = false
         var autoAttachFlatten: Bool = false
+        var downloadEventsEnabled: Bool = false
     }
 
     struct ClientConnection {
@@ -42,6 +43,7 @@ public actor CDPRouter: AutomationProtocolRouter {
         var discoverTargets: Bool = false
         var autoAttach: Bool = false
         var autoAttachFlatten: Bool = false
+        var downloadEventsEnabled: Bool = false
         var sessions: [String: SessionState] = [:]
     }
 
@@ -53,6 +55,8 @@ public actor CDPRouter: AutomationProtocolRouter {
     var contextFrames: [Int: String] = [:]
     var targetWindowIds: [String: Int] = [:]
     var windowTargets: [Int: String] = [:]
+    /// The client that last chose what happens to downloads. The choice ends with its connection.
+    var downloadClient: UUID?
 
     private var nextSessionNumber: Int = 0
     private var nextContextId: Int = 1
@@ -91,6 +95,7 @@ public actor CDPRouter: AutomationProtocolRouter {
     public func clientDisconnected(_ clientID: UUID) async {
         connections.removeValue(forKey: clientID)
         await permissionClients.release(clientID)
+        if downloadClient == clientID { await resetDownloadBehavior() }
     }
 
     public func client(_ client: any WebSocketClient, didReceiveText text: String) async {
@@ -865,6 +870,43 @@ public actor CDPRouter: AutomationProtocolRouter {
                     "userInput": .string(userInput ?? ""),
                 ])
             )
+
+        case .downloadStarted(let targetId, let id, let url, let filename):
+            await fanOutDownloadEvent(
+                "Browser.downloadWillBegin",
+                params: .object([
+                    "frameId": .string(targetId),
+                    "guid": .string(id),
+                    "url": .string(url),
+                    "suggestedFilename": .string(filename),
+                ])
+            )
+
+        case .downloadChanged(let download):
+            var params: [String: JSONValue] = [
+                "guid": .string(download.id),
+                "totalBytes": .int(Int(download.total ?? 0)),
+                "receivedBytes": .int(Int(download.received)),
+                "state": .string(download.state.rawValue),
+            ]
+            if let path = download.path { params["filePath"] = .string(path) }
+            await fanOutDownloadEvent("Browser.downloadProgress", params: .object(params))
+        }
+    }
+
+    private func fanOutDownloadEvent(_ method: String, params: JSONValue) async {
+        for connection in Array(connections.values) {
+            if connection.downloadEventsEnabled {
+                await sendEvent(to: connection.client, method: method, params: params)
+            }
+            for session in connection.sessions.values where session.downloadEventsEnabled {
+                await sendEvent(
+                    to: connection.client,
+                    method: method,
+                    params: params,
+                    sessionId: session.sessionId
+                )
+            }
         }
     }
 

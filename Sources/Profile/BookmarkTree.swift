@@ -193,9 +193,7 @@ public struct BookmarkTree: Codable, Sendable, Equatable {
         for item in items {
             let siblings = children(of: folder)
             if let url = item.url {
-                guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
-                    !siblings.contains(where: { $0.url == url })
-                else { continue }
+                guard url.hasPageScheme, !siblings.contains(where: { $0.url == url }) else { continue }
                 let link = Bookmark(title: item.title, url: url, added: now)
                 table[link.id] = link
                 attach(link.id, to: folder, at: nil)

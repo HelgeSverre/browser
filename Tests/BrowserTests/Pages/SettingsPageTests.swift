@@ -15,6 +15,8 @@ extension ViewportTests {
         _ section: InternalPage.SettingsSection,
         settings store: Store<Settings>,
         permissions: Store<SitePermissions> = UserProfile().permissions,
+        credentials: any CredentialStoreBackend = UserProfile().credentials,
+        links: LinkHandler = LinkHandler(opens: { _ in false }, request: { _ in }, isAvailable: true),
         width: CGFloat = 1280,
         show: @escaping @MainActor (InternalPage) -> Void = { _ in }
     ) throws -> (page: SettingsPage, window: NSWindow) {
@@ -33,10 +35,12 @@ extension ViewportTests {
             .settings(section),
             settings: store,
             permissions: permissions,
+            credentials: credentials,
             history: history,
             show: show
         )
         let page = try #require(made as? SettingsPage)
+        page.linkHandler = links
         page.frame = root.bounds
         root.addSubview(page)
         root.layoutSubtreeIfNeeded()
@@ -52,6 +56,7 @@ extension ViewportTests {
             page,
             settings: store,
             permissions: UserProfile().permissions,
+            credentials: UserProfile().credentials,
             history: window.history
         ) { [weak tab] in
             tab?.show($0)
@@ -339,7 +344,8 @@ extension ViewportTests {
             (.search, kVK_DownArrow, .privacy), (.privacy, kVK_UpArrow, .search),
             (.privacy, kVK_RightArrow, .history), (.history, kVK_UpArrow, .privacy),
             (.history, kVK_RightArrow, .downloads), (.downloads, kVK_LeftArrow, .history),
-            (.downloads, kVK_RightArrow, nil), (.downloads, kVK_DownArrow, nil),
+            (.downloads, kVK_RightArrow, .advanced), (.advanced, kVK_UpArrow, .downloads),
+            (.advanced, kVK_RightArrow, nil), (.advanced, kVK_DownArrow, nil),
         ]
         for (section, key, next) in cases {
             var shown: [InternalPage] = []
@@ -393,6 +399,7 @@ extension ViewportTests {
             "  RadioButton settings-nav-privacy 'Privacy' = \(selected[4])",
             "  RadioButton settings-nav-history 'History' = \(selected[5])",
             "  RadioButton settings-nav-downloads 'Downloads' = \(selected[6])",
+            "  RadioButton settings-nav-advanced 'Advanced' = \(selected[7])",
             "ScrollArea settings-content '\(section.title)'",
             "  StaticText settings-title = \(section.title)",
         ]
@@ -476,6 +483,12 @@ extension ViewportTests {
                     "      PopUpButton setting-user-agent 'User agent' = Browser (default)",
                     "    Group setting-user-agent-text-row 'User agent text'",
                     "      TextField setting-user-agent-text 'User agent text' = \(UserAgentIdentity.browser.userAgent)",
+                    "  StaticText settings-group-gemini-heading 'Gemini' = Gemini",
+                    "  Group settings-group-gemini 'Gemini'",
+                    "    Group setting-gemini-proxy-row 'Gemini proxy'",
+                    "      TextField setting-gemini-proxy 'Gemini proxy' = ",
+                    // The section is taller than the window.
+                    "  ScrollBar settings-scroll-bar 'Vertical scroll bar' = 0",
                 ]
             case .history:
                 [
@@ -483,6 +496,18 @@ extension ViewportTests {
                     "  Group settings-group-saved-visits 'Saved visits'",
                     "    Group setting-clear-history-row 'Browsing history'",
                     "      Button setting-clear-history 'Clear History…'",
+                ]
+            case .advanced:
+                [
+                    "  StaticText settings-group-links-from-other-applications-heading "
+                        + "'Links from other applications' = Links from other applications",
+                    "  Group settings-group-links-from-other-applications 'Links from other applications'",
+                    "    Group setting-default-gopher-row 'Gopher links'",
+                    "      Button setting-default-gopher 'Set as Default…'",
+                    "    Group setting-default-gemini-row 'Gemini links'",
+                    "      Button setting-default-gemini 'Set as Default…'",
+                    "    Group setting-default-ftp-row 'FTP and SFTP links'",
+                    "      Button setting-default-ftp 'Set as Default…'",
                 ]
             }
         #expect(outline(of: page) == navigation + content)
@@ -545,9 +570,11 @@ extension ViewportTests {
                     "setting-permission-camera", "setting-permission-microphone",
                     "setting-permission-location", "setting-permission-notifications",
                     "setting-permission-clipboard-read", "setting-user-agent", "setting-user-agent-text",
+                    "setting-gemini-proxy",
                 ]
             case .history: ["setting-clear-history"]
             case .downloads: ["setting-download-folder"]
+            case .advanced: ["setting-default-gopher", "setting-default-gemini", "setting-default-ftp"]
             }
         #expect(visited == ["settings-nav"] + controls)
         // Every control joins the loop whatever the full keyboard access setting.
@@ -672,6 +699,36 @@ extension ViewportTests {
         #expect(tab.canGoBack)
     }
 
+    // MARK: Links from other applications
+
+    @Test func aKindOfLinkIsRequestedUntilItOpensHereAndLeavesTheOthersAlone() async throws {
+        var mine: Set<String> = ["ftp"]
+        var requested: [String] = []
+        let links = LinkHandler(
+            opens: { mine.contains($0) },
+            request: { scheme in
+                requested.append(scheme)
+                // The user declines the first request.
+                if requested.count == 1 { throw CancellationError() }
+                mine.insert(scheme)
+            },
+            isAvailable: true
+        )
+        let (page, window) = try hostedPage(.advanced, settings: UserProfile().settings, links: links)
+        let button = try #require(try element("setting-default-ftp", in: page) as? Button)
+
+        // Declining one keeps macOS from asking about the rest.
+        try press("setting-default-ftp", in: page)
+        try await waitFor { requested == ["ftpes"] }
+        #expect(button.isEnabled)
+
+        try press("setting-default-ftp", in: page)
+        try await waitFor { !button.isEnabled }
+        #expect(requested == ["ftpes", "ftpes", "ftps", "sftp"])
+        #expect(try #require(try element("setting-default-gemini", in: page) as? Button).isEnabled)
+        withExtendedLifetime(window) {}
+    }
+
     // MARK: User agent
 
     @Test func theUserAgentFollowsThePresetsAndTheTextTypedOverThem() throws {
@@ -713,6 +770,67 @@ extension ViewportTests {
         editor.doCommand(by: returnKey)
         #expect(store.value.userAgent == .browser && sent() == UserAgentIdentity.browser.userAgent)
         #expect(field.text == sent() && menu.selectedOption == "Browser (default)")
+    }
+
+    @Test func theGeminiProxyIsSavedOnlyWhenItIsAnAddress() throws {
+        let store = UserProfile().settings
+        let (page, window) = try hostedPage(.privacy, settings: store)
+        let field = try textField("setting-gemini-proxy", in: page)
+        for (text, saved) in [("proxy.test:1966", "proxy.test:1966"), ("a/b", "proxy.test:1966"), ("", nil)] {
+            try type(text, into: field, in: window).doCommand(by: returnKey)
+            #expect(store.value.geminiProxy == saved)
+            #expect((field.invalidMessage == nil) == (text != "a/b"))
+        }
+    }
+
+    @Test func anIdentityIsDeletedAfterConfirmation() throws {
+        let credentials = UserProfile().credentials
+        for name in ["First", "Second"] {
+            let identity = try ClientIdentity(named: name)
+            credentials.update { $0.identities.add(identity) }
+        }
+        let (page, _) = try hostedPage(.privacy, settings: UserProfile().settings, credentials: credentials)
+        for (confirms, left) in [(false, ["First", "Second"]), (true, ["Second"])] {
+            page.confirmDeletion = { _, _, answer in answer(confirms) }
+            try press("setting-identity-0", in: page)
+            #expect(credentials.value.identities.identities.map(\.name) == left)
+        }
+        #expect(!outline(of: page).contains { $0.contains("setting-identity-1") })
+    }
+
+    @Test func aSavedPasswordIsListedUntilItIsDeleted() throws {
+        let credentials = UserProfile().credentials
+        for server in ["ftp://one.test", "sftp://two.test"] {
+            credentials.update { $0.save(ServerLogin(user: "name", password: "secret"), for: server) }
+        }
+        let (page, _) = try hostedPage(.privacy, settings: UserProfile().settings, credentials: credentials)
+        try press("setting-login-0", in: page)
+        #expect(credentials.value.logins.map(\.server) == ["sftp://two.test"])
+        try press("setting-login-0", in: page)
+        #expect(credentials.value.logins.isEmpty)
+        #expect(!outline(of: page).contains { $0.contains("setting-login") })
+    }
+
+    @Test func theKeyboardBringsAControlBelowTheWindowIntoView() throws {
+        let credentials = UserProfile().credentials
+        for index in 0..<20 {
+            credentials.update {
+                $0.save(ServerLogin(user: "name", password: "secret"), for: "ftp://\(index).test")
+            }
+        }
+        let (page, window) = try hostedPage(
+            .privacy,
+            settings: UserProfile().settings,
+            credentials: credentials
+        )
+        let last = try #require(page.controls.last)
+        #expect(!last.visibleRect.intersects(last.bounds))
+        #expect(window.makeFirstResponder(last))
+        #expect(last.visibleRect.contains(last.bounds))
+        let first = try #require(page.controls.first)
+        #expect(!first.visibleRect.intersects(first.bounds))
+        #expect(window.makeFirstResponder(first))
+        #expect(first.visibleRect.contains(first.bounds))
     }
 
     // MARK: Search

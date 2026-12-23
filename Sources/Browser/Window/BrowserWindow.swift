@@ -12,7 +12,7 @@ import Workspace
 @MainActor
 final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     private(set) weak var browser: Browser?
-    private let session: BrowserSession
+    let session: BrowserSession
     let profile: UserProfile
     private(set) lazy var history = HistoryController(store: profile.history)
     private var historyObservation: Profile.Observation?
@@ -65,6 +65,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     private(set) lazy var developer = DeveloperPanelController(window: self)
     /// How the user learns that the selected tab refused an address.
     var onRejectedInput: () -> Void = { NSSound.beep() }
+    /// How the user answers questions about Gemini servers.
+    var serverPrompts = ServerPrompts()
     /// How groups are drawn and where a tab opened from a grouped tab goes.
     var tabStripPreferences = TabStripPreferences() {
         didSet {
@@ -293,7 +295,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
                 automationPermissions: browser?.automationPermissions ?? AutomationPermissions()
             )
             let saved = snapshot.pages.first { $0.id == entry.id }
-            if let url = saved?.url, url.isWebAddress {
+            if let url = saved?.url, url.isNavigable {
                 tab.restore(url, title: saved?.title ?? "")
             } else {
                 tab.show(saved?.url.flatMap(InternalPage.init(url:)) ?? .start)
@@ -323,6 +325,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
                 page,
                 settings: profile.settings,
                 permissions: profile.permissions,
+                credentials: profile.credentials,
                 history: history
             ) {
                 [weak tab] in tab?.show($0)
@@ -371,8 +374,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         refreshControls()
         applyFocus(of: next)
         next.loadRestored()
-        // A request that arrived while the tab was behind another opens now.
+        // A request or question that arrived while the tab was behind another opens now.
         presentWaitingRequest()
+        tabAsksAboutServer(next)
     }
 
     /// Hiding a document preserves its focused element.

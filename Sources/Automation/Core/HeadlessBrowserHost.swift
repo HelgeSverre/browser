@@ -204,6 +204,7 @@ public actor HeadlessBrowserHost: AutomationBackend {
     private let axTreeProvider: AXTreeProvider?
     private nonisolated let eventBus = AutomationEventBus()
     private nonisolated let dialogs: DialogCoordinator
+    private nonisolated let downloads: HeadlessDownloads
 
     private var userContexts: [String: BrowserSession] = [:]
     private var userContextOrder: [String] = []
@@ -227,6 +228,7 @@ public actor HeadlessBrowserHost: AutomationBackend {
         defaultViewport: CGSize = CGSize(width: 1280, height: 800),
         dialogTimeout: Duration = .seconds(5),
         defaultSession: BrowserSession? = nil,
+        downloadFolder: URL = .downloadsDirectory,
         sessionFactory: @escaping @Sendable () -> BrowserSession = { BrowserSession() },
         mediaCaptureFactory: @escaping @Sendable () -> (any ScriptMediaCaptureProvider)? = { nil },
         axTreeProvider: AXTreeProvider? = nil
@@ -236,6 +238,7 @@ public actor HeadlessBrowserHost: AutomationBackend {
         self.mediaCaptureFactory = mediaCaptureFactory
         self.axTreeProvider = axTreeProvider
         self.dialogs = DialogCoordinator(timeout: dialogTimeout)
+        downloads = HeadlessDownloads(folder: downloadFolder, eventBus: eventBus)
         userContexts["default"] = defaultSession ?? sessionFactory()
         userContextOrder = ["default"]
     }
@@ -283,6 +286,7 @@ public actor HeadlessBrowserHost: AutomationBackend {
             dialogs: dialogs,
             mediaCapture: mediaCaptureFactory(),
             permissions: permissions,
+            downloads: downloads,
             axTreeProvider: axTreeProvider
         )
         targets[targetId] = target
@@ -359,8 +363,17 @@ public actor HeadlessBrowserHost: AutomationBackend {
             }
         }
         targetOrder.removeAll()
+        await downloads.close()
         eventBus.close()
     }
+
+    // MARK: - Downloads
+
+    public func setDownloadBehavior(_ behavior: AutomationDownloadBehavior) async throws {
+        try await downloads.setBehavior(behavior)
+    }
+
+    public func cancelDownload(_ id: String) async throws { try await downloads.cancel(id) }
 
     // MARK: - Navigation & Frames
 
@@ -965,6 +978,7 @@ private actor HeadlessTarget {
     private let dialogs: DialogCoordinator
     private let mediaCapture: (any ScriptMediaCaptureProvider)?
     private let permissions: any ScriptPermissionProvider
+    private let downloads: HeadlessDownloads
     private let axTreeProvider: HeadlessBrowserHost.AXTreeProvider?
 
     private var page: Page?
@@ -1021,6 +1035,7 @@ private actor HeadlessTarget {
         dialogs: DialogCoordinator,
         mediaCapture: (any ScriptMediaCaptureProvider)?,
         permissions: any ScriptPermissionProvider,
+        downloads: HeadlessDownloads,
         axTreeProvider: HeadlessBrowserHost.AXTreeProvider?
     ) {
         self.targetId = targetId
@@ -1035,6 +1050,7 @@ private actor HeadlessTarget {
         self.dialogs = dialogs
         self.mediaCapture = mediaCapture
         self.permissions = permissions
+        self.downloads = downloads
         self.axTreeProvider = axTreeProvider
         self.networkLog.isRecording = true
         self.networkTask = Self.startNetworkForwarder(
@@ -1129,21 +1145,33 @@ private actor HeadlessTarget {
             }
         let layoutViewport = LayoutViewport(size: viewport, scale: scale)
 
-        let loadedPage: Page
-        do {
-            loadedPage = try await Page.loadAutomationPage(
+        let downloadFolder = await downloads.folder
+        func load(_ url: URL) async throws -> Page {
+            try await Page.loadAutomationPage(
                 url,
                 source: source,
                 session: session,
                 viewport: layoutViewport,
                 preferences: preferences,
                 visibility: visibility,
+                downloadFolder: downloadFolder,
                 networkLog: networkLog,
                 mediaCapture: mediaCapture,
                 permissions: permissions,
                 waitingFor: completion,
                 automation: options
             )
+        }
+        let loadedPage: Page
+        do {
+            loadedPage = try await load(url)
+        } catch let transfer as Page.DownloadStarted {
+            await downloads.add(transfer.download, from: targetId)
+            // A new target has no document to keep.
+            if page == nil, let blank = URL(string: "about:blank") {
+                commitLoadedPage(try await load(blank), loaderId: loaderId, historyMode: .push)
+            }
+            return .download(frameId: targetId, loaderId: loaderId, url: url)
         } catch is CancellationError {
             throw AutomationError.navigationFailed("Navigation canceled")
         } catch {
