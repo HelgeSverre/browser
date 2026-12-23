@@ -11,7 +11,7 @@ Plan for a Swift content blocker that uses existing filter lists and keeps them 
 2. Check each request in `BrowserSession`, before a connection opens and again after each redirect.
 3. Hide elements with a shared rule index in a new **user** cascade origin. Do not generate a style sheet for each page.
 4. Keep raw lists in `<profile>/adblocker/` and compile them at launch. A compiled cache is not needed until a measurement says so.
-5. Ship network blocking, updates and plain hiding rules first. They cover about 97% of the rules in the measured lists.
+5. Ship network blocking, updates and plain hiding rules first. They cover about 93% of the rules in the measured lists.
 
 ## What the lists contain
 
@@ -32,12 +32,14 @@ Ten lists downloaded on 24 December 2026: EasyList, EasyPrivacy, EasyList Cookie
 
 Some procedural rules also have an action, so the rows overlap slightly.
 
+Phases 1 and 3 together apply about 93% of all rules. Of the network rules, 6,589 cover only documents or popups and wait for phase 4. Another 1,476 carry a modifier that comes later or never. Two thirds of the badware list waits for phase 4.
+
 Facts that shape the engine:
 
 - **84% of network rules are only `||host^`** with or without options (108,838), and 82% of network rules have no options at all (106,894).
 - 20,684 network rules need pattern matching. Under the least-used token of each rule they fill 13,761 buckets. The median bucket holds one rule and the largest 161.
-- 617 pattern rules have no usable token. All but 283 of them can be indexed by `domain=` or `to=`.
-- 308 rules are regular expressions. `NSRegularExpression` accepts all of them. Swift's `Regex` rejects one.
+- 617 pattern rules have no usable token. All but about 300 of them can be indexed by `domain=` or `to=`.
+- 308 rules are regular expressions. `NSRegularExpression` accepts all of them. Swift's `Regex` rejects one. 303 contain a literal token that can index them.
 - 94% of generic hiding rules are one class or one id (27,547). All but one are distinct.
 - 1,196 hiding rules use `:has()`, which our selector engine already parses.
 - 23 rules contain a later `$` that is not the option separator. Splitting at the last `$` breaks them.
@@ -56,20 +58,26 @@ A throwaway release build read all ten files, sorted network rules into a host t
 | Lookup per URL | 1.9 to 2.2 µs |
 | Candidates per URL | 65, plus the unindexed rules |
 | Compile all 308 regular expressions | 10.5 ms |
+| Run the 47 expressions without a domain on one URL | 47 µs |
+| Run all 308 on one URL | 270 to 350 µs |
 
 This probe did not parse options, evaluate candidates or index hiding rules. It shows that the approach fits, not what the finished engine will cost.
 
+The last two rows rule out testing every expression on every request. Index them by a literal token, like other rules.
+
 ### Budget to measure against
 
-Use EasyList and EasyPrivacy in a release build.
+Use a release build. The time to compile is for the seven suggested lists, the rest is for a page load with them.
 
 | Cost | Target |
 | --- | --- |
-| Compile at launch, off the main thread | under 150 ms |
+| Compile at launch, off the main thread | under 300 ms |
 | Decision for one request, median | under 20 µs |
 | Decision for one request, 99th percentile | under 200 µs |
 | Memory for compiled rules | under 40 MB |
 | Style time added to a page with no matching rule | under 3% |
+
+A debug build runs byte loops many times slower. Compile `ContentBlocking` with `-O` in debug, as `Package.swift` already does for `VP8`.
 
 ## Architecture
 
@@ -85,7 +93,7 @@ ContentBlocking   parser, matcher, hiding index, update decisions (no I/O)
 Platform     PrivateFile, public suffix rules
 ```
 
-`ContentBlocking` has no network or file access, so tests pass it text and read decisions. `PublicSuffixRules.generated.swift` is internal to Networking today. Move it to `Platform`, because the matcher needs it for party checks and `name.*` domains.
+`ContentBlocking` has no network or file access, so tests pass it text and read decisions. `PublicSuffixRules.generated.swift` is internal to Networking today. Move it to `Platform`, because the matcher needs it for party checks and `name.*` domains. Its lookup functions are `fileprivate` in `BrowserSession.swift` (line 1845) and move with it.
 
 ### Main types
 
@@ -94,7 +102,7 @@ Platform     PrivateFile, public suffix rules
 package final class FilterEngine: Sendable {
     package init(lists: [FilterList], environment: PreprocessorEnvironment)
     package func decision(for request: FilterRequest) -> FilterDecision
-    package func hidingRules(for document: FilterDocument) -> HidingRules
+    package func hidingRules(for document: FilterDocument) -> HidingRules  // selector text
     package let summary: CompilationSummary  // applied and skipped rules, by list and reason
 }
 
@@ -113,6 +121,8 @@ package enum FilterDecision: Sendable {
 }
 ```
 
+`ContentBlocking` cannot see the CSS parser. It returns selectors as text, Web passes them on, and CSS validates and indexes them. Invalid selectors are therefore counted in CSS and added to the summary by Web.
+
 `RuleReference` holds a list number and a byte range, so the developer panel can show the exact line without keeping a string for each rule.
 
 ### Compiled rules
@@ -120,10 +130,10 @@ package enum FilterDecision: Sendable {
 | Store | Contents |
 | --- | --- |
 | Host table | Host to flags or rule numbers, for `\|\|host^` and hosts entries |
-| Token buckets | Token hash to rule numbers |
+| Token buckets | Token hash to rule numbers. Regular expressions use a literal token that every match must contain |
 | Source host buckets | Host hash to rule numbers, for tokenless rules with `domain=` |
 | Target host buckets | Host hash to rule numbers, for tokenless rules with `to=` |
-| Unindexed | The few rules that every request must test |
+| Unindexed | The few rules that every request must test. Measure this group, because it sets the cost of each request |
 | Rule arrays | Type mask, party, flags, pattern range, option index |
 
 Keep one set for blocking, one for exceptions, one for `important` rules and one for each modifier. Keep rules in flat arrays and refer to them by `UInt32`. An object for each of 130,000 rules would spend most of its time on reference counting.
@@ -134,7 +144,7 @@ Compare the stored bytes after a hash match. A collision in an exception table w
 
 1. Allow at once when blocking is off, the top-level site is excluded, or the scheme is not `http`, `https`, `ws` or `wss`.
 2. Walk the host suffixes (`a.b.example`, `b.example`, `example`) through the host table.
-3. Hash the URL's tokens once. Test each candidate's cheap fields first: type, party, method, domains, then the pattern.
+3. Hash the URL's tokens once. Test each candidate's cheap fields first: type, party, method, domains, then the pattern. Run a regular expression last.
 4. On a match among `important` rules, block.
 5. On a match among ordinary rules, look for an exception. With none, block.
 6. Apply modifiers in later phases.
@@ -156,12 +166,13 @@ Every production load goes through `BrowserSession`. Two places already stop URL
 
 Work needed there:
 
-1. **Pass the document and type explicitly.** `RequestOptions.initiator` is not the document for a font or import that a style sheet requests. `Resources` passes the sheet's URL as the referrer, and `fetch` uses that as the initiator. `domain=` rules would then match the wrong host. Add a `FilterContext` with the document URL, top-level URL and resource type.
+1. **Pass the document and type explicitly.** `RequestOptions.initiator` is not the document for a font or import that a style sheet requests. `Resources` passes the sheet's URL as the referrer, and `fetch` uses that as the initiator. `domain=` rules would then match the wrong host. `RequestOptions.topLevel` is not the tab either: `Resources` passes the frame's own URL ([line 383](../../Sources/Web/Resources.swift)). Add a `FilterContext` with the document URL, the tab's URL and the resource type. The per-site switch uses the tab's URL, or an excluded site would still have its frames filtered.
 2. **Fill gaps in the type.** `RequestDestination` has no value for beacons, event sources or `fetch()`; all arrive as `.empty`. `fetchMediaRange` always says `.video`, which is fine because audio and video share the `media` type.
 3. **Check before the preflight.** Line 874 already runs before CORS, cookies and headers. A blocked request must not send an `OPTIONS` request.
 4. **Name the failure.** `NetworkLog.fail` has no case for `blockedByClient`, so a blocked request shows as "Network error" ([line 289](../../Sources/Networking/NetworkLog.swift)). Add `.blocked("Content blocker")` with the list and rule.
-5. **Look like a network failure to the page.** `fetch()` rejects with `TypeError`, an image fires `error`, a frame stays empty.
-6. **Apply changes on reload.** The check runs before the session's HTTP cache, so a cached file is checked again. An open page keeps what it already loaded until the user reloads it.
+5. **Use the target as the source of a top-level navigation.** Without a source it counts as third-party, and 5,662 rules are exactly `||host^$third-party`. Typing such an address would open the blocked page.
+6. **Look like a network failure to the page.** `fetch()` rejects with `TypeError`, an image fires `error`, a frame stays empty.
+7. **Apply changes on reload.** The check runs before the session's HTTP cache, so a cached file is checked again. An open page keeps what it already loaded until the user reloads it.
 
 | Our request | List type |
 | --- | --- |
@@ -179,7 +190,17 @@ Work needed there:
 | Window opened by script | `popup`, and `document` |
 | Anything else | `other` |
 
+`BrowserSession+LineProtocol.swift` has a third automation check, for Gopher and similar schemes. Lists do not cover those, so it needs no filter.
+
 A blocked top-level document needs a page that names the rule and offers to continue. A silent failure would look like a broken site.
+
+#### Stand-ins
+
+A `redirect=` rule blocks a request and answers with a harmless file. **Do not turn it into a plain block.** The lists use such rules to repair sites. EasyList blocks an advertising script and excepts the sites that need it. The unbreak list then blocks it again on those sites with `important`, because it supplies a replacement. Without the replacement, the site breaks and EasyList alone would have been better.
+
+- Phase 1 ships neutral stand-ins: `noop.js`, `noop.txt`, `noop.css`, `noop.html`, `noop.json`, `1x1.gif`, `2x2.png`, `noop-0.1s.mp3`, `noop-1s.mp4` and `empty`, with aliases such as `noopjs`.
+- Skip and count a `redirect=` rule whose stand-in we lack. 108 rules ask for one vendor's video advertising script.
+- An exception with `redirect=` cancels only the replacement, never the block.
 
 ### Hiding elements
 
@@ -191,13 +212,25 @@ enum Origin: Int, Sendable { case userAgent, presentation, author }
 
 Insert `user` between `userAgent` and `presentation`. `Candidate.precedes` already reverses origins for important declarations, so an important user rule then beats every author rule, as [CSS Cascade 5 §6.1](https://www.w3.org/TR/css-cascade-5/#cascade-sort) requires. `revert` in an author sheet has to roll back to the user origin as well as the user agent's. The code at line 1913 accepts only the user agent.
 
-**Share the generic rules between pages.** Ladybird and uBlock Origin collect a page's classes and ids, ask the engine for matching selectors, and build a style sheet. They do that because rules and pages live in different processes. Our style engine looks up each element's id, classes and tag in `RuleBuckets` ([line 1475](../../Sources/CSS/CSS.swift)). It can consult one shared, immutable index the same way:
+**Share the generic rules between pages.** Ladybird and uBlock Origin collect a page's classes and ids, ask the engine for matching selectors, and build a style sheet. They do that because rules and pages live in different processes. Our style engine looks up each element's id, classes and tag in `RuleBuckets` ([line 1475](../../Sources/CSS/CSS.swift)). It can consult one shared, immutable `HidingIndex` in CSS the same way, with no page survey and no rebuild when a class changes.
 
-- No page survey and no rebuild when a class changes.
-- Selectors are stored as text and parsed at the first lookup that hits. Few of the 29,252 are ever needed.
-- A page adds only its site-specific rules, its exceptions and the 680 generic rules without a class or id.
+| Rules | Count | Handling |
+| --- | ---: | --- |
+| Generic, one class or id | 27,547 | Two sets of names. No parsing |
+| Other generic | about 1,700 selectors | Parsed when the index is built |
+| Site-specific | 21,475 | Parsed for a page that needs them |
+| `:style()` and pseudo-elements | few | Ordinary user-origin rules in the page's sheet |
 
-Do not add the generic rules to each `StyleSheet`. `attributeSelectorNames` ([line 32](../../Sources/CSS/CSS.swift)) and other methods visit every rule in a sheet, so 27,000 extra rules would slow every page. Give `StyleSheet` a separate reference to the shared index with its aggregates computed once.
+Four details of our style code matter:
+
+1. **Key by the subject.** Use `Selector.bucketKey`, which comes from the last compound. The engines above use the first class or id, which suits a page survey. In 87 generic selectors, such as `#app > .notice`, the two differ, and 15 have a class or id only on an ancestor. Keyed by the first one, they would never match here.
+2. **Record the result as a flag.** Every hiding rule has the same effect, so give `MatchedRules` one `isHidden` value. Include it in `matchesSameRules` ([line 607](../../Sources/CSS/CSS.swift)), which lets siblings share a style when their rule numbers agree. Rule numbers from a second index would collide with the page's and could show a hidden element or hide a visible one.
+3. **Add the flag in both cascades.** `style(for:)` picks the winner, and the animation code at line 532 separately collects important properties. Without the second, a page animation of `display` could show the element.
+4. **Publish the attributes and user actions of parsed rules.** `attributeSelectorNames` decides whether a changed `data-*` attribute causes a restyle, and the generic rules use 125 such attributes. `userActions` does the same for hover. Compute both once for the index. Single class and id rules add nothing to either.
+
+Do not add the generic rules to each `StyleSheet`. `attributeSelectorNames` ([line 32](../../Sources/CSS/CSS.swift)) and other methods visit every rule in a sheet, so 27,000 extra rules would slow every page.
+
+A class or id change already rebuilds all matches, so `:has()` and sibling selectors need nothing more. Shadow trees use only their own sheets, so generic rules stay out of them, as in uBlock Origin.
 
 Other rules:
 
@@ -228,17 +261,19 @@ Keep the blocker off for headless and automation sessions unless a flag enables 
     ├── state.json             update state for each list
     ├── my-filters.txt         the user's own rules
     └── lists/
-        ├── easylist.txt       bytes as downloaded
-        ├── nordic.txt
-        └── nordic/            included files of one list
-            └── <sha256 of the relative path>.txt
+        └── nordic/
+            └── <version>/     one complete download, never changed
+                ├── main.txt   bytes as downloaded
+                └── <sha256 of the relative path>.txt   an included file
 ```
 
 - User choices stay outside `adblocker/`. Deleting the folder then costs one download and loses only `my-filters.txt`. If that is not acceptable, move that file beside the choices.
 - Store the bytes as received. A new parser version can then reread them without a download.
 - Name files from our own list id or a hash, never from a path in a list.
 - For a custom subscription the id is a hash of its URL.
-- A read-only profile reads the folder and never updates it. A memory profile keeps lists in memory.
+- `state.json` names the current version of each list. Writing it is the only step that switches a list.
+- Remove a version once nothing refers to it and its successor has loaded. Remove unknown folders and `.tmp` files at launch.
+- A read-only profile reads the folder and never updates it. If a file disappears while it reads, it reads `state.json` again. A memory profile keeps lists in memory.
 
 `state.json` uses the `{value, version}` envelope of other profile files:
 
@@ -248,44 +283,50 @@ Keep the blocker off for headless and automation sessions unless a flag enables 
   "value": {
     "easylist": {
       "url": "https://easylist.to/easylist/easylist.txt",
-      "etag": "W/\"6b2c5709-21de3d\"",
-      "lastModified": "Wed, 23 Dec 2026 23:18:00 GMT",
+      "current": "20261224T002600Z",
       "title": "EasyList",
+      "modified": "2026-12-23T23:18:00Z",
       "checkedAt": "2026-12-24T00:26:00Z",
-      "changedAt": "2026-12-24T00:26:00Z",
-      "expiresAfter": 345600,
+      "nextCheckAt": "2026-12-28T04:10:00Z",
       "failures": 0,
-      "sha256": "…",
-      "parts": []
+      "lastError": null,
+      "files": {
+        "main.txt": {
+          "etag": "W/\"6b2c5709-21de3d\"",
+          "lastModified": "Wed, 23 Dec 2026 23:18:00 GMT",
+          "sha256": "…"
+        }
+      }
     }
   }
 }
 ```
 
-If the hash does not match the file, treat the list as missing and download it without conditional headers.
+If a hash does not match its file, treat the list as missing and download all of it without conditional headers.
 
 ## Updates
 
 ### When
 
-- A list is due when `checkedAt + expiresAfter + spread` has passed.
-- `expiresAfter` comes from `! Expires:`. Without it use 7 days, as uBlock Origin does. Never go below 4 hours, which protects the list servers.
-- `spread` is a random 0 to 10% of the interval, chosen at each check, so that clients do not arrive together.
+- A list is due when `nextCheckAt` has passed. After a successful check, set it to the interval plus a random 0 to 10%, so that clients do not arrive together. Store it, so that neither a relaunch nor the hourly check rolls again.
+- The interval comes from `! Expires:`. Without it use 7 days, as uBlock Origin does. Never go below 4 hours, which protects the list servers.
+- A list is also due when `checkedAt` is in the future, because the clock has changed, or when an included file that we now need is missing.
 - Look for due lists two minutes after launch, every hour after that, and after the Mac wakes. Download one list at a time.
 - **Update now** ignores the due time and keeps the conditional headers.
 
 ### How
 
-1. Request over HTTPS with `If-None-Match` and `If-Modified-Since`. Use a session of its own without cookies, referrer or the page cache, and do not filter it.
-2. On `304`, set `checkedAt` and stop.
-3. On `200`, decode as UTF-8 with replacement. Reject an empty body and a body that starts with `<` and ends with `>`, which is an error page.
-4. Fetch each `!#include` that the preprocessor keeps. If one fails, fail the whole list. A list with a missing part can block more than its author intended.
-5. Reject a copy whose `! Last modified:` is older than the stored one. A stale mirror must not undo an update.
-6. Compile in the background. Reject a list that yields no rules.
-7. Write the parts, then the main file, then `state.json`.
-8. After all due lists, replace the engine once. Requests in progress keep the old one.
+1. Request the main file over HTTPS with `If-None-Match` and `If-Modified-Since`. Use a session of its own without cookies, referrer or `URLCache`, and do not filter it. A cache would turn a `304` into a `200`.
+2. On `200`, decode as UTF-8 with replacement. Reject an empty body and a body that starts with `<` and ends with `>`, which is an error page.
+3. Request each file that a kept `!#include` names, also with its own conditional headers. **Do this after a `304` for the main file too.** Included files change on their own, and a new browser version can keep an `!#if` section that the last one dropped.
+4. If one file fails, fail the whole list. A list with a missing part can block more than its author intended.
+5. If every file answered `304`, set the times and stop.
+6. Reject a main file that is older than the stored one, since a stale mirror must not undo an update. Compare `! Last modified:` only when both dates parse and the stored one is not in the future. The measured lists use four formats, one of them `21December2026v1`. **Update now** skips this check.
+7. Compile in the background. Reject a list that yields no rules.
+8. Write all files, changed or not, to a new version folder. Then write `state.json`.
+9. After all due lists, replace the engine once. Requests in progress keep the old one.
 
-A failure leaves the old files and rules in place. Retry after 1 hour, doubling to at most 24 hours, and honour `Retry-After`. Settings shows the last success and the last error.
+A failure leaves the old version in use. Set `nextCheckAt` to 1 hour later, doubling to at most 24 hours, or later if `Retry-After` says so. Because it is stored, a relaunch does not retry early. Settings shows the last success and the last error.
 
 | Server, 24 December 2026 | Size | Compressed | `ETag` | `Last-Modified` |
 | --- | ---: | ---: | --- | --- |
@@ -300,7 +341,7 @@ uBlock Origin also publishes patches between versions. Skip them at first. A ful
 
 ### First run
 
-There are no lists until the first download finishes. Do not hold up browsing for it. On later launches the lists are on disk, so let the first navigation wait for compilation. Otherwise the restored tabs load unfiltered.
+There are no lists until the first download finishes. Do not hold up browsing for it. On later launches the lists are on disk, so let the first navigation wait for compilation. Otherwise the restored tabs load unfiltered. Wait at most two seconds, so that a slow disk or a damaged list cannot stop the browser from opening a page.
 
 ### Catalogue
 
@@ -314,7 +355,7 @@ There are no lists until the first download finishes. Do not hold up browsing fo
 | EasyList Cookie | `https://secure.fanboy.co.nz/fanboy-cookiemonster.txt` | Off |
 | Nordic | [DandelionSprout/adfilt](https://github.com/DandelionSprout/adfilt) | Offer when a preferred language is Nordic |
 
-The unbreak list repairs sites that the other uBlock lists break, so enable them together. The catalogue is data in the Browser target. Users can add any HTTPS address.
+The unbreak list repairs sites that the other uBlock lists break, so enable them together. They rely on stand-ins, so do not suggest them before phase 1 has those. The catalogue is data in the Browser target. Users can add any HTTPS address.
 
 ## Licences
 
@@ -328,7 +369,7 @@ The unbreak list repairs sites that the other uBlock lists break, so enable them
 
 Our code is MIT. Describe behaviour and implement it from these notes, without copying source. Do not commit or bundle list files. Tests use small rules written for the test with reserved names such as `ads.example`.
 
-Replacement files for `redirect=` must be our own: an empty script, a transparent pixel, an empty document, silence. uBlock Origin also ships stand-ins for named vendor scripts. Those are GPL, and naming vendors in engine code conflicts with the source independence rule. They need a separate decision.
+Stand-ins must be our own files: an empty script, a transparent pixel, an empty document, silence. uBlock Origin also ships stand-ins for named vendor scripts. Those are GPL, and naming vendors in engine code conflicts with the source independence rule. They need a separate decision.
 
 ## Risks
 
@@ -347,20 +388,20 @@ Each phase works on its own and gets its own issue.
 
 | Phase | Contents | Acceptance check |
 | --- | --- | --- |
-| 1. Network | Parser, preprocessor, matcher, `FilterContext`, session check, developer panel reason | A local page has a script, image, frame, font, beacon and socket blocked, and an exception lets one through |
-| 2. Lists | `adblocker/`, catalogue, updates, on or off, per-site switch | A local server sees one full download, then a `304`. A cut or failed download leaves the old rules working |
-| 3. Hiding | User origin, shared index, exceptions, `:style()` | An author rule with `!important` cannot show a hidden element |
+| 1. Network | Parser, preprocessor, matcher, `FilterContext`, session check, neutral stand-ins, developer panel reason | A local page has a script, image, frame, font, beacon and socket blocked, an exception lets one through, and a stand-in script runs its `load` event |
+| 2. Lists | `adblocker/`, catalogue, updates, on or off, per-site switch | A local server sees one full download, then a `304`. A changed included file arrives although the main file answers `304`. A cut download, or a crash between any two writes, leaves the old rules working |
+| 3. Hiding | User origin, shared index, exceptions, `:style()` | An author rule with `!important` or an animation cannot show a hidden element. A changed `data-*` attribute can hide one |
 | 4. Documents and windows | Blocked page with a way to continue, `popup` | A blocked navigation names its rule and can continue |
-| 5. Modifiers | `redirect`, `redirect-rule`, `removeparam`, `csp`, `permissions` | Each has a precedence test |
+| 5. Modifiers | `redirect-rule`, `removeparam`, `csp`, `permissions` | Each has a precedence test |
 | 6. Later | Procedural hiding, scriptlets | Decide after measuring what phases 1 to 5 miss |
 
-Until phase 4, do not block top-level documents.
+Until phase 4, do not block top-level documents. Blocked images and frames keep their space in the layout until a later change collapses them.
 
 ### Tests
 
 - **Parser:** a table of lines and expected results, including the difficult lines in [filter list syntax](filter-list-syntax.md#difficult-lines).
 - **Matcher:** one case for each option and precedence rule. Check the index against a second implementation that tests every rule in turn. Both must agree on generated rules and URLs.
-- **Updates:** a fake clock and server cover `200`, `304`, a failed include, an HTML error page, an older copy and a read-only profile.
+- **Updates:** a fake clock and server cover `200`, `304`, a changed include, a failed include, an HTML error page, an older copy, dates that do not parse, a clock set back, a stop after each write and a read-only profile.
 - **Real lists:** a tool outside `swift test` compiles downloaded lists and reports skipped rules, time and memory. Compare its decisions with `adblock-rust` on a set of URLs and explain each difference.
 
 ## Decisions for Helge

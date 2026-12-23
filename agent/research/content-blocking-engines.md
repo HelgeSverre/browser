@@ -17,7 +17,7 @@ How three implementations work, and what we take from each. All were read, none 
 | Look for exceptions only after a block | Both | Same |
 | Lazy regular expressions | adblock-rust | Same |
 | Find options by looking for a valid name after `$` | uBlock Origin | Same |
-| Generic hiding by first class or id | Both | A shared index read by the style engine |
+| Generic hiding indexed by a class or id | Both | A shared index read by the style engine, keyed by the last compound instead of the first |
 | User style sheet for hiding | Ladybird | A user cascade origin |
 | Compiled rules in shared memory | Ladybird | Not needed in one process |
 | Serialized engine | adblock-rust | Only if compiling at launch proves slow |

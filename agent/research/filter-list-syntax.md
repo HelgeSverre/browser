@@ -109,11 +109,12 @@ Drop the whole rule for an unknown option, a repeated option, a missing value or
 - A separator is any character except a letter, a digit, `_`, `-`, `.` and `%`.
 - `||example.com^` matches `example.com` and `ads.example.com`, not `notexample.com` or `example.com.test`.
 - `||example.com` without `^` also matches `example.community`.
+- `||` anchors only inside the host, never in a user name or path. A host with a trailing dot, `example.com.`, matches too.
 - Matching ignores ASCII case unless `match-case` is present, and that option needs a regular expression.
 - Convert an international host to Punycode. Percent-encode other non-ASCII characters.
 - Remove `*` at either end, unless the rest would then look like a regular expression.
 - A pattern with whitespace is invalid.
-- **A line that is only a host name means `||host^`.** Adblock Plus reads it as a substring. Follow uBlock Origin. The measured lists have three.
+- **A line that is only a host name means `||host^`.** Adblock Plus reads it as a substring. Follow uBlock Origin. The measured lists have three, all with options.
 
 A pattern that starts and ends with `/` is always a regular expression. Authors who want a path write `/path/*`.
 
@@ -132,10 +133,10 @@ Use `NSRegularExpression` with case folding. JavaScript allows `\/`, look-ahead 
 | `media`, `font`, `object`, `websocket`, `other` | `object-subrequest` for `object` |
 | `ping` | `beacon` |
 | `popup`, `popunder` | |
-| `all` | Every type, including `document` and `popup` |
+| `all` | Every type, including `document` and `popup`, but not `popunder` |
 
 - With no type option, a rule covers every type except `document` and `popup`.
-- With only negated types, it covers those same defaults minus the negated ones.
+- With only negated types, it covers those same defaults minus the negated ones. It never blocks a top-level document.
 - `inline-script` and `inline-font` do not match requests. They add a content security policy.
 
 Whether a rule without a type can block a **top-level document** differs:
@@ -153,7 +154,7 @@ Both agree on plain host rules. An exception without a type also applies to the 
 | --- | --- |
 | `third-party`, `3p` | Registrable domains differ |
 | `first-party`, `1p`, `~third-party` | Registrable domains are the same |
-| `strict3p`, `strict1p` | Compares full host names |
+| `strict3p`, `strict1p` | Compares full host names. Long forms are `strict-third-party` and `strict-first-party` |
 | `domain=`, `from=` | Host of the document that makes the request |
 | `to=` | Host of the request |
 | `denyallow=` | Request hosts the rule skips. Needs `domain=` |
@@ -170,7 +171,7 @@ Values are separated by `|`. A domain covers its subdomains.
 
 When both kinds appear, a document must match a positive value and no negative one. A list of only negative values matches every other document, and also a request with no known document.
 
-Party uses the public suffix list. A request with no known source counts as third-party.
+Party uses the public suffix list. A request with no known source counts as third-party. A top-level navigation is its own source, so it is first-party.
 
 ### Other options
 
@@ -184,16 +185,16 @@ Party uses the public suffix list. A request with no known source counts as thir
 | `generichide`, `ghide` | No generic hiding on the matching page | 3 |
 | `specifichide`, `shide` | No site-specific hiding | 3 |
 | `elemhide`, `ehide` | No hiding | 3 |
-| `redirect=`, `rewrite=` | Blocks, and answers with a named stand-in | 5 |
+| `redirect=`, `rewrite=` | Blocks, and answers with a named stand-in | 1, for neutral stand-ins |
 | `redirect-rule=` | Names a stand-in if another rule blocks | 5 |
-| `empty`, `mp4` | Old forms of `redirect=empty` and `redirect=noopmp4-1s` | 5 |
+| `empty`, `mp4` | Old forms of `redirect=empty` and `redirect=noopmp4-1s` | 1 |
 | `removeparam=`, `queryprune=` | Removes query parameters | 5 |
 | `csp=`, `permissions=` | Adds a response header to a document | 5 |
-| `header=`, `ipaddress=`, `cname` | Need the response or DNS | Skip |
+| `header=`, `responseheader=`, `requestheader=`, `ipaddress=`, `cname` | Need headers or DNS | Skip |
 | `replace=`, `urlskip=`, `uritransform=` | Rewrite bodies or URLs. Trusted lists only | Skip |
 | `genericblock`, `webrtc` | Not supported by uBlock Origin either | Skip |
 
-`redirect=` blocks even when we have no stand-in, so phase 1 treats it as a plain block. `redirect-rule=` blocks nothing alone, so phase 1 skips it.
+Skip a `redirect=` rule when we lack its stand-in. A plain block in its place [breaks the sites it repairs](content-blocking.md#stand-ins). `redirect-rule=` blocks nothing alone, so phase 1 skips it.
 
 **Compare parsed rules for `badfilter`, not text.** `$script,3p` and `$third-party,script` are the same rule. The order of options and the order of domains do not count.
 
