@@ -40,11 +40,52 @@ struct StyleDeclarationBinding {
     }
 }
 
-private final class StyleDeclarationState {
-    let binding: StyleDeclarationBinding
+/// The resolved values of one element, read again on each access.
+struct ComputedStyleReader {
+    let names: () -> [String]
+    let value: (String) -> String
+}
 
-    init(_ binding: StyleDeclarationBinding) {
-        self.binding = binding
+/// CSSOM §6.6: a declaration block is either specified or computed. Computed blocks are read-only.
+final class StyleDeclarationState {
+    enum Source {
+        case specified(StyleDeclarationBinding)
+        case computed(ComputedStyleReader)
+    }
+
+    let source: Source
+
+    init(_ source: Source) {
+        self.source = source
+    }
+
+    static func from(_ receiver: JSValue) throws -> StyleDeclarationState {
+        guard case .object(let object) = receiver, let state = object.hostState as? StyleDeclarationState
+        else { throw JSError.type("Expected a CSSStyleDeclaration") }
+        return state
+    }
+
+    /// The block for a change.
+    static func writable(_ receiver: JSValue) throws -> StyleDeclarationBinding {
+        guard case .specified(let binding) = try from(receiver).source else {
+            throw JSHostException("NoModificationAllowedError", "Computed styles are read-only")
+        }
+        return binding
+    }
+
+    var names: [String] {
+        switch source {
+        case .specified(let binding): binding.read().propertyNames
+        case .computed(let reader): reader.names()
+        }
+    }
+
+    func value(for property: String) -> String {
+        switch source {
+        case .specified(let binding): binding.read().value(for: property)
+        case .computed(let reader):
+            reader.value(property.hasPrefix("--") ? property : property.lowercased())
+        }
     }
 }
 
@@ -57,8 +98,7 @@ extension ScriptBridge {
     private static let cssOMProperties: [(idl: JSString, css: String)] = {
         var installed = cssOMReservedMembers
         var properties: [(idl: JSString, css: String)] = []
-        for property in CSSProperty.allCases {
-            let name = property.rawValue
+        for name in CSSProperty.allCases.map(\.rawValue) + commonComputedNames.sorted() {
             for idl in cssOMPropertyNames(name) where installed.insert(idl).inserted {
                 properties.append((JSString(idl), name))
             }
@@ -74,43 +114,42 @@ extension ScriptBridge {
         return names
     }()
 
-    private static func styleDeclarationState(_ receiver: JSValue) throws -> StyleDeclarationBinding {
-        guard case .object(let object) = receiver,
-            let state = object.hostState as? StyleDeclarationState
-        else { throw JSError.type("Expected a CSSStyleDeclaration") }
-        return state.binding
-    }
-
     func installStyleDeclarationPrototype() -> JSObject {
         context.installHostInterface("CSSStyleDeclaration") { interface in
             interface.getter("length") {
-                .number(Double(try Self.styleDeclarationState($0).read().propertyNames.count))
+                .number(Double(try StyleDeclarationState.from($0).names.count))
             }
             interface.accessor(
                 "cssText",
-                get: { .string(try Self.styleDeclarationState($0).read().cssText) },
+                get: { receiver in
+                    guard case .specified(let binding) = try StyleDeclarationState.from(receiver).source
+                    else { return .string("") }
+                    return .string(binding.read().cssText)
+                },
                 set: { [weak context] receiver, value in
                     guard let context else { return }
-                    let binding = try Self.styleDeclarationState(receiver)
+                    let binding = try StyleDeclarationState.writable(receiver)
                     let text = if case .null = value { "" } else { try context.string(value) }
                     binding.replace(with: text)
                 }
             )
             interface.method("getPropertyValue", length: 1) { [weak context] receiver, arguments in
                 guard let context else { return .undefined }
-                let binding = try Self.styleDeclarationState(receiver)
+                let state = try StyleDeclarationState.from(receiver)
                 guard let property = arguments.first else { throw JSError.type("Missing property name") }
-                return .string(binding.read().value(for: try context.string(property)))
+                return .string(state.value(for: try context.string(property)))
             }
             interface.method("getPropertyPriority", length: 1) { [weak context] receiver, arguments in
                 guard let context else { return .undefined }
-                let binding = try Self.styleDeclarationState(receiver)
+                let state = try StyleDeclarationState.from(receiver)
                 guard let property = arguments.first else { throw JSError.type("Missing property name") }
-                return .string(binding.read().priority(for: try context.string(property)))
+                let name = try context.string(property)
+                guard case .specified(let binding) = state.source else { return .string("") }
+                return .string(binding.read().priority(for: name))
             }
             interface.method("setProperty", length: 2) { [weak context] receiver, arguments in
                 guard let context else { return .undefined }
-                let binding = try Self.styleDeclarationState(receiver)
+                let binding = try StyleDeclarationState.writable(receiver)
                 guard arguments.count >= 2 else { throw JSError.type("Missing property name or value") }
                 let property = try context.string(arguments[0])
                 // CSSOM uses LegacyNullToEmptyString for both strings. Only priority is optional.
@@ -125,28 +164,28 @@ extension ScriptBridge {
             }
             interface.method("removeProperty", length: 1) { [weak context] receiver, arguments in
                 guard let context else { return .undefined }
-                let binding = try Self.styleDeclarationState(receiver)
+                let binding = try StyleDeclarationState.writable(receiver)
                 guard let property = arguments.first else { throw JSError.type("Missing property name") }
                 return .string(binding.remove(property: try context.string(property)))
             }
             interface.method("item", length: 1) { [weak context] receiver, arguments in
                 guard let context else { return .null }
-                let binding = try Self.styleDeclarationState(receiver)
+                let state = try StyleDeclarationState.from(receiver)
                 guard let value = arguments.first else { throw JSError.type("Missing property index") }
                 let index = Int(try context.int32(value))
-                let names = binding.read().propertyNames
+                let names = state.names
                 return names.indices.contains(index) ? .string(names[index]) : .null
             }
             interface.lazyAccessors(
                 schema: Self.cssOMSchema,
                 get: { index, receiver in
                     let name = Self.cssOMProperties[index].css
-                    return .string(try Self.styleDeclarationState(receiver).read().value(for: name))
+                    return .string(try StyleDeclarationState.from(receiver).value(for: name))
                 },
                 set: { [weak context] index, receiver, value in
                     guard let context else { return }
                     let name = Self.cssOMProperties[index].css
-                    let binding = try Self.styleDeclarationState(receiver)
+                    let binding = try StyleDeclarationState.writable(receiver)
                     let text = if case .null = value { "" } else { try context.string(value) }
                     binding.set(property: name, value: text, priority: "")
                 }
@@ -204,24 +243,27 @@ extension ScriptBridge {
         )
     }
 
-    func installStyle(on object: JSObject, binding: StyleDeclarationBinding) {
-        var declaration: JSObject?
-        object.defineAccessor(
+    /// The `style` of a CSS rule. Assignment replaces its declarations.
+    func installStyle(
+        on interface: JSHostInterface,
+        binding: @escaping (JSValue) throws -> StyleDeclarationBinding
+    ) {
+        let cache = JSHostSlot("style")
+        interface.accessor(
             "style",
-            getter: { [weak self] in
-                if let declaration { return .object(declaration) }
-                guard let self else { return .null }
-                let result = makeStyleDeclaration(binding)
-                declaration = result
-                return .object(result)
-            },
-            setter: { [weak self] value in
-                let text: String
-                if case .null = value {
-                    text = ""
-                } else {
-                    text = (try? self?.context.string(value)) ?? value.description
+            get: { [weak self] receiver in
+                guard let self, case .object(let object) = receiver else {
+                    throw JSError.type("Expected a CSS rule")
                 }
+                if let value = cache[object] { return value }
+                let style = JSValue.object(makeStyleDeclaration(try binding(receiver)))
+                cache[object] = style
+                return style
+            },
+            set: { [weak self] receiver, value in
+                let binding = try binding(receiver)
+                guard let self else { return }
+                let text = if case .null = value { "" } else { try context.string(value) }
                 binding.replace(with: text)
             }
         )
@@ -229,7 +271,7 @@ extension ScriptBridge {
 
     private func makeStyleDeclaration(_ binding: StyleDeclarationBinding) -> JSObject {
         let object = context.makeHostObject(prototype: styleDeclarationPrototype)
-        object.hostState = StyleDeclarationState(binding)
+        object.hostState = StyleDeclarationState(.specified(binding))
         if binding.kind == .fontFace {
             for name in ["src", "font-display", "unicode-range"] {
                 for property in cssOMPropertyNames(name) {

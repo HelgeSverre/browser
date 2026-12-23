@@ -1647,7 +1647,7 @@ final class JSInterpreter {
         case .builtin(_, let constructs, _): return constructs
         case .bound(let target, _, _): return isConstructor(target)
         case .proxy(let constructs): return constructs
-        case .native, .host: return true
+        case .host: return true
         case nil: return false
         }
     }
@@ -1898,8 +1898,6 @@ final class JSInterpreter {
 
     private func callNative(_ callable: JSCallable, this: JSValue, _ arguments: [JSValue]) throws -> JSValue {
         switch callable {
-        case .native(let body):
-            return try callHost(body, arguments: arguments)
         case .host(let name):
             guard let body = hostFunctions[name] else {
                 throw JSError.reference("host function '\(name)' is unavailable")
@@ -2007,7 +2005,7 @@ final class JSInterpreter {
                 boundArguments + arguments,
                 newTarget: target === constructor ? boundTarget : target
             )
-        case .native, .host: return try call(.object(constructor), this: .undefined, arguments)
+        case .host: return try call(.object(constructor), this: .undefined, arguments)
         default: throw JSError.type("value is not a constructor")
         }
     }

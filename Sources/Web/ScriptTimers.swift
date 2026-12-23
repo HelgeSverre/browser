@@ -162,14 +162,14 @@ final class ScriptTimers {
 extension ScriptTimers {
     func install(in context: JSContext) {
         let global = context.globalObject
-        global.defineHostFunction("queueMicrotask") { [weak context] arguments in
+        global.defineHostFunction("queueMicrotask", length: 1) { [weak context] arguments in
             guard let context else { return .undefined }
             let callback = try context.callback(from: arguments.first ?? .undefined)
             try context.enqueueMicrotask(callback)
             return .undefined
         }
         for (name, repeats) in [("setTimeout", false), ("setInterval", true)] {
-            global.defineHostFunction(name) { [weak self, weak context] arguments in
+            global.defineHostFunction(name, length: 1) { [weak self, weak context] arguments in
                 guard let self, let context else { return .undefined }
                 let callback = try context.callback(from: arguments.first ?? .undefined)
                 let delay = try context.int32(arguments.dropFirst().first ?? .undefined)

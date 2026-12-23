@@ -352,7 +352,7 @@ extension JSObject: JSReferenceHolder {
             graph.visit(thisValue)
             for argument in arguments { graph.visit(argument) }
             callable = .bound(target: target, thisValue: thisValue, arguments: arguments)
-        case .native, .host, .builtin, .proxy, nil: break
+        case .host, .builtin, .proxy, nil: break
         }
         if let hostState, let record = hostState as? any JSReferenceHolder { graph.visit(record: record) }
         if let captures { graph.visit(record: captures) }

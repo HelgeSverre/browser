@@ -74,18 +74,6 @@ extension ScriptPolicy {
 extension ScriptBridge {
     private static let openedBuffers = DocumentWriteBuffers()
 
-    /// The main document keeps its own `write()`, which targets the parser
-    /// insertion point while the parser runs.
-    func installDocumentWrites(on documentObject: JSObject) {
-        for (name, lineFeed) in [("write", false), ("writeln", true)] {
-            documentObject.defineHostFunction(name) { [weak self, weak documentObject] arguments in
-                guard let self, let documentObject else { return .undefined }
-                try write(arguments, lineFeed: lineFeed, to: .object(documentObject))
-                return .undefined
-            }
-        }
-    }
-
     /// `open()`, `write()`, `writeln()` and `close()` for every document
     /// (HTML §8.4.3 to §8.4.5). Without an incremental parser for a
     /// script-created document, written markup is parsed when it closes.

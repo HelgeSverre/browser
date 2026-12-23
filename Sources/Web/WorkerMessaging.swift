@@ -112,13 +112,18 @@ final class WorkerEvents {
     private let object: JSObject
     let interfaces: EventInterfaces
 
-    init(object: JSObject, events: EventInterfaces, globalHandlers: [String] = []) {
+    init(object: JSObject, events: EventInterfaces) {
         self.object = object
         interfaces = events
+    }
+
+    /// The handlers of a worker's own global object.
+    convenience init(global: JSObject, events: EventInterfaces, handlers: [String]) {
+        self.init(object: global, events: events)
         let target = DOMEventTarget()
-        object.hostState = target
-        for type in ["message", "messageerror", "error"] + globalHandlers {
-            events.listeners.installHandler(type, on: object, target: target)
+        global.hostState = target
+        for type in ["message", "messageerror", "error"] + handlers {
+            events.listeners.installHandler(type, on: global, target: target)
         }
     }
 
@@ -141,6 +146,27 @@ final class WorkerEvents {
     }
 }
 
+/// The state of a `Worker` object. The host owns the endpoint until the worker ends.
+private final class WorkerHandle: ScriptEventTarget {
+    let target = DOMEventTarget()
+    /// The registry of the realm, which reports the listeners it holds.
+    let listeners: ScriptEventListeners
+    weak var endpoint: WorkerEndpoint?
+
+    init(listeners: ScriptEventListeners) {
+        self.listeners = listeners
+    }
+
+    static func from(_ receiver: JSValue) throws -> WorkerHandle {
+        guard case .object(let object) = receiver, let worker = object.hostState as? WorkerHandle else {
+            throw JSError.type("Expected a Worker")
+        }
+        return worker
+    }
+
+    func visitReferences(_ graph: inout JSReferenceGraph) {}
+}
+
 private final class WorkerEndpoint {
     let mailbox: WorkerMailbox
     private let runtime: DedicatedWorkerRuntime
@@ -151,7 +177,6 @@ private final class WorkerEndpoint {
     private let imports = WorkerScriptFetch()
 
     init(
-        context: JSContext,
         object: JSObject,
         interfaces: EventInterfaces,
         hasDocumentOwner: @escaping @Sendable () -> Bool,
@@ -172,17 +197,13 @@ private final class WorkerEndpoint {
         )
         events = WorkerEvents(object: object, events: interfaces)
         pending = request
-        object.defineHostFunction("postMessage") { [weak self, weak context] arguments in
-            guard let self, let context else { return .undefined }
-            try context.cloneMessage(arguments) { clone in
-                self.mailbox.post(clone, to: self.runtime)
-            }
-            return .undefined
-        }
-        object.defineHostFunction("terminate") { [weak self] _ in
-            self?.terminate()
-            return .undefined
-        }
+        let handle = WorkerHandle(listeners: interfaces.listeners)
+        object.hostState = handle
+        handle.endpoint = self
+    }
+
+    func post(_ arguments: [JSValue], from context: JSContext) throws {
+        try context.cloneMessage(arguments) { mailbox.post($0, to: runtime) }
     }
 
     func start(session: BrowserSession) {
@@ -279,7 +300,11 @@ final class WorkerHost {
     /// A blob worker keeps its opaque base for relative URLs and referrers,
     /// but uses its creator's origin for network requests.
     func install(base: URL, client: URL, policy: (() -> ScriptPolicy)?, loader: WorkerScriptLoader?) {
-        _ = context.installHostInterface("Worker", length: 1, inheriting: self.events.targetPrototype) {
+        let interface = context.installHostInterface(
+            "Worker",
+            length: 1,
+            inheriting: self.events.targetPrototype
+        ) {
             [weak self] object, arguments in
             guard let self, let argument = arguments.first else {
                 throw JSError.type("Worker requires a URL")
@@ -292,7 +317,6 @@ final class WorkerHost {
             endpoints.removeAll { $0.mailbox.finished }
             endpoints.append(
                 WorkerEndpoint(
-                    context: self.context,
                     object: object,
                     interfaces: self.events,
                     hasDocumentOwner: self.hasDocumentOwner,
@@ -307,6 +331,16 @@ final class WorkerHost {
                 )
             )
         }
+        interface.method("postMessage", length: 1) { [weak context] receiver, arguments in
+            let worker = try WorkerHandle.from(receiver)
+            if let context { try worker.endpoint?.post(arguments, from: context) }
+            return .undefined
+        }
+        interface.method("terminate", length: 0) { receiver, _ in
+            try WorkerHandle.from(receiver).endpoint?.terminate()
+            return .undefined
+        }
+        interface.eventHandlers(["message", "messageerror", "error"], WorkerHandle.from)
     }
 
     /// Start after the owner task and any synchronous cookie writes finish.

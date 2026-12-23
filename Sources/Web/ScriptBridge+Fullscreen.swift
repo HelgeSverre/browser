@@ -42,10 +42,4 @@ extension ScriptBridge {
             return try fullscreen.exit(in: self)
         }
     }
-
-    func installDocumentFullscreenHandlers(on object: JSObject, for node: Node) {
-        for type in ["fullscreenchange", "fullscreenerror"] {
-            eventListeners.installHandler(type, on: object, target: node)
-        }
-    }
 }

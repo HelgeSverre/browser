@@ -159,8 +159,9 @@ import Web
                 <script>
                   const plain = getComputedStyle(document.getElementById('plain'));
                   const set = getComputedStyle(document.getElementById('set'));
-                  const keys = Object.keys(plain);
-                  const descriptor = Object.getOwnPropertyDescriptor(plain, "animationName");
+                  const keys = [];
+                  for (const key in plain) keys.push(key);
+                  const descriptor = Object.getOwnPropertyDescriptor(CSSStyleDeclaration.prototype, "animationName");
                   if (!keys.includes("animationName") || !keys.includes("animation-name") ||
                       descriptor.get.call(plain) !== "none") throw new Error("missing computed property");
                   try { plain.color = "red"; throw new Error("writable"); }
