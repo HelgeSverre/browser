@@ -390,6 +390,31 @@ struct JSCompiledName {
         return try readSlowly(base, interpreter)
     }
 
+    /// Reads the property of an object that the caller keeps alive in a variable.
+    @inline(__always)
+    func read(object: JSObject, _ interpreter: JSInterpreter, site: AnyObject) throws -> JSValue {
+        if let packed {
+            if object.supportsPackedLookup {
+                if let value = object.fastOwnDataValue(packed: packed) { return value }
+                if caches {
+                    return try interpreter.getNamed(
+                        object: object,
+                        name,
+                        packed: packed,
+                        site: UnsafeRawPointer(Unmanaged.passUnretained(site).toOpaque())
+                    )
+                }
+            } else if object.kind == .array {
+                if isLength { return .number(Double(object.arrayLength)) }
+                if let method = object.inheritedArrayMethod(packed, from: interpreter.arrayPrototype) {
+                    return method
+                }
+            }
+        }
+        // A getter can replace the variable, so the lookup holds the object itself.
+        return try readSlowly(.object(object), interpreter)
+    }
+
     @inline(never)
     private func readSlowly(_ base: JSValue, _ interpreter: JSInterpreter) throws -> JSValue {
         if JSInterpreter.isNullish(base) { _ = try interpreter.propertyKey(.string(name), of: base) }
@@ -434,6 +459,28 @@ extension JSInterpreter {
         return try getValue(base, try propertyKey(key, of: base))
     }
 
+    /// Reads an element of an object that the caller keeps alive in a variable.
+    @inline(__always)
+    func readElement(of object: JSObject, _ number: Double) throws -> JSValue {
+        if object.kind == .array, let index = Int(exactly: number), index >= 0, index < object.elements.count
+        {
+            return object.elements[index]
+        }
+        // A getter can replace the variable, so the lookup holds the object itself.
+        return try readElementSlowly(.object(object), .number(number))
+    }
+
+    /// Writes an element of an object that the caller keeps alive in a variable.
+    @inline(__always)
+    func writeElement(of object: JSObject, _ number: Double, _ value: JSValue) throws {
+        if object.kind == .array, let index = Int(exactly: number), index >= 0,
+            object.elements.replace(at: index, with: value)
+        {
+            return
+        }
+        try writeElementSlowly(.object(object), .number(number), value)
+    }
+
     @inline(__always)
     func writeElement(_ base: JSValue, _ key: JSValue, _ value: JSValue) throws {
         if case .number(let number) = key, case .object(let object) = base, object.kind == .array,
@@ -461,6 +508,9 @@ final class JSNamedMember: JSCompiledExpression {
     }
 
     override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        if let base = object.storage(interpreter, frame)?.unretainedObject {
+            return try base._withUnsafeGuaranteedRef { try name.read(object: $0, interpreter, site: self) }
+        }
         let base = try object.value(interpreter, frame)
         return try name.read(base, interpreter, site: self)
     }
@@ -476,9 +526,31 @@ final class JSElement: JSCompiledExpression {
     }
 
     override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        // An object in a variable stays alive while a plain key is read.
+        if let base = object.storage(interpreter, frame)?.unretainedObject,
+            let number = key.plainNumber(interpreter, frame)
+        {
+            return try base._withUnsafeGuaranteedRef { try interpreter.readElement(of: $0, number) }
+        }
         let base = try object.value(interpreter, frame)
         let key = try key.value(interpreter, frame)
         return try interpreter.readElement(base, key)
+    }
+
+    override func number(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> Double? {
+        if let base = object.storage(interpreter, frame)?.unretainedObject,
+            let number = key.plainNumber(interpreter, frame)
+        {
+            return try base._withUnsafeGuaranteedRef { object in
+                if object.kind == .array, let index = Int(exactly: number), index >= 0,
+                    index < object.elements.count, case .number(let element) = object.elements[index]
+                {
+                    return element
+                }
+                return interpreter.operand(try interpreter.readElement(of: object, number))
+            }
+        }
+        return interpreter.operand(try value(interpreter, frame))
     }
 }
 
@@ -532,6 +604,21 @@ final class JSElementAssignment: JSCompiledExpression {
     }
 
     override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        // An object in a variable stays alive while a plain key and a variable are read.
+        if let base = object.storage(interpreter, frame)?.unretainedObject,
+            let number = key.plainNumber(interpreter, frame)
+        {
+            if let source = operand.storage(interpreter, frame) {
+                let value = source.pointee
+                try base._withUnsafeGuaranteedRef { try interpreter.writeElement(of: $0, number, value) }
+                return value
+            }
+            // The key has been evaluated, and the value can run code that replaces the variable.
+            let target = base.takeUnretainedValue()
+            let value = try operand.value(interpreter, frame)
+            try interpreter.writeElement(of: target, number, value)
+            return value
+        }
         let base = try object.value(interpreter, frame)
         let key = try key.value(interpreter, frame)
         let value = try operand.value(interpreter, frame)

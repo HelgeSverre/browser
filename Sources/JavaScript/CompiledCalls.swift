@@ -202,6 +202,20 @@ final class JSFunctionCall: JSCompiledExpression {
         let caller = frame.pointee.site
         if let site { frame.pointee.site = Unmanaged.passUnretained(site) }
         try interpreter.step()
+        if let object = function.storage(interpreter, frame)?.unretainedObject {
+            // The call holds the function while its arguments and its body run.
+            let function = object.takeUnretainedValue()
+            try interpreter.step()
+            let result = try interpreter.call(
+                object: function,
+                .undefined,
+                arguments,
+                frame,
+                describedBy: callee
+            )
+            frame.pointee.site = caller
+            return result
+        }
         let function = try function.value(interpreter, frame)
         try interpreter.step()
         let result = try interpreter.call(function, .undefined, arguments, frame, describedBy: callee)
@@ -277,8 +291,21 @@ extension JSInterpreter {
         _ frame: JSFramePointer,
         describedBy callee: JSCompiledCallee
     ) throws -> JSValue {
-        if arguments.spreads == nil, case .object(let object) = function, let nodeRaw = object.userNodeRaw,
-            let closureRaw = object.userClosureRaw
+        if case .object(let object) = function {
+            return try call(object: object, receiver, arguments, frame, describedBy: callee)
+        }
+        return try callWithList(function, receiver, arguments, frame, describedBy: callee)
+    }
+
+    @inline(__always)
+    fileprivate func call(
+        object: JSObject,
+        _ receiver: JSValue,
+        _ arguments: JSCompiledArguments,
+        _ frame: JSFramePointer,
+        describedBy callee: JSCompiledCallee
+    ) throws -> JSValue {
+        if arguments.spreads == nil, let nodeRaw = object.userNodeRaw, let closureRaw = object.userClosureRaw
         {
             // `function` keeps its node, code and closure alive for the call.
             let node = Unmanaged<JSFunctionNode>.fromOpaque(nodeRaw)
@@ -303,7 +330,7 @@ extension JSInterpreter {
                 }
             }
         }
-        return try callWithList(function, receiver, arguments, frame, describedBy: callee)
+        return try callWithList(.object(object), receiver, arguments, frame, describedBy: callee)
     }
 
     /// The code of a function that takes its arguments in registers.

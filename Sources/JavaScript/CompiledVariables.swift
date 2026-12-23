@@ -143,6 +143,15 @@ final class JSEnvironmentName {
     }
 }
 
+extension UnsafeMutablePointer<JSScope.Binding> {
+    /// The storage of the value, which is the first field of a binding.
+    @inline(__always)
+    var valueStorage: UnsafeMutablePointer<JSValue> {
+        assert(MemoryLayout<JSScope.Binding>.offset(of: \.value) == 0)
+        return UnsafeMutableRawPointer(self).assumingMemoryBound(to: JSValue.self)
+    }
+}
+
 /// A variable that an assignment, an update or a pattern can name.
 class JSCompiledVariable {
     /// Resolves the reference before its new value is computed. Only an environment
@@ -296,6 +305,11 @@ final class JSConstant: JSCompiledExpression {
     }
 
     override func discard(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws {}
+
+    override func plainNumber(_ interpreter: JSInterpreter, _ frame: JSFramePointer) -> Double? {
+        if case .number(let number) = constant { return number }
+        return nil
+    }
 }
 
 final class JSRegisterRead: JSCompiledExpression {
@@ -318,6 +332,17 @@ final class JSRegisterRead: JSCompiledExpression {
     }
 
     override func discard(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws {}
+
+    override func storage(_ interpreter: JSInterpreter, _ frame: JSFramePointer) -> UnsafeMutablePointer<
+        JSValue
+    >? {
+        frame.pointee.registers + index
+    }
+
+    override func plainNumber(_ interpreter: JSInterpreter, _ frame: JSFramePointer) -> Double? {
+        if case .number(let number) = frame.pointee.registers[index] { return number }
+        return nil
+    }
 }
 
 final class JSUninitializedRead: JSCompiledExpression {
@@ -353,6 +378,19 @@ final class JSEnvironmentRead: JSCompiledExpression {
             return value
         }
         return JSInterpreter.toBoolean(try value(interpreter, frame))
+    }
+
+    override func storage(_ interpreter: JSInterpreter, _ frame: JSFramePointer) -> UnsafeMutablePointer<
+        JSValue
+    >? {
+        name.binding(interpreter, frame)?.valueStorage
+    }
+
+    override func plainNumber(_ interpreter: JSInterpreter, _ frame: JSFramePointer) -> Double? {
+        if let binding = name.binding(interpreter, frame), case .number(let number) = binding.pointee.value {
+            return number
+        }
+        return nil
     }
 }
 
@@ -533,6 +571,12 @@ final class JSRegisterUpdate: JSCompiledExpression {
         (frame.pointee.registers + index).store(new)
         return prefix ? new : old
     }
+
+    override func plainNumber(_ interpreter: JSInterpreter, _ frame: JSFramePointer) -> Double? {
+        guard case .number(let number) = frame.pointee.registers[index] else { return nil }
+        (frame.pointee.registers + index).initialize(to: .number(number + delta))
+        return prefix ? number + delta : number
+    }
 }
 
 final class JSEnvironmentUpdate: JSCompiledExpression {
@@ -557,6 +601,14 @@ final class JSEnvironmentUpdate: JSCompiledExpression {
         let (old, new) = try interpreter.updated(try variable.read(interpreter, frame, holder), by: delta)
         try variable.write(new, interpreter, frame, holder)
         return prefix ? new : old
+    }
+
+    override func plainNumber(_ interpreter: JSInterpreter, _ frame: JSFramePointer) -> Double? {
+        guard let binding = variable.name.binding(interpreter, frame), binding.pointee.mutable,
+            case .number(let number) = binding.pointee.value
+        else { return nil }
+        binding.pointee.value = .number(number + delta)
+        return prefix ? number + delta : number
     }
 }
 

@@ -196,6 +196,18 @@ class JSCompiledExpression {
     func discard(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws {
         _ = try value(interpreter, frame)
     }
+
+    /// Where the value is kept, when evaluation only reads a variable. The value stays there
+    /// until other code runs, so a caller can use it without a reference of its own. Nil when
+    /// the read can throw or run other code, which is left to `value`.
+    func storage(_ interpreter: JSInterpreter, _ frame: JSFramePointer) -> UnsafeMutablePointer<JSValue>? {
+        nil
+    }
+
+    /// The value when it is a number that a constant or a variable provides, which includes
+    /// the result of incrementing one. No other code runs and no reference is released.
+    /// Nil when evaluation needs more than that, and then nothing has happened.
+    func plainNumber(_ interpreter: JSInterpreter, _ frame: JSFramePointer) -> Double? { nil }
 }
 
 class JSCompiledStatement {
@@ -254,6 +266,14 @@ extension JSNodeList<JSCompiledExpression> {
 }
 
 extension UnsafeMutablePointer<JSValue> {
+    /// The object that the value is, without a reference of its own. It lives for as long
+    /// as the value stays in this storage.
+    @inline(__always)
+    var unretainedObject: Unmanaged<JSObject>? {
+        if case .object(let object) = pointee { return Unmanaged.passUnretained(object) }
+        return nil
+    }
+
     /// Whether the value holds no reference, so that it can be overwritten without releasing it.
     @inline(__always)
     var holdsPlainData: Bool {

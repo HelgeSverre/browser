@@ -102,6 +102,39 @@ struct FunctionBodyTests {
         #expect(result.description == "00 10,1,1f2f,1xf2xf,o1f,1f,ab,b,s,dns,dns,dns,z,none,none,bf123")
     }
 
+    @Test("An expression keeps the values it read when its variables are replaced", arguments: [false, true])
+    func replacedVariables(traced: Bool) throws {
+        let context = JSContext()
+        if traced { context.enableSourceTracking() }
+        let result = try context.evaluate(
+            """
+            (function () {
+              const out = [];
+              function keyReplaces() { var a = [1, 2], b = [7, 8]; var i = { toString() { a = b; return '1'; } }; return a[i] + ':' + a[1]; }
+              function countsOnce() { var a = [5, 6, 7], i = 0; var x = a[i++] + a[i++]; return x + ':' + i; }
+              function numberBase() { var x = 1; return String(x[x++]) + x; }
+              function valueReplaces() { var a = [0], keep = a; a[0] = (a = [9], 4); return keep[0] + ':' + a[0]; }
+              function copies() { var a = [0, 0], v = { n: 1 }; a[0] = v; a[1] = a[0]; v = null; return a[1].n; }
+              function getterReplaces() { var o = { get p() { o = { p: 2 }; return 1; } }; return o.p + ':' + o.p; }
+              function closureIndex() { var a = [4, 5, 6], i = 0; var next = () => a[i++]; var set = (k, v) => { a[k] = v; }; set(0, next() + next()); return a.join('') + i; }
+              function holes() { var a = [1, , 3]; var i = 1; var j = 5; return String(a[i]) + a[j] + a[-1]; }
+              function typed() { var u = new Uint8Array(2); var i = 1; u[i] = 300; return u[i] + ':' + u[0]; }
+              function strings() { var s = 'abc', i = 1; return s[i] + s[i++] + s[i] + i; }
+              function calleeGone() { var f = function (n) { f = null; return n * 2; }; return f(f ? 3 : 0) + ':' + f; }
+              function memberWrite() { var o = { x: 1 }, keep = o; o.x = (o = { x: 5 }, 2); return keep.x + ':' + o.x; }
+              function frozen() { 'use strict'; var a = Object.freeze([1]); var i = 0; try { a[i] = 2; } catch (e) { return e.name + a[0]; } }
+              function sparse() { var a = []; var i = 3; a[i] = 1; return a.length + ':' + (1 in a); }
+              out.push(keyReplaces(), countsOnce(), numberBase(), valueReplaces(), copies(), getterReplaces(), closureIndex(), holes(), typed(), strings(), calleeGone(), memberWrite(), frozen(), sparse());
+              return out.join();
+            })()
+            """
+        )
+        #expect(
+            result.description
+                == "2:8,11:2,undefined2,4:9,1,1:2,9562,undefinedundefinedundefined,44:0,bbc2,6:null,2:5,TypeError1,4:false"
+        )
+    }
+
     @Test("Array access follows integrity levels and prototype changes", arguments: [false, true])
     func arrays(traced: Bool) throws {
         let context = JSContext()

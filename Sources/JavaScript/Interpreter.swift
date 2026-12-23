@@ -776,22 +776,28 @@ final class JSInterpreter {
         -> JSValue
     {
         if case .object(let object) = base, let packed, object.supportsPackedLookup {
-            if let site {
-                let entry = memberCacheEntry(site: site, packed: packed)
-                // Replacing the prototype of `object` advances the structure epoch.
-                if entry.pointee.object === object,
-                    entry.pointee.site == site,
-                    entry.pointee.structEpoch == executionState.pointee.memberStructEpoch,
-                    entry.pointee.ownEpoch == entry.pointee.ownEpochSlot?.pointee,
-                    Self.packedEqual(entry.pointee.packed, packed)
-                {
-                    return entry.pointee.value
-                }
-                return try getNamedSlow(object, name, packed: packed, site: site)
-            }
+            // Replacing the prototype of `object` advances the structure epoch.
+            if let site { return try getNamed(object: object, name, packed: packed, site: site) }
             if let value = object.fastOwnDataValue(packed: packed) { return value }
         }
         return try getValue(base, .string(name), packed: packed)
+    }
+
+    /// Reads a named property of an ordinary object through the cache of `site`.
+    @inline(__always)
+    func getNamed(object: JSObject, _ name: JSString, packed: PackedASCII, site: UnsafeRawPointer) throws
+        -> JSValue
+    {
+        let entry = memberCacheEntry(site: site, packed: packed)
+        if entry.pointee.object === object,
+            entry.pointee.site == site,
+            entry.pointee.structEpoch == executionState.pointee.memberStructEpoch,
+            entry.pointee.ownEpoch == entry.pointee.ownEpochSlot?.pointee,
+            Self.packedEqual(entry.pointee.packed, packed)
+        {
+            return entry.pointee.value
+        }
+        return try getNamedSlow(object, name, packed: packed, site: site)
     }
 
     @inline(__always)
