@@ -471,6 +471,7 @@ final class JSSwitchStatement: JSCompiledStatement {
     let dense: [Int32]?
     let denseBase: Int
     let tests: JSNodeList<JSCompiledExpression>
+    private let testOperands: [JSOperand]
     /// The clause of each test, which skips `default`.
     let clauses: [Int]
     let fallback: Int?
@@ -501,6 +502,7 @@ final class JSSwitchStatement: JSCompiledStatement {
         self.literals = literals
         (dense, denseBase) = Self.table(for: literals)
         self.tests = JSNodeList(present)
+        testOperands = present.map { JSOperand($0) }
         self.clauses = clauses
         fallback = tests.firstIndex { $0 == nil }
         self.bodies = JSNodeList(bodies)
@@ -562,9 +564,7 @@ final class JSSwitchStatement: JSCompiledStatement {
             }
             if let literals { return literals[number] ?? fallback }
             for index in 0..<tests.count {
-                let candidate = try tests.nodes[index]._withUnsafeGuaranteedRef {
-                    try $0.number(interpreter, frame)
-                }
+                let candidate = try testOperands[index].number(interpreter, frame)
                 if candidate == number { return clauses[index] }
                 if candidate == nil { interpreter.dropOperand() }
             }

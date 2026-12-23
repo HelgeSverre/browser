@@ -194,19 +194,21 @@ final class JSFunctionCall: JSCompiledExpression {
     let function: JSCompiledExpression
     let arguments: JSCompiledArguments
     let site: JSSourceSite?
+    private let target: JSOperand
 
     init(_ callee: JSPlainCallee, _ arguments: JSCompiledArguments, site: JSSourceSite?) {
         self.callee = callee
         function = callee.function
         self.arguments = arguments
         self.site = site
+        target = JSOperand(callee.function)
     }
 
     override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
         let caller = frame.pointee.site
         if let site { frame.pointee.site = Unmanaged.passUnretained(site) }
         try interpreter.step()
-        if let object = function.storage(interpreter, frame)?.unretainedObject {
+        if let object = target.storage(interpreter, frame)?.unretainedObject {
             // The call holds the function while its arguments and its body run.
             let function = object.takeUnretainedValue()
             try interpreter.step()
