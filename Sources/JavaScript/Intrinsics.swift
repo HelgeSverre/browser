@@ -820,8 +820,19 @@ extension JSInterpreter {
             case .builtin(_, _, let initialName), .host(let initialName): name = initialName
             default: name = ""
             }
-            return .string("function \(name)() { [native code] }")
+            return .string("function \(Self.isNativeFunctionName(name) ? name : "")() { [native code] }")
         }
+    }
+
+    /// Whether the text of a NativeFunction can contain the name. The text of other names, such as
+    /// that of the accessor `RegExp["$&"]`, leaves the name out.
+    private static func isNativeFunctionName(_ name: String) -> Bool {
+        let isAccessor = name.hasPrefix("get ") || name.hasPrefix("set ")
+        let property = name.dropFirst(isAccessor ? 4 : 0)
+        if property.hasPrefix("[") { return property.hasSuffix("]") }
+        guard let first = property.unicodeScalars.first else { return true }
+        return JSLexer.isIdentifierStart(first)
+            && property.unicodeScalars.allSatisfy(JSLexer.isIdentifierPart)
     }
 
     // MARK: Errors
@@ -1140,6 +1151,7 @@ extension JSInterpreter {
             ("exp", exp), ("log", log), ("log2", log2), ("log10", log10), ("expm1", expm1), ("log1p", log1p),
             ("sinh", sinh), ("cosh", cosh), ("tanh", tanh), ("asinh", asinh), ("acosh", acosh),
             ("atanh", atanh), ("fround", { Double(Float($0)) }),
+            ("f16round", JSBinary16.round),
             ("clz32", { Double(JSNumber.toUint32($0).leadingZeroBitCount) }),
             ("sign", { $0.isNaN || $0 == 0 ? $0 : ($0 < 0 ? -1 : 1) }),
             (

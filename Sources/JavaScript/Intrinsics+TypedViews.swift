@@ -1,6 +1,8 @@
 /// Swift's Float16 is unavailable on Intel Macs. Round binary64 directly
 /// to binary16 to avoid double rounding through binary32.
-private enum JSBinary16 {
+enum JSBinary16 {
+    static func round(_ value: Double) -> Double { decode(encode(value)) }
+
     static func encode(_ value: Double) -> UInt16 {
         let sign: UInt16 = value.sign == .minus ? 0x8000 : 0
         if value.isNaN { return 0x7e00 }

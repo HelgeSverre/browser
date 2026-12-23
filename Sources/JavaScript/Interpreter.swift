@@ -1197,6 +1197,14 @@ final class JSInterpreter {
         var current: JSObject? = object
         search: while let holder = current {
             if let proxy = holder.proxy { return try set(proxy: proxy, key, value, receiver: receiver) }
+            // An inherited typed array absorbs writes to numeric names outside its elements.
+            if holder !== object, let view = holder.typedArray,
+                let integerIndex = integerIndexedProperty(holder, key)
+            {
+                guard case .index(let index) = integerIndex, !view.isOutOfBounds, index < view.length else {
+                    return true
+                }
+            }
             if let property = holder.ownProperty(key) {
                 switch property.slot {
                 case .accessor(_, let setter):

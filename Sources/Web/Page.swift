@@ -42,7 +42,7 @@ public final class Page {
     /// Supplied by the browser shell beside `mediaCapture` and inherited the
     /// same way; each document asks with its own origin.
     package var permissions: (any ScriptPermissionProvider)?
-    var gamepads = GamepadDevices.system
+    package var gamepads = GamepadDevices.system
     private var requestedHidden = false
     public let document: Node
     let location: DocumentLocation
