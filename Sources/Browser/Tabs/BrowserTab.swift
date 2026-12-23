@@ -47,7 +47,11 @@ final class BrowserTab: Hashable {
     private var audioTask: Task<Void, Never>?
     private var observedDocument: ObjectIdentifier?
     private(set) var audio = TabAudio.silent {
-        didSet { if audio != oldValue { host?.tab(self, changed: .audio) } }
+        didSet {
+            guard audio != oldValue else { return }
+            host?.tab(self, changed: .audio)
+            BrowserMediaControls.shared.setAudible(audio != .silent, for: ObjectIdentifier(mediaCapture))
+        }
     }
     private(set) var isFullscreen = false {
         didSet {

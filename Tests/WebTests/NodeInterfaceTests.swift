@@ -645,6 +645,7 @@ import Web
                     curve: audio.createWaveShaper(), delayTime: audio.createDelay(),
                     pan: audio.createStereoPanner(), panningModel: audio.createPanner(),
                     normalize: audio.createConvolver(), forwardX: audio.listener,
+                    setPositionState: navigator.mediaSession, artwork: new MediaMetadata(),
                   };
                   const failures = [];
                   for (const [member, object] of Object.entries(samples)) {

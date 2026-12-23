@@ -119,6 +119,8 @@ enum Navigator: String {
                 )
                 attribute("storage") { .object(storage) }
             }
+            let mediaCapabilities = ScriptMediaCapabilities.install(in: context)
+            attribute("mediaCapabilities") { .object(mediaCapabilities) }
             guard self == .window else { return }
             attribute("productSub") { .string(NavigatorMode(userAgent()).productSub) }
             attribute("vendor") { .string(NavigatorMode(userAgent()).vendor) }
