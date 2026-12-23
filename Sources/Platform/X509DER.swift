@@ -90,7 +90,8 @@ package enum X509DER {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        let calendar = Calendar(identifier: .gregorian)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
         let year = calendar.component(.year, from: date)
         guard (1950...9999).contains(year) else {
             throw X509Error.unsupportedCertificateDate

@@ -61,9 +61,12 @@ struct GopherSessionTests {
             ServerReply(Data("ab".utf8), staysOpen: true)
         } run: { server in
             try await withFolder { folder in
+                // The session cancels its loads when it is released.
+                let session = BrowserSession()
+                defer { withExtendedLifetime(session) {} }
                 let download = try #require(
-                    try await BrowserSession()
-                        .navigate(to: server.appending(path: "9x"), downloadFolder: folder).download
+                    try await session.navigate(to: server.appending(path: "9x"), downloadFolder: folder)
+                        .download
                 )
                 var updates = download.updates.makeAsyncIterator()
                 #expect(await updates.next() == .receiving(bytes: 2, total: nil))

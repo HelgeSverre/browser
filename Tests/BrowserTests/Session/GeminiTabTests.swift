@@ -24,6 +24,9 @@ extension ViewportTests {
             let viewport = tab.viewport
             let field = try #require(viewport.frameData?.programmaticFocusTargets.first)
             try click(viewport, at: field.bounds)
+            // The page moves the focus before the field takes text.
+            await eventually { viewport.selectedRange().location != NSNotFound }
+            await settle(tab)
             viewport.insertText("secret", replacementRange: NSRange(location: NSNotFound, length: 0))
             viewport.keyDown(with: try keyEvent("\r", code: kVK_Return, in: window.window))
             await settle(tab)
@@ -73,7 +76,7 @@ extension ViewportTests {
 
     @Test func anIdentityIsChosenOnceAndThenSentUntilTheUserStops() async throws {
         let profile = UserProfile()
-        let browser = makeBrowser(serving: [], profile: profile)
+        let browser = makeBrowser(profile: profile, serving: [])
         defer { for tab in browser.tabs { tab.close() } }
         let (window, tab) = try openWindow(browser)
         var questions: [IdentityRequest] = []
@@ -117,7 +120,7 @@ extension ViewportTests {
 
     @Test func aPageFromAProxyNamesIt() async throws {
         let profile = UserProfile()
-        let browser = makeBrowser(serving: [], profile: profile)
+        let browser = makeBrowser(profile: profile, serving: [])
         defer { for tab in browser.tabs { tab.close() } }
         let (window, tab) = try openWindow(browser)
         try await withGeminiServer { _ in

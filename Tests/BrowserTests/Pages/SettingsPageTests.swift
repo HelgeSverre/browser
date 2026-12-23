@@ -568,6 +568,7 @@ extension ViewportTests {
                     "setting-permission-camera", "setting-permission-microphone",
                     "setting-permission-location", "setting-permission-notifications",
                     "setting-permission-clipboard-read", "setting-user-agent", "setting-user-agent-text",
+                    "setting-gemini-proxy",
                 ]
             case .history: ["setting-clear-history"]
             case .downloads: ["setting-download-folder"]

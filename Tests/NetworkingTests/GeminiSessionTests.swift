@@ -175,7 +175,7 @@ struct GeminiSessionTests {
             ServerReply("60 Who are you?\r\n")
         } run: { server in
             address = server
-            let page = server.appending(path: "private/")
+            let page = server.appending(path: "private", directoryHint: .isDirectory)
             let question = try await session.navigate(to: page)
             #expect(question.gemini?.reply.kind == .certificateNeeded)
             session.credentials.withLock {
