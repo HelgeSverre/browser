@@ -75,11 +75,23 @@ enum JSNumericComparison {
     }
 }
 
+extension JSCompiledExpression {
+    /// Whether evaluation only reads constants and variables, so that `plainNumber` changes
+    /// nothing even when it succeeds.
+    fileprivate var onlyReads: Bool {
+        self is JSConstant || self is JSRegisterRead || self is JSEnvironmentRead
+            || (self as? JSNumericBinary)?.operandsOnlyRead == true
+    }
+}
+
 final class JSNumericBinary: JSCompiledExpression {
     let left: JSCompiledExpression
     let right: JSCompiledExpression
     let numeric: JSNumericOperation
     let operation: JSBinaryOperator
+    /// The left operand has no effect that a failing right operand would leave behind.
+    private let leftOnlyReads: Bool
+    fileprivate let operandsOnlyRead: Bool
 
     init(
         _ left: JSCompiledExpression,
@@ -91,6 +103,15 @@ final class JSNumericBinary: JSCompiledExpression {
         self.numeric = numeric
         self.operation = operation
         self.right = right
+        leftOnlyReads = left.onlyReads
+        operandsOnlyRead = leftOnlyReads && right.onlyReads
+    }
+
+    override func plainNumber(_ interpreter: JSInterpreter, _ frame: JSFramePointer) -> Double? {
+        guard leftOnlyReads, let x = left.plainNumber(interpreter, frame),
+            let y = right.plainNumber(interpreter, frame)
+        else { return nil }
+        return numeric.apply(x, y)
     }
 
     override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
@@ -421,6 +442,13 @@ struct JSCompiledName {
         return try interpreter.getValue(base, .string(name), packed: packed)
     }
 
+    /// Writes the property of an object that the caller keeps alive.
+    @inline(__always)
+    func write(object: JSObject, _ value: JSValue, _ interpreter: JSInterpreter) throws {
+        if interpreter.assignOrdinaryData(object, name, packed: packed, value) { return }
+        try interpreter.put(.object(object), .string(name), value)
+    }
+
     @inline(__always)
     func write(_ base: JSValue, _ value: JSValue, _ interpreter: JSInterpreter) throws {
         if case .object(let object) = base,
@@ -584,6 +612,19 @@ final class JSNamedAssignment: JSCompiledExpression {
     }
 
     override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        // An object in a variable stays alive while another variable is read.
+        if let base = object.storage(interpreter, frame)?.unretainedObject {
+            if let source = operand.storage(interpreter, frame) {
+                let value = source.pointee
+                try base._withUnsafeGuaranteedRef { try name.write(object: $0, value, interpreter) }
+                return value
+            }
+            // The value can run code that replaces the variable.
+            let target = base.takeUnretainedValue()
+            let value = try operand.value(interpreter, frame)
+            try name.write(object: target, value, interpreter)
+            return value
+        }
         let base = try object.value(interpreter, frame)
         let value = try operand.value(interpreter, frame)
         if JSInterpreter.isNullish(base) { _ = try interpreter.propertyKey(.string(name.name), of: base) }

@@ -369,6 +369,9 @@ struct JSFunctionCompiler {
         switch statement {
         case .located(let position, let body):
             guard let compiled = try optionalStatement(body, labels: labels) else { return nil }
+            if let statement = compiled as? JSExpressionStatement {
+                return JSLocatedExpression(JSSourceSite(position), statement.expression)
+            }
             return JSLocatedStatement(JSSourceSite(position), compiled)
         case .empty, .debugger, .function: return nil
         case .expression(let expression): return JSExpressionStatement(try self.expression(expression))
@@ -780,7 +783,11 @@ struct JSFunctionCompiler {
         if let found = resolve(name), let register = found.register, found.isInitialized, !found.isConstant {
             return JSRegisterAssignment(register, value)
         }
-        return JSVariableAssignment(variable(name), value)
+        let variable = variable(name)
+        if let environment = variable as? JSEnvironmentVariable {
+            return JSEnvironmentAssignment(environment, value)
+        }
+        return JSVariableAssignment(variable, value)
     }
 
     private mutating func assignment(
@@ -794,6 +801,12 @@ struct JSFunctionCompiler {
             let variable = variable(identifier.name)
             guard let binary = operation.binary else {
                 return JSVariableLogicalAssignment(variable, operation, value)
+            }
+            if let register = variable as? JSRegisterVariable, register.constant == nil {
+                return JSRegisterCompoundAssignment(register.index, binary, value)
+            }
+            if let environment = variable as? JSEnvironmentVariable {
+                return JSEnvironmentCompoundAssignment(environment, binary, value)
             }
             return JSVariableCompoundAssignment(variable, binary, value)
         }

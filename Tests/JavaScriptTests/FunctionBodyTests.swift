@@ -180,6 +180,46 @@ struct FunctionBodyTests {
         )
     }
 
+    @Test(
+        "Compound assignment and switch follow the order and the equality of the language",
+        arguments: [false, true]
+    )
+    func compoundAndSwitch(traced: Bool) throws {
+        let context = JSContext()
+        if traced { context.enableSourceTracking() }
+        let result = try context.evaluate(
+            """
+            (function () {
+              const out = [];
+              // Compound assignment reads the variable before the operand runs and stores afterwards.
+              function reg() { var x = 1; x += (x = 10, 2); var s = 'a'; s += 1; s += s; var o = { valueOf() { x = 100; return 5; } }; x -= o; var n = 7; n %= 4; n <<= 3; n **= 2; return [x, s, n].join(':'); }
+              function cap() { var x = 1, s = 'a'; var f = () => { x += (x = 10, 2); s += 1; s += s; var o = { valueOf() { x = 100; return 5; } }; x -= o; x *= 2; return x + s; }; return f(); }
+              function constant() { const c = 1; let log = ''; try { c += (log += 'e', 1); } catch (e) { log += e.name; } const f = () => { try { c -= (log += 'e', 1); } catch (e) { log += e.name; } }; f(); return log + c; }
+              function tdz() { try { (() => { v += 1; })(); let v = 1; return v; } catch (e) { return e.name; } }
+              function big() { var b = 1n; b += 2n; var f = () => { b *= 3n; }; f(); try { b += 1; } catch (e) { return String(b) + e.name; } }
+              function order() { var log = []; var x = 1; var f = () => { x = (log.push('v'), 2); }; f(); var k = 1; var g = () => { k = k + (k = 5); return k; }; return log.join('') + x + g(); }
+              function global() { try { undeclaredName += 1; } catch (e) { return e.name; } }
+              // Switch on integer literals, negative zero, fractions, values outside the table and other types.
+              function dense(v) { switch (v) { case 3: return 'c'; case 1: return 'a'; case 2: return 'b'; case -1: return 'm'; case 0: return 'z'; case 1: return 'dup'; default: return 'd'; } }
+              function sparse(v) { switch (v) { case 1: return 'a'; case 1000000: return 'M'; case 0.5: return 'h'; } return 'n'; }
+              function fall(v) { var r = ''; switch (v) { case 0: r += '0'; case 1: r += '1'; break; default: r += 'd'; case 2: r += '2'; } return r; }
+              out.push(reg(), cap(), constant(), tdz(), big(), order(), global());
+              out.push([3, 1, 2, -1, 0, -0, 4, -2, 1.5, NaN, Infinity, 9.3e18, -9.3e18, '1', true, null, undefined, 1n].map(dense).join(''));
+              out.push([1, 1000000, 0.5, 2, '1'].map(sparse).join(''), [0, 1, 2, 3].map(fall).join('|'));
+              // Located statements, plain keys with arithmetic and member writes.
+              function keys() { var a = [1, 2, 3, 4], i = 5, t = 0; t += a[i & 3]; t += a[i - 3]; a[i & 1] = 9; var o = { p: 1 }, q = o; o.p = a[1]; q.r = o; return t + ':' + a.join('') + o.p + (q.r === o); }
+              out.push(keys());
+              return out.join();
+            })()
+            """
+        )
+        #expect(
+            result.description
+                == "-2:a1a1:576,-4a1a1,eTypeErroreTypeError1,ReferenceError,9TypeError,v26"
+                + ",ReferenceError,cabmzzdddddddddddd,aMhnn,01|1|2|d2,5:19349true"
+        )
+    }
+
     @Test("Array access follows integrity levels and prototype changes", arguments: [false, true])
     func arrays(traced: Bool) throws {
         let context = JSContext()

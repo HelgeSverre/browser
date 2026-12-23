@@ -246,7 +246,7 @@ final class JSUninitializedVariable: JSCompiledVariable {
 
 final class JSEnvironmentVariable: JSCompiledVariable {
     /// Marks a reference that the cached binding resolves.
-    private static var cached: UnsafeMutableRawPointer? { UnsafeMutableRawPointer(bitPattern: 8) }
+    fileprivate static var cached: UnsafeMutableRawPointer? { UnsafeMutableRawPointer(bitPattern: 8) }
     let name: JSEnvironmentName
 
     init(_ name: String) { self.name = JSEnvironmentName(name) }
@@ -487,6 +487,103 @@ final class JSVariableAssignment: JSCompiledExpression {
     override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
         let holder = try variable.resolve(interpreter, frame)
         let value = try operand.value(interpreter, frame)
+        try variable.write(value, interpreter, frame, holder)
+        return value
+    }
+}
+
+/// `name = value` for a name in an environment record.
+final class JSEnvironmentAssignment: JSCompiledExpression {
+    let variable: JSEnvironmentVariable
+    let operand: JSCompiledExpression
+
+    init(_ variable: JSEnvironmentVariable, _ operand: JSCompiledExpression) {
+        self.variable = variable
+        self.operand = operand
+    }
+
+    override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        let holder = try variable.resolve(interpreter, frame)
+        let value = try operand.value(interpreter, frame)
+        try variable.write(value, interpreter, frame, holder)
+        return value
+    }
+
+    override func discard(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws {
+        let holder = try variable.resolve(interpreter, frame)
+        try variable.write(try operand.value(interpreter, frame), interpreter, frame, holder)
+    }
+}
+
+/// `register op= value` for a register that is not a constant.
+final class JSRegisterCompoundAssignment: JSCompiledExpression {
+    let index: Int
+    let numeric: JSNumericOperation?
+    let operation: JSBinaryOperator
+    let operand: JSCompiledExpression
+
+    init(_ index: Int, _ operation: JSBinaryOperator, _ operand: JSCompiledExpression) {
+        self.index = index
+        numeric = JSNumericOperation(operation)
+        self.operation = operation
+        self.operand = operand
+    }
+
+    override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        let value = try result(interpreter, frame)
+        // The operand can have assigned the register.
+        (frame.pointee.registers + index).store(value)
+        return value
+    }
+
+    override func discard(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws {
+        (frame.pointee.registers + index).store(try result(interpreter, frame))
+    }
+
+    @inline(__always)
+    private func result(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        if let numeric, case .number(let x) = frame.pointee.registers[index] {
+            if let y = try operand.number(interpreter, frame) { return .number(numeric.apply(x, y)) }
+            return try interpreter.applyBinary(operation, .number(x), interpreter.takeOperand())
+        }
+        let existing = frame.pointee.registers[index]
+        let operand = try operand.value(interpreter, frame)
+        return try interpreter.applyBinary(operation, existing, operand)
+    }
+}
+
+/// `name op= value` for a name in an environment record.
+final class JSEnvironmentCompoundAssignment: JSCompiledExpression {
+    let variable: JSEnvironmentVariable
+    let numeric: JSNumericOperation?
+    let operation: JSBinaryOperator
+    let operand: JSCompiledExpression
+
+    init(_ variable: JSEnvironmentVariable, _ operation: JSBinaryOperator, _ operand: JSCompiledExpression) {
+        self.variable = variable
+        numeric = JSNumericOperation(operation)
+        self.operation = operation
+        self.operand = operand
+    }
+
+    override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        if let numeric, let binding = variable.name.binding(interpreter, frame),
+            case .number(let x) = binding.pointee.value
+        {
+            // The binding is found again, because the operand can run code.
+            let value: JSValue
+            if let y = try operand.number(interpreter, frame) {
+                value = .number(numeric.apply(x, y))
+            } else {
+                value = try interpreter.applyBinary(operation, .number(x), interpreter.takeOperand())
+            }
+            try variable.write(value, interpreter, frame, JSEnvironmentVariable.cached)
+            return value
+        }
+        let holder = try variable.resolve(interpreter, frame)
+        let existing = try variable.read(interpreter, frame, holder)
+        let operand = try operand.value(interpreter, frame)
+        let value = try interpreter.applyBinary(operation, existing, operand)
         try variable.write(value, interpreter, frame, holder)
         return value
     }
