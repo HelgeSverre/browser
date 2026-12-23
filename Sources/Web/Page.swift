@@ -491,6 +491,9 @@ public final class Page {
         interaction.requestCloseDialog = { [weak self] dialog in
             try self?.requestCloseDialog(dialog)
         }
+        document.performDialogCommand = { [weak self] dialog, command, button in
+            self?.performDialogCommand(command, on: dialog, button: button)
+        }
         document.installControlValidators()
         document.selectorStateDidChange = { [weak self] requiresLayout in
             self?.synchronizeFullscreenDisplayMode()
@@ -548,20 +551,21 @@ public final class Page {
         return style["display"] != "contents" && !["hidden", "collapse"].contains(style["visibility"])
     }
 
-    func requestCloseDialog(_ dialog: Node, returnValue: DOMString? = nil) throws {
+    func requestCloseDialog(_ dialog: Node, returnValue: DOMString? = nil, source: Node? = nil) throws {
         try performDialogRequestClose(dialog) {
-            closeDialog(dialog, returnValue: returnValue)
+            closeDialog(dialog, returnValue: returnValue, source: source)
         }
     }
 
-    func closeDialog(_ dialog: Node, returnValue: DOMString? = nil) {
+    func closeDialog(_ dialog: Node, returnValue: DOMString? = nil, source: Node? = nil) {
         if let scripts {
-            scripts.closeDialog(dialog, returnValue: returnValue)
+            scripts.closeDialog(dialog, returnValue: returnValue, source: source)
             return
         }
         performDialogClose(
             dialog,
             returnValue: returnValue,
+            source: source,
             removeOpenAttribute: { $0.removeAttribute("open") },
             restoreFocus: { dialog, previous in
                 if dialog.root(composed: true) === document {

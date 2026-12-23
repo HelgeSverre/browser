@@ -29,19 +29,4 @@ extension ScriptBridge {
             }
         )
     }
-
-    func queueDetailsToggleEvent(on details: Node) {
-        let id = ObjectIdentifier(details)
-        guard pendingDetailsToggles.insert(id).inserted else { return }
-        timers.queueTask(for: document) { [weak self, weak details] _ in
-            guard let self else { return }
-            self.pendingDetailsToggles.remove(id)
-            guard let details else { return }
-            do {
-                _ = try details.dispatchEvent(DOMEvent(type: "toggle", bubbles: false, cancelable: false))
-            } catch {
-                self.reportException(error)
-            }
-        }
-    }
 }

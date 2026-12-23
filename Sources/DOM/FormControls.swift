@@ -10,7 +10,7 @@ extension Node {
         guard namespace == .html else { return false }
         switch tag {
         case "button", "fieldset", "input", "object", "output", "select", "textarea": return true
-        default: return false
+        default: return isFormAssociatedCustomElement
         }
     }
 
@@ -76,12 +76,22 @@ extension Node {
         }
     }
 
-    func activateFormButton() throws(DOMEventError) {
+    /// The activation behavior of buttons. A button that belongs to a form acts
+    /// on it, and only a plain button reaches its command or popover target.
+    func activateFormButton(from target: Node?) throws(DOMEventError) {
         guard !isDisabledFormControl else { return }
         if self["type"]?.asciiLowercased == "reset" {
-            try formOwner?.resetForm()
+            if let form = formOwner {
+                try form.resetForm()
+                if tag == "button" { return }
+            }
         } else if isFormSubmitter, let form = formOwner {
             nodeDocument?.submitForm?(form, .request(self))
+            return
+        } else if tag == "button", formOwner != nil, self["type"]?.asciiLowercased != "button" {
+            return
         }
+        guard !activateCommand() else { return }
+        activatePopoverTarget(from: target)
     }
 }

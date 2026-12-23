@@ -16,7 +16,7 @@ extension ScriptBridge {
         "gotpointercapture", "lostpointercapture", "pointercancel", "pointerdown", "pointerenter",
         "pointerleave", "pointermove", "pointerout", "pointerover", "pointerup",
         "beforeinput", "input", "change", "click", "reset", "invalid", "submit", "formdata", "select",
-        "cancel", "close",
+        "cancel", "close", "beforetoggle", "toggle", "command",
         "selectionchange", "scroll",
         "copy", "cut", "paste", "slotchange",
         "compositionstart", "compositionupdate", "compositionend",

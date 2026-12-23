@@ -15,7 +15,10 @@ extension Node {
                 if control.tag == "input" { control.resetCheckedness() }
             case "select" where control.formOwner === self:
                 control.resetOptions()
-            default: continue
+            default:
+                if control.isFormAssociatedCustomElement, control.formOwner === self {
+                    nodeDocument?.resetCustomControl?(control)
+                }
             }
         }
     }

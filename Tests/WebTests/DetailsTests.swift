@@ -76,7 +76,7 @@ import Testing
                   const events = [];
                   for (const el of [d1, d2]) {
                     el.addEventListener("toggle", e => {
-                      events.push(el.id + ":" + el.open + ":" + e.bubbles + ":" + e.cancelable);
+                      events.push([el.id, el.open, e.bubbles, e.cancelable, e.oldState, e.newState].join(":"));
                       document.title = events.join("|");
                     });
                   }
@@ -109,8 +109,8 @@ import Testing
         let d1 = try #require(page.document.descendants.first { $0["id"] == "d1" })
         #expect(d1["data-checks"] == "ok")
         // d1 opened and closed in the same turn (coalesced to one toggle task); d2 closed.
-        #expect(page.title.contains("d1:false:false:false"))
-        #expect(page.title.contains("d2:false:false:false"))
+        #expect(page.title.contains("d1:false:false:false:closed:closed"))
+        #expect(page.title.contains("d2:false:false:false:open:closed"))
 
         // Verify clicking <summary> via user pointer input opens d1 and exposes #body1 in layout.
         let viewport = CGSize(width: 300, height: 200)

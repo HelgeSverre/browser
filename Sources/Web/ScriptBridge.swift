@@ -124,7 +124,7 @@ final class ScriptBridge {
     }
     var scrollWake: AsyncStream<Void>.Continuation?
     private var pendingScrolls: [Node] = []
-    var pendingDetailsToggles: Set<ObjectIdentifier> = []
+    var pendingToggles: [PendingToggle.Key: PendingToggle] = [:]
     private var scrollDeadline: ContinuousClock.Instant?
     let rectangles: RectangleInterfaces
     let screen: ScriptScreen
@@ -372,8 +372,8 @@ final class ScriptBridge {
         document.textSelectionDidChange = { [weak self] control, explicit in
             self?.queueSelectionEvents(on: control, explicit: explicit)
         }
-        document.queueDetailsToggle = { [weak self] details in
-            self?.queueDetailsToggleEvent(on: details)
+        document.queueToggleEvent = { [weak self] node, kind, details in
+            self?.queueToggleEvent(on: node, kind: kind, details: details)
         }
         context.hostObjectCache = self
         animations.bridge = self
@@ -826,11 +826,12 @@ final class ScriptBridge {
             document.documentWindow = nil
             document.didAdoptElement = nil
             document.textSelectionDidChange = nil
-            document.queueDetailsToggle = nil
+            document.queueToggleEvent = nil
+            document.resetCustomControl = nil
         }
         selectionEvents.removeAll()
         pendingSelectionChanges.removeAll()
-        pendingDetailsToggles.removeAll()
+        pendingToggles.removeAll()
         context.promiseRejectionTracker = nil
         promiseRejections.close()
         timers.cancelAll()
@@ -867,7 +868,7 @@ final class ScriptBridge {
         styleSheetObjects.removeAll()
     }
 
-    func attributeDidChange(_ name: String, on node: Node) {
+    func attributeDidChange(_ name: String, on node: Node, updatesFormOwners: Bool = true) {
         let name = name.asciiLowercased
         updateContentHandler(name, on: node)
         if node.tag == "img", node.namespace == .html,
@@ -882,6 +883,7 @@ final class ScriptBridge {
         } else {
             invalidateLayout(rendering: node)
         }
+        if updatesFormOwners { customElements.updateFormOwners(afterChanging: name) }
     }
 
     /// Coalesce changes until the document gets a turn. Even without event

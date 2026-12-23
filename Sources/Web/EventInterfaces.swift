@@ -86,6 +86,8 @@ final class EventInterfaces {
     private lazy var transitionPrototype = installEvent("TransitionEvent")
     private lazy var animationPlaybackPrototype = installEvent("AnimationPlaybackEvent")
     private lazy var mediaQueryListPrototype = installEvent("MediaQueryListEvent")
+    private lazy var togglePrototype = installEvent("ToggleEvent")
+    private lazy var commandPrototype = installEvent("CommandEvent")
     private lazy var webGLContextPrototype = installEvent("WebGLContextEvent")
     private(set) lazy var targetPrototype = installTarget()
     private(set) lazy var signalPrototype = ScriptAbortSignal.install(in: context, events: self)
@@ -167,6 +169,8 @@ final class EventInterfaces {
             _ = transitionPrototype
             _ = animationPlaybackPrototype
             _ = mediaQueryListPrototype
+            _ = togglePrototype
+            _ = commandPrototype
             _ = webGLContextPrototype
         }
     }
@@ -242,6 +246,10 @@ final class EventInterfaces {
                 animationPlaybackPrototype
             } else if event.mediaQueryList != nil {
                 mediaQueryListPrototype
+            } else if event.toggle != nil {
+                togglePrototype
+            } else if event.command != nil {
+                commandPrototype
             } else if event.clipboardData != nil {
                 clipboardPrototype
             } else {
@@ -263,7 +271,9 @@ final class EventInterfaces {
         }
         bind(object, to: event, created: event.created)
         event.retainDuringDispatch(object)
-        if ui == nil && event.mediaQueryList == nil { installNativeProperties(object, event) }
+        if ui == nil && event.mediaQueryList == nil && event.toggle == nil && event.command == nil {
+            installNativeProperties(object, event)
+        }
         return object
     }
 
@@ -476,7 +486,7 @@ final class EventInterfaces {
         try withExtendedLifetime(object) { _ = try endpoint.dispatchEvent(event) }
     }
 
-    private static func event(_ value: JSValue) throws -> DOMEvent {
+    static func event(_ value: JSValue) throws -> DOMEvent {
         guard case .object(let object) = value, let event = object.hostState as? DOMEvent else {
             throw JSError.type("Expected an Event")
         }
@@ -713,6 +723,12 @@ final class EventInterfaces {
                     matches: member("matches").isTruthy
                 )
             }
+            if name == "ToggleEvent" {
+                event.toggle = try Self.toggleDetails(in: context, member: member)
+            }
+            if name == "CommandEvent" {
+                event.command = try Self.commandDetails(in: context, member: member)
+            }
             if name == "WebGLContextEvent" {
                 webGLStatusMessage.slot[object] = .string(try context.eventString(member("statusMessage")))
             }
@@ -791,6 +807,14 @@ final class EventInterfaces {
             }
             interface.getter("media") { .string(try details($0).media) }
             interface.getter("matches") { .boolean(try details($0).matches) }
+            return interface.prototype
+        }
+        if name == "ToggleEvent" {
+            installToggleMembers(on: interface)
+            return interface.prototype
+        }
+        if name == "CommandEvent" {
+            installCommandMembers(on: interface)
             return interface.prototype
         }
         if name == "SubmitEvent" {

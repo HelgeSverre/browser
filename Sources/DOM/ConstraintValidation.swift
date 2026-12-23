@@ -27,7 +27,7 @@ extension Node {
         case "textarea": if self["readonly"] != nil { return false }
         case "button": if !isFormSubmitter { return false }
         case "select": break
-        default: return false
+        default: if !isFormAssociatedCustomElement || self["readonly"] != nil { return false }
         }
         return !isDisabledFormControl
             && !elementAncestors.contains { $0.namespace == .html && $0.tag == "datalist" }
@@ -48,6 +48,7 @@ extension Node {
     package var validationMessage: DOMString {
         guard willValidate else { return "" }
         if customValidity != "" { return customValidity.normalizingLineBreaks(multiline: true) }
+        if let customElementState { return customElementState.validationMessage }
         let failures = constraintFailures
         if failures.contains(.valueMissing) {
             if tag == "select" || checkableType != nil { return "Please select an option." }
@@ -67,6 +68,7 @@ extension Node {
     }
 
     package var constraintFailures: ConstraintFailures {
+        if let customElementState { return customElementState.failures }
         var failures: ConstraintFailures = customValidity == "" ? [] : [.customError]
         let required = self["required"] != nil
         if tag == "select" {
@@ -212,7 +214,9 @@ extension Node {
                 firstUnhandled = control
             }
         }
-        if let firstUnhandled { report?(firstUnhandled) }
+        if let firstUnhandled {
+            report?(firstUnhandled.customElementState?.validationAnchor ?? firstUnhandled)
+        }
         return invalid.isEmpty
     }
 }
