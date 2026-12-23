@@ -112,8 +112,10 @@ final class DialogCoordinator: Sendable {
         // headless scripts never stall waiting for a dialog handler.
         guard eventBus.hasSubscribers else {
             eventBus.emit(.dialogOpening(targetId: targetId, dialog: dialog))
-            let fallback = PageDialogResponse(accept: false, promptText: nil)
-            eventBus.emit(.dialogClosed(targetId: targetId, accepted: false, userInput: nil))
+            // A document that nobody answers for must not block its own navigation.
+            let accepted = request.kind == .beforeunload
+            let fallback = PageDialogResponse(accept: accepted, promptText: nil)
+            eventBus.emit(.dialogClosed(targetId: targetId, accepted: accepted, userInput: nil))
             return fallback
         }
 
@@ -136,7 +138,7 @@ final class DialogCoordinator: Sendable {
                 map.removeValue(forKey: targetId)
             }
         }
-        let response = box.takeResult() ?? PageDialogResponse(accept: false, promptText: nil)
+        let response = box.takeResult() ?? PageDialogResponse(accept: request.kind == .beforeunload)
         eventBus.emit(
             .dialogClosed(
                 targetId: targetId,
@@ -1072,6 +1074,8 @@ private actor HeadlessTarget {
             eventBus.emit(.executionContextDestroyed(targetId: targetId, contextId: oldContext))
             currentContextID = nil
         }
+        _ = page?.confirmUnload(session: session, prompting: false)
+        page?.unload(session: session)
         page?.close()
         page = nil
         nodeRegistry.reset()
@@ -1114,6 +1118,9 @@ private actor HeadlessTarget {
             )
         )
 
+        guard page?.confirmUnload(session: session) != false else {
+            throw AutomationError.navigationFailed("Navigation canceled")
+        }
         let options = makeAutomationOptions(globalPreloads: globalPreloads)
         let completion: Page.LoadCompletion =
             switch waitUntil {
@@ -1167,6 +1174,7 @@ private actor HeadlessTarget {
         if let oldContext = currentContextID {
             eventBus.emit(.executionContextDestroyed(targetId: targetId, contextId: oldContext))
         }
+        page?.unload(session: session)
         page?.close()
         page = newPage
         nodeRegistry.reset()

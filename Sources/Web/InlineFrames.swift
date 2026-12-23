@@ -365,6 +365,7 @@ final class InlineFrameDocument {
     ) {
         let destination = submission?.url ?? link?.url ?? location
         guard !closed, !started || destination != nil else { return }
+        guard !started || page.confirmUnload(session: session) else { return }
         started = true
         let declared = source.declaredURL(relativeTo: parent.linkBaseURL, inheriting: parent.url)
         let destinationSource: FrameNavigation.Source
@@ -455,6 +456,7 @@ final class InlineFrameDocument {
         }
         if let prepared, let child = prepared.takePage() {
             if let timing = prepared.timing { parent.scripts?.performance.recordResource(timing) }
+            page.unload(session: session)
             page.close()
             page = child
             page.embeddingFrame = self

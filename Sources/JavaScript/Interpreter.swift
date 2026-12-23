@@ -1470,7 +1470,8 @@ final class JSInterpreter {
         case .number(let value): !value.isNaN && value != 0
         case .bigInt(let value): value != .zero
         case .string(let value): !value.isEmpty
-        case .object, .symbol: true
+        case .object(let object): !object.isHTMLDDA
+        case .symbol: true
         }
     }
 
@@ -1661,7 +1662,8 @@ final class JSInterpreter {
         case .bigInt: "bigint"
         case .string: "string"
         case .symbol: "symbol"
-        case .object(let object): object.callable == nil ? "object" : "function"
+        case .object(let object):
+            object.callable == nil ? "object" : object.isHTMLDDA ? "undefined" : "function"
         }
     }
 
@@ -1708,6 +1710,9 @@ final class JSInterpreter {
             return try isLooselyEqual(try toPrimitive(left), right)
         case (.number, .object), (.bigInt, .object), (.string, .object), (.symbol, .object):
             return try isLooselyEqual(left, try toPrimitive(right))
+        case (.object(let object), .undefined), (.object(let object), .null),
+            (.undefined, .object(let object)), (.null, .object(let object)):
+            return object.isHTMLDDA
         default: return JSInterpreter.isStrictlyEqual(left, right)
         }
     }

@@ -17,14 +17,22 @@ extension ScriptBridge {
         "pointerleave", "pointermove", "pointerout", "pointerover", "pointerup",
         "beforeinput", "input", "change", "click", "reset", "invalid", "submit", "formdata", "select",
         "cancel", "close",
-        "selectionchange", "scroll",
+        "selectionchange", "selectstart", "scroll", "scrollend", "securitypolicyviolation", "toggle",
         "copy", "cut", "paste", "slotchange",
         "compositionstart", "compositionupdate", "compositionend",
         "animationstart", "animationiteration", "animationend", "animationcancel",
         "transitionrun", "transitionstart", "transitionend", "transitioncancel",
     ]
 
-    private static let documentEventHandlerTypes = globalEventHandlerTypes + ["visibilitychange"]
+    /// HTML §8.1.8.2.1, WindowEventHandlers. `body` and `frameset` reflect them onto their window.
+    /// The pagereveal, pageswap and printing events have no source here.
+    static let windowEventHandlerTypes = [
+        "beforeunload", "hashchange", "languagechange", "message", "messageerror", "offline", "online",
+        "pagehide", "pageshow", "popstate", "rejectionhandled", "storage", "unhandledrejection", "unload",
+    ]
+
+    private static let documentEventHandlerTypes =
+        globalEventHandlerTypes + ["readystatechange", "visibilitychange"]
     private static let elementEventHandlerSchema = JSLazyPropertySchema(
         globalEventHandlerTypes.map { JSString("on" + $0) }
     )
@@ -32,27 +40,33 @@ extension ScriptBridge {
         documentEventHandlerTypes.map { JSString("on" + $0) }
     )
     static let contentHandlerNames = Set(globalEventHandlerTypes.map { "on" + $0 })
+    private static let windowContentHandlerNames = Set(windowEventHandlerTypes.map { "on" + $0 })
+
+    private static func reflectsWindowHandlers(_ element: Node) -> Bool {
+        element.namespace == .html && (element.tag == "body" || element.tag == "frameset")
+    }
+
+    private static func isContentHandler(_ name: String, on element: Node) -> Bool {
+        name.utf8.starts(with: "on".utf8)
+            && (contentHandlerNames.contains(name)
+                || reflectsWindowHandlers(element) && windowContentHandlerNames.contains(name))
+    }
 
     static func hasContentHandler(_ element: Node) -> Bool {
         guard element.namespace == .html || element.namespace == .svg else { return false }
         for entry in element.attributeList.entries where entry.name.prefix == nil {
-            let name = entry.name.localName
-            if name.utf8.starts(with: "on".utf8), contentHandlerNames.contains(name) {
-                return true
-            }
+            if isContentHandler(entry.name.localName, on: element) { return true }
         }
         return false
     }
 
     private func handlerTarget(_ type: String, on element: Node) -> DOMEventTarget? {
-        if element.namespace == .html, element.tag == "body" || element.tag == "frameset" {
-            switch type {
-            case "blur", "error", "focus", "load", "resize", "scroll":
-                return element.nodeDocument === document ? windowTarget : nil
-            default: break
-            }
+        guard Self.reflectsWindowHandlers(element) else { return element }
+        switch type {
+        case "blur", "error", "focus", "load", "resize", "scroll": break
+        default: guard Self.windowEventHandlerTypes.contains(type) else { return element }
         }
-        return element
+        return element.nodeDocument === document ? windowTarget : nil
     }
 
     func installContentHandlers(on element: Node) {
@@ -60,7 +74,7 @@ extension ScriptBridge {
         else { return }
         for entry in element.attributeList.entries where entry.name.prefix == nil {
             let name = entry.name.localName
-            if name.utf8.starts(with: "on".utf8), Self.contentHandlerNames.contains(name) {
+            if Self.isContentHandler(name, on: element) {
                 updateContentHandler(name, on: element)
             }
         }
@@ -68,7 +82,7 @@ extension ScriptBridge {
 
     func updateContentHandler(_ name: String, on element: Node) {
         guard permitsDocumentScripts, element.namespace == .html || element.namespace == .svg,
-            Self.contentHandlerNames.contains(name)
+            Self.isContentHandler(name, on: element)
         else { return }
         let type = String(name.dropFirst(2))
         guard let target = handlerTarget(type, on: element) else { return }
@@ -79,6 +93,7 @@ extension ScriptBridge {
         guard element.nodeDocument === document else { return }
         guard policy.allowsInlineEventHandler else {
             reportHandlerDiagnostic(.scriptPolicyRejected)
+            reportInlineViolation(of: "script-src-attr", source: source, element: element)
             return
         }
         eventListeners.setContentHandler(type, on: target) { [weak self] in
@@ -166,10 +181,23 @@ extension ScriptBridge {
         )
     }
 
-    func installEventProperties(on object: JSObject, for event: DOMEvent) {
-        object.defineAccessor(
-            "relatedTarget",
-            getter: { [weak self] in self?.wrap(event.relatedTarget) ?? .null }
-        )
+    func installWindowEventHandlers(on interface: JSHostInterface, kind: WebInterface) {
+        for type in Self.windowEventHandlerTypes {
+            interface.accessor(
+                "on" + type,
+                get: { [weak self] receiver in
+                    guard let self else { return .undefined }
+                    let element = try wrappedElement(receiver, as: kind)
+                    guard let target = handlerTarget(type, on: element) else { return .null }
+                    return eventListeners.handler(type, on: target)
+                },
+                set: { [weak self] receiver, value in
+                    guard let self else { return }
+                    let element = try wrappedElement(receiver, as: kind)
+                    guard let target = handlerTarget(type, on: element) else { return }
+                    eventListeners.setHandler(type, on: target, to: value)
+                }
+            )
+        }
     }
 }

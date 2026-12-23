@@ -638,12 +638,19 @@ import Web
                     getPropertyValue: getComputedStyle(p), matches: matchMedia("all"),
                     oldValue: observer.takeRecords()[0], terminate: worker, toggle: p.classList,
                     currentNode: document.createTreeWalker(p), referenceNode: document.createNodeIterator(p),
-                    onloading: document.fonts,
+                    onloading: document.fonts, paused: document.createElement("audio"),
+                    srcObject: document.createElement("video"), start: document.createElement("video").buffered,
+                    onsourceopen: new MediaSource(), onaddsourcebuffer: new MediaSource().sourceBuffers,
+                    loaded: new ProgressEvent("x"), state: new PopStateEvent("x"), type: new Event("x"),
+                    persisted: new PageTransitionEvent("x"), violatedDirective: new SecurityPolicyViolationEvent("x"),
+                    returnValue: document.createEvent("BeforeUnloadEvent"), visible: locationbar,
+                    AddSearchProvider: external, currentTime: document.timeline, onpagehide: document.body,
                   };
                   const failures = [];
                   for (const [member, object] of Object.entries(samples)) {
                     const own = Object.getOwnPropertyNames(object).filter(name => !/^\\d+$/.test(name));
-                    if (own.join() !== (object instanceof Document ? "location" : ""))
+                    if (own.join() !== (object instanceof Document ? "location" :
+                          object instanceof Event ? "isTrusted" : ""))
                       failures.push(member + " owns " + own.slice(0, 5));
                     let holder = object;
                     while (holder && !Object.hasOwn(holder, member)) holder = Object.getPrototypeOf(holder);

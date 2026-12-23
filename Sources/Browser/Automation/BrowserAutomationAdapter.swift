@@ -113,8 +113,10 @@ final class LiveDialogCoordinator: Sendable {
         eventBus.emit(.dialogOpening(targetId: targetId, dialog: dialog))
 
         guard eventBus.hasSubscribers else {
-            let fallback = PageDialogResponse(accept: false, promptText: nil)
-            eventBus.emit(.dialogClosed(targetId: targetId, accepted: false, userInput: nil))
+            // A document that nobody answers for must not block its own navigation.
+            let accepted = request.kind == .beforeunload
+            let fallback = PageDialogResponse(accept: accepted, promptText: nil)
+            eventBus.emit(.dialogClosed(targetId: targetId, accepted: accepted, userInput: nil))
             return fallback
         }
 
@@ -134,7 +136,7 @@ final class LiveDialogCoordinator: Sendable {
                 map.removeValue(forKey: targetId)
             }
         }
-        let response = box.takeResult() ?? PageDialogResponse(accept: false, promptText: nil)
+        let response = box.takeResult() ?? PageDialogResponse(accept: request.kind == .beforeunload)
         eventBus.emit(
             .dialogClosed(
                 targetId: targetId,
@@ -1449,6 +1451,9 @@ extension Content {
             case .complete: .windowLoad(timeout: .seconds(30))
             }
 
+        guard page?.confirmUnload(session: session) != false else {
+            throw AutomationError.navigationFailed("Navigation canceled")
+        }
         let loadedPage = try await Page.loadAutomationPage(
             url,
             source: source,

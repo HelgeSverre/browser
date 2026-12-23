@@ -1,0 +1,331 @@
+import DOM
+import Foundation
+import Layout
+import Networking
+import Synchronization
+import Testing
+
+@testable import Web
+
+@Suite struct DocumentLifecycleTests {
+    private let session = BrowserSession()
+
+    private func open(
+        _ html: String,
+        options: PageAutomationOptions = PageAutomationOptions(),
+        viewport: CGSize? = nil
+    ) async throws -> Page {
+        let page = Page(html: html, url: URL(string: "https://example.org/")!)
+        page.applyAutomationOptions(options)
+        try await page.prepare(
+            session: session,
+            viewport: viewport.map { LayoutViewport(size: $0, scale: 1) }
+        )
+        #expect(page.diagnostics.isEmpty)
+        return page
+    }
+
+    /// The value of an expression, or of the promise it gives, as text.
+    private func value(_ expression: String, in page: Page) async throws -> String? {
+        let outcome = try await page.automationEvaluate(
+            expression: "Promise.resolve(\(expression)).then(String)",
+            awaitPromise: true,
+            returnByValue: true,
+            session: session,
+            timeout: .seconds(5)
+        )
+        guard case .string(let text) = outcome.result.value else { return nil }
+        return text
+    }
+
+    /// HTML §7.4.2.4 fires pagehide, visibilitychange and unload in this order, inner documents first.
+    @Test func loadingRevealsADocumentAndUnloadingHidesIt() async throws {
+        let page = try await open(
+            """
+            <body onpageshow="log.push('attribute')"><script>
+              var log = [];
+              const note = event => log.push([event.type, event.target === document, event.persisted,
+                event.bubbles, event.cancelable, document.visibilityState].join());
+              addEventListener("load", note);
+              addEventListener("pageshow", note);
+              onpagehide = note;
+              document.onvisibilitychange = note;
+              onunload = event => { note(event); alert("never shown"); };
+            </script>
+            <iframe srcdoc="<script>onunload = () => parent.log.push('inner')</script>"></iframe>
+            """
+        )
+        defer { page.close() }
+        #expect(
+            try await value("log.splice(0).join(' ')", in: page)
+                == "load,true,,false,false,visible attribute pageshow,true,false,true,true,visible"
+        )
+        page.unload(session: session)
+        let last = try await value("log.join(' ')", in: page)
+        #expect(
+            last
+                == "inner pagehide,true,false,true,true,visible "
+                + "visibilitychange,true,,true,false,hidden unload,true,,false,false,hidden"
+        )
+    }
+
+    @Test(arguments: [
+        ("onbeforeunload = () => undefined", 0), ("onbeforeunload = () => false", 1),
+        ("addEventListener('beforeunload', event => event.preventDefault())", 1),
+        ("addEventListener('beforeunload', event => { event.returnValue = 'stay' })", 1),
+    ])
+    func unloadingAsksOnlyWhenAListenerWantsTo(script: String, prompts: Int) async throws {
+        let requests = Mutex<[PageDialogKind]>([])
+        let options = PageAutomationOptions(dialogHandler: { request in
+            requests.withLock { $0.append(request.kind) }
+            return PageDialogResponse(accept: false)
+        })
+        let page = try await open("<script>\(script)</script>", options: options)
+        defer { page.close() }
+        // Without an interaction the document cannot hold the user back.
+        #expect(page.confirmUnload(session: session))
+        page.windowDocument.notifyActivation(
+            .key(KeyboardEventDetails(key: "a", code: "KeyA"), down: true),
+            at: page.frameClock()
+        )
+        #expect(page.confirmUnload(session: session, prompting: false))
+        #expect(page.confirmUnload(session: session) == (prompts == 0))
+        #expect(requests.withLock { $0 } == Array(repeating: .beforeunload, count: prompts))
+    }
+
+    @Test func documentEventsHaveTheirInterfaces() async throws {
+        let page = try await open(
+            """
+            <body><script>
+              const seen = [];
+              const check = (label, valid) => { if (!valid) seen.push(label); };
+              const before = document.createEvent("BeforeUnloadEvent");
+              before.initEvent("beforeunload", false, true);
+              check("initial", before.returnValue === "" && before instanceof Event);
+              onbeforeunload = () => 7;
+              dispatchEvent(before);
+              check("handler", before.returnValue === "7" && before.defaultPrevented);
+              const plain = new Event("beforeunload", { cancelable: true });
+              dispatchEvent(plain);
+              check("plain", !plain.defaultPrevented && plain.returnValue === true);
+              try { new BeforeUnloadEvent("beforeunload"); check("constructor"); } catch (error) {
+                check("constructor", error instanceof TypeError);
+              }
+              check("transition", new PageTransitionEvent("x", { persisted: 1 }).persisted === true &&
+                new PageTransitionEvent("x").persisted === false);
+              const violation = new SecurityPolicyViolationEvent("x",
+                { blockedURI: "inline", statusCode: 65537, lineNumber: 4, disposition: "report" });
+              check("violation", violation.blockedURI === "inline" && violation.statusCode === 1 &&
+                violation.lineNumber === 4 && violation.disposition === "report" && violation.sample === "" &&
+                new SecurityPolicyViolationEvent("x").disposition === "enforce");
+              try { new SecurityPolicyViolationEvent("x", { disposition: "other" }); check("enum"); }
+              catch (error) { check("enum", error instanceof TypeError); }
+              const state = {};
+              const pop = new PopStateEvent("x", { state });
+              check("pop", pop.state === state && !pop.hasUAVisualTransition &&
+                new PopStateEvent("x").state === null);
+              document.title = seen.join() || "clean";
+            </script>
+            """
+        )
+        defer { page.close() }
+        #expect(page.title == "clean")
+    }
+
+    /// HTML §8.1.8.2.1. The body gives its window access to these handlers.
+    @Test func bodyReflectsTheHandlersOfItsWindow() async throws {
+        let page = try await open(
+            """
+            <body onoffline="document.title += event.type"><p onoffline="0"></p><script>
+              const body = document.body;
+              const parsed = window.onoffline === body.onoffline && typeof onoffline === "function";
+              dispatchEvent(new Event("offline"));
+              const handler = () => {};
+              body.onpagehide = handler;
+              const set = window.onpagehide === handler;
+              body.onpagehide = null;
+              document.title += [parsed, set, window.onpagehide, "onoffline" in document.querySelector("p"),
+                "onreadystatechange" in document, "onscrollend" in body, "ontouchstart" in window].join();
+            </script>
+            """
+        )
+        defer { page.close() }
+        #expect(page.title == "offlinetrue,true,,false,true,true,false")
+    }
+
+    @Test func overridesOfTheNavigatorNotifyTheWindow() async throws {
+        let page = try await open(
+            """
+            <script>
+              const log = [];
+              for (const type of ["online", "offline"])
+                window["on" + type] = () => log.push(type + navigator.onLine);
+              onlanguagechange = () => log.push(navigator.language);
+              const settled = () => new Promise(resolve => setTimeout(resolve, 20));
+            </script>
+            """
+        )
+        defer { page.close() }
+        page.automationSetOffline(true)
+        page.automationSetOffline(true)
+        #expect(try await value("settled().then(() => log.splice(0))", in: page) == "offlinefalse")
+        page.automationSetOffline(false)
+        page.automationSetUserAgent(nil, acceptLanguage: "nb-NO,en;q=0.8")
+        page.automationSetUserAgent(nil, acceptLanguage: "nb-NO,en;q=0.8")
+        let expected = NetworkStatus.shared.isOnline ? "onlinetrue,nb-NO" : "nb-NO"
+        #expect(try await value("settled().then(() => log)", in: page) == expected)
+    }
+
+    @Test func scrollingEndsOnceItsPositionSettles() async throws {
+        let page = try await open(
+            """
+            <style>body { height: 4000px } #box { height: 50px; overflow: auto } p { height: 500px }</style>
+            <div id="box"><p></p></div>
+            <script>
+              const log = [];
+              const box = document.getElementById("box");
+              document.addEventListener("scrollend", event => log.push("document" + event.bubbles));
+              box.onscrollend = event => log.push("box" + event.bubbles);
+              function move() {
+                scrollTo(0, 40);
+                scrollTo(0, 90);
+                box.scrollTop = 30;
+                return new Promise(resolve => setTimeout(resolve, 400)).then(() => log.sort());
+              }
+            </script>
+            """,
+            viewport: CGSize(width: 300, height: 200)
+        )
+        defer { page.close() }
+        #expect(try await value("move()", in: page) == "boxfalse,documenttrue")
+    }
+
+    /// CSP §5.5 reports to the element, or to its document when the element has left it.
+    @Test func blockedContentReportsItsPolicy() async throws {
+        let page = Page(
+            html: """
+                <meta http-equiv="Content-Security-Policy"
+                  content="script-src 'nonce-a' 'report-sample'; connect-src 'none'">
+                <script nonce="a">
+                  const log = [];
+                  document.onsecuritypolicyviolation = event => log.push([event.target.nodeName,
+                    event.effectiveDirective, event.violatedDirective, event.blockedURI, event.sample,
+                    event.disposition, event.bubbles && event.composed,
+                    event instanceof SecurityPolicyViolationEvent].join());
+                  const settled = () => new Promise(resolve => setTimeout(resolve, 20)).then(() => log.join(" "));
+                </script>
+                <p onclick="first()"></p>
+                <script>second()</script>
+                <script nonce="a">fetch("https://other.example/x#part").catch(() => {})</script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        let reported = try await value("settled()", in: page)
+        #expect(
+            reported == "P,script-src-attr,script-src-attr,inline,first(),enforce,true,true "
+                + "SCRIPT,script-src-elem,script-src-elem,inline,second(),enforce,true,true "
+                + "#document,connect-src,connect-src,https://other.example/x,,enforce,true,true"
+        )
+    }
+
+    @Test func windowAndDocumentDescribeThePage() async throws {
+        let page = try await open(
+            """
+            <body><form name="twin"></form><p id="twin"></p><p name="ignored"></p><script>
+              const seen = [];
+              const check = (label, valid) => { if (!valid) seen.push(label); };
+              check("isolation", crossOriginIsolated === false && originAgentCluster === true);
+              status = 5;
+              check("status", status === "5");
+              check("bars", [locationbar, menubar, personalbar, scrollbars, statusbar, toolbar]
+                .every(bar => bar instanceof BarProp && bar.visible));
+              check("external", external instanceof External && external.AddSearchProvider() === undefined);
+              toolbar = 1;
+              check("replaceable", toolbar === 1);
+
+              const all = document.all;
+              check("undetectable", typeof all === "undefined" && !all && all == null && null == all &&
+                all !== undefined && (all ?? 1) === all && all === document.all);
+              check("indexed", all.length === document.getElementsByTagName("*").length &&
+                all[0] === document.documentElement && all("0") === all[0] && all.item("0") === all[0]);
+              check("named", all.twin.length === 2 && all.namedItem("twin")[0] === document.forms[0] &&
+                all("ignored") === null && all.missing === undefined);
+              check("tag", String(all) === "[object HTMLAllCollection]" && [...all].length === all.length);
+
+              check("applets", document.applets instanceof HTMLCollection && !document.applets.length);
+              check("root", document.rootElement === null);
+              const svg = new DOMParser().parseFromString(
+                "<svg xmlns='http://www.w3.org/2000/svg'/>", "image/svg+xml");
+              check("svg root", svg.rootElement === svg.documentElement && svg.rootElement);
+              check("registry", document.customElementRegistry === customElements &&
+                svg.customElementRegistry === null);
+
+              const { timeline } = document;
+              const early = timeline.currentTime;
+              const later = new DocumentTimeline({ originTime: -1000 });
+              check("timeline", timeline === document.timeline && timeline instanceof AnimationTimeline &&
+                early >= 0 && later.currentTime - early >= 1000 && svg.timeline.currentTime === null);
+
+              const isObject = value => typeof value === "function" && value.FILTER_SKIP === 3;
+              check("filter", isObject(NodeFilter) &&
+                !Object.getOwnPropertyDescriptor(window, "NodeFilter").enumerable);
+              for (const run of [() => NodeFilter(), () => new NodeFilter(), () => new TimeRanges(),
+                                 () => new WebGLObject(), () => new GeolocationPosition()]) {
+                try { run(); check(String(run)); } catch (error) { check(String(run), error instanceof TypeError); }
+              }
+              check("webgl", Object.getPrototypeOf(WebGLTexture) === WebGLObject &&
+                Object.getPrototypeOf(WebGLActiveInfo) !== WebGLObject);
+              const ranges = document.createElement("video").buffered;
+              check("ranges", ranges instanceof TimeRanges && ranges.length === 0);
+              document.title = seen.join() || "clean";
+            </script>
+            """
+        )
+        defer { page.close() }
+        #expect(page.title == "clean")
+    }
+
+    @Test func positionsHaveInterfaces() async throws {
+        let page = try await open(
+            "<p>",
+            options: PageAutomationOptions(
+                geolocation: PageGeolocationOverride(latitude: 60, longitude: 5, accuracy: 8)
+            )
+        )
+        defer { page.close() }
+        let script = """
+            new Promise(resolve => navigator.geolocation.getCurrentPosition(resolve)).then(position => {
+              const { coords } = position;
+              const json = JSON.parse(JSON.stringify(position));
+              return [position instanceof GeolocationPosition, coords instanceof GeolocationCoordinates,
+                coords === position.coords, Object.keys(position).length, coords.latitude, coords.altitude,
+                json.coords.longitude, json.coords.speed, json.timestamp === position.timestamp].join();
+            })
+            """
+        #expect(try await value(script, in: page) == "true,true,true,0,60,,5,,true")
+    }
+}
+
+@Suite struct ServerTimingTests {
+    /// Server Timing §2 and its examples of malformed fields.
+    @Test(arguments: [
+        ("cache", [ServerTiming(name: "cache")]),
+        (
+            "db;dur=53.2, app;desc=\"a \\\"b\\\", c\";dur=4",
+            [
+                ServerTiming(name: "db", duration: 53.2),
+                ServerTiming(name: "app", duration: 4, description: "a \"b\", c"),
+            ]
+        ),
+        ("a ; DUR = 2 ; dur=3 ; other", [ServerTiming(name: "a", duration: 2)]),
+        (
+            "a;dur=x;desc=one two, , b",
+            [ServerTiming(name: "a", description: "one"), ServerTiming(name: "b")]
+        ),
+    ])
+    func fieldsParse(field: String, metrics: [ServerTiming]) {
+        #expect(ServerTiming.parse(field) == metrics)
+    }
+}

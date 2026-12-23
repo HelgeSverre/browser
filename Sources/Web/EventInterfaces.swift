@@ -12,7 +12,7 @@ protocol ScriptEventTarget: JSReferenceHolder {
 /// One event identity per realm. Only the JS wrapper owns the event and the
 /// script values it references. In particular, detail can point back to the event.
 final class EventInterfaces {
-    private let context: JSContext
+    let context: JSContext
     private let clock: PerformanceClock
     private let installTrusted: (JSObject) -> Void
     private let detail = JSHostSlot("detail")
@@ -36,6 +36,8 @@ final class EventInterfaces {
     private let rejectionPromise = EventAttribute("promise")
     private let rejectionReason = EventAttribute("reason")
     private let webGLStatusMessage = EventAttribute("statusMessage")
+    private let progressFields = ["lengthComputable", "loaded", "total"].map(EventAttribute.init)
+    let documentFields = DocumentEventFields()
     private let promiseResolve: Result<(constructor: JSValue, resolve: JSCallback), Error>
     private let wrappers = NSMapTable<DOMEvent, JSObject>(
         keyOptions: [.weakMemory, .objectPointerPersonality],
@@ -48,7 +50,6 @@ final class EventInterfaces {
     var wrapNode: (DOMEventTarget?) -> JSValue = { _ in .null }
     var scrollOffset: () -> CGPoint = { .zero }
     var targetOrigin: (Node) -> CGPoint? = { _ in nil }
-    var installNativeProperties: (JSObject, DOMEvent) -> Void = { _, _ in }
     var afterCallback: () -> Void = {}
     var reportException: (Error) -> Void = { _ in }
     var reportThrownValue: ((JSValue) -> Void)?
@@ -87,6 +88,9 @@ final class EventInterfaces {
     private lazy var animationPlaybackPrototype = installEvent("AnimationPlaybackEvent")
     private lazy var mediaQueryListPrototype = installEvent("MediaQueryListEvent")
     private lazy var webGLContextPrototype = installEvent("WebGLContextEvent")
+    private(set) lazy var pageTransitionPrototype = installPageTransitionEvent()
+    private(set) lazy var beforeUnloadPrototype = installBeforeUnloadEvent()
+    private(set) lazy var violationPrototype = installSecurityPolicyViolationEvent()
     private(set) lazy var targetPrototype = installTarget()
     private(set) lazy var signalPrototype = ScriptAbortSignal.install(in: context, events: self)
     private(set) lazy var listeners = ScriptEventListeners(context: context) {
@@ -118,9 +122,8 @@ final class EventInterfaces {
                     arguments: legacy ?? [.object(object)]
                 )
             }
-            if handler, case .boolean(let flag) = result, flag == (legacy != nil) {
-                event.preventDefault()
-            }
+            guard handler, try !processBeforeUnloadResult(result, of: event, object: object) else { return }
+            if case .boolean(let flag) = result, flag == (legacy != nil) { event.preventDefault() }
         } catch {
             reportException(error)
         }
@@ -144,6 +147,7 @@ final class EventInterfaces {
         _ = closePrototype
         _ = errorPrototype
         _ = promiseRejectionPrototype
+        _ = violationPrototype
         if isWindow {
             context.globalObject.defineThrowingAccessor(
                 "event",
@@ -168,6 +172,8 @@ final class EventInterfaces {
             _ = animationPlaybackPrototype
             _ = mediaQueryListPrototype
             _ = webGLContextPrototype
+            _ = pageTransitionPrototype
+            _ = beforeUnloadPrototype
         }
     }
 
@@ -263,7 +269,6 @@ final class EventInterfaces {
         }
         bind(object, to: event, created: event.created)
         event.retainDuringDispatch(object)
-        if ui == nil && event.mediaQueryList == nil { installNativeProperties(object, event) }
         return object
     }
 
@@ -388,7 +393,7 @@ final class EventInterfaces {
         lengthComputable: Bool? = nil
     ) throws {
         try dispatch(DOMEvent(type: type), on: receiver, prototype: progressPrototype) { object in
-            Self.progress(
+            initializeProgress(
                 object,
                 computable: lengthComputable ?? (total > 0),
                 loaded: Double(loaded),
@@ -457,10 +462,9 @@ final class EventInterfaces {
         return !event.defaultPrevented
     }
 
-    private static func progress(_ object: JSObject, computable: Bool, loaded: Double, total: Double) {
-        object.defineAccessor("lengthComputable") { .boolean(computable) }
-        object.defineAccessor("loaded") { .number(loaded) }
-        object.defineAccessor("total") { .number(total) }
+    private func initializeProgress(_ object: JSObject, computable: Bool, loaded: Double, total: Double) {
+        let values: [JSValue] = [.boolean(computable), .number(loaded), .number(total)]
+        for (field, value) in zip(progressFields, values) { field.slot[object] = value }
     }
 
     func dispatch(
@@ -525,10 +529,11 @@ final class EventInterfaces {
     }
 
     func createEvent(_ name: String) throws -> JSValue {
-        enum Interface { case event, custom, ui }
+        enum Interface { case event, beforeUnload, custom, ui }
         let interface: Interface
         switch name.lowercased() {
         case "event", "events", "htmlevents": interface = .event
+        case "beforeunloadevent": interface = .beforeUnload
         case "customevent": interface = .custom
         case "uievent", "uievents": interface = .ui
         default: throw JSHostException("NotSupportedError", "Unsupported event interface")
@@ -539,12 +544,14 @@ final class EventInterfaces {
         let prototype =
             switch interface {
             case .event: eventPrototype
+            case .beforeUnload: beforeUnloadPrototype
             case .custom: customPrototype
             case .ui: uiPrototype
             }
         let object = context.makeHostObject(prototype: prototype)
         switch interface {
         case .event: break
+        case .beforeUnload: documentFields.returnValue[object] = .string("")
         case .custom: detail[object] = .null
         case .ui: try uiFields.initializeLegacy(object, in: context, view: .null, detail: .undefined)
         }
@@ -670,7 +677,7 @@ final class EventInterfaces {
                 errorFields.initialize(object, info: info, error: error)
             }
             if name == "ProgressEvent" {
-                try Self.progress(
+                try initializeProgress(
                     object,
                     computable: member("lengthComputable").isTruthy,
                     loaded: context.eventNumber(member("loaded")),
@@ -746,7 +753,10 @@ final class EventInterfaces {
             }
             return interface.prototype
         }
-        if name == "ProgressEvent" { return interface.prototype }
+        if name == "ProgressEvent" {
+            for field in progressFields { field.install(on: interface) }
+            return interface.prototype
+        }
         if name == "AnimationEvent" {
             func details(_ receiver: JSValue) throws -> AnimationEventDetails {
                 guard case .object(let object) = receiver,

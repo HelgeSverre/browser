@@ -1643,6 +1643,7 @@ public final class Page {
             network.timing?.mark(.loadEventStart, at: frameClock())
             try bridge?.windowTarget.dispatchEvent(DOMEvent(type: "load"), targetOverride: document)
             network.timing?.mark(.loadEventEnd, at: frameClock())
+            try bridge?.showPage()
             windowDocument.didLoad(at: frameClock())
             bridge?.performance.queueNavigationEntry()
         }
@@ -2178,6 +2179,7 @@ public final class Page {
             scripts.windowDocument.inbox.observe { wake.yield() }
             scripts.storageEvents.observe { wake.yield() }
             scripts.clipboardChanges.observe { wake.yield() }
+            scripts.navigatorChanges.observe { wake.yield() }
             scripts.mediaSources.observe(wake)
             scripts.workers?.observe(wake)
             scripts.canvases.observe { wake.yield() }
@@ -2193,6 +2195,7 @@ public final class Page {
                 fetching =
                     fetching || scripts.intersectionObservers.hasTargets || scripts.resizeObservers.hasTargets
                     || scripts.eventListeners.observes("scroll") || scripts.eventListeners.observes("storage")
+                    || scripts.eventListeners.observes("scrollend")
                     || windowDocument.window.hasPeers
             }
         }
@@ -3045,6 +3048,12 @@ public final class Page {
             }
             guard bridge.policy.allowsInlineScript(nonce: script.nonce, source: source) else {
                 record(.scriptPolicyRejected)
+                bridge.reportInlineViolation(
+                    of: "script-src-elem",
+                    source: source,
+                    nonce: script.nonce,
+                    element: node
+                )
                 return true
             }
             bridge.runWithCheckpoint(at: node) {
@@ -3187,6 +3196,12 @@ public final class Page {
         case .inline(let text):
             guard policy.allowsInlineScript(nonce: script.nonce, source: text) else {
                 record(.scriptPolicyRejected)
+                bridge.reportInlineViolation(
+                    of: "script-src-elem",
+                    source: text,
+                    nonce: script.nonce,
+                    element: node
+                )
                 return
             }
             source = text
@@ -3299,7 +3314,7 @@ public final class Page {
 
     func performTask(
         using bridge: ScriptBridge,
-        cookies: CookieView,
+        cookies: CookieView?,
         currentScript: Node? = nil,
         _ operation: () throws -> Void
     ) -> [ScriptCookieWrite] {

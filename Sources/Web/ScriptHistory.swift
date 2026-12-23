@@ -11,6 +11,9 @@ final class ScriptHistory {
 
     private let location: DocumentLocation
     private let popPrototype: JSObject
+    private let popState: EventAttribute
+    /// This browser shows no transition of its own while it traverses the history.
+    private let hasTransition: EventAttribute
     private var cached: (revision: UInt64, value: JSValue)?
     private let now: @Sendable () -> ContinuousClock.Instant
     private var tasks: [(deadline: ContinuousClock.Instant, task: Task)] = []
@@ -24,7 +27,30 @@ final class ScriptHistory {
     ) {
         self.location = location
         self.now = now
-        popPrototype = context.installHostInterface("PopStateEvent", inheriting: events.eventPrototype)
+        let popState = EventAttribute("state")
+        let hasTransition = EventAttribute("hasUAVisualTransition")
+        self.popState = popState
+        self.hasTransition = hasTransition
+        let popInterface = context.installHostInterface(
+            "PopStateEvent",
+            length: 1,
+            inheriting: events.eventPrototype
+        ) { [weak context, weak events] object, arguments in
+            guard let context, let events else { throw JSError.host("Context closed") }
+            let options = try events.initializeConstructedEvent(object, arguments: arguments)
+            var transition = false
+            var state = JSValue.null
+            if case .object = options {
+                transition = try context.property("hasUAVisualTransition", of: options).isTruthy
+                let value = try context.property("state", of: options)
+                if case .undefined = value {} else { state = value }
+            }
+            hasTransition.slot[object] = .boolean(transition)
+            popState.slot[object] = state
+        }
+        popState.install(on: popInterface)
+        hasTransition.install(on: popInterface)
+        popPrototype = popInterface.prototype
         location.fragmentChanged = { [weak self] old, new in
             self?.enqueue(.notify(old, new, pop: false))
         }
@@ -161,7 +187,8 @@ final class ScriptHistory {
             let state = try state(in: bridge.context)
             let event = DOMEvent(type: "popstate", bubbles: true)
             try bridge.events.dispatch(event, on: bridge.window, prototype: popPrototype) { object in
-                object.defineAccessor("state") { state }
+                popState.slot[object] = state
+                hasTransition.slot[object] = .boolean(false)
             }
         }
         if old.fragment != new.fragment {

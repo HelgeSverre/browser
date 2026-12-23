@@ -199,6 +199,9 @@ public final class JSObject: CustomStringConvertible {
     /// Intrinsic prototypes are retained by the interpreter, so releasing a
     /// reference to one cannot trigger nested object destruction.
     var isIntrinsicPrototype = false
+    /// ECMAScript B.3.6, the [[IsHTMLDDA]] slot: the object acts like `undefined` in conditions,
+    /// `typeof` and loose comparisons.
+    var isHTMLDDA = false
     /// The position that the cycle pass `graphPass` gave this object. The fields above and
     /// this one share a word, which keeps the object the size it had without them.
     var graphPosition: Int32 = 0

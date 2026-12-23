@@ -41,6 +41,8 @@ final class CustomElements {
         bridge.window.defineAccessor("customElements") { .object(instance) }
     }
 
+    var object: JSValue { registry.map(JSValue.object) ?? .null }
+
     func forget(_ node: Node) {
         let id = ObjectIdentifier(node)
         attempted.remove(id)
