@@ -84,7 +84,7 @@ final class WebGLExtensionRegistry {
     func extensionObject(
         named requested: String,
         for context: WebGLContext,
-        bridge: ScriptBridge
+        realm: CanvasRealm
     ) throws -> JSObject? {
         let table = context.isWebGL2 ? Self.canonicalByLowercaseWebGL2 : Self.canonicalByLowercaseWebGL1
         guard let canonical = table[requested.lowercased()] else { return nil }
@@ -98,7 +98,7 @@ final class WebGLExtensionRegistry {
             return existing
         }
 
-        let object = try makeExtensionObject(canonical: canonical, context: context, bridge: bridge)
+        let object = try makeExtensionObject(canonical: canonical, context: context, realm: realm)
         cachedObjects[canonical] = object
         enabledCanonicalNames.insert(canonical)
         return object
@@ -118,9 +118,9 @@ final class WebGLExtensionRegistry {
     private func makeExtensionObject(
         canonical: String,
         context gl: WebGLContext,
-        bridge: ScriptBridge
+        realm: CanvasRealm
     ) throws -> JSObject {
-        let js = bridge.context
+        let js = realm.context
         let obj = try js.makeObject()
 
         switch canonical {
@@ -129,9 +129,9 @@ final class WebGLExtensionRegistry {
                 "VERTEX_ARRAY_BINDING_OES",
                 value: .number(Double(WebGLConstants.vertexArrayBinding))
             )
-            js.defineHostMethod("createVertexArrayOES", length: 0, on: obj) { [weak gl, weak bridge] _, _ in
-                guard let gl, let bridge, !gl.isContextLost else { return .null }
-                return gl.createVertexArrayObject(in: bridge)
+            js.defineHostMethod("createVertexArrayOES", length: 0, on: obj) { [weak gl, weak realm] _, _ in
+                guard let gl, let realm, !gl.isContextLost else { return .null }
+                return gl.createVertexArrayObject(in: realm)
             }
             js.defineHostMethod("deleteVertexArrayOES", length: 1, on: obj) { [weak gl] _, args in
                 guard let gl, !gl.isContextLost else { return .undefined }
@@ -154,15 +154,15 @@ final class WebGLExtensionRegistry {
                 value: .number(Double(WebGLConstants.vertexAttribArrayDivisor))
             )
             js.defineHostMethod("drawArraysInstancedANGLE", length: 4, on: obj) {
-                [weak gl, weak bridge] _, args in
-                guard let gl, let bridge, !gl.isContextLost else { return .undefined }
+                [weak gl, weak realm] _, args in
+                guard let gl, let realm, !gl.isContextLost else { return .undefined }
                 guard args.count >= 4 else {
                     throw JSError.type("drawArraysInstancedANGLE requires 4 arguments")
                 }
-                let mode = UInt32(bitPattern: try bridge.context.int32(args[0]))
-                let first = try bridge.context.int32(args[1])
-                let count = try bridge.context.int32(args[2])
-                let primcount = try bridge.context.int32(args[3])
+                let mode = UInt32(bitPattern: try realm.context.int32(args[0]))
+                let first = try realm.context.int32(args[1])
+                let count = try realm.context.int32(args[2])
+                let primcount = try realm.context.int32(args[3])
                 guard first >= 0, count >= 0, primcount >= 0 else {
                     gl.recordError(WebGLConstants.invalidValue)
                     return .undefined
@@ -177,16 +177,16 @@ final class WebGLExtensionRegistry {
                 return .undefined
             }
             js.defineHostMethod("drawElementsInstancedANGLE", length: 5, on: obj) {
-                [weak gl, weak bridge] _, args in
-                guard let gl, let bridge, !gl.isContextLost else { return .undefined }
+                [weak gl, weak realm] _, args in
+                guard let gl, let realm, !gl.isContextLost else { return .undefined }
                 guard args.count >= 5 else {
                     throw JSError.type("drawElementsInstancedANGLE requires 5 arguments")
                 }
-                let mode = UInt32(bitPattern: try bridge.context.int32(args[0]))
-                let count = try bridge.context.int32(args[1])
-                let type = UInt32(bitPattern: try bridge.context.int32(args[2]))
-                let offset = Int(try bridge.context.number(args[3]).rounded(.towardZero))
-                let primcount = try bridge.context.int32(args[4])
+                let mode = UInt32(bitPattern: try realm.context.int32(args[0]))
+                let count = try realm.context.int32(args[1])
+                let type = UInt32(bitPattern: try realm.context.int32(args[2]))
+                let offset = Int(try realm.context.number(args[3]).rounded(.towardZero))
+                let primcount = try realm.context.int32(args[4])
                 guard count >= 0, offset >= 0, primcount >= 0 else {
                     gl.recordError(WebGLConstants.invalidValue)
                     return .undefined
@@ -202,13 +202,13 @@ final class WebGLExtensionRegistry {
                 return .undefined
             }
             js.defineHostMethod("vertexAttribDivisorANGLE", length: 2, on: obj) {
-                [weak gl, weak bridge] _, args in
-                guard let gl, let bridge, !gl.isContextLost else { return .undefined }
+                [weak gl, weak realm] _, args in
+                guard let gl, let realm, !gl.isContextLost else { return .undefined }
                 guard args.count >= 2 else {
                     throw JSError.type("vertexAttribDivisorANGLE requires 2 arguments")
                 }
-                let index = UInt32(bitPattern: try bridge.context.int32(args[0]))
-                let divisor = UInt32(bitPattern: try bridge.context.int32(args[1]))
+                let index = UInt32(bitPattern: try realm.context.int32(args[0]))
+                let divisor = UInt32(bitPattern: try realm.context.int32(args[1]))
                 gl.backend.vertexAttribDivisor(index: index, divisor: divisor)
                 return .undefined
             }
@@ -241,12 +241,12 @@ final class WebGLExtensionRegistry {
                 "MAX_DRAW_BUFFERS_WEBGL",
                 value: .number(Double(WebGLConstants.maxDrawBuffers))
             )
-            js.defineHostMethod("drawBuffersWEBGL", length: 1, on: obj) { [weak gl, weak bridge] _, args in
-                guard let gl, let bridge, !gl.isContextLost else { return .undefined }
+            js.defineHostMethod("drawBuffersWEBGL", length: 1, on: obj) { [weak gl, weak realm] _, args in
+                guard let gl, let realm, !gl.isContextLost else { return .undefined }
                 guard let first = args.first else { throw JSError.type("drawBuffersWEBGL requires an array") }
                 var buffers: [UInt32] = []
-                let ok = try bridge.context.forEachIterable(first) { item in
-                    buffers.append(UInt32(bitPattern: try bridge.context.int32(item)))
+                let ok = try realm.context.forEachIterable(first) { item in
+                    buffers.append(UInt32(bitPattern: try realm.context.int32(item)))
                 }
                 guard ok else { throw JSError.type("drawBuffersWEBGL requires an iterable sequence") }
                 gl.backend.drawBuffers(buffers)

@@ -1,13 +1,11 @@
 import CoreGraphics
-import DOM
 import Graphics
 import JavaScript
 
 /// Backing state for a WebGL 1.0 or WebGL 2.0 `<canvas>` rendering context.
-final class WebGLContext: CanvasBackingContext, DOMMutationObserver {
-    weak var node: Node?
-    weak var bridge: ScriptBridge?
-    private weak var registration: DOMMutationRegistration?
+final class WebGLContext: CanvasBackingContext {
+    let surface: any CanvasSurface
+    private weak var realm: CanvasRealm?
 
     private(set) var backend: WebGLBackend
     let isWebGL2: Bool
@@ -48,12 +46,12 @@ final class WebGLContext: CanvasBackingContext, DOMMutationObserver {
     var drawingBufferHeight: Int { isContextLost ? 0 : backend.drawingBufferHeight }
 
     init?(
-        node: Node,
-        bridge: ScriptBridge,
+        surface: any CanvasSurface,
+        realm: CanvasRealm,
         attributes: WebGLAttributes,
         isWebGL2: Bool
     ) {
-        let size = CanvasDimensions(node)
+        let size = surface.dimensions
         guard
             let backend = WebGLBackend(
                 width: size.width,
@@ -64,16 +62,11 @@ final class WebGLContext: CanvasBackingContext, DOMMutationObserver {
         else {
             return nil
         }
-        self.node = node
-        self.bridge = bridge
+        self.surface = surface
+        self.realm = realm
         self.backend = backend
         self.attributes = attributes
         self.isWebGL2 = isWebGL2
-        self.registration =
-            node.observeMutations(
-                self,
-                options: .init(attributes: true, attributeFilter: ["width", "height"])
-            ).registration
     }
 
     // MARK: - CanvasBackingContext
@@ -83,14 +76,15 @@ final class WebGLContext: CanvasBackingContext, DOMMutationObserver {
         return backend.snapshotCGImage()
     }
 
+    func discardImage() { didPresentFrame() }
+
     func didPresentFrame() {
         guard !isContextLost else { return }
         backend.markPresented()
     }
 
     func close() {
-        if let registration { node?.removeMutationRegistration(registration) }
-        registration = nil
+        surface.close()
         clearBindings()
         extensions.reset()
         backend.close()
@@ -117,16 +111,12 @@ final class WebGLContext: CanvasBackingContext, DOMMutationObserver {
         extensions.visitCached(alongside: contextObject, in: &graph)
     }
 
-    // MARK: - DOMMutationObserver
-
-    func enqueueMutation(_ mutation: DOMMutation) {
-        guard !isContextLost, let node else { return }
-        let size = CanvasDimensions(node)
+    func canvasDidResize() {
+        guard !isContextLost else { return }
+        let size = surface.dimensions
         backend.resize(width: size.width, height: size.height)
-        bridge?.needsLayout = true
+        surface.didPaint()
     }
-
-    func registerTransientMutationNode(_ node: Node) {}
 
     // MARK: - Error Queue
 
@@ -163,10 +153,10 @@ final class WebGLContext: CanvasBackingContext, DOMMutationObserver {
         canRestoreContext = false
         clearBindings()
         backend.close()
-        bridge?.needsLayout = true
+        surface.didPaint()
 
-        if let node, let bridge, case .object(let canvasObj) = bridge.wrap(node) {
-            let notCanceled = try bridge.events.dispatchWebGLContextEvent(
+        if let realm, case .object(let canvasObj) = surface.object {
+            let notCanceled = try realm.events.dispatchWebGLContextEvent(
                 "webglcontextlost",
                 on: canvasObj,
                 statusMessage: "",
@@ -181,11 +171,11 @@ final class WebGLContext: CanvasBackingContext, DOMMutationObserver {
             recordError(WebGLConstants.invalidOperation)
             return
         }
-        guard canRestoreContext, let node, let bridge else {
+        guard canRestoreContext, let realm else {
             recordError(WebGLConstants.invalidOperation)
             return
         }
-        let size = CanvasDimensions(node)
+        let size = surface.dimensions
         guard
             let recreated = WebGLBackend(
                 width: size.width,
@@ -204,10 +194,10 @@ final class WebGLContext: CanvasBackingContext, DOMMutationObserver {
         isContextLost = false
         contextLostErrorPending = false
         canRestoreContext = false
-        bridge.needsLayout = true
+        surface.didPaint()
 
-        if case .object(let canvasObj) = bridge.wrap(node) {
-            try bridge.events.dispatchWebGLContextEvent(
+        if case .object(let canvasObj) = surface.object {
+            try realm.events.dispatchWebGLContextEvent(
                 "webglcontextrestored",
                 on: canvasObj,
                 statusMessage: "",
@@ -236,7 +226,7 @@ final class WebGLContext: CanvasBackingContext, DOMMutationObserver {
 
     func didMutateDrawFramebuffer() {
         if isDefaultDrawFramebufferBound {
-            bridge?.needsLayout = true
+            surface.didPaint()
         }
     }
 
@@ -278,10 +268,10 @@ final class WebGLContext: CanvasBackingContext, DOMMutationObserver {
 
     // MARK: - Shared VAO Helpers (used by WebGL 2 & OES_vertex_array_object)
 
-    func createVertexArrayObject(in bridge: ScriptBridge) -> JSValue {
+    func createVertexArrayObject(in realm: CanvasRealm) -> JSValue {
         let handle = backend.createVertexArray()
         guard handle != 0 else { return .null }
-        let obj = bridge.context.makeHostObject(prototype: bridge.canvases.webgl.types.vertexArrayObject)
+        let obj = realm.context.makeHostObject(prototype: realm.webgl.types.vertexArrayObject)
         obj.hostState = WebGLVertexArrayObjectState(handle: handle, context: self)
         return .object(obj)
     }

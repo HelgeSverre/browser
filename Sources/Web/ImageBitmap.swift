@@ -65,6 +65,8 @@ package final class ImageBitmapState: JSHostCloneableTransferable {
 
 /// HTML §9.10 `ImageBitmap` and `createImageBitmap()`.
 enum ImageBitmap {
+    private static let prototypeSlot = JSHostSlot("ImageBitmap prototype")
+
     private enum Orientation {
         case fromImage
         case none
@@ -213,6 +215,7 @@ enum ImageBitmap {
                 return .undefined
             }
         }
+        prototypeSlot[context.globalObject] = .object(prototype)
         context.registerClonePrototype(for: ImageBitmapState.Snapshot.self) { _ in prototype }
 
         let create = context.makeHostFunction("createImageBitmap", length: 1) { [weak context] arguments in
@@ -220,9 +223,7 @@ enum ImageBitmap {
             let promise = try context.makePromise()
             do {
                 let state = try createBitmap(arguments: arguments, in: context)
-                let object = context.makeHostObject(prototype: prototype)
-                object.hostState = state
-                try context.resolve(promise, with: .object(object))
+                try context.resolve(promise, with: .object(try make(state, in: context)))
             } catch {
                 try context.reject(promise, because: error)
             }
@@ -230,6 +231,15 @@ enum ImageBitmap {
         }
         context.globalObject["createImageBitmap"] = .object(create)
         return prototype
+    }
+
+    static func make(_ state: ImageBitmapState, in context: JSContext) throws -> JSObject {
+        guard case .object(let prototype)? = prototypeSlot[context.globalObject] else {
+            throw JSError.host("ImageBitmap is not installed")
+        }
+        let object = context.makeHostObject(prototype: prototype)
+        object.hostState = state
+        return object
     }
 
     private static func createBitmap(arguments: [JSValue], in context: JSContext) throws -> ImageBitmapState {
@@ -301,6 +311,12 @@ enum ImageBitmap {
                 throw JSHostException("InvalidStateError", "The source ImageBitmap is closed")
             }
             return (image, bitmap.originClean)
+        }
+        if let canvas = object.hostState as? OffscreenCanvas {
+            guard let snapshot = canvas.snapshot() else {
+                throw JSHostException("InvalidStateError", "The OffscreenCanvas has no pixels")
+            }
+            return snapshot
         }
         if let node = object.hostState as? Node, node.namespace == .html,
             let bridge = context.hostObjectCache as? ScriptBridge

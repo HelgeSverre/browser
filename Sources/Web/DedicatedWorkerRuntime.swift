@@ -62,6 +62,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         private var workers: WorkerHost?
         private var textEncoding: TextEncodingInstaller?
         private var webAssembly: WebAssemblyHost?
+        private var canvases: CanvasRealm?
         private let clock = PerformanceClock()
         private let hasDocumentOwner: @Sendable () -> Bool
         private lazy var animationFrames = ScriptAnimationFrames(clock: clock, supported: hasDocumentOwner)
@@ -112,6 +113,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             -> DedicatedWorkerTaskResult
         {
             try checkpoint(in: context, stopped: stopped)
+            canvases?.sendFrames()
             return stopped() ? .terminated : .value(result)
         }
 
@@ -254,6 +256,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             events = nil
             textEncoding = nil
             webAssembly = nil
+            canvases = nil
             performance = nil
             trustedTypes = nil
             context?.invalidate()
@@ -296,7 +299,13 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                 isSecureContext: isSecureContext,
                 allowsHighEntropyValues: allowsHighEntropyValues
             )
-            _ = ImageData.install(in: context)
+            canvases = CanvasRealm(
+                in: context,
+                events: interfaces,
+                matrixPrototype: shared.matrixPrototype,
+                blobPrototype: fetches.bodyPrototypes!.blob,
+                isWindow: false
+            )
             textEncoding = shared.textEncoding
             webAssembly = shared.webAssembly
             performance = shared.performance

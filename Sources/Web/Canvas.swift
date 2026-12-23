@@ -7,17 +7,55 @@ import Graphics
 import JavaScript
 import Layout
 
-/// The bitmap's natural dimensions are independent of CSS sizing. HTML's
-/// non-negative integer parser accepts a leading plus and ignores trailing text.
-struct CanvasDimensions {
+/// The bitmap's natural dimensions are independent of CSS sizing.
+struct CanvasDimensions: Equatable {
     let width: Int
     let height: Int
     var size: CGSize { CGSize(width: width, height: height) }
+    var isEmpty: Bool { width <= 0 || height <= 0 }
 
+    init(width: Int, height: Int) {
+        self.width = width
+        self.height = height
+    }
+
+    /// HTML's non-negative integer parser accepts a leading plus and ignores trailing text.
     init(_ node: Node) {
         width = node.nonNegativeInteger("width") ?? 300
         height = node.nonNegativeInteger("height") ?? 150
     }
+
+    /// The pixels of a canvas nothing has been drawn on.
+    var blankImage: CGImage? {
+        guard DecodedImage.canRepresentRGBA(width: width, height: height),
+            let space = CGColorSpace(name: CGColorSpace.sRGB),
+            let provider = CGDataProvider(data: Data(count: width * height * 4) as CFData)
+        else { return nil }
+        let format = CGBitmapInfo(
+            rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        )
+        return CGImage(
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: width * 4,
+            space: space,
+            bitmapInfo: format,
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: true,
+            intent: .defaultIntent
+        )
+    }
+}
+
+/// The current pixels of a canvas, or nil when it has none.
+func canvasSnapshot(_ backing: (any CanvasBackingContext)?, size: CanvasDimensions) -> (
+    image: CGImage, originClean: Bool
+)? {
+    guard !size.isEmpty, let image = backing?.snapshotImage() ?? size.blankImage else { return nil }
+    return (image, backing?.originClean ?? true)
 }
 
 private final class CanvasPatternState {
@@ -409,10 +447,25 @@ private struct CanvasTextLayout {
     }
 }
 
+/// The canvas that a rendering context draws to.
+protocol CanvasSurface: AnyObject {
+    var dimensions: CanvasDimensions { get }
+    /// The value of the context's `canvas` attribute.
+    var object: JSValue { get }
+    /// What a text direction of "inherit" resolves to.
+    var textDirection: String { get }
+    var backing: (any CanvasBackingContext)? { get set }
+    func didPaint()
+    func close()
+}
+
 /// Shared lifecycle and snapshot contract implemented by 2D and WebGL canvas contexts.
 protocol CanvasBackingContext: AnyObject {
     var originClean: Bool { get }
     func snapshotImage() -> CGImage?
+    /// Replaces the bitmap with a transparent one and keeps the drawing state.
+    func discardImage()
+    func canvasDidResize()
     func didPresentFrame()
     func close()
     func visitReferences(contextObject: JSObject, in graph: inout JSReferenceGraph)
@@ -420,9 +473,10 @@ protocol CanvasBackingContext: AnyObject {
 
 /// A dimension assignment resets the backing store synchronously, including
 /// assignments of the current value and changes made with setAttribute.
-private final class CanvasContext: CanvasBackingContext, DOMMutationObserver, CanvasPathOwner {
-    weak var node: Node?
-    private weak var registration: DOMMutationRegistration?
+private class CanvasContext: CanvasBackingContext, CanvasPathOwner {
+    class var interfaceName: String { "CanvasRenderingContext2D" }
+
+    let surface: any CanvasSurface
     var bitmap: CanvasBitmap?
     var originClean = true
     let willReadFrequently: Bool
@@ -431,25 +485,23 @@ private final class CanvasContext: CanvasBackingContext, DOMMutationObserver, Ca
     var path = CGMutablePath()
     var pathTransform: CGAffineTransform { state.transform }
 
-    init(node: Node, willReadFrequently: Bool) {
-        self.node = node
+    init(surface: any CanvasSurface, willReadFrequently: Bool) {
+        self.surface = surface
         self.willReadFrequently = willReadFrequently
-        registration =
-            node.observeMutations(
-                self,
-                options: .init(attributes: true, attributeFilter: ["width", "height"])
-            ).registration
     }
 
     func snapshotImage() -> CGImage? {
         bitmap?.image
     }
 
+    func discardImage() {
+        bitmap = nil
+        originClean = true
+    }
+
     func didPresentFrame() {}
 
-    func close() {
-        if let registration { node?.removeMutationRegistration(registration) }
-    }
+    func close() { surface.close() }
 
     func visitReferences(contextObject: JSObject, in graph: inout JSReferenceGraph) {
         func visit(_ drawing: CanvasDrawingState) {
@@ -464,20 +516,16 @@ private final class CanvasContext: CanvasBackingContext, DOMMutationObserver, Ca
         for saved in stack { visit(saved) }
     }
 
-    func enqueueMutation(_ mutation: DOMMutation) {
-        bitmap = nil
-        originClean = true
+    func canvasDidResize() {
+        discardImage()
         state = CanvasDrawingState()
         stack.removeAll()
         path = CGMutablePath()
     }
 
-    func registerTransientMutationNode(_ node: Node) {}
-
     func ensureBitmap() -> CanvasBitmap? {
-        guard let node else { return nil }
         if let bitmap { return bitmap }
-        let size = CanvasDimensions(node)
+        let size = surface.dimensions
         guard let created = CanvasBitmap(width: size.width, height: size.height) else { return nil }
         bitmap = created
         return created
@@ -511,31 +559,52 @@ private final class CanvasContext: CanvasBackingContext, DOMMutationObserver, Ca
         )
     }
 
-    static func from(_ receiver: JSValue) throws -> CanvasContext {
-        guard case .object(let object) = receiver, let state = object.hostState as? CanvasContext else {
-            throw JSError.type("Expected a CanvasRenderingContext2D")
+    static func from(_ receiver: JSValue) throws -> Self {
+        guard case .object(let object) = receiver, let state = object.hostState as? Self else {
+            throw JSError.type("Expected an instance of \(interfaceName)")
         }
         return state
     }
 }
 
-final class CanvasBindings {
-    private unowned let bridge: ScriptBridge
-    private let contextPrototype: JSObject
-    private let patternPrototype: JSObject
-    private let gradientPrototype: JSObject
-    private let imagePrototype: JSObject
-    private var captureTrackPrototype: JSObject?
-    let webgl: WebGLBindings
-    private var contexts: [ObjectIdentifier: JSObject] = [:]
-    private var captures: [UUID: CanvasCaptureSource] = [:]
+/// The two interfaces share their members, but neither accepts the other's receivers.
+private final class ElementCanvasContext: CanvasContext {}
 
-    init(_ bridge: ScriptBridge) {
-        self.bridge = bridge
-        CanvasPath2D.install(in: bridge.context)
-        imagePrototype = ImageData.install(in: bridge.context)
-        webgl = WebGLBindings(bridge)
-        let textMetricsPrototype = bridge.context.installHostInterface("TextMetrics") { metrics in
+private final class OffscreenCanvasContext: CanvasContext {
+    override class var interfaceName: String { "OffscreenCanvasRenderingContext2D" }
+}
+
+/// The canvas interfaces of one realm. A document and a worker install the same drawing code.
+final class CanvasRealm {
+    unowned let context: JSContext
+    unowned let events: EventInterfaces
+    let matrixPrototype: JSObject
+    let blobPrototype: JSObject
+    private var patternPrototype: JSObject!
+    private var gradientPrototype: JSObject!
+    private var elementContextPrototype: JSObject?
+    private var offscreenContextPrototype: JSObject!
+    private let imagePrototype: JSObject
+    private(set) var offscreenPrototype: JSObject!
+    private(set) var webgl: WebGLBindings!
+    /// Offscreen canvases with a frame that their placeholder element has not received.
+    private var painted: [OffscreenCanvas] = []
+
+    init(
+        in context: JSContext,
+        events: EventInterfaces,
+        matrixPrototype: JSObject,
+        blobPrototype: JSObject,
+        isWindow: Bool
+    ) {
+        self.context = context
+        self.events = events
+        self.matrixPrototype = matrixPrototype
+        self.blobPrototype = blobPrototype
+        CanvasPath2D.install(in: context)
+        imagePrototype = ImageData.install(in: context)
+        webgl = WebGLBindings(self)
+        let textMetricsPrototype = context.installHostInterface("TextMetrics") { metrics in
             let properties: [(String, (CanvasTextMetrics) -> Double)] = [
                 ("width", { $0.width }),
                 ("actualBoundingBoxLeft", { $0.actualBoundingBoxLeft }),
@@ -561,22 +630,22 @@ final class CanvasBindings {
                 }
             }
         }
-        patternPrototype = bridge.context.installHostInterface("CanvasPattern") { pattern in
-            pattern.method("setTransform", length: 0) { [weak bridge] receiver, arguments in
-                guard let bridge else { return .undefined }
+        patternPrototype = context.installHostInterface("CanvasPattern") { pattern in
+            pattern.method("setTransform", length: 0) { [weak self] receiver, arguments in
+                guard let self else { return .undefined }
                 let state = try CanvasPatternState.from(receiver)
                 if let transform = try DOMMatrixValue.affineTransform(
                     arguments.first ?? .undefined,
-                    in: bridge.context
+                    in: self.context
                 ) {
                     state.transform = transform
                 }
                 return .undefined
             }
         }
-        gradientPrototype = bridge.context.installHostInterface("CanvasGradient") { gradient in
-            gradient.method("addColorStop", length: 2) { [weak bridge] receiver, arguments in
-                guard let bridge else { return .undefined }
+        gradientPrototype = context.installHostInterface("CanvasGradient") { gradient in
+            gradient.method("addColorStop", length: 2) { [weak self] receiver, arguments in
+                guard let self else { return .undefined }
                 guard case .object(let object) = receiver,
                     let state = object.hostState as? CanvasGradient
                 else {
@@ -585,11 +654,11 @@ final class CanvasBindings {
                 guard arguments.count >= 2 else {
                     throw JSError.type("addColorStop requires an offset and color")
                 }
-                let offset = try bridge.context.number(arguments[0])
+                let offset = try self.context.number(arguments[0])
                 guard offset.isFinite else {
                     throw JSError.type("Canvas gradient offset must be finite")
                 }
-                let color = try bridge.context.string(arguments[1])
+                let color = try self.context.string(arguments[1])
                 guard (0...1).contains(offset) else {
                     throw JSHostException("IndexSizeError", "Canvas gradient offset must be between 0 and 1")
                 }
@@ -600,122 +669,194 @@ final class CanvasBindings {
                 return .undefined
             }
         }
-        contextPrototype = bridge.context.installHostInterface("CanvasRenderingContext2D") { context in
-            context.getter("canvas") { [weak bridge] receiver in
-                try bridge?.wrap(CanvasContext.from(receiver).node) ?? .null
+        func installContext<Context: CanvasContext>(_: Context.Type) -> JSObject {
+            context.installHostInterface(Context.interfaceName) { interface in
+                installMembers(for: Context.self, on: interface, textMetricsPrototype: textMetricsPrototype)
             }
-            Self.installStateProperties(on: context, bridge: bridge)
-            Self.installStateMethods(on: context, bridge: bridge)
-            Self.installTransformMethods(on: context, bridge: bridge)
-            Self.installRectAndPathMethods(on: context, bridge: bridge)
-            Self.installTextMethods(on: context, bridge: bridge, textMetricsPrototype: textMetricsPrototype)
-            context.method("createPattern", length: 2) { [weak bridge] receiver, arguments in
-                _ = try CanvasContext.from(receiver)
-                return try bridge?.canvases.createPattern(arguments) ?? .null
-            }
-            context.method("createLinearGradient", length: 4) { [weak bridge] receiver, arguments in
-                guard let bridge else { return .undefined }
-                _ = try CanvasContext.from(receiver)
-                return try bridge.canvases.createGradient(arguments, radial: false)
-            }
-            context.method("createRadialGradient", length: 6) { [weak bridge] receiver, arguments in
-                guard let bridge else { return .undefined }
-                _ = try CanvasContext.from(receiver)
-                return try bridge.canvases.createGradient(arguments, radial: true)
-            }
-            context.method("createImageData", length: 1) { [weak bridge] receiver, arguments in
-                _ = try CanvasContext.from(receiver)
-                return try bridge?.canvases.createImageData(arguments) ?? .undefined
-            }
-            context.method("drawImage", length: 3) { [weak bridge] receiver, arguments in
-                let target = try CanvasContext.from(receiver)
-                try bridge?.canvases.drawImage(arguments, into: target)
-                return .undefined
-            }
-            context.method("getImageData", length: 4) { [weak bridge] receiver, arguments in
-                let target = try CanvasContext.from(receiver)
-                return try bridge?.canvases.getImageData(arguments, from: target) ?? .undefined
-            }
-            context.method("putImageData", length: 3) { [weak bridge] receiver, arguments in
-                let target = try CanvasContext.from(receiver)
-                try bridge?.canvases.putImageData(arguments, into: target)
-                return .undefined
-            }
+        }
+        if isWindow { elementContextPrototype = installContext(ElementCanvasContext.self) }
+        offscreenContextPrototype = installContext(OffscreenCanvasContext.self)
+        offscreenPrototype = OffscreenCanvas.install(in: self)
+        events.ports.canvases = self
+    }
+
+    private func installMembers<Context: CanvasContext>(
+        for _: Context.Type,
+        on context: JSHostInterface,
+        textMetricsPrototype: JSObject
+    ) {
+        context.getter("canvas") { try Context.from($0).surface.object }
+        Self.installStateProperties(for: Context.self, on: context, realm: self)
+        Self.installStateMethods(for: Context.self, on: context, realm: self)
+        Self.installTransformMethods(for: Context.self, on: context, realm: self)
+        Self.installRectAndPathMethods(for: Context.self, on: context, realm: self)
+        Self.installTextMethods(
+            for: Context.self,
+            on: context,
+            realm: self,
+            textMetricsPrototype: textMetricsPrototype
+        )
+        context.method("createPattern", length: 2) { [weak self] receiver, arguments in
+            _ = try Context.from(receiver)
+            return try self?.createPattern(arguments) ?? .null
+        }
+        context.method("createLinearGradient", length: 4) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            _ = try Context.from(receiver)
+            return try self.createGradient(arguments, radial: false)
+        }
+        context.method("createRadialGradient", length: 6) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            _ = try Context.from(receiver)
+            return try self.createGradient(arguments, radial: true)
+        }
+        context.method("createImageData", length: 1) { [weak self] receiver, arguments in
+            _ = try Context.from(receiver)
+            return try self?.createImageData(arguments) ?? .undefined
+        }
+        context.method("drawImage", length: 3) { [weak self] receiver, arguments in
+            let target = try Context.from(receiver)
+            try self?.drawImage(arguments, into: target)
+            return .undefined
+        }
+        context.method("getImageData", length: 4) { [weak self] receiver, arguments in
+            let target = try Context.from(receiver)
+            return try self?.getImageData(arguments, from: target) ?? .undefined
+        }
+        context.method("putImageData", length: 3) { [weak self] receiver, arguments in
+            let target = try Context.from(receiver)
+            try self?.putImageData(arguments, into: target)
+            return .undefined
         }
     }
 
-    /// Installs the Web IDL subtype eagerly, so feature detection is stable
-    /// before a page creates its first canvas capture stream.
-    func installCaptureTrack(inheriting trackPrototype: JSObject) {
-        guard captureTrackPrototype == nil else { return }
-        let prototype = bridge.context.installHostInterface(
-            "CanvasCaptureMediaStreamTrack",
-            inheriting: trackPrototype
-        ) { interface in
-            interface.getter("canvas") { receiver in
-                let (object, track) = try ScriptMediaTrack.require(receiver)
-                guard track.kind == .video,
-                    let canvas = ScriptMedia.canvasCaptureElementSlot[object]
-                else {
-                    throw JSError.type("Expected a CanvasCaptureMediaStreamTrack receiver")
-                }
-                return canvas
+    /// The context for a canvas whose context mode is `existing`, or null when the
+    /// canvas has another mode or the type is unsupported.
+    func context(
+        _ type: String,
+        existing: JSObject?,
+        options: JSValue?,
+        surface: () -> any CanvasSurface
+    ) throws -> JSObject? {
+        switch type {
+        case "2d":
+            if let existing { return existing.hostState is CanvasContext ? existing : nil }
+            var willReadFrequently = false
+            if case .object? = options, let options {
+                willReadFrequently = try context.property("willReadFrequently", of: options).isTruthy
             }
-            interface.method("requestFrame", length: 0) { receiver, _ in
-                let (_, track) = try ScriptMediaTrack.require(receiver)
-                guard let source = track.captureSource as? CanvasCaptureSource else {
-                    throw JSHostException("InvalidStateError", "The canvas capture track has ended")
-                }
-                try source.requestFrame()
-                return .undefined
+            let surface = surface()
+            let object: JSObject
+            if surface is OffscreenSurface {
+                object = context.makeHostObject(prototype: offscreenContextPrototype)
+                object.hostState = OffscreenCanvasContext(
+                    surface: surface,
+                    willReadFrequently: willReadFrequently
+                )
+            } else {
+                guard let elementContextPrototype else { return nil }
+                object = context.makeHostObject(prototype: elementContextPrototype)
+                object.hostState = ElementCanvasContext(
+                    surface: surface,
+                    willReadFrequently: willReadFrequently
+                )
             }
+            surface.backing = object.hostState as? any CanvasBackingContext
+            return object
+        case "webgl", "experimental-webgl", "webgl2":
+            let isWebGL2 = type == "webgl2"
+            if let existing {
+                return (existing.hostState as? WebGLContext)?.isWebGL2 == isWebGL2 ? existing : nil
+            }
+            let attributes = try WebGLBindings.parseAttributes(options, in: context)
+            let surface = surface()
+            guard
+                let state = WebGLContext(
+                    surface: surface,
+                    realm: self,
+                    attributes: attributes,
+                    isWebGL2: isWebGL2
+                )
+            else {
+                surface.close()
+                if case .object(let canvas) = surface.object {
+                    _ = try? events.dispatchWebGLContextEvent(
+                        "webglcontextcreationerror",
+                        on: canvas,
+                        statusMessage: "Could not create a WebGL context"
+                    )
+                }
+                return nil
+            }
+            let prototype = isWebGL2 ? webgl.context2Prototype : webgl.context1Prototype
+            let object = context.makeHostObject(prototype: prototype)
+            object.hostState = state
+            surface.backing = state
+            return object
+        default:
+            return nil
         }
-        captureTrackPrototype = prototype
     }
 
-    private static func installStateProperties(on context: JSHostInterface, bridge: ScriptBridge) {
+    func didPaint(_ canvas: OffscreenCanvas) {
+        if !painted.contains(where: { $0 === canvas }) { painted.append(canvas) }
+    }
+
+    /// Runs after a task and its microtasks, so an element never shows a partial drawing.
+    func sendFrames() {
+        guard !painted.isEmpty else { return }
+        let canvases = painted
+        painted.removeAll()
+        for canvas in canvases { canvas.sendFrame() }
+    }
+
+    private static func installStateProperties<Context: CanvasContext>(
+        for _: Context.Type,
+        on context: JSHostInterface,
+        realm: CanvasRealm
+    ) {
         context.accessor(
             "fillStyle",
-            get: { try CanvasContext.from($0).state.fillStyle.jsValue },
-            set: { [weak bridge] receiver, value in
-                guard let bridge else { return }
-                let target = try CanvasContext.from(receiver)
-                if let style = try CanvasStyle.from(value, in: bridge.context) {
+            get: { try Context.from($0).state.fillStyle.jsValue },
+            set: { [weak realm] receiver, value in
+                guard let realm else { return }
+                let target = try Context.from(receiver)
+                if let style = try CanvasStyle.from(value, in: realm.context) {
                     target.state.fillStyle = style
                 }
             }
         )
         context.accessor(
             "strokeStyle",
-            get: { try CanvasContext.from($0).state.strokeStyle.jsValue },
-            set: { [weak bridge] receiver, value in
-                guard let bridge else { return }
-                let target = try CanvasContext.from(receiver)
-                if let style = try CanvasStyle.from(value, in: bridge.context) {
+            get: { try Context.from($0).state.strokeStyle.jsValue },
+            set: { [weak realm] receiver, value in
+                guard let realm else { return }
+                let target = try Context.from(receiver)
+                if let style = try CanvasStyle.from(value, in: realm.context) {
                     target.state.strokeStyle = style
                 }
             }
         )
         context.accessor(
             "lineDashOffset",
-            get: { .number(try CanvasContext.from($0).state.lineDashOffset) },
-            set: { [weak bridge] receiver, value in
-                guard let bridge else { return }
-                let target = try CanvasContext.from(receiver)
-                let offset = try bridge.context.number(value)
+            get: { .number(try Context.from($0).state.lineDashOffset) },
+            set: { [weak realm] receiver, value in
+                guard let realm else { return }
+                let target = try Context.from(receiver)
+                let offset = try realm.context.number(value)
                 if offset.isFinite { target.state.lineDashOffset = offset }
             }
         )
-        context.method("setLineDash", length: 1) { [weak bridge] receiver, arguments in
-            guard let bridge else { return .undefined }
-            let target = try CanvasContext.from(receiver)
+        context.method("setLineDash", length: 1) { [weak realm] receiver, arguments in
+            guard let realm else { return .undefined }
+            let target = try Context.from(receiver)
             guard let first = arguments.first else {
                 throw JSError.type("setLineDash requires a sequence of numbers")
             }
             var segments: [Double] = []
             var valid = true
-            let iterable = try bridge.context.forEachIterable(first) { item in
-                let value = try bridge.context.number(item)
+            let iterable = try realm.context.forEachIterable(first) { item in
+                let value = try realm.context.number(item)
                 if !value.isFinite || value < 0 {
                     valid = false
                 } else {
@@ -730,78 +871,78 @@ final class CanvasBindings {
             target.state.lineDash = segments
             return .undefined
         }
-        context.method("getLineDash", length: 0) { [weak bridge] receiver, _ in
-            guard let bridge else { return .undefined }
-            let target = try CanvasContext.from(receiver)
-            return try bridge.context.makeArray(target.state.lineDash.map(JSValue.number))
+        context.method("getLineDash", length: 0) { [weak realm] receiver, _ in
+            guard let realm else { return .undefined }
+            let target = try Context.from(receiver)
+            return try realm.context.makeArray(target.state.lineDash.map(JSValue.number))
         }
         context.accessor(
             "lineWidth",
-            get: { .number(try CanvasContext.from($0).state.lineWidth) },
-            set: { [weak bridge] receiver, value in
-                guard let bridge else { return }
-                let target = try CanvasContext.from(receiver)
-                let width = try bridge.context.number(value)
+            get: { .number(try Context.from($0).state.lineWidth) },
+            set: { [weak realm] receiver, value in
+                guard let realm else { return }
+                let target = try Context.from(receiver)
+                let width = try realm.context.number(value)
                 if width.isFinite && width > 0 { target.state.lineWidth = width }
             }
         )
         context.accessor(
             "lineCap",
-            get: { .string(try CanvasContext.from($0).state.lineCap) },
-            set: { [weak bridge] receiver, value in
-                guard let bridge else { return }
-                let target = try CanvasContext.from(receiver)
-                let cap = try bridge.context.string(value)
+            get: { .string(try Context.from($0).state.lineCap) },
+            set: { [weak realm] receiver, value in
+                guard let realm else { return }
+                let target = try Context.from(receiver)
+                let cap = try realm.context.string(value)
                 if ["butt", "round", "square"].contains(cap) { target.state.lineCap = cap }
             }
         )
         context.accessor(
             "lineJoin",
-            get: { .string(try CanvasContext.from($0).state.lineJoin) },
-            set: { [weak bridge] receiver, value in
-                guard let bridge else { return }
-                let target = try CanvasContext.from(receiver)
-                let join = try bridge.context.string(value)
+            get: { .string(try Context.from($0).state.lineJoin) },
+            set: { [weak realm] receiver, value in
+                guard let realm else { return }
+                let target = try Context.from(receiver)
+                let join = try realm.context.string(value)
                 if ["miter", "round", "bevel"].contains(join) { target.state.lineJoin = join }
             }
         )
         context.accessor(
             "miterLimit",
-            get: { .number(try CanvasContext.from($0).state.miterLimit) },
-            set: { [weak bridge] receiver, value in
-                guard let bridge else { return }
-                let target = try CanvasContext.from(receiver)
-                let limit = try bridge.context.number(value)
+            get: { .number(try Context.from($0).state.miterLimit) },
+            set: { [weak realm] receiver, value in
+                guard let realm else { return }
+                let target = try Context.from(receiver)
+                let limit = try realm.context.number(value)
                 if limit.isFinite && limit > 0 { target.state.miterLimit = limit }
             }
         )
         context.accessor(
             "globalAlpha",
-            get: { .number(try CanvasContext.from($0).state.globalAlpha) },
-            set: { [weak bridge] receiver, value in
-                guard let bridge else { return }
-                let target = try CanvasContext.from(receiver)
-                let alpha = try bridge.context.number(value)
+            get: { .number(try Context.from($0).state.globalAlpha) },
+            set: { [weak realm] receiver, value in
+                guard let realm else { return }
+                let target = try Context.from(receiver)
+                let alpha = try realm.context.number(value)
                 if alpha.isFinite && alpha >= 0 && alpha <= 1 { target.state.globalAlpha = alpha }
             }
         )
         context.accessor(
             "globalCompositeOperation",
-            get: { .string(try CanvasContext.from($0).state.globalCompositeOperation) },
-            set: { [weak bridge] receiver, value in
-                guard let bridge else { return }
-                let target = try CanvasContext.from(receiver)
-                let mode = try bridge.context.string(value)
+            get: { .string(try Context.from($0).state.globalCompositeOperation) },
+            set: { [weak realm] receiver, value in
+                guard let realm else { return }
+                let target = try Context.from(receiver)
+                let mode = try realm.context.string(value)
                 if CanvasDrawingState.compositeModes[mode] != nil {
                     target.state.globalCompositeOperation = mode
                 }
             }
         )
         // The settings in effect: a request for an opaque, wide-gamut or desynchronized canvas is not honored.
-        context.method("getContextAttributes", length: 0) { [weak bridge] receiver, _ in
-            guard let bridge else { return .undefined }
-            let target = try CanvasContext.from(receiver)
-            let settings = try bridge.context.makeObject()
+        context.method("getContextAttributes", length: 0) { [weak realm] receiver, _ in
+            guard let realm else { return .undefined }
+            let target = try Context.from(receiver)
+            let settings = try realm.context.makeObject()
             settings["alpha"] = .boolean(true)
             settings["colorSpace"] = .string("srgb")
             settings["desynchronized"] = .boolean(false)
@@ -810,18 +951,18 @@ final class CanvasBindings {
         }
         context.accessor(
             "imageSmoothingEnabled",
-            get: { .boolean(try CanvasContext.from($0).state.imageSmoothingEnabled) },
+            get: { .boolean(try Context.from($0).state.imageSmoothingEnabled) },
             set: { receiver, value in
-                try CanvasContext.from(receiver).state.imageSmoothingEnabled = value.isTruthy
+                try Context.from(receiver).state.imageSmoothingEnabled = value.isTruthy
             }
         )
         context.accessor(
             "font",
-            get: { .string(try CanvasContext.from($0).state.text.font.css) },
-            set: { [weak bridge] receiver, value in
-                guard let bridge else { return }
-                let target = try CanvasContext.from(receiver)
-                let font = try bridge.context.string(value)
+            get: { .string(try Context.from($0).state.text.font.css) },
+            set: { [weak realm] receiver, value in
+                guard let realm else { return }
+                let target = try Context.from(receiver)
+                let font = try realm.context.string(value)
                 if let parsed = CanvasFont.parse(font, inheriting: target.state.text.font) {
                     target.state.text.font = parsed
                 }
@@ -829,11 +970,11 @@ final class CanvasBindings {
         )
         context.accessor(
             "textAlign",
-            get: { .string(try CanvasContext.from($0).state.text.align) },
-            set: { [weak bridge] receiver, value in
-                guard let bridge else { return }
-                let target = try CanvasContext.from(receiver)
-                let align = try bridge.context.string(value)
+            get: { .string(try Context.from($0).state.text.align) },
+            set: { [weak realm] receiver, value in
+                guard let realm else { return }
+                let target = try Context.from(receiver)
+                let align = try realm.context.string(value)
                 if ["start", "end", "left", "right", "center"].contains(align) {
                     target.state.text.align = align
                 }
@@ -841,11 +982,11 @@ final class CanvasBindings {
         )
         context.accessor(
             "textBaseline",
-            get: { .string(try CanvasContext.from($0).state.text.baseline) },
-            set: { [weak bridge] receiver, value in
-                guard let bridge else { return }
-                let target = try CanvasContext.from(receiver)
-                let baseline = try bridge.context.string(value)
+            get: { .string(try Context.from($0).state.text.baseline) },
+            set: { [weak realm] receiver, value in
+                guard let realm else { return }
+                let target = try Context.from(receiver)
+                let baseline = try realm.context.string(value)
                 if ["top", "hanging", "middle", "alphabetic", "ideographic", "bottom"].contains(baseline) {
                     target.state.text.baseline = baseline
                 }
@@ -853,11 +994,11 @@ final class CanvasBindings {
         )
         context.accessor(
             "direction",
-            get: { .string(try CanvasContext.from($0).state.text.direction) },
-            set: { [weak bridge] receiver, value in
-                guard let bridge else { return }
-                let target = try CanvasContext.from(receiver)
-                let direction = try bridge.context.string(value)
+            get: { .string(try Context.from($0).state.text.direction) },
+            set: { [weak realm] receiver, value in
+                guard let realm else { return }
+                let target = try Context.from(receiver)
+                let direction = try realm.context.string(value)
                 if ["ltr", "rtl", "inherit"].contains(direction) {
                     target.state.text.direction = direction
                 }
@@ -865,63 +1006,71 @@ final class CanvasBindings {
         )
     }
 
-    private static func installStateMethods(on context: JSHostInterface, bridge: ScriptBridge) {
+    private static func installStateMethods<Context: CanvasContext>(
+        for _: Context.Type,
+        on context: JSHostInterface,
+        realm: CanvasRealm
+    ) {
         context.method("save", length: 0) { receiver, _ in
-            let target = try CanvasContext.from(receiver)
+            let target = try Context.from(receiver)
             target.stack.append(target.state)
             return .undefined
         }
         context.method("restore", length: 0) { receiver, _ in
-            let target = try CanvasContext.from(receiver)
+            let target = try Context.from(receiver)
             if let saved = target.stack.popLast() { target.state = saved }
             return .undefined
         }
-        context.method("reset", length: 0) { [weak bridge] receiver, _ in
-            let target = try CanvasContext.from(receiver)
+        context.method("reset", length: 0) { receiver, _ in
+            let target = try Context.from(receiver)
             target.bitmap = nil
             target.state = CanvasDrawingState()
             target.stack.removeAll()
             target.path = CGMutablePath()
-            bridge?.needsLayout = true
+            target.surface.didPaint()
             return .undefined
         }
     }
 
-    private static func installTransformMethods(on context: JSHostInterface, bridge: ScriptBridge) {
-        context.method("scale", length: 2) { [weak bridge] receiver, arguments in
-            guard let bridge else { return .undefined }
-            let target = try CanvasContext.from(receiver)
+    private static func installTransformMethods<Context: CanvasContext>(
+        for _: Context.Type,
+        on context: JSHostInterface,
+        realm: CanvasRealm
+    ) {
+        context.method("scale", length: 2) { [weak realm] receiver, arguments in
+            guard let realm else { return .undefined }
+            let target = try Context.from(receiver)
             guard arguments.count >= 2 else { throw JSError.type("scale requires x and y") }
-            let x = try bridge.context.number(arguments[0])
-            let y = try bridge.context.number(arguments[1])
+            let x = try realm.context.number(arguments[0])
+            let y = try realm.context.number(arguments[1])
             guard x.isFinite, y.isFinite else { return .undefined }
             target.state.transform = target.state.transform.scaledBy(x: x, y: y)
             return .undefined
         }
-        context.method("rotate", length: 1) { [weak bridge] receiver, arguments in
-            guard let bridge else { return .undefined }
-            let target = try CanvasContext.from(receiver)
+        context.method("rotate", length: 1) { [weak realm] receiver, arguments in
+            guard let realm else { return .undefined }
+            let target = try Context.from(receiver)
             guard let first = arguments.first else { throw JSError.type("rotate requires an angle") }
-            let angle = try bridge.context.number(first)
+            let angle = try realm.context.number(first)
             guard angle.isFinite else { return .undefined }
             target.state.transform = target.state.transform.rotated(by: angle)
             return .undefined
         }
-        context.method("translate", length: 2) { [weak bridge] receiver, arguments in
-            guard let bridge else { return .undefined }
-            let target = try CanvasContext.from(receiver)
+        context.method("translate", length: 2) { [weak realm] receiver, arguments in
+            guard let realm else { return .undefined }
+            let target = try Context.from(receiver)
             guard arguments.count >= 2 else { throw JSError.type("translate requires x and y") }
-            let x = try bridge.context.number(arguments[0])
-            let y = try bridge.context.number(arguments[1])
+            let x = try realm.context.number(arguments[0])
+            let y = try realm.context.number(arguments[1])
             guard x.isFinite, y.isFinite else { return .undefined }
             target.state.transform = target.state.transform.translatedBy(x: x, y: y)
             return .undefined
         }
-        context.method("transform", length: 6) { [weak bridge] receiver, arguments in
-            guard let bridge else { return .undefined }
-            let target = try CanvasContext.from(receiver)
+        context.method("transform", length: 6) { [weak realm] receiver, arguments in
+            guard let realm else { return .undefined }
+            let target = try Context.from(receiver)
             guard arguments.count >= 6 else { throw JSError.type("transform requires 6 matrix components") }
-            let values = try arguments.prefix(6).map { try bridge.context.number($0) }
+            let values = try arguments.prefix(6).map { try realm.context.number($0) }
             guard values.allSatisfy(\.isFinite) else { return .undefined }
             let next = CGAffineTransform(
                 a: values[0],
@@ -934,13 +1083,13 @@ final class CanvasBindings {
             target.state.transform = next.concatenating(target.state.transform)
             return .undefined
         }
-        context.method("setTransform", length: 0) { [weak bridge] receiver, arguments in
-            guard let bridge else { return .undefined }
-            let target = try CanvasContext.from(receiver)
+        context.method("setTransform", length: 0) { [weak realm] receiver, arguments in
+            guard let realm else { return .undefined }
+            let target = try Context.from(receiver)
             if arguments.count <= 1 {
                 if let transform = try DOMMatrixValue.affineTransform(
                     arguments.first ?? .undefined,
-                    in: bridge.context
+                    in: realm.context
                 ) {
                     target.state.transform = transform
                 }
@@ -949,7 +1098,7 @@ final class CanvasBindings {
             guard arguments.count >= 6 else {
                 throw JSError.type("setTransform requires 6 matrix components")
             }
-            let values = try arguments.prefix(6).map { try bridge.context.number($0) }
+            let values = try arguments.prefix(6).map { try realm.context.number($0) }
             guard values.allSatisfy(\.isFinite) else { return .undefined }
             target.state.transform = CGAffineTransform(
                 a: values[0],
@@ -961,13 +1110,13 @@ final class CanvasBindings {
             )
             return .undefined
         }
-        context.method("getTransform", length: 0) { [weak bridge] receiver, _ in
-            guard let bridge else { return .undefined }
-            let transform = try CanvasContext.from(receiver).state.transform
-            return try DOMMatrix.snapshot(transform, in: bridge.context, prototype: bridge.matrixPrototype)
+        context.method("getTransform", length: 0) { [weak realm] receiver, _ in
+            guard let realm else { return .undefined }
+            let transform = try Context.from(receiver).state.transform
+            return try DOMMatrix.snapshot(transform, in: realm.context, prototype: realm.matrixPrototype)
         }
         context.method("resetTransform", length: 0) { receiver, _ in
-            try CanvasContext.from(receiver).state.transform = .identity
+            try Context.from(receiver).state.transform = .identity
             return .undefined
         }
     }
@@ -983,51 +1132,48 @@ final class CanvasBindings {
         }
     }
 
-    private static func resolvedTextState(for target: CanvasContext, bridge: ScriptBridge) -> CanvasTextState
-    {
+    private static func resolvedTextState(for target: CanvasContext) -> CanvasTextState {
         var text = target.state.text
-        guard text.direction == "inherit" else { return text }
-        text.direction =
-            target.node.flatMap { bridge.computedStyle($0, nil)["direction"] } == "rtl"
-            ? "rtl" : "ltr"
+        if text.direction == "inherit" { text.direction = target.surface.textDirection }
         return text
     }
 
-    private static func installTextMethods(
+    private static func installTextMethods<Context: CanvasContext>(
+        for _: Context.Type,
         on context: JSHostInterface,
-        bridge: ScriptBridge,
+        realm: CanvasRealm,
         textMetricsPrototype: JSObject
     ) {
-        context.method("measureText", length: 1) { [weak bridge] receiver, arguments in
-            guard let bridge else { return .undefined }
-            let target = try CanvasContext.from(receiver)
+        context.method("measureText", length: 1) { [weak realm] receiver, arguments in
+            guard let realm else { return .undefined }
+            let target = try Context.from(receiver)
             guard let argument = arguments.first else {
                 throw JSError.type("measureText requires text")
             }
-            let text = try bridge.context.string(argument)
+            let text = try realm.context.string(argument)
             guard
                 let metrics = CanvasTextMetrics(
                     text: text,
-                    state: resolvedTextState(for: target, bridge: bridge)
+                    state: resolvedTextState(for: target)
                 )
             else {
                 throw JSError.type("Cannot measure text")
             }
-            let object = bridge.context.makeHostObject(prototype: textMetricsPrototype)
+            let object = realm.context.makeHostObject(prototype: textMetricsPrototype)
             object.hostState = metrics
             return .object(object)
         }
         for (name, stroke) in [("fillText", false), ("strokeText", true)] {
-            context.method(name, length: 3) { [weak bridge] receiver, arguments in
-                guard let bridge else { return .undefined }
-                let target = try CanvasContext.from(receiver)
+            context.method(name, length: 3) { [weak realm] receiver, arguments in
+                guard let realm else { return .undefined }
+                let target = try Context.from(receiver)
                 guard arguments.count >= 3 else { throw JSError.type("\(name) requires text, x, and y") }
-                let text = try bridge.context.string(arguments[0])
-                let x = try bridge.context.number(arguments[1])
-                let y = try bridge.context.number(arguments[2])
-                let maxWidth = arguments.count >= 4 ? try bridge.context.number(arguments[3]) : nil
+                let text = try realm.context.string(arguments[0])
+                let x = try realm.context.number(arguments[1])
+                let y = try realm.context.number(arguments[2])
+                let maxWidth = arguments.count >= 4 ? try realm.context.number(arguments[3]) : nil
                 var drawing = target.state
-                drawing.text = resolvedTextState(for: target, bridge: bridge)
+                drawing.text = resolvedTextState(for: target)
                 guard x.isFinite, y.isFinite,
                     let layout = CanvasTextLayout(
                         text: text,
@@ -1038,92 +1184,95 @@ final class CanvasBindings {
                     )
                 else { return .undefined }
                 let painted = stroke ? target.stroke(layout.path) : target.fill(layout.path)
-                if painted { bridge.needsLayout = true }
+                if painted { target.surface.didPaint() }
                 return .undefined
             }
         }
     }
 
-    private static func installRectAndPathMethods(on context: JSHostInterface, bridge: ScriptBridge) {
-        context.method("clearRect", length: 4) { [weak bridge] receiver, arguments in
-            guard let bridge else { return .undefined }
-            let target = try CanvasContext.from(receiver)
+    private static func installRectAndPathMethods<Context: CanvasContext>(
+        for _: Context.Type,
+        on context: JSHostInterface,
+        realm: CanvasRealm
+    ) {
+        context.method("clearRect", length: 4) { [weak realm] receiver, arguments in
+            guard let realm else { return .undefined }
+            let target = try Context.from(receiver)
             guard arguments.count >= 4 else { throw JSError.type("clearRect requires x, y, width, height") }
-            let values = try arguments.prefix(4).map { try bridge.context.number($0) }
+            let values = try arguments.prefix(4).map { try realm.context.number($0) }
             guard values.allSatisfy(\.isFinite) else { return .undefined }
             let rect = CGRect(x: values[0], y: values[1], width: values[2], height: values[3]).standardized
             guard !rect.isEmpty, let bitmap = target.bitmap else { return .undefined }
             if bitmap.clearRect(rect, transform: target.state.transform, clips: target.state.clips) {
-                bridge.needsLayout = true
+                target.surface.didPaint()
             }
             return .undefined
         }
-        context.method("fillRect", length: 4) { [weak bridge] receiver, arguments in
-            guard let bridge else { return .undefined }
-            let target = try CanvasContext.from(receiver)
+        context.method("fillRect", length: 4) { [weak realm] receiver, arguments in
+            guard let realm else { return .undefined }
+            let target = try Context.from(receiver)
             guard arguments.count >= 4 else { throw JSError.type("fillRect requires x, y, width, height") }
-            let values = try arguments.prefix(4).map { try bridge.context.number($0) }
+            let values = try arguments.prefix(4).map { try realm.context.number($0) }
             guard values.allSatisfy(\.isFinite) else { return .undefined }
             guard values[2] != 0, values[3] != 0 else {
                 return .undefined
             }
             let rect = CGRect(x: values[0], y: values[1], width: values[2], height: values[3])
             let path = canvasRectPath(rect, transform: target.state.transform)
-            if target.fill(path) { bridge.needsLayout = true }
+            if target.fill(path) { target.surface.didPaint() }
             return .undefined
         }
-        context.method("strokeRect", length: 4) { [weak bridge] receiver, arguments in
-            guard let bridge else { return .undefined }
-            let target = try CanvasContext.from(receiver)
+        context.method("strokeRect", length: 4) { [weak realm] receiver, arguments in
+            guard let realm else { return .undefined }
+            let target = try Context.from(receiver)
             guard arguments.count >= 4 else { throw JSError.type("strokeRect requires x, y, width, height") }
-            let values = try arguments.prefix(4).map { try bridge.context.number($0) }
+            let values = try arguments.prefix(4).map { try realm.context.number($0) }
             guard values.allSatisfy(\.isFinite) else { return .undefined }
             guard values[2] != 0 || values[3] != 0 else {
                 return .undefined
             }
             let rect = CGRect(x: values[0], y: values[1], width: values[2], height: values[3])
             let path = canvasRectPath(rect, transform: target.state.transform)
-            if target.stroke(path) { bridge.needsLayout = true }
+            if target.stroke(path) { target.surface.didPaint() }
             return .undefined
         }
         context.method("beginPath", length: 0) { receiver, _ in
-            try CanvasContext.from(receiver).path = CGMutablePath()
+            try Context.from(receiver).path = CGMutablePath()
             return .undefined
         }
-        installCanvasPath(on: context, in: bridge.context, receiver: CanvasContext.from)
-        context.method("fill", length: 0) { [weak bridge] receiver, arguments in
-            guard let bridge else { return .undefined }
-            let target = try CanvasContext.from(receiver)
+        installCanvasPath(on: context, in: realm.context, receiver: Context.from)
+        context.method("fill", length: 0) { [weak realm] receiver, arguments in
+            guard let realm else { return .undefined }
+            let target = try Context.from(receiver)
             let input = try PathArgument(arguments, coordinates: 0, hasFillRule: true)
-            let evenOdd = try parseFillRule(input.rest.first, in: bridge.context)
-            if target.fill(input.resolve(in: target), evenOdd: evenOdd) { bridge.needsLayout = true }
+            let evenOdd = try parseFillRule(input.rest.first, in: realm.context)
+            if target.fill(input.resolve(in: target), evenOdd: evenOdd) { target.surface.didPaint() }
             return .undefined
         }
-        context.method("stroke", length: 0) { [weak bridge] receiver, arguments in
-            guard let bridge else { return .undefined }
-            let target = try CanvasContext.from(receiver)
+        context.method("stroke", length: 0) { receiver, arguments in
+            let target = try Context.from(receiver)
             let input = try PathArgument(arguments, coordinates: 0, hasFillRule: false)
-            if target.stroke(input.resolve(in: target)) { bridge.needsLayout = true }
+            if target.stroke(input.resolve(in: target)) { target.surface.didPaint() }
             return .undefined
         }
-        context.method("clip", length: 0) { [weak bridge] receiver, arguments in
-            guard let bridge else { return .undefined }
-            let target = try CanvasContext.from(receiver)
+        context.method("clip", length: 0) { [weak realm] receiver, arguments in
+            guard let realm else { return .undefined }
+            let target = try Context.from(receiver)
             let input = try PathArgument(arguments, coordinates: 0, hasFillRule: true)
-            let evenOdd = try parseFillRule(input.rest.first, in: bridge.context)
+            let evenOdd = try parseFillRule(input.rest.first, in: realm.context)
             if let copy = input.resolve(in: target).copy() {
                 target.state.clips.append(CanvasClipPath(path: copy, evenOdd: evenOdd))
             }
             return .undefined
         }
         for (name, stroke) in [("isPointInPath", false), ("isPointInStroke", true)] {
-            context.method(name, length: 2) { [weak bridge] receiver, arguments in
-                guard let bridge else { return .undefined }
-                let target = try CanvasContext.from(receiver)
+            context.method(name, length: 2) { [weak realm] receiver, arguments in
+                guard let realm else { return .undefined }
+                let target = try Context.from(receiver)
                 let input = try PathArgument(arguments, coordinates: 2, hasFillRule: !stroke)
-                let x = try bridge.context.number(input.rest[input.rest.startIndex])
-                let y = try bridge.context.number(input.rest[input.rest.startIndex + 1])
-                let evenOdd = try !stroke && parseFillRule(input.rest.dropFirst(2).first, in: bridge.context)
+                let x = try realm.context.number(input.rest[input.rest.startIndex])
+                let y = try realm.context.number(input.rest[input.rest.startIndex + 1])
+                let evenOdd = try !stroke && parseFillRule(input.rest.dropFirst(2).first, in: realm.context)
                 let transform = target.state.transform
                 guard x.isFinite, y.isFinite, transform.a * transform.d != transform.b * transform.c else {
                     return .boolean(false)
@@ -1163,254 +1312,10 @@ final class CanvasBindings {
         }
     }
 
-    func installElement(inheriting html: JSObject) -> JSObject {
-        bridge.context.installHostInterface("HTMLCanvasElement", inheriting: html) { element in
-            for attribute in ["width", "height"] {
-                element.accessor(
-                    attribute,
-                    get: { [weak self] receiver in
-                        guard let self else { return .undefined }
-                        let dimensions = CanvasDimensions(try canvas(receiver))
-                        return .number(Double(attribute == "width" ? dimensions.width : dimensions.height))
-                    },
-                    set: { [weak self] receiver, value in
-                        guard let self else { return }
-                        let node = try canvas(receiver)
-                        let size = try bridge.context.int32(value)
-                        node.setAttribute(
-                            attribute,
-                            value: String(size < 0 ? (attribute == "width" ? 300 : 150) : size)
-                        )
-                        bridge.needsLayout = true
-                    }
-                )
-            }
-            element.method("getContext", length: 1) { [weak self] receiver, arguments in
-                guard let self else { return .undefined }
-                let node = try canvas(receiver)
-                guard let typeArg = arguments.first else { throw JSError.type("Missing context type") }
-                let type = try bridge.context.string(typeArg)
-                let id = ObjectIdentifier(node)
-                switch type {
-                case "2d":
-                    if let existing = contexts[id] {
-                        return existing.hostState is CanvasContext ? .object(existing) : .null
-                    }
-                    let object = bridge.context.makeHostObject(prototype: contextPrototype)
-                    var willReadFrequently = false
-                    if case .object(let settings)? = arguments.dropFirst().first {
-                        willReadFrequently =
-                            try bridge.context.property("willReadFrequently", of: .object(settings)).isTruthy
-                    }
-                    object.hostState = CanvasContext(node: node, willReadFrequently: willReadFrequently)
-                    contexts[id] = object
-                    return .object(object)
-                case "webgl", "experimental-webgl", "webgl2":
-                    let wantsWebGL2 = type == "webgl2"
-                    if let existing = contexts[id] {
-                        guard let gl = existing.hostState as? WebGLContext, gl.isWebGL2 == wantsWebGL2 else {
-                            return .null
-                        }
-                        return .object(existing)
-                    }
-                    let attributes = try WebGLBindings.parseAttributes(
-                        arguments.dropFirst().first,
-                        in: bridge.context
-                    )
-                    guard
-                        let gl = WebGLContext(
-                            node: node,
-                            bridge: bridge,
-                            attributes: attributes,
-                            isWebGL2: wantsWebGL2
-                        )
-                    else {
-                        if case .object(let canvasObj) = receiver {
-                            _ = try? bridge.events.dispatchWebGLContextEvent(
-                                "webglcontextcreationerror",
-                                on: canvasObj,
-                                statusMessage: "Could not create a WebGL context"
-                            )
-                        }
-                        return .null
-                    }
-                    let proto = wantsWebGL2 ? webgl.context2Prototype : webgl.context1Prototype
-                    let object = bridge.context.makeHostObject(prototype: proto)
-                    object.hostState = gl
-                    contexts[id] = object
-                    return .object(object)
-                default:
-                    return .null
-                }
-            }
-            element.method("captureStream", length: 0) { [weak self] receiver, arguments in
-                guard let self else { throw JSError.host("Document closed") }
-                let node = try self.canvas(receiver)
-                let frameRequestRate: Double?
-                if let argument = arguments.first, case .undefined = argument {
-                    frameRequestRate = nil
-                } else if let argument = arguments.first {
-                    let rate = try bridge.context.number(argument)
-                    guard rate.isFinite, rate >= 0 else {
-                        throw JSHostException(
-                            "NotSupportedError",
-                            "Canvas capture frame rate must be non-negative"
-                        )
-                    }
-                    frameRequestRate = rate
-                } else {
-                    frameRequestRate = nil
-                }
-                let backing = contexts[ObjectIdentifier(node)]?.hostState as? any CanvasBackingContext
-                if backing?.originClean == false {
-                    throw JSHostException("SecurityError", "Canvas bitmap is not origin-clean")
-                }
-                guard let trackPrototype = self.captureTrackPrototype else {
-                    throw JSError.host("CanvasCaptureMediaStreamTrack is unavailable")
-                }
-                let captureID = UUID()
-                let source = CanvasCaptureSource(
-                    identifier: captureID,
-                    canvas: node,
-                    frameRequestRate: frameRequestRate,
-                    onStop: { [weak self] identifier in self?.captures.removeValue(forKey: identifier) }
-                )
-                self.captures[captureID] = source
-                let stream = try ScriptMedia.makeLocalStream(
-                    kind: .video,
-                    source: source,
-                    in: bridge,
-                    trackPrototype: trackPrototype
-                )
-                guard let streamState = stream.hostState as? ScriptMediaStream,
-                    let track = streamState.tracks.first
-                else { throw JSError.host("Canvas capture stream initialization failed") }
-                ScriptMedia.canvasCaptureElementSlot[track] = receiver
-                return .object(stream)
-            }
-            element.method("toDataURL", length: 0) { [weak self] receiver, arguments in
-                guard let self else { return .string("data:,") }
-                let node = try canvas(receiver)
-                let id = ObjectIdentifier(node)
-                let existing = contexts[id]?.hostState as? any CanvasBackingContext
-                if existing?.originClean == false {
-                    throw JSHostException("SecurityError", "Canvas bitmap is not origin-clean")
-                }
-                let size = CanvasDimensions(node)
-                guard size.width > 0, size.height > 0 else { return .string("data:,") }
-                let mimeType: String
-                if let first = arguments.first, case .undefined = first {
-                    mimeType = "image/png"
-                } else if let first = arguments.first {
-                    mimeType = try bridge.context.string(first)
-                } else {
-                    mimeType = "image/png"
-                }
-                var quality: Double?
-                if let second = arguments.dropFirst().first, case .number(let q) = second,
-                    q.isFinite, (0...1).contains(q)
-                {
-                    quality = q
-                }
-                let encoded: (mimeType: String, data: Data)?
-                if let image = existing?.snapshotImage() {
-                    encoded = CanvasBitmap.encode(image, mimeType: mimeType, quality: quality)
-                } else {
-                    encoded = CanvasBitmap(width: size.width, height: size.height)?.encoded(
-                        mimeType: mimeType,
-                        quality: quality
-                    )
-                }
-                guard let encoded else { return .string("data:,") }
-                return .string("data:\(encoded.mimeType);base64,\(encoded.data.base64EncodedString())")
-            }
-        }
-    }
-
-    private func canvas(_ receiver: JSValue) throws -> Node {
-        let node = try bridge.wrappedElement(from: receiver)
-        guard node.namespace == .html, node.tag == "canvas" else {
-            throw JSError.type("Expected an HTMLCanvasElement")
-        }
-        return node
-    }
-
-    func visitCachedContext(for node: Node, alongside owner: JSObject, in graph: inout JSReferenceGraph) {
-        if let context = contexts[ObjectIdentifier(node)] {
-            graph.visitCached(context, alongside: owner)
-            if let state = context.hostState as? any CanvasBackingContext {
-                state.visitReferences(contextObject: context, in: &graph)
-            }
-        }
-    }
-
-    func forget(_ node: Node) {
-        (contexts.removeValue(forKey: ObjectIdentifier(node))?.hostState as? any CanvasBackingContext)?
-            .close()
-    }
-
-    func image(for node: Node) -> CGImage? {
-        (contexts[ObjectIdentifier(node)]?.hostState as? any CanvasBackingContext)?.snapshotImage()
-    }
-
-    func didPresentFrame() {
-        // Read WebGL buffers before presentation schedules their implicit clear.
-        for source in captures.values {
-            guard let node = source.canvas else { continue }
-            let backing = contexts[ObjectIdentifier(node)]?.hostState as? any CanvasBackingContext
-            source.canvasDidPaint(node, originClean: backing?.originClean ?? true, in: bridge)
-        }
-        for context in contexts.values {
-            (context.hostState as? any CanvasBackingContext)?.didPresentFrame()
-        }
-    }
-
-    func snapshot(for node: Node) -> (image: CGImage, originClean: Bool)? {
-        let natural = CanvasDimensions(node)
-        guard natural.width > 0, natural.height > 0 else { return nil }
-        let source = contexts[ObjectIdentifier(node)]?.hostState as? any CanvasBackingContext
-        let clean = source?.originClean ?? true
-        if let cgImage = source?.snapshotImage() {
-            return (cgImage, clean)
-        }
-        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-            let provider = CGDataProvider(data: Data(count: natural.width * natural.height * 4) as CFData)
-        else { return nil }
-        let format = CGBitmapInfo(
-            rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
-        )
-        guard
-            let blank = CGImage(
-                width: natural.width,
-                height: natural.height,
-                bitsPerComponent: 8,
-                bitsPerPixel: 32,
-                bytesPerRow: natural.width * 4,
-                space: space,
-                bitmapInfo: format,
-                provider: provider,
-                decode: nil,
-                shouldInterpolate: true,
-                intent: .defaultIntent
-            )
-        else { return nil }
-        return (blank, clean)
-    }
-
-    func close() {
-        for context in contexts.values {
-            (context.hostState as? any CanvasBackingContext)?.close()
-        }
-        contexts.removeAll()
-        let activeCaptures = captures.values
-        captures.removeAll()
-        for source in activeCaptures { source.stop() }
-    }
-
     /// Canvas pixel operations use Web IDL [EnforceRange] long, so out-of-range
     /// values must be rejected before computing rectangle bounds.
     private func coordinate(_ value: JSValue) throws -> Int {
-        let number = try bridge.context.number(value).rounded(.towardZero)
+        let number = try context.number(value).rounded(.towardZero)
         guard let result = Int32(exactly: number) else { throw JSError.type("Invalid pixel coordinate") }
         return Int(result)
     }
@@ -1421,7 +1326,7 @@ final class CanvasBindings {
             throw JSError.type("Gradient requires \(count) coordinates")
         }
         let values = try arguments.prefix(count).map { argument in
-            let value = try bridge.context.number(argument)
+            let value = try context.number(argument)
             guard value.isFinite else { throw JSError.type("Canvas gradient coordinates must be finite") }
             return value
         }
@@ -1440,7 +1345,7 @@ final class CanvasBindings {
         } else {
             shape = .linear(start: start, end: CGPoint(x: values[2], y: values[3]))
         }
-        let object = bridge.context.makeHostObject(prototype: gradientPrototype)
+        let object = context.makeHostObject(prototype: gradientPrototype)
         object.hostState = CanvasGradient(shape: shape)
         return .object(object)
     }
@@ -1449,24 +1354,12 @@ final class CanvasBindings {
         guard arguments.count >= 2 else {
             throw JSError.type("createPattern requires an image and repetition")
         }
-        let imageBitmap: ImageBitmapState?
-        let node: Node?
-        if case .object(let object) = arguments[0], let state = object.hostState as? ImageBitmapState {
-            imageBitmap = state
-            node = nil
-        } else {
-            let element = try bridge.wrappedElement(from: arguments[0])
-            guard element.namespace == .html, element.tag == "img" || element.tag == "canvas" else {
-                throw JSError.type("Expected an image, canvas, or ImageBitmap")
-            }
-            imageBitmap = nil
-            node = element
-        }
+        let source = try CanvasImageSource(arguments[0], in: context)
         let repetitionText: String
         if case .null = arguments[1] {
             repetitionText = ""
         } else {
-            repetitionText = try bridge.context.string(arguments[1])
+            repetitionText = try context.string(arguments[1])
         }
         let repetition: CanvasPatternRepetition
         switch repetitionText {
@@ -1477,42 +1370,17 @@ final class CanvasBindings {
         default:
             throw JSHostException("SyntaxError", "Invalid CanvasPattern repetition")
         }
-        let image: CGImage
-        let clean: Bool
-        if let imageBitmap {
-            guard !imageBitmap.closed, let cgImage = imageBitmap.cgImage else {
-                throw JSHostException("InvalidStateError", "The ImageBitmap is closed")
-            }
-            image = cgImage
-            clean = imageBitmap.originClean
-        } else if let node, node.tag == "canvas" {
-            let natural = CanvasDimensions(node)
-            guard natural.width > 0, natural.height > 0 else {
-                throw JSHostException("InvalidStateError", "Empty source canvas")
-            }
-            guard let snap = snapshot(for: node) else { return .null }
-            image = snap.image
-            clean = snap.originClean
-        } else if let node {
-            guard let selection = bridge.imageRequests.selection(for: node) else { return .null }
-            if selection.state == .broken {
-                throw JSHostException("InvalidStateError", "Broken source image")
-            }
-            guard selection.state == .available, let source = selection.image else {
-                return .null
-            }
-            image = source.bitmap
-            clean = source.originClean
-        } else {
-            return .null
-        }
-        let object = bridge.context.makeHostObject(prototype: patternPrototype)
-        object.hostState = CanvasPatternState(image: image, repetition: repetition, originClean: clean)
+        guard let pixels = try source.read(), let image = pixels.image else { return .null }
+        let object = context.makeHostObject(prototype: patternPrototype)
+        object.hostState = CanvasPatternState(
+            image: image,
+            repetition: repetition,
+            originClean: pixels.originClean
+        )
         return .object(object)
     }
 
     private func createImageData(_ arguments: [JSValue]) throws -> JSValue {
-        let context = bridge.context
         let width: Int
         let height: Int
         if arguments.count == 1 {
@@ -1536,7 +1404,6 @@ final class CanvasBindings {
         let y = try coordinate(arguments[1])
         let width = try coordinate(arguments[2])
         let height = try coordinate(arguments[3])
-        let context = bridge.context
         try ImageData.validateSettings(arguments.dropFirst(4).first, in: context)
         guard width != 0, height != 0 else {
             throw JSHostException("IndexSizeError", "ImageData dimensions must be nonzero")
@@ -1560,54 +1427,10 @@ final class CanvasBindings {
         guard arguments.count == 3 || arguments.count == 5 || arguments.count >= 9 else {
             throw JSError.type("Expected an image and destination, optionally a source rectangle")
         }
-        let imageBitmap: ImageBitmapState?
-        let node: Node?
-        if case .object(let object) = arguments[0], let state = object.hostState as? ImageBitmapState {
-            imageBitmap = state
-            node = nil
-        } else {
-            let element = try bridge.wrappedElement(from: arguments[0])
-            guard element.namespace == .html, element.tag == "img" || element.tag == "canvas" else {
-                throw JSError.type("Expected an image, canvas, or ImageBitmap")
-            }
-            imageBitmap = nil
-            node = element
-        }
-        let values = try arguments.dropFirst().prefix(8).map { try bridge.context.number($0) }
-        guard values.allSatisfy(\.isFinite), let canvas = target.node else { return }
-
-        let image: CGImage?
-        let natural: CGSize
-        let clean: Bool
-        if let imageBitmap {
-            guard !imageBitmap.closed, let cgImage = imageBitmap.cgImage else {
-                throw JSHostException("InvalidStateError", "The ImageBitmap is closed")
-            }
-            image = cgImage
-            natural = CGSize(width: cgImage.width, height: cgImage.height)
-            clean = imageBitmap.originClean
-        } else if let node, node.tag == "canvas" {
-            natural = CanvasDimensions(node).size
-            guard natural.width > 0, natural.height > 0 else {
-                throw JSHostException("InvalidStateError", "Empty source canvas")
-            }
-            guard let source = contexts[ObjectIdentifier(node)]?.hostState as? any CanvasBackingContext
-            else { return }
-            clean = source.originClean
-            image = source.snapshotImage()
-        } else if let node {
-            guard let selection = bridge.imageRequests.selection(for: node) else { return }
-            if selection.state == .broken {
-                throw JSHostException("InvalidStateError", "Broken source image")
-            }
-            guard selection.state == .available, let source = selection.image else { return }
-            image = source.bitmap
-            natural = source.naturalSize
-            clean = source.originClean
-        } else {
-            return
-        }
-
+        let input = try CanvasImageSource(arguments[0], in: context)
+        let values = try arguments.dropFirst().prefix(8).map { try context.number($0) }
+        guard values.allSatisfy(\.isFinite), let pixels = try input.read() else { return }
+        let natural = pixels.size
         let source =
             values.count == 8
             ? CGRect(x: values[0], y: values[1], width: values[2], height: values[3]).standardized
@@ -1631,10 +1454,8 @@ final class CanvasBindings {
         guard full.minX.isFinite, full.minY.isFinite, full.maxX.isFinite, full.maxY.isFinite,
             full.intersects(destination)
         else { return }
-        if !clean { target.originClean = false }
-        guard let image else { return }
-        let size = CanvasDimensions(canvas)
-        guard let bitmap = target.bitmap ?? CanvasBitmap(width: size.width, height: size.height),
+        if !pixels.originClean { target.originClean = false }
+        guard let image = pixels.image, let bitmap = target.ensureBitmap(),
             bitmap.draw(
                 image,
                 in: full,
@@ -1646,8 +1467,7 @@ final class CanvasBindings {
                 smoothing: target.state.imageSmoothingEnabled
             )
         else { return }
-        target.bitmap = bitmap
-        bridge.needsLayout = true
+        target.surface.didPaint()
     }
 
     private func putImageData(_ arguments: [JSValue], into target: CanvasContext) throws {
@@ -1667,16 +1487,13 @@ final class CanvasBindings {
             )
         let bytes: [UInt8]
         do {
-            bytes = try bridge.context.uint8ClampedArrayBytes(source.data, operation: "putImageData")
+            bytes = try context.uint8ClampedArrayBytes(source.data, operation: "putImageData")
         } catch JSError.type {
             throw JSHostException("InvalidStateError", "The ImageData buffer is detached")
         }
-        guard let node = target.node else { return }
-        let size = CanvasDimensions(node)
-        guard let bitmap = target.bitmap ?? CanvasBitmap(width: size.width, height: size.height),
+        guard let bitmap = target.ensureBitmap(),
             bitmap.replace(bytes, width: source.width, height: source.height, at: origin, dirty: dirty)
         else { return }
-        target.bitmap = bitmap
-        bridge.needsLayout = true
+        target.surface.didPaint()
     }
 }

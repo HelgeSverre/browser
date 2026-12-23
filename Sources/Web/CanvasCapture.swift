@@ -63,7 +63,7 @@ final class CanvasCaptureSource: ScriptMediaRawFrameSource, @unchecked Sendable 
     /// requests, as required by Media Capture from DOM Elements.
     func canvasDidPaint(_ canvas: Node, originClean: Bool, in bridge: ScriptBridge) {
         for track in tracks.allObjects { track.setMuted(!originClean, in: bridge) }
-        let dimensions = CanvasDimensions(canvas)
+        let dimensions = bridge.canvases.dimensions(of: canvas)
         lock.withLock {
             settings = ScriptVideoSettings(
                 width: dimensions.width,

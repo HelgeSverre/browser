@@ -78,6 +78,18 @@ package final class JSHostInterface {
             return JSProperty(slot: .accessor(getter: getter, setter: setter))
         }
     }
+
+    /// Web IDL constants on the prototype and its constructor. Each property is
+    /// created on first access, which keeps interfaces with hundreds of them cheap.
+    package func lazyConstants(schema: JSLazyPropertySchema, value: @escaping (Int) -> JSValue) {
+        var objects = [prototype]
+        if case .object(let constructor)? = prototype["constructor"] { objects.append(constructor) }
+        for object in objects {
+            object.defineLazyProperties(schema: schema) { index in
+                JSProperty(slot: .data(value(index)), writable: false, configurable: false)
+            }
+        }
+    }
 }
 
 extension JSContext {

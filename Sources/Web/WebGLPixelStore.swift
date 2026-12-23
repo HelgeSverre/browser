@@ -159,12 +159,12 @@ struct WebGLPixelStore {
     /// Throws `SecurityError` when the source is not origin-clean per WebGL §4.2.
     static func extractDOMSource(
         _ value: JSValue,
-        bridge: ScriptBridge
+        realm: CanvasRealm
     ) throws -> WebGLTexImageSource? {
         guard case .object(let object) = value else { return nil }
 
         if let imageData = object.hostState as? ImageData {
-            let bytes = try bridge.context.uint8ClampedArrayBytes(imageData.data, operation: "texImage2D")
+            let bytes = try realm.context.uint8ClampedArrayBytes(imageData.data, operation: "texImage2D")
             return .straightRGBA(bytes: bytes, width: imageData.width, height: imageData.height)
         }
 
@@ -181,7 +181,13 @@ struct WebGLPixelStore {
             return .cgImage(image)
         }
 
-        if let node = object.hostState as? Node, node.namespace == .html {
+        if let canvas = object.hostState as? OffscreenCanvas {
+            return try canvasSource(canvas.snapshot(), size: canvas.dimensions)
+        }
+
+        if let node = object.hostState as? Node, node.namespace == .html,
+            let bridge = realm.context.hostObjectCache as? ScriptBridge
+        {
             if node.tag == "img" {
                 guard let selection = bridge.imageRequests.selection(for: node),
                     selection.state == .available,
@@ -198,24 +204,29 @@ struct WebGLPixelStore {
                 return .cgImage(decoded.bitmap)
             }
             if node.tag == "canvas" {
-                let dims = CanvasDimensions(node)
-                guard dims.width > 0, dims.height > 0 else {
-                    return .blank(width: 0, height: 0)
-                }
-                guard let snap = bridge.canvases.snapshot(for: node) else {
-                    return .blank(width: dims.width, height: dims.height)
-                }
-                guard snap.originClean else {
-                    throw JSHostException(
-                        "SecurityError",
-                        "The operation is insecure: tainted HTMLCanvasElement cannot be uploaded to WebGL"
-                    )
-                }
-                return .cgImage(snap.image)
+                return try canvasSource(
+                    bridge.canvases.snapshot(for: node),
+                    size: bridge.canvases.dimensions(of: node)
+                )
             }
         }
 
         return nil
+    }
+
+    private static func canvasSource(
+        _ snapshot: (image: CGImage, originClean: Bool)?,
+        size: CanvasDimensions
+    ) throws -> WebGLTexImageSource {
+        guard !size.isEmpty else { return .blank(width: 0, height: 0) }
+        guard let snapshot else { return .blank(width: size.width, height: size.height) }
+        guard snapshot.originClean else {
+            throw JSHostException(
+                "SecurityError",
+                "The operation is insecure: a tainted canvas cannot be uploaded to WebGL"
+            )
+        }
+        return .cgImage(snapshot.image)
     }
 
     // MARK: - DOM Pixel Conversion

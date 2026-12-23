@@ -202,6 +202,8 @@ final class MessagePorts {
     }
 
     var storageKey = LocalStorage.Key()
+    /// Recreates transferred offscreen canvases.
+    weak var canvases: CanvasRealm?
     var closing = false
     private var active: [Registration] = []
 
@@ -271,13 +273,20 @@ final class MessagePorts {
     }
 
     func deserialize(_ clone: JSStructuredClone) throws -> (data: JSValue, ports: [JSValue]) {
-        let ports = try clone.hostTransfers.map { item in
-            guard let transfer = item.payload as? PortTransfer else {
-                throw JSStructuredCloneError.invalidGraph
+        var ports: [JSObject] = []
+        let transfers = try clone.hostTransfers.map { item in
+            switch item.payload {
+            case let transfer as PortTransfer:
+                let port = try wrap(transfer.receive())
+                ports.append(port)
+                return port
+            case let transfer as OffscreenCanvas.Transfer:
+                guard let canvases else { throw JSStructuredCloneError.unsupportedValue }
+                return canvases.receive(transfer)
+            default: throw JSStructuredCloneError.invalidGraph
             }
-            return try wrap(transfer.receive())
         }
-        let data = try context.reconstructStructuredClone(clone, transfers: ports)
+        let data = try context.reconstructStructuredClone(clone, transfers: transfers)
         active.append(contentsOf: ports.map(Registration.init))
         return (data, ports.map(JSValue.object))
     }

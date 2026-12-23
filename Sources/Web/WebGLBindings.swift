@@ -4,36 +4,39 @@ import JavaScript
 
 /// Installs `WebGLRenderingContext`, `WebGL2RenderingContext`, and all WebGL object interfaces.
 final class WebGLBindings {
+    private static let constants1Schema = JSLazyPropertySchema(WebGLConstants.webgl1.map { JSString($0.0) })
+    private static let constants2Schema = JSLazyPropertySchema(WebGLConstants.webgl2.map { JSString($0.0) })
+
     let types: WebGLTypePrototypes
     let context1Prototype: JSObject
     let context2Prototype: JSObject
 
-    init(_ bridge: ScriptBridge) {
-        types = WebGLTypePrototypes(in: bridge.context)
-        context1Prototype = bridge.context.installHostInterface("WebGLRenderingContext") { api in
-            api.defineConstants(WebGLConstants.webgl1.map { ($0.0, .number($0.1)) })
-            Self.installCommonProperties(on: api, bridge: bridge)
-            Self.installStateAndCapabilities(on: api, bridge: bridge, isWebGL2Interface: false)
-            Self.installBufferMethods(on: api, bridge: bridge, isWebGL2Interface: false)
-            Self.installShaderAndProgramMethods(on: api, bridge: bridge)
-            Self.installUniformMethods(on: api, bridge: bridge, isWebGL2Interface: false)
-            Self.installVertexAttribMethods(on: api, bridge: bridge, isWebGL2Interface: false)
-            Self.installTextureMethods(on: api, bridge: bridge, isWebGL2Interface: false)
-            Self.installFramebufferMethods(on: api, bridge: bridge, isWebGL2Interface: false)
-            Self.installDrawAndClearMethods(on: api, bridge: bridge, isWebGL2Interface: false)
+    init(_ realm: CanvasRealm) {
+        types = WebGLTypePrototypes(in: realm.context)
+        context1Prototype = realm.context.installHostInterface("WebGLRenderingContext") { api in
+            api.lazyConstants(schema: Self.constants1Schema) { .number(WebGLConstants.webgl1[$0].1) }
+            Self.installCommonProperties(on: api, realm: realm)
+            Self.installStateAndCapabilities(on: api, realm: realm, isWebGL2Interface: false)
+            Self.installBufferMethods(on: api, realm: realm, isWebGL2Interface: false)
+            Self.installShaderAndProgramMethods(on: api, realm: realm)
+            Self.installUniformMethods(on: api, realm: realm, isWebGL2Interface: false)
+            Self.installVertexAttribMethods(on: api, realm: realm, isWebGL2Interface: false)
+            Self.installTextureMethods(on: api, realm: realm, isWebGL2Interface: false)
+            Self.installFramebufferMethods(on: api, realm: realm, isWebGL2Interface: false)
+            Self.installDrawAndClearMethods(on: api, realm: realm, isWebGL2Interface: false)
         }
-        context2Prototype = bridge.context.installHostInterface("WebGL2RenderingContext") { api in
-            api.defineConstants(WebGLConstants.webgl2.map { ($0.0, .number($0.1)) })
-            Self.installCommonProperties(on: api, bridge: bridge)
-            Self.installStateAndCapabilities(on: api, bridge: bridge, isWebGL2Interface: true)
-            Self.installBufferMethods(on: api, bridge: bridge, isWebGL2Interface: true)
-            Self.installShaderAndProgramMethods(on: api, bridge: bridge)
-            Self.installUniformMethods(on: api, bridge: bridge, isWebGL2Interface: true)
-            Self.installVertexAttribMethods(on: api, bridge: bridge, isWebGL2Interface: true)
-            Self.installTextureMethods(on: api, bridge: bridge, isWebGL2Interface: true)
-            Self.installFramebufferMethods(on: api, bridge: bridge, isWebGL2Interface: true)
-            Self.installDrawAndClearMethods(on: api, bridge: bridge, isWebGL2Interface: true)
-            Self.installWebGL2OnlyMethods(on: api, bridge: bridge)
+        context2Prototype = realm.context.installHostInterface("WebGL2RenderingContext") { api in
+            api.lazyConstants(schema: Self.constants2Schema) { .number(WebGLConstants.webgl2[$0].1) }
+            Self.installCommonProperties(on: api, realm: realm)
+            Self.installStateAndCapabilities(on: api, realm: realm, isWebGL2Interface: true)
+            Self.installBufferMethods(on: api, realm: realm, isWebGL2Interface: true)
+            Self.installShaderAndProgramMethods(on: api, realm: realm)
+            Self.installUniformMethods(on: api, realm: realm, isWebGL2Interface: true)
+            Self.installVertexAttribMethods(on: api, realm: realm, isWebGL2Interface: true)
+            Self.installTextureMethods(on: api, realm: realm, isWebGL2Interface: true)
+            Self.installFramebufferMethods(on: api, realm: realm, isWebGL2Interface: true)
+            Self.installDrawAndClearMethods(on: api, realm: realm, isWebGL2Interface: true)
+            Self.installWebGL2OnlyMethods(on: api, realm: realm)
         }
     }
 
@@ -447,11 +450,8 @@ final class WebGLBindings {
 
     // MARK: - Common Properties
 
-    private static func installCommonProperties(on api: JSHostInterface, bridge: ScriptBridge) {
-        api.getter("canvas") { [weak bridge] receiver in
-            let gl = try WebGLContext.from(receiver)
-            return bridge?.wrap(gl.node) ?? .null
-        }
+    private static func installCommonProperties(on api: JSHostInterface, realm: CanvasRealm) {
+        api.getter("canvas") { try WebGLContext.from($0).surface.object }
         api.getter("drawingBufferWidth") { receiver in
             .number(Double(try WebGLContext.from(receiver).drawingBufferWidth))
         }
@@ -464,9 +464,9 @@ final class WebGLBindings {
                 _ = try WebGLContext.from(receiver)
                 return .string("srgb")
             },
-            set: { [weak bridge] receiver, value in
+            set: { [weak realm] receiver, value in
                 _ = try WebGLContext.from(receiver)
-                _ = try bridge?.context.string(value)
+                _ = try realm?.context.string(value)
             }
         )
         api.accessor(
@@ -475,9 +475,9 @@ final class WebGLBindings {
                 _ = try WebGLContext.from(receiver)
                 return .string("srgb")
             },
-            set: { [weak bridge] receiver, value in
+            set: { [weak realm] receiver, value in
                 _ = try WebGLContext.from(receiver)
-                _ = try bridge?.context.string(value)
+                _ = try realm?.context.string(value)
             }
         )
     }
@@ -486,14 +486,14 @@ final class WebGLBindings {
 
     private static func installStateAndCapabilities(
         on api: JSHostInterface,
-        bridge: ScriptBridge,
+        realm: CanvasRealm,
         isWebGL2Interface: Bool
     ) {
-        api.method("getContextAttributes", length: 0) { [weak bridge] receiver, _ in
-            guard let bridge else { return .null }
+        api.method("getContextAttributes", length: 0) { [weak realm] receiver, _ in
+            guard let realm else { return .null }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .null }
-            let obj = try bridge.context.makeObject()
+            let obj = try realm.context.makeObject()
             let a = gl.attributes
             obj["alpha"] = .boolean(a.alpha)
             obj["depth"] = .boolean(a.depth)
@@ -512,23 +512,23 @@ final class WebGLBindings {
             .boolean(try WebGLContext.from(receiver).isContextLost)
         }
 
-        api.method("getSupportedExtensions", length: 0) { [weak bridge] receiver, _ in
-            guard let bridge else { return .null }
+        api.method("getSupportedExtensions", length: 0) { [weak realm] receiver, _ in
+            guard let realm else { return .null }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .null }
             let list = gl.extensions.supportedExtensions(
                 isWebGL2: gl.isWebGL2,
                 glExtensions: gl.backend.getSupportedGLExtensions()
             )
-            return try bridge.context.makeArray(list.map(JSValue.string))
+            return try realm.context.makeArray(list.map(JSValue.string))
         }
 
-        api.method("getExtension", length: 1) { [weak bridge] receiver, args in
-            guard let bridge else { return .null }
+        api.method("getExtension", length: 1) { [weak realm] receiver, args in
+            guard let realm else { return .null }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, let first = args.first else { return .null }
-            let name = try bridge.context.string(first)
-            guard let ext = try gl.extensions.extensionObject(named: name, for: gl, bridge: bridge) else {
+            let name = try realm.context.string(first)
+            guard let ext = try gl.extensions.extensionObject(named: name, for: gl, realm: realm) else {
                 return .null
             }
             return .object(ext)
@@ -538,12 +538,12 @@ final class WebGLBindings {
             .number(Double(try WebGLContext.from(receiver).popError()))
         }
 
-        api.method("getShaderPrecisionFormat", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .null }
+        api.method("getShaderPrecisionFormat", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .null }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, args.count >= 2 else { return .null }
-            let shaderType = try Self.uint32Arg(args, 0, in: bridge.context)
-            let precisionType = try Self.uint32Arg(args, 1, in: bridge.context)
+            let shaderType = try Self.uint32Arg(args, 0, in: realm.context)
+            let precisionType = try Self.uint32Arg(args, 1, in: realm.context)
             guard
                 shaderType == WebGLConstants.vertexShader || shaderType == WebGLConstants.fragmentShader
             else {
@@ -562,19 +562,19 @@ final class WebGLBindings {
                 shaderType: shaderType,
                 precisionType: precisionType
             )
-            let obj = bridge.context.makeHostObject(
-                prototype: bridge.canvases.webgl.types.shaderPrecisionFormat
+            let obj = realm.context.makeHostObject(
+                prototype: realm.webgl.types.shaderPrecisionFormat
             )
             obj.hostState = WebGLShaderPrecisionFormatState(fmt)
             return .object(obj)
         }
 
-        api.method("getParameter", length: 1) { [weak bridge] receiver, args in
-            guard let bridge else { return .null }
+        api.method("getParameter", length: 1) { [weak realm] receiver, args in
+            guard let realm else { return .null }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, !args.isEmpty else { return .null }
-            let pname = try Self.uint32Arg(args, 0, in: bridge.context)
-            return try Self.handleGetParameter(pname, gl: gl, bridge: bridge, isWebGL2: isWebGL2Interface)
+            let pname = try Self.uint32Arg(args, 0, in: realm.context)
+            return try Self.handleGetParameter(pname, gl: gl, realm: realm, isWebGL2: isWebGL2Interface)
         }
 
         api.method("flush", length: 0) { receiver, _ in
@@ -589,26 +589,26 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("hint", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("hint", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
-            let target = try Self.uint32Arg(args, 0, in: bridge.context)
-            let mode = try Self.uint32Arg(args, 1, in: bridge.context)
+            let target = try Self.uint32Arg(args, 0, in: realm.context)
+            let mode = try Self.uint32Arg(args, 1, in: realm.context)
             gl.backend.hint(target: target, mode: mode)
             return .undefined
         }
 
-        api.method("pixelStorei", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("pixelStorei", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
-            let pname = try Self.uint32Arg(args, 0, in: bridge.context)
+            let pname = try Self.uint32Arg(args, 0, in: realm.context)
             let param: Int32
             if args.count >= 2, case .boolean(let b) = args[1] {
                 param = b ? 1 : 0
             } else {
-                param = try Self.int32Arg(args, 1, in: bridge.context)
+                param = try Self.int32Arg(args, 1, in: realm.context)
             }
             if let err = gl.pixelStore.set(
                 pname: pname,
@@ -621,14 +621,14 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("viewport", length: 4) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("viewport", length: 4) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
-            let x = try Self.int32Arg(args, 0, in: bridge.context)
-            let y = try Self.int32Arg(args, 1, in: bridge.context)
-            let w = try Self.int32Arg(args, 2, in: bridge.context)
-            let h = try Self.int32Arg(args, 3, in: bridge.context)
+            let x = try Self.int32Arg(args, 0, in: realm.context)
+            let y = try Self.int32Arg(args, 1, in: realm.context)
+            let w = try Self.int32Arg(args, 2, in: realm.context)
+            let h = try Self.int32Arg(args, 3, in: realm.context)
             guard w >= 0, h >= 0 else {
                 gl.recordError(WebGLConstants.invalidValue)
                 return .undefined
@@ -637,14 +637,14 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("scissor", length: 4) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("scissor", length: 4) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
-            let x = try Self.int32Arg(args, 0, in: bridge.context)
-            let y = try Self.int32Arg(args, 1, in: bridge.context)
-            let w = try Self.int32Arg(args, 2, in: bridge.context)
-            let h = try Self.int32Arg(args, 3, in: bridge.context)
+            let x = try Self.int32Arg(args, 0, in: realm.context)
+            let y = try Self.int32Arg(args, 1, in: realm.context)
+            let w = try Self.int32Arg(args, 2, in: realm.context)
+            let h = try Self.int32Arg(args, 3, in: realm.context)
             guard w >= 0, h >= 0 else {
                 gl.recordError(WebGLConstants.invalidValue)
                 return .undefined
@@ -653,81 +653,81 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("enable", length: 1) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("enable", length: 1) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
-            gl.backend.enable(try Self.uint32Arg(args, 0, in: bridge.context))
+            gl.backend.enable(try Self.uint32Arg(args, 0, in: realm.context))
             return .undefined
         }
 
-        api.method("disable", length: 1) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("disable", length: 1) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
-            gl.backend.disable(try Self.uint32Arg(args, 0, in: bridge.context))
+            gl.backend.disable(try Self.uint32Arg(args, 0, in: realm.context))
             return .undefined
         }
 
-        api.method("isEnabled", length: 1) { [weak bridge] receiver, args in
-            guard let bridge else { return .boolean(false) }
+        api.method("isEnabled", length: 1) { [weak realm] receiver, args in
+            guard let realm else { return .boolean(false) }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .boolean(false) }
-            return .boolean(gl.backend.isEnabled(try Self.uint32Arg(args, 0, in: bridge.context)))
+            return .boolean(gl.backend.isEnabled(try Self.uint32Arg(args, 0, in: realm.context)))
         }
 
-        api.method("blendColor", length: 4) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("blendColor", length: 4) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
             gl.backend.blendColor(
-                red: try Self.floatArg(args, 0, in: bridge.context),
-                green: try Self.floatArg(args, 1, in: bridge.context),
-                blue: try Self.floatArg(args, 2, in: bridge.context),
-                alpha: try Self.floatArg(args, 3, in: bridge.context)
+                red: try Self.floatArg(args, 0, in: realm.context),
+                green: try Self.floatArg(args, 1, in: realm.context),
+                blue: try Self.floatArg(args, 2, in: realm.context),
+                alpha: try Self.floatArg(args, 3, in: realm.context)
             )
             return .undefined
         }
 
-        api.method("blendEquation", length: 1) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("blendEquation", length: 1) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
-            gl.backend.blendEquation(try Self.uint32Arg(args, 0, in: bridge.context))
+            gl.backend.blendEquation(try Self.uint32Arg(args, 0, in: realm.context))
             return .undefined
         }
 
-        api.method("blendEquationSeparate", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("blendEquationSeparate", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
             gl.backend.blendEquationSeparate(
-                modeRGB: try Self.uint32Arg(args, 0, in: bridge.context),
-                modeAlpha: try Self.uint32Arg(args, 1, in: bridge.context)
+                modeRGB: try Self.uint32Arg(args, 0, in: realm.context),
+                modeAlpha: try Self.uint32Arg(args, 1, in: realm.context)
             )
             return .undefined
         }
 
-        api.method("blendFunc", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("blendFunc", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
             gl.backend.blendFunc(
-                sfactor: try Self.uint32Arg(args, 0, in: bridge.context),
-                dfactor: try Self.uint32Arg(args, 1, in: bridge.context)
+                sfactor: try Self.uint32Arg(args, 0, in: realm.context),
+                dfactor: try Self.uint32Arg(args, 1, in: realm.context)
             )
             return .undefined
         }
 
-        api.method("blendFuncSeparate", length: 4) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("blendFuncSeparate", length: 4) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
             gl.backend.blendFuncSeparate(
-                srcRGB: try Self.uint32Arg(args, 0, in: bridge.context),
-                dstRGB: try Self.uint32Arg(args, 1, in: bridge.context),
-                srcAlpha: try Self.uint32Arg(args, 2, in: bridge.context),
-                dstAlpha: try Self.uint32Arg(args, 3, in: bridge.context)
+                srcRGB: try Self.uint32Arg(args, 0, in: realm.context),
+                dstRGB: try Self.uint32Arg(args, 1, in: realm.context),
+                srcAlpha: try Self.uint32Arg(args, 2, in: realm.context),
+                dstAlpha: try Self.uint32Arg(args, 3, in: realm.context)
             )
             return .undefined
         }
@@ -744,27 +744,27 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("cullFace", length: 1) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("cullFace", length: 1) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
-            gl.backend.cullFace(try Self.uint32Arg(args, 0, in: bridge.context))
+            gl.backend.cullFace(try Self.uint32Arg(args, 0, in: realm.context))
             return .undefined
         }
 
-        api.method("frontFace", length: 1) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("frontFace", length: 1) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
-            gl.backend.frontFace(try Self.uint32Arg(args, 0, in: bridge.context))
+            gl.backend.frontFace(try Self.uint32Arg(args, 0, in: realm.context))
             return .undefined
         }
 
-        api.method("depthFunc", length: 1) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("depthFunc", length: 1) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
-            gl.backend.depthFunc(try Self.uint32Arg(args, 0, in: bridge.context))
+            gl.backend.depthFunc(try Self.uint32Arg(args, 0, in: realm.context))
             return .undefined
         }
 
@@ -775,12 +775,12 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("depthRange", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("depthRange", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
-            let zNear = try Self.floatArg(args, 0, in: bridge.context)
-            let zFar = try Self.floatArg(args, 1, in: bridge.context)
+            let zNear = try Self.floatArg(args, 0, in: realm.context)
+            let zFar = try Self.floatArg(args, 1, in: realm.context)
             guard zNear <= zFar else {
                 gl.recordError(WebGLConstants.invalidOperation)
                 return .undefined
@@ -789,80 +789,80 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("stencilFunc", length: 3) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("stencilFunc", length: 3) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
             gl.backend.stencilFunc(
-                try Self.uint32Arg(args, 0, in: bridge.context),
-                ref: try Self.int32Arg(args, 1, in: bridge.context),
-                mask: try Self.uint32Arg(args, 2, in: bridge.context)
+                try Self.uint32Arg(args, 0, in: realm.context),
+                ref: try Self.int32Arg(args, 1, in: realm.context),
+                mask: try Self.uint32Arg(args, 2, in: realm.context)
             )
             return .undefined
         }
 
-        api.method("stencilFuncSeparate", length: 4) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("stencilFuncSeparate", length: 4) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
             gl.backend.stencilFuncSeparate(
-                face: try Self.uint32Arg(args, 0, in: bridge.context),
-                fn: try Self.uint32Arg(args, 1, in: bridge.context),
-                ref: try Self.int32Arg(args, 2, in: bridge.context),
-                mask: try Self.uint32Arg(args, 3, in: bridge.context)
+                face: try Self.uint32Arg(args, 0, in: realm.context),
+                fn: try Self.uint32Arg(args, 1, in: realm.context),
+                ref: try Self.int32Arg(args, 2, in: realm.context),
+                mask: try Self.uint32Arg(args, 3, in: realm.context)
             )
             return .undefined
         }
 
-        api.method("stencilMask", length: 1) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("stencilMask", length: 1) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
-            gl.backend.stencilMask(try Self.uint32Arg(args, 0, in: bridge.context))
+            gl.backend.stencilMask(try Self.uint32Arg(args, 0, in: realm.context))
             return .undefined
         }
 
-        api.method("stencilMaskSeparate", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("stencilMaskSeparate", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
             gl.backend.stencilMaskSeparate(
-                face: try Self.uint32Arg(args, 0, in: bridge.context),
-                mask: try Self.uint32Arg(args, 1, in: bridge.context)
+                face: try Self.uint32Arg(args, 0, in: realm.context),
+                mask: try Self.uint32Arg(args, 1, in: realm.context)
             )
             return .undefined
         }
 
-        api.method("stencilOp", length: 3) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("stencilOp", length: 3) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
             gl.backend.stencilOp(
-                fail: try Self.uint32Arg(args, 0, in: bridge.context),
-                zfail: try Self.uint32Arg(args, 1, in: bridge.context),
-                zpass: try Self.uint32Arg(args, 2, in: bridge.context)
+                fail: try Self.uint32Arg(args, 0, in: realm.context),
+                zfail: try Self.uint32Arg(args, 1, in: realm.context),
+                zpass: try Self.uint32Arg(args, 2, in: realm.context)
             )
             return .undefined
         }
 
-        api.method("stencilOpSeparate", length: 4) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("stencilOpSeparate", length: 4) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
             gl.backend.stencilOpSeparate(
-                face: try Self.uint32Arg(args, 0, in: bridge.context),
-                fail: try Self.uint32Arg(args, 1, in: bridge.context),
-                zfail: try Self.uint32Arg(args, 2, in: bridge.context),
-                zpass: try Self.uint32Arg(args, 3, in: bridge.context)
+                face: try Self.uint32Arg(args, 0, in: realm.context),
+                fail: try Self.uint32Arg(args, 1, in: realm.context),
+                zfail: try Self.uint32Arg(args, 2, in: realm.context),
+                zpass: try Self.uint32Arg(args, 3, in: realm.context)
             )
             return .undefined
         }
 
-        api.method("lineWidth", length: 1) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("lineWidth", length: 1) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
-            let width = try Self.floatArg(args, 0, in: bridge.context)
+            let width = try Self.floatArg(args, 0, in: realm.context)
             guard width > 0 && width.isFinite else {
                 gl.recordError(WebGLConstants.invalidValue)
                 return .undefined
@@ -871,22 +871,22 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("polygonOffset", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("polygonOffset", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
             gl.backend.polygonOffset(
-                factor: try Self.floatArg(args, 0, in: bridge.context),
-                units: try Self.floatArg(args, 1, in: bridge.context)
+                factor: try Self.floatArg(args, 0, in: realm.context),
+                units: try Self.floatArg(args, 1, in: realm.context)
             )
             return .undefined
         }
 
-        api.method("sampleCoverage", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("sampleCoverage", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
-            let value = try Self.floatArg(args, 0, in: bridge.context)
+            let value = try Self.floatArg(args, 0, in: realm.context)
             let invert = args.count > 1 ? args[1].isTruthy : false
             gl.backend.sampleCoverage(value: min(1, max(0, value)), invert: invert)
             return .undefined
@@ -896,10 +896,10 @@ final class WebGLBindings {
     private static func handleGetParameter(
         _ pname: UInt32,
         gl: WebGLContext,
-        bridge: ScriptBridge,
+        realm: CanvasRealm,
         isWebGL2: Bool
     ) throws -> JSValue {
-        let js = bridge.context
+        let js = realm.context
         let b = gl.backend
 
         switch pname {
@@ -1160,16 +1160,16 @@ final class WebGLBindings {
 
     private static func installBufferMethods(
         on api: JSHostInterface,
-        bridge: ScriptBridge,
+        realm: CanvasRealm,
         isWebGL2Interface: Bool
     ) {
-        api.method("createBuffer", length: 0) { [weak bridge] receiver, _ in
-            guard let bridge else { return .null }
+        api.method("createBuffer", length: 0) { [weak realm] receiver, _ in
+            guard let realm else { return .null }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .null }
             let handle = gl.backend.createBuffer()
             guard handle != 0 else { return .null }
-            let obj = bridge.context.makeHostObject(prototype: bridge.canvases.webgl.types.buffer)
+            let obj = realm.context.makeHostObject(prototype: realm.webgl.types.buffer)
             obj.hostState = WebGLBufferState(handle: handle, context: gl)
             return .object(obj)
         }
@@ -1208,11 +1208,11 @@ final class WebGLBindings {
             return .boolean(gl.backend.isBuffer(state.handle))
         }
 
-        api.method("bindBuffer", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("bindBuffer", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
-            let target = try Self.uint32Arg(args, 0, in: bridge.context)
+            let target = try Self.uint32Arg(args, 0, in: realm.context)
             let bufferArg = args.count > 1 ? args[1] : .null
             switch bufferArg {
             case .null, .undefined:
@@ -1233,13 +1233,13 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("bufferData", length: 3) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("bufferData", length: 3) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, args.count >= 3 else { return .undefined }
-            let target = try Self.uint32Arg(args, 0, in: bridge.context)
+            let target = try Self.uint32Arg(args, 0, in: realm.context)
             let dataOrSize = args[1]
-            let usage = try Self.uint32Arg(args, 2, in: bridge.context)
+            let usage = try Self.uint32Arg(args, 2, in: realm.context)
 
             switch dataOrSize {
             case .null, .undefined:
@@ -1248,23 +1248,23 @@ final class WebGLBindings {
             case .object:
                 let srcOffset =
                     (isWebGL2Interface && args.count >= 4)
-                    ? try Self.intOffsetArg(args, 3, in: bridge.context)
+                    ? try Self.intOffsetArg(args, 3, in: realm.context)
                     : 0
                 let length =
                     (isWebGL2Interface && args.count >= 5)
-                    ? try Self.intOffsetArg(args, 4, in: bridge.context)
+                    ? try Self.intOffsetArg(args, 4, in: realm.context)
                     : 0
                 try Self.withBufferSourceSlice(
                     dataOrSize,
                     srcOffset: srcOffset,
                     length: length,
-                    in: bridge.context,
+                    in: realm.context,
                     gl: gl
                 ) { raw in
                     gl.backend.bufferData(target, data: raw, usage: usage)
                 }
             default:
-                let size = try Self.intOffsetArg(args, 1, in: bridge.context)
+                let size = try Self.intOffsetArg(args, 1, in: realm.context)
                 guard size >= 0 else {
                     gl.recordError(WebGLConstants.invalidValue)
                     return .undefined
@@ -1274,29 +1274,29 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("bufferSubData", length: 3) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("bufferSubData", length: 3) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, args.count >= 3 else { return .undefined }
-            let target = try Self.uint32Arg(args, 0, in: bridge.context)
-            let dstByteOffset = try Self.intOffsetArg(args, 1, in: bridge.context)
+            let target = try Self.uint32Arg(args, 0, in: realm.context)
+            let dstByteOffset = try Self.intOffsetArg(args, 1, in: realm.context)
             guard dstByteOffset >= 0 else {
                 gl.recordError(WebGLConstants.invalidValue)
                 return .undefined
             }
             let srcOffset =
                 (isWebGL2Interface && args.count >= 4)
-                ? try Self.intOffsetArg(args, 3, in: bridge.context)
+                ? try Self.intOffsetArg(args, 3, in: realm.context)
                 : 0
             let length =
                 (isWebGL2Interface && args.count >= 5)
-                ? try Self.intOffsetArg(args, 4, in: bridge.context)
+                ? try Self.intOffsetArg(args, 4, in: realm.context)
                 : 0
             try Self.withBufferSourceSlice(
                 args[2],
                 srcOffset: srcOffset,
                 length: length,
-                in: bridge.context,
+                in: realm.context,
                 gl: gl
             ) { raw in
                 gl.backend.bufferSubData(target, offset: dstByteOffset, data: raw)
@@ -1304,31 +1304,31 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("getBufferParameter", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .null }
+        api.method("getBufferParameter", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .null }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, args.count >= 2 else { return .null }
-            let target = try Self.uint32Arg(args, 0, in: bridge.context)
-            let pname = try Self.uint32Arg(args, 1, in: bridge.context)
+            let target = try Self.uint32Arg(args, 0, in: realm.context)
+            let pname = try Self.uint32Arg(args, 1, in: realm.context)
             return .number(Double(gl.backend.getBufferParameter(target, pname: pname)))
         }
     }
 
     // MARK: - Shaders & Programs
 
-    private static func installShaderAndProgramMethods(on api: JSHostInterface, bridge: ScriptBridge) {
-        api.method("createShader", length: 1) { [weak bridge] receiver, args in
-            guard let bridge else { return .null }
+    private static func installShaderAndProgramMethods(on api: JSHostInterface, realm: CanvasRealm) {
+        api.method("createShader", length: 1) { [weak realm] receiver, args in
+            guard let realm else { return .null }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .null }
-            let type = try Self.uint32Arg(args, 0, in: bridge.context)
+            let type = try Self.uint32Arg(args, 0, in: realm.context)
             guard type == WebGLConstants.vertexShader || type == WebGLConstants.fragmentShader else {
                 gl.recordError(WebGLConstants.invalidEnum)
                 return .null
             }
             let handle = gl.backend.createShader(type)
             guard handle != 0 else { return .null }
-            let obj = bridge.context.makeHostObject(prototype: bridge.canvases.webgl.types.shader)
+            let obj = realm.context.makeHostObject(prototype: realm.webgl.types.shader)
             obj.hostState = WebGLShaderState(handle: handle, type: type, context: gl)
             return .object(obj)
         }
@@ -1358,15 +1358,15 @@ final class WebGLBindings {
             return .boolean(gl.backend.isShader(state.handle))
         }
 
-        api.method("shaderSource", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("shaderSource", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, args.count >= 2 else { return .undefined }
             guard let shader = Self.requireShader(args[0], gl: gl) else {
                 gl.recordError(WebGLConstants.invalidOperation)
                 return .undefined
             }
-            shader.source = try bridge.context.string(args[1])
+            shader.source = try realm.context.string(args[1])
             return .undefined
         }
 
@@ -1414,15 +1414,15 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("getShaderParameter", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .null }
+        api.method("getShaderParameter", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .null }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, args.count >= 2 else { return .null }
             guard let shader = Self.requireShader(args[0], gl: gl) else {
                 gl.recordError(WebGLConstants.invalidOperation)
                 return .null
             }
-            let pname = try Self.uint32Arg(args, 1, in: bridge.context)
+            let pname = try Self.uint32Arg(args, 1, in: realm.context)
             switch pname {
             case WebGLConstants.deleteStatus:
                 return .boolean(
@@ -1450,13 +1450,13 @@ final class WebGLBindings {
             return .string(gl.backend.getShaderInfoLog(shader.handle))
         }
 
-        api.method("createProgram", length: 0) { [weak bridge] receiver, _ in
-            guard let bridge else { return .null }
+        api.method("createProgram", length: 0) { [weak realm] receiver, _ in
+            guard let realm else { return .null }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .null }
             let handle = gl.backend.createProgram()
             guard handle != 0 else { return .null }
-            let obj = bridge.context.makeHostObject(prototype: bridge.canvases.webgl.types.program)
+            let obj = realm.context.makeHostObject(prototype: realm.webgl.types.program)
             obj.hostState = WebGLProgramState(handle: handle, context: gl)
             return .object(obj)
         }
@@ -1522,15 +1522,15 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("getAttachedShaders", length: 1) { [weak bridge] receiver, args in
-            guard let bridge else { return .null }
+        api.method("getAttachedShaders", length: 1) { [weak realm] receiver, args in
+            guard let realm else { return .null }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .null }
             guard let program = Self.requireProgram(args.first, gl: gl) else {
                 gl.recordError(WebGLConstants.invalidOperation)
                 return .null
             }
-            return try bridge.context.makeArray(program.attachedShaders.map(JSValue.object))
+            return try realm.context.makeArray(program.attachedShaders.map(JSValue.object))
         }
 
         api.method("linkProgram", length: 1) { receiver, args in
@@ -1585,15 +1585,15 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("getProgramParameter", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .null }
+        api.method("getProgramParameter", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .null }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, args.count >= 2 else { return .null }
             guard let program = Self.requireProgram(args[0], gl: gl) else {
                 gl.recordError(WebGLConstants.invalidOperation)
                 return .null
             }
-            let pname = try Self.uint32Arg(args, 1, in: bridge.context)
+            let pname = try Self.uint32Arg(args, 1, in: realm.context)
             switch pname {
             case WebGLConstants.deleteStatus:
                 return .boolean(
@@ -1628,16 +1628,16 @@ final class WebGLBindings {
             return .string(gl.backend.getProgramInfoLog(program.handle))
         }
 
-        api.method("bindAttribLocation", length: 3) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("bindAttribLocation", length: 3) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, args.count >= 3 else { return .undefined }
             guard let program = Self.requireProgram(args[0], gl: gl) else {
                 gl.recordError(WebGLConstants.invalidOperation)
                 return .undefined
             }
-            let index = try Self.uint32Arg(args, 1, in: bridge.context)
-            let name = try bridge.context.string(args[2])
+            let index = try Self.uint32Arg(args, 1, in: realm.context)
+            let name = try realm.context.string(args[2])
             if name.hasPrefix("gl_") {
                 gl.recordError(WebGLConstants.invalidOperation)
                 return .undefined
@@ -1646,66 +1646,66 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("getAttribLocation", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .number(-1) }
+        api.method("getAttribLocation", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .number(-1) }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, args.count >= 2 else { return .number(-1) }
             guard let program = Self.requireProgram(args[0], gl: gl) else {
                 gl.recordError(WebGLConstants.invalidOperation)
                 return .number(-1)
             }
-            let name = try bridge.context.string(args[1])
+            let name = try realm.context.string(args[1])
             return .number(Double(gl.backend.getAttribLocation(program.handle, name: name)))
         }
 
-        api.method("getActiveAttrib", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .null }
+        api.method("getActiveAttrib", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .null }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, args.count >= 2 else { return .null }
             guard let program = Self.requireProgram(args[0], gl: gl) else {
                 gl.recordError(WebGLConstants.invalidOperation)
                 return .null
             }
-            let index = try Self.uint32Arg(args, 1, in: bridge.context)
+            let index = try Self.uint32Arg(args, 1, in: realm.context)
             guard let info = gl.backend.getActiveAttrib(program.handle, index: index) else { return .null }
-            let obj = bridge.context.makeHostObject(prototype: bridge.canvases.webgl.types.activeInfo)
+            let obj = realm.context.makeHostObject(prototype: realm.webgl.types.activeInfo)
             obj.hostState = WebGLActiveInfoState(info)
             return .object(obj)
         }
 
-        api.method("getActiveUniform", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .null }
+        api.method("getActiveUniform", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .null }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, args.count >= 2 else { return .null }
             guard let program = Self.requireProgram(args[0], gl: gl) else {
                 gl.recordError(WebGLConstants.invalidOperation)
                 return .null
             }
-            let index = try Self.uint32Arg(args, 1, in: bridge.context)
+            let index = try Self.uint32Arg(args, 1, in: realm.context)
             guard let info = gl.backend.getActiveUniform(program.handle, index: index) else { return .null }
-            let obj = bridge.context.makeHostObject(prototype: bridge.canvases.webgl.types.activeInfo)
+            let obj = realm.context.makeHostObject(prototype: realm.webgl.types.activeInfo)
             obj.hostState = WebGLActiveInfoState(info)
             return .object(obj)
         }
 
-        api.method("getUniformLocation", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .null }
+        api.method("getUniformLocation", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .null }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, args.count >= 2 else { return .null }
             guard let program = Self.requireProgram(args[0], gl: gl) else {
                 gl.recordError(WebGLConstants.invalidOperation)
                 return .null
             }
-            let name = try bridge.context.string(args[1])
+            let name = try realm.context.string(args[1])
             let location = gl.backend.getUniformLocation(program.handle, name: name)
             guard location >= 0 else { return .null }
-            let obj = bridge.context.makeHostObject(prototype: bridge.canvases.webgl.types.uniformLocation)
+            let obj = realm.context.makeHostObject(prototype: realm.webgl.types.uniformLocation)
             obj.hostState = WebGLUniformLocationState(location: location, program: program)
             return .object(obj)
         }
 
-        api.method("getUniform", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .null }
+        api.method("getUniform", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .null }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, args.count >= 2 else { return .null }
             guard let program = Self.requireProgram(args[0], gl: gl),
@@ -1720,7 +1720,7 @@ final class WebGLBindings {
                 program: program,
                 location: loc.location,
                 gl: gl,
-                js: bridge.context
+                js: realm.context
             )
         }
     }
@@ -1878,109 +1878,109 @@ final class WebGLBindings {
 
     private static func installUniformMethods(
         on api: JSHostInterface,
-        bridge: ScriptBridge,
+        realm: CanvasRealm,
         isWebGL2Interface: Bool
     ) {
-        api.method("uniform1f", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("uniform1f", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, let loc = Self.resolveUniformLocation(args.first, gl: gl) else {
                 return .undefined
             }
-            gl.backend.uniform1f(loc, try Self.floatArg(args, 1, in: bridge.context))
+            gl.backend.uniform1f(loc, try Self.floatArg(args, 1, in: realm.context))
             return .undefined
         }
-        api.method("uniform2f", length: 3) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("uniform2f", length: 3) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, let loc = Self.resolveUniformLocation(args.first, gl: gl) else {
                 return .undefined
             }
             gl.backend.uniform2f(
                 loc,
-                try Self.floatArg(args, 1, in: bridge.context),
-                try Self.floatArg(args, 2, in: bridge.context)
+                try Self.floatArg(args, 1, in: realm.context),
+                try Self.floatArg(args, 2, in: realm.context)
             )
             return .undefined
         }
-        api.method("uniform3f", length: 4) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("uniform3f", length: 4) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, let loc = Self.resolveUniformLocation(args.first, gl: gl) else {
                 return .undefined
             }
             gl.backend.uniform3f(
                 loc,
-                try Self.floatArg(args, 1, in: bridge.context),
-                try Self.floatArg(args, 2, in: bridge.context),
-                try Self.floatArg(args, 3, in: bridge.context)
+                try Self.floatArg(args, 1, in: realm.context),
+                try Self.floatArg(args, 2, in: realm.context),
+                try Self.floatArg(args, 3, in: realm.context)
             )
             return .undefined
         }
-        api.method("uniform4f", length: 5) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("uniform4f", length: 5) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, let loc = Self.resolveUniformLocation(args.first, gl: gl) else {
                 return .undefined
             }
             gl.backend.uniform4f(
                 loc,
-                try Self.floatArg(args, 1, in: bridge.context),
-                try Self.floatArg(args, 2, in: bridge.context),
-                try Self.floatArg(args, 3, in: bridge.context),
-                try Self.floatArg(args, 4, in: bridge.context)
+                try Self.floatArg(args, 1, in: realm.context),
+                try Self.floatArg(args, 2, in: realm.context),
+                try Self.floatArg(args, 3, in: realm.context),
+                try Self.floatArg(args, 4, in: realm.context)
             )
             return .undefined
         }
 
-        api.method("uniform1i", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("uniform1i", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, let loc = Self.resolveUniformLocation(args.first, gl: gl) else {
                 return .undefined
             }
-            gl.backend.uniform1i(loc, try Self.int32Arg(args, 1, in: bridge.context))
+            gl.backend.uniform1i(loc, try Self.int32Arg(args, 1, in: realm.context))
             return .undefined
         }
-        api.method("uniform2i", length: 3) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("uniform2i", length: 3) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, let loc = Self.resolveUniformLocation(args.first, gl: gl) else {
                 return .undefined
             }
             gl.backend.uniform2i(
                 loc,
-                try Self.int32Arg(args, 1, in: bridge.context),
-                try Self.int32Arg(args, 2, in: bridge.context)
+                try Self.int32Arg(args, 1, in: realm.context),
+                try Self.int32Arg(args, 2, in: realm.context)
             )
             return .undefined
         }
-        api.method("uniform3i", length: 4) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("uniform3i", length: 4) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, let loc = Self.resolveUniformLocation(args.first, gl: gl) else {
                 return .undefined
             }
             gl.backend.uniform3i(
                 loc,
-                try Self.int32Arg(args, 1, in: bridge.context),
-                try Self.int32Arg(args, 2, in: bridge.context),
-                try Self.int32Arg(args, 3, in: bridge.context)
+                try Self.int32Arg(args, 1, in: realm.context),
+                try Self.int32Arg(args, 2, in: realm.context),
+                try Self.int32Arg(args, 3, in: realm.context)
             )
             return .undefined
         }
-        api.method("uniform4i", length: 5) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("uniform4i", length: 5) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, let loc = Self.resolveUniformLocation(args.first, gl: gl) else {
                 return .undefined
             }
             gl.backend.uniform4i(
                 loc,
-                try Self.int32Arg(args, 1, in: bridge.context),
-                try Self.int32Arg(args, 2, in: bridge.context),
-                try Self.int32Arg(args, 3, in: bridge.context),
-                try Self.int32Arg(args, 4, in: bridge.context)
+                try Self.int32Arg(args, 1, in: realm.context),
+                try Self.int32Arg(args, 2, in: realm.context),
+                try Self.int32Arg(args, 3, in: realm.context),
+                try Self.int32Arg(args, 4, in: realm.context)
             )
             return .undefined
         }
@@ -1990,23 +1990,23 @@ final class WebGLBindings {
             width: Int,
             upload: @escaping (WebGLBackend, Int32, UnsafeBufferPointer<Float>) -> Void
         ) {
-            api.method(name, length: 2) { [weak bridge] receiver, args in
-                guard let bridge else { return .undefined }
+            api.method(name, length: 2) { [weak realm] receiver, args in
+                guard let realm else { return .undefined }
                 let gl = try WebGLContext.from(receiver)
                 guard !gl.isContextLost, args.count >= 2,
                     let loc = Self.resolveUniformLocation(args[0], gl: gl)
                 else { return .undefined }
                 let srcOffset =
                     (isWebGL2Interface && args.count >= 3)
-                    ? try Self.intOffsetArg(args, 2, in: bridge.context) : 0
+                    ? try Self.intOffsetArg(args, 2, in: realm.context) : 0
                 let srcLength =
                     (isWebGL2Interface && args.count >= 4)
-                    ? try Self.intOffsetArg(args, 3, in: bridge.context) : 0
+                    ? try Self.intOffsetArg(args, 3, in: realm.context) : 0
                 try Self.withFloatSequence(
                     args[1],
                     srcOffset: srcOffset,
                     srcLength: srcLength,
-                    in: bridge.context,
+                    in: realm.context,
                     gl: gl
                 ) { values in
                     guard !values.isEmpty, values.count.isMultiple(of: width) else {
@@ -2028,23 +2028,23 @@ final class WebGLBindings {
             width: Int,
             upload: @escaping (WebGLBackend, Int32, UnsafeBufferPointer<Int32>) -> Void
         ) {
-            api.method(name, length: 2) { [weak bridge] receiver, args in
-                guard let bridge else { return .undefined }
+            api.method(name, length: 2) { [weak realm] receiver, args in
+                guard let realm else { return .undefined }
                 let gl = try WebGLContext.from(receiver)
                 guard !gl.isContextLost, args.count >= 2,
                     let loc = Self.resolveUniformLocation(args[0], gl: gl)
                 else { return .undefined }
                 let srcOffset =
                     (isWebGL2Interface && args.count >= 3)
-                    ? try Self.intOffsetArg(args, 2, in: bridge.context) : 0
+                    ? try Self.intOffsetArg(args, 2, in: realm.context) : 0
                 let srcLength =
                     (isWebGL2Interface && args.count >= 4)
-                    ? try Self.intOffsetArg(args, 3, in: bridge.context) : 0
+                    ? try Self.intOffsetArg(args, 3, in: realm.context) : 0
                 try Self.withInt32Sequence(
                     args[1],
                     srcOffset: srcOffset,
                     srcLength: srcLength,
-                    in: bridge.context,
+                    in: realm.context,
                     gl: gl
                 ) { values in
                     guard !values.isEmpty, values.count.isMultiple(of: width) else {
@@ -2066,8 +2066,8 @@ final class WebGLBindings {
             elementsPerMatrix: Int,
             upload: @escaping (WebGLBackend, Int32, Bool, UnsafeBufferPointer<Float>) -> Void
         ) {
-            api.method(name, length: 3) { [weak bridge] receiver, args in
-                guard let bridge else { return .undefined }
+            api.method(name, length: 3) { [weak realm] receiver, args in
+                guard let realm else { return .undefined }
                 let gl = try WebGLContext.from(receiver)
                 guard !gl.isContextLost, args.count >= 3,
                     let loc = Self.resolveUniformLocation(args[0], gl: gl)
@@ -2079,15 +2079,15 @@ final class WebGLBindings {
                 }
                 let srcOffset =
                     (isWebGL2Interface && args.count >= 4)
-                    ? try Self.intOffsetArg(args, 3, in: bridge.context) : 0
+                    ? try Self.intOffsetArg(args, 3, in: realm.context) : 0
                 let srcLength =
                     (isWebGL2Interface && args.count >= 5)
-                    ? try Self.intOffsetArg(args, 4, in: bridge.context) : 0
+                    ? try Self.intOffsetArg(args, 4, in: realm.context) : 0
                 try Self.withFloatSequence(
                     args[2],
                     srcOffset: srcOffset,
                     srcLength: srcLength,
-                    in: bridge.context,
+                    in: realm.context,
                     gl: gl
                 ) { values in
                     guard !values.isEmpty, values.count.isMultiple(of: elementsPerMatrix) else {
@@ -2135,35 +2135,35 @@ final class WebGLBindings {
 
     private static func installVertexAttribMethods(
         on api: JSHostInterface,
-        bridge: ScriptBridge,
+        realm: CanvasRealm,
         isWebGL2Interface: Bool
     ) {
-        api.method("enableVertexAttribArray", length: 1) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("enableVertexAttribArray", length: 1) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
-            gl.backend.enableVertexAttribArray(try Self.uint32Arg(args, 0, in: bridge.context))
+            gl.backend.enableVertexAttribArray(try Self.uint32Arg(args, 0, in: realm.context))
             return .undefined
         }
 
-        api.method("disableVertexAttribArray", length: 1) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("disableVertexAttribArray", length: 1) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
-            gl.backend.disableVertexAttribArray(try Self.uint32Arg(args, 0, in: bridge.context))
+            gl.backend.disableVertexAttribArray(try Self.uint32Arg(args, 0, in: realm.context))
             return .undefined
         }
 
-        api.method("vertexAttribPointer", length: 6) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("vertexAttribPointer", length: 6) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, args.count >= 6 else { return .undefined }
-            let index = try Self.uint32Arg(args, 0, in: bridge.context)
-            let size = try Self.int32Arg(args, 1, in: bridge.context)
-            let type = try Self.uint32Arg(args, 2, in: bridge.context)
+            let index = try Self.uint32Arg(args, 0, in: realm.context)
+            let size = try Self.int32Arg(args, 1, in: realm.context)
+            let type = try Self.uint32Arg(args, 2, in: realm.context)
             let normalized = args[3].isTruthy
-            let stride = try Self.int32Arg(args, 4, in: bridge.context)
-            let offset = try Self.intOffsetArg(args, 5, in: bridge.context)
+            let stride = try Self.int32Arg(args, 4, in: realm.context)
+            let offset = try Self.intOffsetArg(args, 5, in: realm.context)
             guard stride >= 0, offset >= 0 else {
                 gl.recordError(WebGLConstants.invalidValue)
                 return .undefined
@@ -2180,65 +2180,65 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("vertexAttrib1f", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("vertexAttrib1f", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
             gl.backend.vertexAttrib1f(
-                try Self.uint32Arg(args, 0, in: bridge.context),
-                try Self.floatArg(args, 1, in: bridge.context)
+                try Self.uint32Arg(args, 0, in: realm.context),
+                try Self.floatArg(args, 1, in: realm.context)
             )
             return .undefined
         }
-        api.method("vertexAttrib2f", length: 3) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("vertexAttrib2f", length: 3) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
             gl.backend.vertexAttrib2f(
-                try Self.uint32Arg(args, 0, in: bridge.context),
-                try Self.floatArg(args, 1, in: bridge.context),
-                try Self.floatArg(args, 2, in: bridge.context)
+                try Self.uint32Arg(args, 0, in: realm.context),
+                try Self.floatArg(args, 1, in: realm.context),
+                try Self.floatArg(args, 2, in: realm.context)
             )
             return .undefined
         }
-        api.method("vertexAttrib3f", length: 4) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("vertexAttrib3f", length: 4) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
             gl.backend.vertexAttrib3f(
-                try Self.uint32Arg(args, 0, in: bridge.context),
-                try Self.floatArg(args, 1, in: bridge.context),
-                try Self.floatArg(args, 2, in: bridge.context),
-                try Self.floatArg(args, 3, in: bridge.context)
+                try Self.uint32Arg(args, 0, in: realm.context),
+                try Self.floatArg(args, 1, in: realm.context),
+                try Self.floatArg(args, 2, in: realm.context),
+                try Self.floatArg(args, 3, in: realm.context)
             )
             return .undefined
         }
-        api.method("vertexAttrib4f", length: 5) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("vertexAttrib4f", length: 5) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
             gl.backend.vertexAttrib4f(
-                try Self.uint32Arg(args, 0, in: bridge.context),
-                try Self.floatArg(args, 1, in: bridge.context),
-                try Self.floatArg(args, 2, in: bridge.context),
-                try Self.floatArg(args, 3, in: bridge.context),
-                try Self.floatArg(args, 4, in: bridge.context)
+                try Self.uint32Arg(args, 0, in: realm.context),
+                try Self.floatArg(args, 1, in: realm.context),
+                try Self.floatArg(args, 2, in: realm.context),
+                try Self.floatArg(args, 3, in: realm.context),
+                try Self.floatArg(args, 4, in: realm.context)
             )
             return .undefined
         }
 
         func installVertexAttribFv(_ name: String, count: Int) {
-            api.method(name, length: 2) { [weak bridge] receiver, args in
-                guard let bridge else { return .undefined }
+            api.method(name, length: 2) { [weak realm] receiver, args in
+                guard let realm else { return .undefined }
                 let gl = try WebGLContext.from(receiver)
                 guard !gl.isContextLost, args.count >= 2 else { return .undefined }
-                let index = try Self.uint32Arg(args, 0, in: bridge.context)
+                let index = try Self.uint32Arg(args, 0, in: realm.context)
                 var enough = false
                 let ok = try Self.withFloatSequence(
                     args[1],
                     srcOffset: 0,
                     srcLength: 0,
-                    in: bridge.context,
+                    in: realm.context,
                     gl: gl
                 ) { values in
                     guard values.count >= count else { return }
@@ -2261,12 +2261,12 @@ final class WebGLBindings {
         installVertexAttribFv("vertexAttrib3fv", count: 3)
         installVertexAttribFv("vertexAttrib4fv", count: 4)
 
-        api.method("getVertexAttrib", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .null }
+        api.method("getVertexAttrib", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .null }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, args.count >= 2 else { return .null }
-            let index = try Self.uint32Arg(args, 0, in: bridge.context)
-            let pname = try Self.uint32Arg(args, 1, in: bridge.context)
+            let index = try Self.uint32Arg(args, 0, in: realm.context)
+            let pname = try Self.uint32Arg(args, 1, in: realm.context)
             switch pname {
             case WebGLConstants.vertexAttribArrayBufferBinding:
                 return gl.vertexAttribBuffer(for: index).map(JSValue.object) ?? .null
@@ -2285,19 +2285,19 @@ final class WebGLBindings {
                 return .number(Double(gl.backend.getVertexAttribInt(index: index, pname: pname)))
             case WebGLConstants.currentVertexAttrib:
                 let vals = gl.backend.getVertexAttribFloats(index: index, pname: pname)
-                return try Self.makeFloat32Array(vals, in: bridge.context)
+                return try Self.makeFloat32Array(vals, in: realm.context)
             default:
                 gl.recordError(WebGLConstants.invalidEnum)
                 return .null
             }
         }
 
-        api.method("getVertexAttribOffset", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .number(0) }
+        api.method("getVertexAttribOffset", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .number(0) }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, args.count >= 2 else { return .number(0) }
-            let index = try Self.uint32Arg(args, 0, in: bridge.context)
-            let pname = try Self.uint32Arg(args, 1, in: bridge.context)
+            let index = try Self.uint32Arg(args, 0, in: realm.context)
+            let pname = try Self.uint32Arg(args, 1, in: realm.context)
             guard pname == WebGLConstants.vertexAttribArrayPointer else {
                 gl.recordError(WebGLConstants.invalidEnum)
                 return .number(0)
@@ -2310,16 +2310,16 @@ final class WebGLBindings {
 
     private static func installTextureMethods(
         on api: JSHostInterface,
-        bridge: ScriptBridge,
+        realm: CanvasRealm,
         isWebGL2Interface: Bool
     ) {
-        api.method("createTexture", length: 0) { [weak bridge] receiver, _ in
-            guard let bridge else { return .null }
+        api.method("createTexture", length: 0) { [weak realm] receiver, _ in
+            guard let realm else { return .null }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .null }
             let handle = gl.backend.createTexture()
             guard handle != 0 else { return .null }
-            let obj = bridge.context.makeHostObject(prototype: bridge.canvases.webgl.types.texture)
+            let obj = realm.context.makeHostObject(prototype: realm.webgl.types.texture)
             obj.hostState = WebGLTextureState(handle: handle, context: gl)
             return .object(obj)
         }
@@ -2358,11 +2358,11 @@ final class WebGLBindings {
             return .boolean(gl.backend.isTexture(state.handle))
         }
 
-        api.method("activeTexture", length: 1) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("activeTexture", length: 1) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
-            let unitEnum = try Self.uint32Arg(args, 0, in: bridge.context)
+            let unitEnum = try Self.uint32Arg(args, 0, in: realm.context)
             let maxUnits = UInt32(max(8, gl.backend.getInteger(WebGLConstants.maxCombinedTextureImageUnits)))
             guard unitEnum >= WebGLConstants.texture0 && unitEnum < WebGLConstants.texture0 + maxUnits else {
                 gl.recordError(WebGLConstants.invalidEnum)
@@ -2373,11 +2373,11 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("bindTexture", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("bindTexture", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
-            let target = try Self.uint32Arg(args, 0, in: bridge.context)
+            let target = try Self.uint32Arg(args, 0, in: realm.context)
             let texArg = args.count > 1 ? args[1] : .null
             switch texArg {
             case .null, .undefined:
@@ -2398,69 +2398,69 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("texImage2D", length: 6) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("texImage2D", length: 6) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
-            try Self.handleTexImage2D(args, gl: gl, bridge: bridge, isWebGL2: isWebGL2Interface)
+            try Self.handleTexImage2D(args, gl: gl, realm: realm, isWebGL2: isWebGL2Interface)
             return .undefined
         }
 
-        api.method("texSubImage2D", length: 7) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("texSubImage2D", length: 7) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
-            try Self.handleTexSubImage2D(args, gl: gl, bridge: bridge, isWebGL2: isWebGL2Interface)
+            try Self.handleTexSubImage2D(args, gl: gl, realm: realm, isWebGL2: isWebGL2Interface)
             return .undefined
         }
 
-        api.method("copyTexImage2D", length: 8) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("copyTexImage2D", length: 8) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, args.count >= 8 else { return .undefined }
             gl.backend.copyTexImage2D(
-                target: try Self.uint32Arg(args, 0, in: bridge.context),
-                level: try Self.int32Arg(args, 1, in: bridge.context),
-                internalFormat: try Self.uint32Arg(args, 2, in: bridge.context),
-                x: try Self.int32Arg(args, 3, in: bridge.context),
-                y: try Self.int32Arg(args, 4, in: bridge.context),
-                width: try Self.int32Arg(args, 5, in: bridge.context),
-                height: try Self.int32Arg(args, 6, in: bridge.context),
-                border: try Self.int32Arg(args, 7, in: bridge.context)
+                target: try Self.uint32Arg(args, 0, in: realm.context),
+                level: try Self.int32Arg(args, 1, in: realm.context),
+                internalFormat: try Self.uint32Arg(args, 2, in: realm.context),
+                x: try Self.int32Arg(args, 3, in: realm.context),
+                y: try Self.int32Arg(args, 4, in: realm.context),
+                width: try Self.int32Arg(args, 5, in: realm.context),
+                height: try Self.int32Arg(args, 6, in: realm.context),
+                border: try Self.int32Arg(args, 7, in: realm.context)
             )
             return .undefined
         }
 
-        api.method("copyTexSubImage2D", length: 8) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("copyTexSubImage2D", length: 8) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, args.count >= 8 else { return .undefined }
             gl.backend.copyTexSubImage2D(
-                target: try Self.uint32Arg(args, 0, in: bridge.context),
-                level: try Self.int32Arg(args, 1, in: bridge.context),
-                xoffset: try Self.int32Arg(args, 2, in: bridge.context),
-                yoffset: try Self.int32Arg(args, 3, in: bridge.context),
-                x: try Self.int32Arg(args, 4, in: bridge.context),
-                y: try Self.int32Arg(args, 5, in: bridge.context),
-                width: try Self.int32Arg(args, 6, in: bridge.context),
-                height: try Self.int32Arg(args, 7, in: bridge.context)
+                target: try Self.uint32Arg(args, 0, in: realm.context),
+                level: try Self.int32Arg(args, 1, in: realm.context),
+                xoffset: try Self.int32Arg(args, 2, in: realm.context),
+                yoffset: try Self.int32Arg(args, 3, in: realm.context),
+                x: try Self.int32Arg(args, 4, in: realm.context),
+                y: try Self.int32Arg(args, 5, in: realm.context),
+                width: try Self.int32Arg(args, 6, in: realm.context),
+                height: try Self.int32Arg(args, 7, in: realm.context)
             )
             return .undefined
         }
 
-        api.method("compressedTexImage2D", length: 7) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("compressedTexImage2D", length: 7) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, args.count >= 7 else { return .undefined }
-            let target = try Self.uint32Arg(args, 0, in: bridge.context)
-            let level = try Self.int32Arg(args, 1, in: bridge.context)
-            let internalFormat = try Self.uint32Arg(args, 2, in: bridge.context)
-            let width = try Self.int32Arg(args, 3, in: bridge.context)
-            let height = try Self.int32Arg(args, 4, in: bridge.context)
-            let border = try Self.int32Arg(args, 5, in: bridge.context)
+            let target = try Self.uint32Arg(args, 0, in: realm.context)
+            let level = try Self.int32Arg(args, 1, in: realm.context)
+            let internalFormat = try Self.uint32Arg(args, 2, in: realm.context)
+            let width = try Self.int32Arg(args, 3, in: realm.context)
+            let height = try Self.int32Arg(args, 4, in: realm.context)
+            let border = try Self.int32Arg(args, 5, in: realm.context)
             if isWebGL2Interface, case .number = args[6] {
-                let imageSize = try Self.int32Arg(args, 6, in: bridge.context)
-                let offset = try Self.intOffsetArg(args, 7, in: bridge.context)
+                let imageSize = try Self.int32Arg(args, 6, in: realm.context)
+                let offset = try Self.intOffsetArg(args, 7, in: realm.context)
                 gl.backend.compressedTexImage2DPBO(
                     target: target,
                     level: level,
@@ -2474,15 +2474,15 @@ final class WebGLBindings {
             } else {
                 let srcOffset =
                     (isWebGL2Interface && args.count >= 8)
-                    ? try Self.intOffsetArg(args, 7, in: bridge.context) : 0
+                    ? try Self.intOffsetArg(args, 7, in: realm.context) : 0
                 let srcLength =
                     (isWebGL2Interface && args.count >= 9)
-                    ? try Self.intOffsetArg(args, 8, in: bridge.context) : 0
+                    ? try Self.intOffsetArg(args, 8, in: realm.context) : 0
                 try Self.withBufferSourceSlice(
                     args[6],
                     srcOffset: srcOffset,
                     length: srcLength,
-                    in: bridge.context,
+                    in: realm.context,
                     gl: gl
                 ) { raw in
                     gl.backend.compressedTexImage2D(
@@ -2499,20 +2499,20 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("compressedTexSubImage2D", length: 8) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("compressedTexSubImage2D", length: 8) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, args.count >= 8 else { return .undefined }
-            let target = try Self.uint32Arg(args, 0, in: bridge.context)
-            let level = try Self.int32Arg(args, 1, in: bridge.context)
-            let xoffset = try Self.int32Arg(args, 2, in: bridge.context)
-            let yoffset = try Self.int32Arg(args, 3, in: bridge.context)
-            let width = try Self.int32Arg(args, 4, in: bridge.context)
-            let height = try Self.int32Arg(args, 5, in: bridge.context)
-            let format = try Self.uint32Arg(args, 6, in: bridge.context)
+            let target = try Self.uint32Arg(args, 0, in: realm.context)
+            let level = try Self.int32Arg(args, 1, in: realm.context)
+            let xoffset = try Self.int32Arg(args, 2, in: realm.context)
+            let yoffset = try Self.int32Arg(args, 3, in: realm.context)
+            let width = try Self.int32Arg(args, 4, in: realm.context)
+            let height = try Self.int32Arg(args, 5, in: realm.context)
+            let format = try Self.uint32Arg(args, 6, in: realm.context)
             if isWebGL2Interface, case .number = args[7] {
-                let imageSize = try Self.int32Arg(args, 7, in: bridge.context)
-                let offset = try Self.intOffsetArg(args, 8, in: bridge.context)
+                let imageSize = try Self.int32Arg(args, 7, in: realm.context)
+                let offset = try Self.intOffsetArg(args, 8, in: realm.context)
                 gl.backend.compressedTexSubImage2DPBO(
                     target: target,
                     level: level,
@@ -2527,15 +2527,15 @@ final class WebGLBindings {
             } else {
                 let srcOffset =
                     (isWebGL2Interface && args.count >= 9)
-                    ? try Self.intOffsetArg(args, 8, in: bridge.context) : 0
+                    ? try Self.intOffsetArg(args, 8, in: realm.context) : 0
                 let srcLength =
                     (isWebGL2Interface && args.count >= 10)
-                    ? try Self.intOffsetArg(args, 9, in: bridge.context) : 0
+                    ? try Self.intOffsetArg(args, 9, in: realm.context) : 0
                 try Self.withBufferSourceSlice(
                     args[7],
                     srcOffset: srcOffset,
                     length: srcLength,
-                    in: bridge.context,
+                    in: realm.context,
                     gl: gl
                 ) { raw in
                     gl.backend.compressedTexSubImage2D(
@@ -2553,21 +2553,21 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("generateMipmap", length: 1) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("generateMipmap", length: 1) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
-            gl.backend.generateMipmap(try Self.uint32Arg(args, 0, in: bridge.context))
+            gl.backend.generateMipmap(try Self.uint32Arg(args, 0, in: realm.context))
             return .undefined
         }
 
-        api.method("texParameteri", length: 3) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("texParameteri", length: 3) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, args.count >= 3 else { return .undefined }
-            let target = try Self.uint32Arg(args, 0, in: bridge.context)
-            let pname = try Self.uint32Arg(args, 1, in: bridge.context)
-            let param = try Self.int32Arg(args, 2, in: bridge.context)
+            let target = try Self.uint32Arg(args, 0, in: realm.context)
+            let pname = try Self.uint32Arg(args, 1, in: realm.context)
+            let param = try Self.int32Arg(args, 2, in: realm.context)
             if pname == WebGLConstants.textureMaxAnisotropyEXT && !gl.extensions.isAnisotropicFilteringEnabled
             {
                 gl.recordError(WebGLConstants.invalidEnum)
@@ -2577,13 +2577,13 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("texParameterf", length: 3) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("texParameterf", length: 3) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, args.count >= 3 else { return .undefined }
-            let target = try Self.uint32Arg(args, 0, in: bridge.context)
-            let pname = try Self.uint32Arg(args, 1, in: bridge.context)
-            let param = try Self.floatArg(args, 2, in: bridge.context)
+            let target = try Self.uint32Arg(args, 0, in: realm.context)
+            let pname = try Self.uint32Arg(args, 1, in: realm.context)
+            let param = try Self.floatArg(args, 2, in: realm.context)
             if pname == WebGLConstants.textureMaxAnisotropyEXT && !gl.extensions.isAnisotropicFilteringEnabled
             {
                 gl.recordError(WebGLConstants.invalidEnum)
@@ -2593,12 +2593,12 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("getTexParameter", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .null }
+        api.method("getTexParameter", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .null }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, args.count >= 2 else { return .null }
-            let target = try Self.uint32Arg(args, 0, in: bridge.context)
-            let pname = try Self.uint32Arg(args, 1, in: bridge.context)
+            let target = try Self.uint32Arg(args, 0, in: realm.context)
+            let pname = try Self.uint32Arg(args, 1, in: realm.context)
             switch pname {
             case WebGLConstants.textureMaxAnisotropyEXT:
                 guard gl.extensions.isAnisotropicFilteringEnabled else {
@@ -2620,10 +2620,10 @@ final class WebGLBindings {
     private static func handleTexImage2D(
         _ args: [JSValue],
         gl: WebGLContext,
-        bridge: ScriptBridge,
+        realm: CanvasRealm,
         isWebGL2: Bool
     ) throws {
-        let js = bridge.context
+        let js = realm.context
         if args.count == 6 {
             // (target, level, internalformat, format, type, source)
             let target = try uint32Arg(args, 0, in: js)
@@ -2631,7 +2631,7 @@ final class WebGLBindings {
             let internalFormat = try uint32Arg(args, 2, in: js)
             let format = try uint32Arg(args, 3, in: js)
             let type = try uint32Arg(args, 4, in: js)
-            guard let source = try WebGLPixelStore.extractDOMSource(args[5], bridge: bridge) else {
+            guard let source = try WebGLPixelStore.extractDOMSource(args[5], realm: realm) else {
                 throw JSError.type("Unsupported texImage2D source")
             }
             guard
@@ -2723,7 +2723,7 @@ final class WebGLBindings {
         }
 
         // Check DOM/image source (WebGL 2 9-arg overload)
-        if let source = try WebGLPixelStore.extractDOMSource(pixelsArg, bridge: bridge) {
+        if let source = try WebGLPixelStore.extractDOMSource(pixelsArg, realm: realm) {
             guard
                 let converted = gl.pixelStore.convertDOMSource(
                     source,
@@ -2813,10 +2813,10 @@ final class WebGLBindings {
     private static func handleTexSubImage2D(
         _ args: [JSValue],
         gl: WebGLContext,
-        bridge: ScriptBridge,
+        realm: CanvasRealm,
         isWebGL2: Bool
     ) throws {
-        let js = bridge.context
+        let js = realm.context
         if args.count == 7 {
             // (target, level, xoffset, yoffset, format, type, source)
             let target = try uint32Arg(args, 0, in: js)
@@ -2825,7 +2825,7 @@ final class WebGLBindings {
             let yoffset = try int32Arg(args, 3, in: js)
             let format = try uint32Arg(args, 4, in: js)
             let type = try uint32Arg(args, 5, in: js)
-            guard let source = try WebGLPixelStore.extractDOMSource(args[6], bridge: bridge) else {
+            guard let source = try WebGLPixelStore.extractDOMSource(args[6], realm: realm) else {
                 throw JSError.type("Unsupported texSubImage2D source")
             }
             guard
@@ -2894,7 +2894,7 @@ final class WebGLBindings {
             return
         }
 
-        if let source = try WebGLPixelStore.extractDOMSource(pixelsArg, bridge: bridge) {
+        if let source = try WebGLPixelStore.extractDOMSource(pixelsArg, realm: realm) {
             guard
                 let converted = gl.pixelStore.convertDOMSource(
                     source,
@@ -2992,16 +2992,16 @@ final class WebGLBindings {
 
     private static func installFramebufferMethods(
         on api: JSHostInterface,
-        bridge: ScriptBridge,
+        realm: CanvasRealm,
         isWebGL2Interface: Bool
     ) {
-        api.method("createFramebuffer", length: 0) { [weak bridge] receiver, _ in
-            guard let bridge else { return .null }
+        api.method("createFramebuffer", length: 0) { [weak realm] receiver, _ in
+            guard let realm else { return .null }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .null }
             let handle = gl.backend.createFramebuffer()
             guard handle != 0 else { return .null }
-            let obj = bridge.context.makeHostObject(prototype: bridge.canvases.webgl.types.framebuffer)
+            let obj = realm.context.makeHostObject(prototype: realm.webgl.types.framebuffer)
             obj.hostState = WebGLFramebufferState(handle: handle, context: gl)
             return .object(obj)
         }
@@ -3037,11 +3037,11 @@ final class WebGLBindings {
             return .boolean(gl.backend.isFramebuffer(state.handle))
         }
 
-        api.method("bindFramebuffer", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("bindFramebuffer", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
-            let target = try Self.uint32Arg(args, 0, in: bridge.context)
+            let target = try Self.uint32Arg(args, 0, in: realm.context)
             let fbArg = args.count > 1 ? args[1] : .null
             let boundObj: JSObject?
             let handle: UInt32
@@ -3080,14 +3080,14 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("framebufferTexture2D", length: 5) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("framebufferTexture2D", length: 5) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, args.count >= 5 else { return .undefined }
-            let target = try Self.uint32Arg(args, 0, in: bridge.context)
-            let attachment = try Self.uint32Arg(args, 1, in: bridge.context)
-            let textarget = try Self.uint32Arg(args, 2, in: bridge.context)
-            let level = try Self.int32Arg(args, 4, in: bridge.context)
+            let target = try Self.uint32Arg(args, 0, in: realm.context)
+            let attachment = try Self.uint32Arg(args, 1, in: realm.context)
+            let textarget = try Self.uint32Arg(args, 2, in: realm.context)
+            let level = try Self.int32Arg(args, 4, in: realm.context)
             let texHandle: UInt32
             let texObj: JSObject?
             switch args[3] {
@@ -3123,13 +3123,13 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("framebufferRenderbuffer", length: 4) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("framebufferRenderbuffer", length: 4) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, args.count >= 4 else { return .undefined }
-            let target = try Self.uint32Arg(args, 0, in: bridge.context)
-            let attachment = try Self.uint32Arg(args, 1, in: bridge.context)
-            let rbTarget = try Self.uint32Arg(args, 2, in: bridge.context)
+            let target = try Self.uint32Arg(args, 0, in: realm.context)
+            let attachment = try Self.uint32Arg(args, 1, in: realm.context)
+            let rbTarget = try Self.uint32Arg(args, 2, in: realm.context)
             let rbHandle: UInt32
             let rbObj: JSObject?
             switch args[3] {
@@ -3164,21 +3164,21 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("checkFramebufferStatus", length: 1) { [weak bridge] receiver, args in
-            guard let bridge else { return .number(0) }
+        api.method("checkFramebufferStatus", length: 1) { [weak realm] receiver, args in
+            guard let realm else { return .number(0) }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .number(0) }
-            let target = try Self.uint32Arg(args, 0, in: bridge.context)
+            let target = try Self.uint32Arg(args, 0, in: realm.context)
             return .number(Double(gl.backend.checkFramebufferStatus(target)))
         }
 
-        api.method("getFramebufferAttachmentParameter", length: 3) { [weak bridge] receiver, args in
-            guard let bridge else { return .null }
+        api.method("getFramebufferAttachmentParameter", length: 3) { [weak realm] receiver, args in
+            guard let realm else { return .null }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, args.count >= 3 else { return .null }
-            let target = try Self.uint32Arg(args, 0, in: bridge.context)
-            let attachment = try Self.uint32Arg(args, 1, in: bridge.context)
-            let pname = try Self.uint32Arg(args, 2, in: bridge.context)
+            let target = try Self.uint32Arg(args, 0, in: realm.context)
+            let attachment = try Self.uint32Arg(args, 1, in: realm.context)
+            let pname = try Self.uint32Arg(args, 2, in: realm.context)
             if pname == WebGLConstants.framebufferAttachmentObjectName {
                 let fboHandle =
                     (target == WebGLConstants.readFramebuffer)
@@ -3196,13 +3196,13 @@ final class WebGLBindings {
             )
         }
 
-        api.method("createRenderbuffer", length: 0) { [weak bridge] receiver, _ in
-            guard let bridge else { return .null }
+        api.method("createRenderbuffer", length: 0) { [weak realm] receiver, _ in
+            guard let realm else { return .null }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .null }
             let handle = gl.backend.createRenderbuffer()
             guard handle != 0 else { return .null }
-            let obj = bridge.context.makeHostObject(prototype: bridge.canvases.webgl.types.renderbuffer)
+            let obj = realm.context.makeHostObject(prototype: realm.webgl.types.renderbuffer)
             obj.hostState = WebGLRenderbufferState(handle: handle, context: gl)
             return .object(obj)
         }
@@ -3236,11 +3236,11 @@ final class WebGLBindings {
             return .boolean(gl.backend.isRenderbuffer(state.handle))
         }
 
-        api.method("bindRenderbuffer", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("bindRenderbuffer", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
-            let target = try Self.uint32Arg(args, 0, in: bridge.context)
+            let target = try Self.uint32Arg(args, 0, in: realm.context)
             let rbArg = args.count > 1 ? args[1] : .null
             switch rbArg {
             case .null, .undefined:
@@ -3262,28 +3262,28 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("renderbufferStorage", length: 4) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("renderbufferStorage", length: 4) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, args.count >= 4 else { return .undefined }
             gl.backend.renderbufferStorage(
-                target: try Self.uint32Arg(args, 0, in: bridge.context),
-                internalFormat: try Self.uint32Arg(args, 1, in: bridge.context),
-                width: try Self.int32Arg(args, 2, in: bridge.context),
-                height: try Self.int32Arg(args, 3, in: bridge.context)
+                target: try Self.uint32Arg(args, 0, in: realm.context),
+                internalFormat: try Self.uint32Arg(args, 1, in: realm.context),
+                width: try Self.int32Arg(args, 2, in: realm.context),
+                height: try Self.int32Arg(args, 3, in: realm.context)
             )
             return .undefined
         }
 
-        api.method("getRenderbufferParameter", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .null }
+        api.method("getRenderbufferParameter", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .null }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, args.count >= 2 else { return .null }
             return .number(
                 Double(
                     gl.backend.getRenderbufferParameter(
-                        try Self.uint32Arg(args, 0, in: bridge.context),
-                        pname: try Self.uint32Arg(args, 1, in: bridge.context)
+                        try Self.uint32Arg(args, 0, in: realm.context),
+                        pname: try Self.uint32Arg(args, 1, in: realm.context)
                     )
                 )
             )
@@ -3294,54 +3294,54 @@ final class WebGLBindings {
 
     private static func installDrawAndClearMethods(
         on api: JSHostInterface,
-        bridge: ScriptBridge,
+        realm: CanvasRealm,
         isWebGL2Interface: Bool
     ) {
-        api.method("clear", length: 1) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("clear", length: 1) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
-            gl.backend.clear(try Self.uint32Arg(args, 0, in: bridge.context))
+            gl.backend.clear(try Self.uint32Arg(args, 0, in: realm.context))
             gl.didMutateDrawFramebuffer()
             return .undefined
         }
 
-        api.method("clearColor", length: 4) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("clearColor", length: 4) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
             gl.backend.clearColor(
-                red: try Self.floatArg(args, 0, in: bridge.context),
-                green: try Self.floatArg(args, 1, in: bridge.context),
-                blue: try Self.floatArg(args, 2, in: bridge.context),
-                alpha: try Self.floatArg(args, 3, in: bridge.context)
+                red: try Self.floatArg(args, 0, in: realm.context),
+                green: try Self.floatArg(args, 1, in: realm.context),
+                blue: try Self.floatArg(args, 2, in: realm.context),
+                alpha: try Self.floatArg(args, 3, in: realm.context)
             )
             return .undefined
         }
 
-        api.method("clearDepth", length: 1) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("clearDepth", length: 1) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
-            gl.backend.clearDepth(try Self.floatArg(args, 0, in: bridge.context))
+            gl.backend.clearDepth(try Self.floatArg(args, 0, in: realm.context))
             return .undefined
         }
 
-        api.method("clearStencil", length: 1) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("clearStencil", length: 1) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
-            gl.backend.clearStencil(try Self.int32Arg(args, 0, in: bridge.context))
+            gl.backend.clearStencil(try Self.int32Arg(args, 0, in: realm.context))
             return .undefined
         }
 
-        api.method("drawArrays", length: 3) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("drawArrays", length: 3) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, args.count >= 3 else { return .undefined }
-            let mode = try Self.uint32Arg(args, 0, in: bridge.context)
-            let first = try Self.int32Arg(args, 1, in: bridge.context)
-            let count = try Self.int32Arg(args, 2, in: bridge.context)
+            let mode = try Self.uint32Arg(args, 0, in: realm.context)
+            let first = try Self.int32Arg(args, 1, in: realm.context)
+            let count = try Self.int32Arg(args, 2, in: realm.context)
             guard first >= 0, count >= 0 else {
                 gl.recordError(WebGLConstants.invalidValue)
                 return .undefined
@@ -3351,14 +3351,14 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("drawElements", length: 4) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("drawElements", length: 4) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, args.count >= 4 else { return .undefined }
-            let mode = try Self.uint32Arg(args, 0, in: bridge.context)
-            let count = try Self.int32Arg(args, 1, in: bridge.context)
-            let type = try Self.uint32Arg(args, 2, in: bridge.context)
-            let offset = try Self.intOffsetArg(args, 3, in: bridge.context)
+            let mode = try Self.uint32Arg(args, 0, in: realm.context)
+            let count = try Self.int32Arg(args, 1, in: realm.context)
+            let type = try Self.uint32Arg(args, 2, in: realm.context)
+            let offset = try Self.intOffsetArg(args, 3, in: realm.context)
             guard count >= 0, offset >= 0 else {
                 gl.recordError(WebGLConstants.invalidValue)
                 return .undefined
@@ -3368,23 +3368,23 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("readPixels", length: 7) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("readPixels", length: 7) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost, args.count >= 7 else { return .undefined }
-            let x = try Self.int32Arg(args, 0, in: bridge.context)
-            let y = try Self.int32Arg(args, 1, in: bridge.context)
-            let width = try Self.int32Arg(args, 2, in: bridge.context)
-            let height = try Self.int32Arg(args, 3, in: bridge.context)
-            let format = try Self.uint32Arg(args, 4, in: bridge.context)
-            let type = try Self.uint32Arg(args, 5, in: bridge.context)
+            let x = try Self.int32Arg(args, 0, in: realm.context)
+            let y = try Self.int32Arg(args, 1, in: realm.context)
+            let width = try Self.int32Arg(args, 2, in: realm.context)
+            let height = try Self.int32Arg(args, 3, in: realm.context)
+            let format = try Self.uint32Arg(args, 4, in: realm.context)
+            let type = try Self.uint32Arg(args, 5, in: realm.context)
             guard width >= 0, height >= 0 else {
                 gl.recordError(WebGLConstants.invalidValue)
                 return .undefined
             }
 
             if isWebGL2Interface, case .number = args[6] {
-                let pboOffset = try Self.intOffsetArg(args, 6, in: bridge.context)
+                let pboOffset = try Self.intOffsetArg(args, 6, in: realm.context)
                 guard pboOffset >= 0 else {
                     gl.recordError(WebGLConstants.invalidValue)
                     return .undefined
@@ -3402,10 +3402,10 @@ final class WebGLBindings {
             }
 
             guard width > 0, height > 0 else { return .undefined }
-            let view = try bridge.context.bufferView(args[6])
+            let view = try realm.context.bufferView(args[6])
             let dstOffsetElements =
                 (isWebGL2Interface && args.count >= 8)
-                ? try Self.intOffsetArg(args, 7, in: bridge.context) : 0
+                ? try Self.intOffsetArg(args, 7, in: realm.context) : 0
             guard dstOffsetElements >= 0 else {
                 gl.recordError(WebGLConstants.invalidValue)
                 return .undefined
@@ -3447,17 +3447,17 @@ final class WebGLBindings {
 
     // MARK: - WebGL 2.0-Only Methods
 
-    private static func installWebGL2OnlyMethods(on api: JSHostInterface, bridge: ScriptBridge) {
+    private static func installWebGL2OnlyMethods(on api: JSHostInterface, realm: CanvasRealm) {
         // Buffer ops
-        api.method("copyBufferSubData", length: 5) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("copyBufferSubData", length: 5) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 5 else { return .undefined }
-            let readTarget = try Self.uint32Arg(args, 0, in: bridge.context)
-            let writeTarget = try Self.uint32Arg(args, 1, in: bridge.context)
-            let readOffset = try Self.intOffsetArg(args, 2, in: bridge.context)
-            let writeOffset = try Self.intOffsetArg(args, 3, in: bridge.context)
-            let size = try Self.intOffsetArg(args, 4, in: bridge.context)
+            let readTarget = try Self.uint32Arg(args, 0, in: realm.context)
+            let writeTarget = try Self.uint32Arg(args, 1, in: realm.context)
+            let readOffset = try Self.intOffsetArg(args, 2, in: realm.context)
+            let writeOffset = try Self.intOffsetArg(args, 3, in: realm.context)
+            let size = try Self.intOffsetArg(args, 4, in: realm.context)
             guard readOffset >= 0, writeOffset >= 0, size >= 0 else {
                 gl.recordError(WebGLConstants.invalidValue)
                 return .undefined
@@ -3472,15 +3472,15 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("getBufferSubData", length: 3) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("getBufferSubData", length: 3) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 3 else { return .undefined }
-            let target = try Self.uint32Arg(args, 0, in: bridge.context)
-            let srcByteOffset = try Self.intOffsetArg(args, 1, in: bridge.context)
-            let dstView = try bridge.context.bufferView(args[2])
-            let dstOffset = args.count >= 4 ? try Self.intOffsetArg(args, 3, in: bridge.context) : 0
-            let length = args.count >= 5 ? try Self.intOffsetArg(args, 4, in: bridge.context) : 0
+            let target = try Self.uint32Arg(args, 0, in: realm.context)
+            let srcByteOffset = try Self.intOffsetArg(args, 1, in: realm.context)
+            let dstView = try realm.context.bufferView(args[2])
+            let dstOffset = args.count >= 4 ? try Self.intOffsetArg(args, 3, in: realm.context) : 0
+            let length = args.count >= 5 ? try Self.intOffsetArg(args, 4, in: realm.context) : 0
             guard srcByteOffset >= 0, dstOffset >= 0, length >= 0 else {
                 gl.recordError(WebGLConstants.invalidValue)
                 return .undefined
@@ -3500,12 +3500,12 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("bindBufferBase", length: 3) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("bindBufferBase", length: 3) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 3 else { return .undefined }
-            let target = try Self.uint32Arg(args, 0, in: bridge.context)
-            let index = try Self.uint32Arg(args, 1, in: bridge.context)
+            let target = try Self.uint32Arg(args, 0, in: realm.context)
+            let index = try Self.uint32Arg(args, 1, in: realm.context)
             let handle: UInt32
             let obj: JSObject?
             switch args[2] {
@@ -3533,14 +3533,14 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("bindBufferRange", length: 5) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("bindBufferRange", length: 5) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 5 else { return .undefined }
-            let target = try Self.uint32Arg(args, 0, in: bridge.context)
-            let index = try Self.uint32Arg(args, 1, in: bridge.context)
-            let offset = try Self.intOffsetArg(args, 3, in: bridge.context)
-            let size = try Self.intOffsetArg(args, 4, in: bridge.context)
+            let target = try Self.uint32Arg(args, 0, in: realm.context)
+            let index = try Self.uint32Arg(args, 1, in: realm.context)
+            let offset = try Self.intOffsetArg(args, 3, in: realm.context)
+            let size = try Self.intOffsetArg(args, 4, in: realm.context)
             let handle: UInt32
             let obj: JSObject?
             switch args[2] {
@@ -3568,12 +3568,12 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("getIndexedParameter", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .null }
+        api.method("getIndexedParameter", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .null }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 2 else { return .null }
-            let target = try Self.uint32Arg(args, 0, in: bridge.context)
-            let index = try Self.uint32Arg(args, 1, in: bridge.context)
+            let target = try Self.uint32Arg(args, 0, in: realm.context)
+            let index = try Self.uint32Arg(args, 1, in: realm.context)
             switch target {
             case WebGLConstants.uniformBufferBinding:
                 return gl.indexedBuffers[WebGLConstants.uniformBuffer]?[index].map(JSValue.object) ?? .null
@@ -3589,48 +3589,48 @@ final class WebGLBindings {
         }
 
         // UBOs & Frag Data
-        api.method("getFragDataLocation", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .number(-1) }
+        api.method("getFragDataLocation", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .number(-1) }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 2,
                 let program = Self.requireProgram(args[0], gl: gl)
             else { return .number(-1) }
-            let name = try bridge.context.string(args[1])
+            let name = try realm.context.string(args[1])
             return .number(Double(gl.backend.getFragDataLocation(program.handle, name: name)))
         }
 
-        api.method("getUniformBlockIndex", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .number(Double(WebGLConstants.invalidIndex)) }
+        api.method("getUniformBlockIndex", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .number(Double(WebGLConstants.invalidIndex)) }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 2,
                 let program = Self.requireProgram(args[0], gl: gl)
             else { return .number(Double(WebGLConstants.invalidIndex)) }
-            let name = try bridge.context.string(args[1])
+            let name = try realm.context.string(args[1])
             return .number(Double(gl.backend.getUniformBlockIndex(program.handle, name: name)))
         }
 
-        api.method("uniformBlockBinding", length: 3) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("uniformBlockBinding", length: 3) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 3,
                 let program = Self.requireProgram(args[0], gl: gl)
             else { return .undefined }
             gl.backend.uniformBlockBinding(
                 program.handle,
-                blockIndex: try Self.uint32Arg(args, 1, in: bridge.context),
-                binding: try Self.uint32Arg(args, 2, in: bridge.context)
+                blockIndex: try Self.uint32Arg(args, 1, in: realm.context),
+                binding: try Self.uint32Arg(args, 2, in: realm.context)
             )
             return .undefined
         }
 
-        api.method("getActiveUniformBlockParameter", length: 3) { [weak bridge] receiver, args in
-            guard let bridge else { return .null }
+        api.method("getActiveUniformBlockParameter", length: 3) { [weak realm] receiver, args in
+            guard let realm else { return .null }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 3,
                 let program = Self.requireProgram(args[0], gl: gl)
             else { return .null }
-            let blockIndex = try Self.uint32Arg(args, 1, in: bridge.context)
-            let pname = try Self.uint32Arg(args, 2, in: bridge.context)
+            let blockIndex = try Self.uint32Arg(args, 1, in: realm.context)
+            let pname = try Self.uint32Arg(args, 2, in: realm.context)
             let vals = gl.backend.getActiveUniformBlockParameter(
                 program.handle,
                 blockIndex: blockIndex,
@@ -3638,7 +3638,7 @@ final class WebGLBindings {
             )
             switch pname {
             case WebGLConstants.uniformBlockActiveUniformIndices:
-                return try Self.makeUint32Array(vals.map { UInt32(bitPattern: $0) }, in: bridge.context)
+                return try Self.makeUint32Array(vals.map { UInt32(bitPattern: $0) }, in: realm.context)
             case WebGLConstants.uniformBlockReferencedByVertexShader,
                 WebGLConstants.uniformBlockReferencedByFragmentShader:
                 return .boolean((vals.first ?? 0) != 0)
@@ -3647,101 +3647,101 @@ final class WebGLBindings {
             }
         }
 
-        api.method("getActiveUniformBlockName", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .null }
+        api.method("getActiveUniformBlockName", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .null }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 2,
                 let program = Self.requireProgram(args[0], gl: gl)
             else { return .null }
-            let blockIndex = try Self.uint32Arg(args, 1, in: bridge.context)
+            let blockIndex = try Self.uint32Arg(args, 1, in: realm.context)
             return gl.backend.getActiveUniformBlockName(program.handle, blockIndex: blockIndex).map(
                 JSValue.string
             ) ?? .null
         }
 
-        api.method("getUniformIndices", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .null }
+        api.method("getUniformIndices", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .null }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 2,
                 let program = Self.requireProgram(args[0], gl: gl)
             else { return .null }
             var names: [String] = []
-            let ok = try bridge.context.forEachIterable(args[1]) { item in
-                names.append(try bridge.context.string(item))
+            let ok = try realm.context.forEachIterable(args[1]) { item in
+                names.append(try realm.context.string(item))
             }
             guard ok else { throw JSError.type("getUniformIndices requires an array of strings") }
             let indices = gl.backend.getUniformIndices(program.handle, names: names)
-            return try bridge.context.makeArray(indices.map { .number(Double($0)) })
+            return try realm.context.makeArray(indices.map { .number(Double($0)) })
         }
 
-        api.method("getActiveUniforms", length: 3) { [weak bridge] receiver, args in
-            guard let bridge else { return .null }
+        api.method("getActiveUniforms", length: 3) { [weak realm] receiver, args in
+            guard let realm else { return .null }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 3,
                 let program = Self.requireProgram(args[0], gl: gl)
             else { return .null }
             var indices: [UInt32] = []
-            let ok = try bridge.context.forEachIterable(args[1]) { item in
-                indices.append(UInt32(bitPattern: try bridge.context.int32(item)))
+            let ok = try realm.context.forEachIterable(args[1]) { item in
+                indices.append(UInt32(bitPattern: try realm.context.int32(item)))
             }
             guard ok else { throw JSError.type("getActiveUniforms requires an array of indices") }
-            let pname = try Self.uint32Arg(args, 2, in: bridge.context)
+            let pname = try Self.uint32Arg(args, 2, in: realm.context)
             let values = gl.backend.getActiveUniforms(program.handle, indices: indices, pname: pname)
             if pname == WebGLConstants.uniformIsRowMajor {
-                return try bridge.context.makeArray(values.map { .boolean($0 != 0) })
+                return try realm.context.makeArray(values.map { .boolean($0 != 0) })
             }
-            return try bridge.context.makeArray(values.map { .number(Double($0)) })
+            return try realm.context.makeArray(values.map { .number(Double($0)) })
         }
 
         // Unsigned int uniforms
-        api.method("uniform1ui", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("uniform1ui", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, let loc = Self.resolveUniformLocation(args.first, gl: gl) else {
                 return .undefined
             }
-            gl.backend.uniform1ui(loc, try Self.uint32Arg(args, 1, in: bridge.context))
+            gl.backend.uniform1ui(loc, try Self.uint32Arg(args, 1, in: realm.context))
             return .undefined
         }
-        api.method("uniform2ui", length: 3) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("uniform2ui", length: 3) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, let loc = Self.resolveUniformLocation(args.first, gl: gl) else {
                 return .undefined
             }
             gl.backend.uniform2ui(
                 loc,
-                try Self.uint32Arg(args, 1, in: bridge.context),
-                try Self.uint32Arg(args, 2, in: bridge.context)
+                try Self.uint32Arg(args, 1, in: realm.context),
+                try Self.uint32Arg(args, 2, in: realm.context)
             )
             return .undefined
         }
-        api.method("uniform3ui", length: 4) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("uniform3ui", length: 4) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, let loc = Self.resolveUniformLocation(args.first, gl: gl) else {
                 return .undefined
             }
             gl.backend.uniform3ui(
                 loc,
-                try Self.uint32Arg(args, 1, in: bridge.context),
-                try Self.uint32Arg(args, 2, in: bridge.context),
-                try Self.uint32Arg(args, 3, in: bridge.context)
+                try Self.uint32Arg(args, 1, in: realm.context),
+                try Self.uint32Arg(args, 2, in: realm.context),
+                try Self.uint32Arg(args, 3, in: realm.context)
             )
             return .undefined
         }
-        api.method("uniform4ui", length: 5) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("uniform4ui", length: 5) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, let loc = Self.resolveUniformLocation(args.first, gl: gl) else {
                 return .undefined
             }
             gl.backend.uniform4ui(
                 loc,
-                try Self.uint32Arg(args, 1, in: bridge.context),
-                try Self.uint32Arg(args, 2, in: bridge.context),
-                try Self.uint32Arg(args, 3, in: bridge.context),
-                try Self.uint32Arg(args, 4, in: bridge.context)
+                try Self.uint32Arg(args, 1, in: realm.context),
+                try Self.uint32Arg(args, 2, in: realm.context),
+                try Self.uint32Arg(args, 3, in: realm.context),
+                try Self.uint32Arg(args, 4, in: realm.context)
             )
             return .undefined
         }
@@ -3751,19 +3751,19 @@ final class WebGLBindings {
             width: Int,
             upload: @escaping (WebGLBackend, Int32, UnsafeBufferPointer<UInt32>) -> Void
         ) {
-            api.method(name, length: 2) { [weak bridge] receiver, args in
-                guard let bridge else { return .undefined }
+            api.method(name, length: 2) { [weak realm] receiver, args in
+                guard let realm else { return .undefined }
                 let gl = try WebGLContext.fromWebGL2(receiver)
                 guard !gl.isContextLost, args.count >= 2,
                     let loc = Self.resolveUniformLocation(args[0], gl: gl)
                 else { return .undefined }
-                let srcOffset = args.count >= 3 ? try Self.intOffsetArg(args, 2, in: bridge.context) : 0
-                let srcLength = args.count >= 4 ? try Self.intOffsetArg(args, 3, in: bridge.context) : 0
+                let srcOffset = args.count >= 3 ? try Self.intOffsetArg(args, 2, in: realm.context) : 0
+                let srcLength = args.count >= 4 ? try Self.intOffsetArg(args, 3, in: realm.context) : 0
                 try Self.withUint32Sequence(
                     args[1],
                     srcOffset: srcOffset,
                     srcLength: srcLength,
-                    in: bridge.context,
+                    in: realm.context,
                     gl: gl
                 ) { values in
                     guard !values.isEmpty, values.count.isMultiple(of: width) else {
@@ -3781,11 +3781,11 @@ final class WebGLBindings {
         installUintVectorUniform("uniform4uiv", width: 4) { $0.uniform4uiv($1, $2) }
 
         // VAOs & WebGL 2 Vertex Attribs
-        api.method("createVertexArray", length: 0) { [weak bridge] receiver, _ in
-            guard let bridge else { return .null }
+        api.method("createVertexArray", length: 0) { [weak realm] receiver, _ in
+            guard let realm else { return .null }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost else { return .null }
-            return gl.createVertexArrayObject(in: bridge)
+            return gl.createVertexArrayObject(in: realm)
         }
         api.method("deleteVertexArray", length: 1) { receiver, args in
             let gl = try WebGLContext.fromWebGL2(receiver)
@@ -3803,15 +3803,15 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("vertexAttribIPointer", length: 5) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("vertexAttribIPointer", length: 5) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 5 else { return .undefined }
-            let index = try Self.uint32Arg(args, 0, in: bridge.context)
-            let size = try Self.int32Arg(args, 1, in: bridge.context)
-            let type = try Self.uint32Arg(args, 2, in: bridge.context)
-            let stride = try Self.int32Arg(args, 3, in: bridge.context)
-            let offset = try Self.intOffsetArg(args, 4, in: bridge.context)
+            let index = try Self.uint32Arg(args, 0, in: realm.context)
+            let size = try Self.int32Arg(args, 1, in: realm.context)
+            let type = try Self.uint32Arg(args, 2, in: realm.context)
+            let stride = try Self.int32Arg(args, 3, in: realm.context)
+            let offset = try Self.intOffsetArg(args, 4, in: realm.context)
             guard stride >= 0, offset >= 0 else {
                 gl.recordError(WebGLConstants.invalidValue)
                 return .undefined
@@ -3827,56 +3827,56 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("vertexAttribDivisor", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("vertexAttribDivisor", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 2 else { return .undefined }
             gl.backend.vertexAttribDivisor(
-                index: try Self.uint32Arg(args, 0, in: bridge.context),
-                divisor: try Self.uint32Arg(args, 1, in: bridge.context)
+                index: try Self.uint32Arg(args, 0, in: realm.context),
+                divisor: try Self.uint32Arg(args, 1, in: realm.context)
             )
             return .undefined
         }
 
-        api.method("vertexAttribI4i", length: 5) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("vertexAttribI4i", length: 5) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 5 else { return .undefined }
             gl.backend.vertexAttribI4i(
-                try Self.uint32Arg(args, 0, in: bridge.context),
-                try Self.int32Arg(args, 1, in: bridge.context),
-                try Self.int32Arg(args, 2, in: bridge.context),
-                try Self.int32Arg(args, 3, in: bridge.context),
-                try Self.int32Arg(args, 4, in: bridge.context)
+                try Self.uint32Arg(args, 0, in: realm.context),
+                try Self.int32Arg(args, 1, in: realm.context),
+                try Self.int32Arg(args, 2, in: realm.context),
+                try Self.int32Arg(args, 3, in: realm.context),
+                try Self.int32Arg(args, 4, in: realm.context)
             )
             return .undefined
         }
 
-        api.method("vertexAttribI4ui", length: 5) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("vertexAttribI4ui", length: 5) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 5 else { return .undefined }
             gl.backend.vertexAttribI4ui(
-                try Self.uint32Arg(args, 0, in: bridge.context),
-                try Self.uint32Arg(args, 1, in: bridge.context),
-                try Self.uint32Arg(args, 2, in: bridge.context),
-                try Self.uint32Arg(args, 3, in: bridge.context),
-                try Self.uint32Arg(args, 4, in: bridge.context)
+                try Self.uint32Arg(args, 0, in: realm.context),
+                try Self.uint32Arg(args, 1, in: realm.context),
+                try Self.uint32Arg(args, 2, in: realm.context),
+                try Self.uint32Arg(args, 3, in: realm.context),
+                try Self.uint32Arg(args, 4, in: realm.context)
             )
             return .undefined
         }
 
-        api.method("vertexAttribI4iv", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("vertexAttribI4iv", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 2 else { return .undefined }
-            let index = try Self.uint32Arg(args, 0, in: bridge.context)
+            let index = try Self.uint32Arg(args, 0, in: realm.context)
             var enough = false
             let ok = try Self.withInt32Sequence(
                 args[1],
                 srcOffset: 0,
                 srcLength: 0,
-                in: bridge.context,
+                in: realm.context,
                 gl: gl
             ) { vals in
                 guard vals.count >= 4 else { return }
@@ -3889,17 +3889,17 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("vertexAttribI4uiv", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("vertexAttribI4uiv", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 2 else { return .undefined }
-            let index = try Self.uint32Arg(args, 0, in: bridge.context)
+            let index = try Self.uint32Arg(args, 0, in: realm.context)
             var enough = false
             let ok = try Self.withUint32Sequence(
                 args[1],
                 srcOffset: 0,
                 srcLength: 0,
-                in: bridge.context,
+                in: realm.context,
                 gl: gl
             ) { vals in
                 guard vals.count >= 4 else { return }
@@ -3913,48 +3913,48 @@ final class WebGLBindings {
         }
 
         // 3D Textures, Storage & Samplers
-        api.method("texStorage2D", length: 5) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("texStorage2D", length: 5) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 5 else { return .undefined }
             gl.backend.texStorage2D(
-                target: try Self.uint32Arg(args, 0, in: bridge.context),
-                levels: try Self.int32Arg(args, 1, in: bridge.context),
-                internalFormat: try Self.uint32Arg(args, 2, in: bridge.context),
-                width: try Self.int32Arg(args, 3, in: bridge.context),
-                height: try Self.int32Arg(args, 4, in: bridge.context)
+                target: try Self.uint32Arg(args, 0, in: realm.context),
+                levels: try Self.int32Arg(args, 1, in: realm.context),
+                internalFormat: try Self.uint32Arg(args, 2, in: realm.context),
+                width: try Self.int32Arg(args, 3, in: realm.context),
+                height: try Self.int32Arg(args, 4, in: realm.context)
             )
             return .undefined
         }
 
-        api.method("texStorage3D", length: 6) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("texStorage3D", length: 6) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 6 else { return .undefined }
             gl.backend.texStorage3D(
-                target: try Self.uint32Arg(args, 0, in: bridge.context),
-                levels: try Self.int32Arg(args, 1, in: bridge.context),
-                internalFormat: try Self.uint32Arg(args, 2, in: bridge.context),
-                width: try Self.int32Arg(args, 3, in: bridge.context),
-                height: try Self.int32Arg(args, 4, in: bridge.context),
-                depth: try Self.int32Arg(args, 5, in: bridge.context)
+                target: try Self.uint32Arg(args, 0, in: realm.context),
+                levels: try Self.int32Arg(args, 1, in: realm.context),
+                internalFormat: try Self.uint32Arg(args, 2, in: realm.context),
+                width: try Self.int32Arg(args, 3, in: realm.context),
+                height: try Self.int32Arg(args, 4, in: realm.context),
+                depth: try Self.int32Arg(args, 5, in: realm.context)
             )
             return .undefined
         }
 
-        api.method("texImage3D", length: 10) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("texImage3D", length: 10) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 10 else { return .undefined }
-            let target = try Self.uint32Arg(args, 0, in: bridge.context)
-            let level = try Self.int32Arg(args, 1, in: bridge.context)
-            let internalFormat = try Self.uint32Arg(args, 2, in: bridge.context)
-            let width = try Self.int32Arg(args, 3, in: bridge.context)
-            let height = try Self.int32Arg(args, 4, in: bridge.context)
-            let depth = try Self.int32Arg(args, 5, in: bridge.context)
-            let border = try Self.int32Arg(args, 6, in: bridge.context)
-            let format = try Self.uint32Arg(args, 7, in: bridge.context)
-            let type = try Self.uint32Arg(args, 8, in: bridge.context)
+            let target = try Self.uint32Arg(args, 0, in: realm.context)
+            let level = try Self.int32Arg(args, 1, in: realm.context)
+            let internalFormat = try Self.uint32Arg(args, 2, in: realm.context)
+            let width = try Self.int32Arg(args, 3, in: realm.context)
+            let height = try Self.int32Arg(args, 4, in: realm.context)
+            let depth = try Self.int32Arg(args, 5, in: realm.context)
+            let border = try Self.int32Arg(args, 6, in: realm.context)
+            let format = try Self.uint32Arg(args, 7, in: realm.context)
+            let type = try Self.uint32Arg(args, 8, in: realm.context)
             let pixelsArg = args[9]
 
             switch pixelsArg {
@@ -3982,10 +3982,10 @@ final class WebGLBindings {
                     border: border,
                     format: format,
                     type: type,
-                    offset: try Self.intOffsetArg(args, 9, in: bridge.context)
+                    offset: try Self.intOffsetArg(args, 9, in: realm.context)
                 )
             default:
-                if let source = try WebGLPixelStore.extractDOMSource(pixelsArg, bridge: bridge) {
+                if let source = try WebGLPixelStore.extractDOMSource(pixelsArg, realm: realm) {
                     guard
                         let converted = gl.pixelStore.convertDOMSource(
                             source,
@@ -4016,12 +4016,12 @@ final class WebGLBindings {
                         }
                     }
                 } else {
-                    let srcOffset = args.count >= 11 ? try Self.intOffsetArg(args, 10, in: bridge.context) : 0
+                    let srcOffset = args.count >= 11 ? try Self.intOffsetArg(args, 10, in: realm.context) : 0
                     try Self.withBufferSourceSlice(
                         pixelsArg,
                         srcOffset: srcOffset,
                         length: 0,
-                        in: bridge.context,
+                        in: realm.context,
                         gl: gl
                     ) { rawBytes in
                         if gl.pixelStore.unpackFlipY || gl.pixelStore.unpackPremultiplyAlpha {
@@ -4075,20 +4075,20 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("texSubImage3D", length: 11) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("texSubImage3D", length: 11) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 11 else { return .undefined }
-            let target = try Self.uint32Arg(args, 0, in: bridge.context)
-            let level = try Self.int32Arg(args, 1, in: bridge.context)
-            let xoffset = try Self.int32Arg(args, 2, in: bridge.context)
-            let yoffset = try Self.int32Arg(args, 3, in: bridge.context)
-            let zoffset = try Self.int32Arg(args, 4, in: bridge.context)
-            let width = try Self.int32Arg(args, 5, in: bridge.context)
-            let height = try Self.int32Arg(args, 6, in: bridge.context)
-            let depth = try Self.int32Arg(args, 7, in: bridge.context)
-            let format = try Self.uint32Arg(args, 8, in: bridge.context)
-            let type = try Self.uint32Arg(args, 9, in: bridge.context)
+            let target = try Self.uint32Arg(args, 0, in: realm.context)
+            let level = try Self.int32Arg(args, 1, in: realm.context)
+            let xoffset = try Self.int32Arg(args, 2, in: realm.context)
+            let yoffset = try Self.int32Arg(args, 3, in: realm.context)
+            let zoffset = try Self.int32Arg(args, 4, in: realm.context)
+            let width = try Self.int32Arg(args, 5, in: realm.context)
+            let height = try Self.int32Arg(args, 6, in: realm.context)
+            let depth = try Self.int32Arg(args, 7, in: realm.context)
+            let format = try Self.uint32Arg(args, 8, in: realm.context)
+            let type = try Self.uint32Arg(args, 9, in: realm.context)
             let pixelsArg = args[10]
 
             if case .number = pixelsArg {
@@ -4103,9 +4103,9 @@ final class WebGLBindings {
                     depth: depth,
                     format: format,
                     type: type,
-                    offset: try Self.intOffsetArg(args, 10, in: bridge.context)
+                    offset: try Self.intOffsetArg(args, 10, in: realm.context)
                 )
-            } else if let source = try WebGLPixelStore.extractDOMSource(pixelsArg, bridge: bridge) {
+            } else if let source = try WebGLPixelStore.extractDOMSource(pixelsArg, realm: realm) {
                 guard
                     let converted = gl.pixelStore.convertDOMSource(
                         source,
@@ -4137,12 +4137,12 @@ final class WebGLBindings {
                     }
                 }
             } else {
-                let srcOffset = args.count >= 12 ? try Self.intOffsetArg(args, 11, in: bridge.context) : 0
+                let srcOffset = args.count >= 12 ? try Self.intOffsetArg(args, 11, in: realm.context) : 0
                 try Self.withBufferSourceSlice(
                     pixelsArg,
                     srcOffset: srcOffset,
                     length: 0,
-                    in: bridge.context,
+                    in: realm.context,
                     gl: gl
                 ) { rawBytes in
                     if gl.pixelStore.unpackFlipY || gl.pixelStore.unpackPremultiplyAlpha {
@@ -4197,74 +4197,74 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("copyTexSubImage3D", length: 9) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("copyTexSubImage3D", length: 9) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 9 else { return .undefined }
             gl.backend.copyTexSubImage3D(
-                target: try Self.uint32Arg(args, 0, in: bridge.context),
-                level: try Self.int32Arg(args, 1, in: bridge.context),
-                xoffset: try Self.int32Arg(args, 2, in: bridge.context),
-                yoffset: try Self.int32Arg(args, 3, in: bridge.context),
-                zoffset: try Self.int32Arg(args, 4, in: bridge.context),
-                x: try Self.int32Arg(args, 5, in: bridge.context),
-                y: try Self.int32Arg(args, 6, in: bridge.context),
-                width: try Self.int32Arg(args, 7, in: bridge.context),
-                height: try Self.int32Arg(args, 8, in: bridge.context)
+                target: try Self.uint32Arg(args, 0, in: realm.context),
+                level: try Self.int32Arg(args, 1, in: realm.context),
+                xoffset: try Self.int32Arg(args, 2, in: realm.context),
+                yoffset: try Self.int32Arg(args, 3, in: realm.context),
+                zoffset: try Self.int32Arg(args, 4, in: realm.context),
+                x: try Self.int32Arg(args, 5, in: realm.context),
+                y: try Self.int32Arg(args, 6, in: realm.context),
+                width: try Self.int32Arg(args, 7, in: realm.context),
+                height: try Self.int32Arg(args, 8, in: realm.context)
             )
             return .undefined
         }
 
-        api.method("compressedTexImage3D", length: 8) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("compressedTexImage3D", length: 8) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 8 else { return .undefined }
-            let srcOffset = args.count >= 9 ? try Self.intOffsetArg(args, 8, in: bridge.context) : 0
-            let srcLength = args.count >= 10 ? try Self.intOffsetArg(args, 9, in: bridge.context) : 0
+            let srcOffset = args.count >= 9 ? try Self.intOffsetArg(args, 8, in: realm.context) : 0
+            let srcLength = args.count >= 10 ? try Self.intOffsetArg(args, 9, in: realm.context) : 0
             try Self.withBufferSourceSlice(
                 args[7],
                 srcOffset: srcOffset,
                 length: srcLength,
-                in: bridge.context,
+                in: realm.context,
                 gl: gl
             ) { raw in
                 gl.backend.compressedTexImage3D(
-                    target: (try? Self.uint32Arg(args, 0, in: bridge.context)) ?? 0,
-                    level: (try? Self.int32Arg(args, 1, in: bridge.context)) ?? 0,
-                    internalFormat: (try? Self.uint32Arg(args, 2, in: bridge.context)) ?? 0,
-                    width: (try? Self.int32Arg(args, 3, in: bridge.context)) ?? 0,
-                    height: (try? Self.int32Arg(args, 4, in: bridge.context)) ?? 0,
-                    depth: (try? Self.int32Arg(args, 5, in: bridge.context)) ?? 0,
-                    border: (try? Self.int32Arg(args, 6, in: bridge.context)) ?? 0,
+                    target: (try? Self.uint32Arg(args, 0, in: realm.context)) ?? 0,
+                    level: (try? Self.int32Arg(args, 1, in: realm.context)) ?? 0,
+                    internalFormat: (try? Self.uint32Arg(args, 2, in: realm.context)) ?? 0,
+                    width: (try? Self.int32Arg(args, 3, in: realm.context)) ?? 0,
+                    height: (try? Self.int32Arg(args, 4, in: realm.context)) ?? 0,
+                    depth: (try? Self.int32Arg(args, 5, in: realm.context)) ?? 0,
+                    border: (try? Self.int32Arg(args, 6, in: realm.context)) ?? 0,
                     data: raw
                 )
             }
             return .undefined
         }
 
-        api.method("compressedTexSubImage3D", length: 10) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("compressedTexSubImage3D", length: 10) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 10 else { return .undefined }
-            let srcOffset = args.count >= 11 ? try Self.intOffsetArg(args, 10, in: bridge.context) : 0
-            let srcLength = args.count >= 12 ? try Self.intOffsetArg(args, 11, in: bridge.context) : 0
+            let srcOffset = args.count >= 11 ? try Self.intOffsetArg(args, 10, in: realm.context) : 0
+            let srcLength = args.count >= 12 ? try Self.intOffsetArg(args, 11, in: realm.context) : 0
             try Self.withBufferSourceSlice(
                 args[9],
                 srcOffset: srcOffset,
                 length: srcLength,
-                in: bridge.context,
+                in: realm.context,
                 gl: gl
             ) { raw in
                 gl.backend.compressedTexSubImage3D(
-                    target: (try? Self.uint32Arg(args, 0, in: bridge.context)) ?? 0,
-                    level: (try? Self.int32Arg(args, 1, in: bridge.context)) ?? 0,
-                    xoffset: (try? Self.int32Arg(args, 2, in: bridge.context)) ?? 0,
-                    yoffset: (try? Self.int32Arg(args, 3, in: bridge.context)) ?? 0,
-                    zoffset: (try? Self.int32Arg(args, 4, in: bridge.context)) ?? 0,
-                    width: (try? Self.int32Arg(args, 5, in: bridge.context)) ?? 0,
-                    height: (try? Self.int32Arg(args, 6, in: bridge.context)) ?? 0,
-                    depth: (try? Self.int32Arg(args, 7, in: bridge.context)) ?? 0,
-                    format: (try? Self.uint32Arg(args, 8, in: bridge.context)) ?? 0,
+                    target: (try? Self.uint32Arg(args, 0, in: realm.context)) ?? 0,
+                    level: (try? Self.int32Arg(args, 1, in: realm.context)) ?? 0,
+                    xoffset: (try? Self.int32Arg(args, 2, in: realm.context)) ?? 0,
+                    yoffset: (try? Self.int32Arg(args, 3, in: realm.context)) ?? 0,
+                    zoffset: (try? Self.int32Arg(args, 4, in: realm.context)) ?? 0,
+                    width: (try? Self.int32Arg(args, 5, in: realm.context)) ?? 0,
+                    height: (try? Self.int32Arg(args, 6, in: realm.context)) ?? 0,
+                    depth: (try? Self.int32Arg(args, 7, in: realm.context)) ?? 0,
+                    format: (try? Self.uint32Arg(args, 8, in: realm.context)) ?? 0,
                     data: raw
                 )
             }
@@ -4272,13 +4272,13 @@ final class WebGLBindings {
         }
 
         // Samplers
-        api.method("createSampler", length: 0) { [weak bridge] receiver, _ in
-            guard let bridge else { return .null }
+        api.method("createSampler", length: 0) { [weak realm] receiver, _ in
+            guard let realm else { return .null }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost else { return .null }
             let handle = gl.backend.createSampler()
             guard handle != 0 else { return .null }
-            let obj = bridge.context.makeHostObject(prototype: bridge.canvases.webgl.types.sampler)
+            let obj = realm.context.makeHostObject(prototype: realm.webgl.types.sampler)
             obj.hostState = WebGLSamplerState(handle: handle, context: gl)
             return .object(obj)
         }
@@ -4312,11 +4312,11 @@ final class WebGLBindings {
             }
             return .boolean(gl.backend.isSampler(state.handle))
         }
-        api.method("bindSampler", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("bindSampler", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 2 else { return .undefined }
-            let unit = try Self.uint32Arg(args, 0, in: bridge.context)
+            let unit = try Self.uint32Arg(args, 0, in: realm.context)
             switch args[1] {
             case .null, .undefined:
                 gl.boundSamplers.removeValue(forKey: unit)
@@ -4334,39 +4334,39 @@ final class WebGLBindings {
             }
             return .undefined
         }
-        api.method("samplerParameteri", length: 3) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("samplerParameteri", length: 3) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 3,
                 let state = Self.requireSampler(args[0], gl: gl)
             else { return .undefined }
             gl.backend.samplerParameteri(
                 state.handle,
-                pname: try Self.uint32Arg(args, 1, in: bridge.context),
-                param: try Self.int32Arg(args, 2, in: bridge.context)
+                pname: try Self.uint32Arg(args, 1, in: realm.context),
+                param: try Self.int32Arg(args, 2, in: realm.context)
             )
             return .undefined
         }
-        api.method("samplerParameterf", length: 3) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("samplerParameterf", length: 3) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 3,
                 let state = Self.requireSampler(args[0], gl: gl)
             else { return .undefined }
             gl.backend.samplerParameterf(
                 state.handle,
-                pname: try Self.uint32Arg(args, 1, in: bridge.context),
-                param: try Self.floatArg(args, 2, in: bridge.context)
+                pname: try Self.uint32Arg(args, 1, in: realm.context),
+                param: try Self.floatArg(args, 2, in: realm.context)
             )
             return .undefined
         }
-        api.method("getSamplerParameter", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .null }
+        api.method("getSamplerParameter", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .null }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 2,
                 let state = Self.requireSampler(args[0], gl: gl)
             else { return .null }
-            let pname = try Self.uint32Arg(args, 1, in: bridge.context)
+            let pname = try Self.uint32Arg(args, 1, in: realm.context)
             if pname == WebGLConstants.textureMinLod || pname == WebGLConstants.textureMaxLod
                 || pname == WebGLConstants.textureMaxAnisotropyEXT
             {
@@ -4376,14 +4376,14 @@ final class WebGLBindings {
         }
 
         // Framebuffer / Renderbuffer WebGL 2 ops
-        api.method("framebufferTextureLayer", length: 5) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("framebufferTextureLayer", length: 5) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 5 else { return .undefined }
-            let target = try Self.uint32Arg(args, 0, in: bridge.context)
-            let attachment = try Self.uint32Arg(args, 1, in: bridge.context)
-            let level = try Self.int32Arg(args, 3, in: bridge.context)
-            let layer = try Self.int32Arg(args, 4, in: bridge.context)
+            let target = try Self.uint32Arg(args, 0, in: realm.context)
+            let attachment = try Self.uint32Arg(args, 1, in: realm.context)
+            let level = try Self.int32Arg(args, 3, in: realm.context)
+            let layer = try Self.int32Arg(args, 4, in: realm.context)
             let texHandle: UInt32
             let texObj: JSObject?
             switch args[2] {
@@ -4419,96 +4419,96 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("renderbufferStorageMultisample", length: 5) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("renderbufferStorageMultisample", length: 5) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 5 else { return .undefined }
             gl.backend.renderbufferStorageMultisample(
-                target: try Self.uint32Arg(args, 0, in: bridge.context),
-                samples: try Self.int32Arg(args, 1, in: bridge.context),
-                internalFormat: try Self.uint32Arg(args, 2, in: bridge.context),
-                width: try Self.int32Arg(args, 3, in: bridge.context),
-                height: try Self.int32Arg(args, 4, in: bridge.context)
+                target: try Self.uint32Arg(args, 0, in: realm.context),
+                samples: try Self.int32Arg(args, 1, in: realm.context),
+                internalFormat: try Self.uint32Arg(args, 2, in: realm.context),
+                width: try Self.int32Arg(args, 3, in: realm.context),
+                height: try Self.int32Arg(args, 4, in: realm.context)
             )
             return .undefined
         }
 
-        api.method("drawBuffers", length: 1) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("drawBuffers", length: 1) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, let first = args.first else { return .undefined }
             var buffers: [UInt32] = []
-            let ok = try bridge.context.forEachIterable(first) { item in
-                buffers.append(UInt32(bitPattern: try bridge.context.int32(item)))
+            let ok = try realm.context.forEachIterable(first) { item in
+                buffers.append(UInt32(bitPattern: try realm.context.int32(item)))
             }
             guard ok else { throw JSError.type("drawBuffers requires an iterable sequence") }
             gl.backend.drawBuffers(buffers)
             return .undefined
         }
 
-        api.method("readBuffer", length: 1) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("readBuffer", length: 1) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost else { return .undefined }
-            gl.backend.readBuffer(try Self.uint32Arg(args, 0, in: bridge.context))
+            gl.backend.readBuffer(try Self.uint32Arg(args, 0, in: realm.context))
             return .undefined
         }
 
-        api.method("blitFramebuffer", length: 10) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("blitFramebuffer", length: 10) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 10 else { return .undefined }
             gl.backend.blitFramebuffer(
-                srcX0: try Self.int32Arg(args, 0, in: bridge.context),
-                srcY0: try Self.int32Arg(args, 1, in: bridge.context),
-                srcX1: try Self.int32Arg(args, 2, in: bridge.context),
-                srcY1: try Self.int32Arg(args, 3, in: bridge.context),
-                dstX0: try Self.int32Arg(args, 4, in: bridge.context),
-                dstY0: try Self.int32Arg(args, 5, in: bridge.context),
-                dstX1: try Self.int32Arg(args, 6, in: bridge.context),
-                dstY1: try Self.int32Arg(args, 7, in: bridge.context),
-                mask: try Self.uint32Arg(args, 8, in: bridge.context),
-                filter: try Self.uint32Arg(args, 9, in: bridge.context)
+                srcX0: try Self.int32Arg(args, 0, in: realm.context),
+                srcY0: try Self.int32Arg(args, 1, in: realm.context),
+                srcX1: try Self.int32Arg(args, 2, in: realm.context),
+                srcY1: try Self.int32Arg(args, 3, in: realm.context),
+                dstX0: try Self.int32Arg(args, 4, in: realm.context),
+                dstY0: try Self.int32Arg(args, 5, in: realm.context),
+                dstX1: try Self.int32Arg(args, 6, in: realm.context),
+                dstY1: try Self.int32Arg(args, 7, in: realm.context),
+                mask: try Self.uint32Arg(args, 8, in: realm.context),
+                filter: try Self.uint32Arg(args, 9, in: realm.context)
             )
             gl.didMutateDrawFramebuffer()
             return .undefined
         }
 
-        api.method("invalidateFramebuffer", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("invalidateFramebuffer", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 2 else { return .undefined }
-            let target = try Self.uint32Arg(args, 0, in: bridge.context)
+            let target = try Self.uint32Arg(args, 0, in: realm.context)
             var attachments: [UInt32] = []
-            _ = try bridge.context.forEachIterable(args[1]) { item in
-                attachments.append(UInt32(bitPattern: try bridge.context.int32(item)))
+            _ = try realm.context.forEachIterable(args[1]) { item in
+                attachments.append(UInt32(bitPattern: try realm.context.int32(item)))
             }
             gl.backend.invalidateFramebuffer(target, attachments: attachments)
             return .undefined
         }
 
-        api.method("invalidateSubFramebuffer", length: 6) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("invalidateSubFramebuffer", length: 6) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 6 else { return .undefined }
-            let target = try Self.uint32Arg(args, 0, in: bridge.context)
+            let target = try Self.uint32Arg(args, 0, in: realm.context)
             var attachments: [UInt32] = []
-            _ = try bridge.context.forEachIterable(args[1]) { item in
-                attachments.append(UInt32(bitPattern: try bridge.context.int32(item)))
+            _ = try realm.context.forEachIterable(args[1]) { item in
+                attachments.append(UInt32(bitPattern: try realm.context.int32(item)))
             }
             gl.backend.invalidateSubFramebuffer(
                 target,
                 attachments: attachments,
-                x: try Self.int32Arg(args, 2, in: bridge.context),
-                y: try Self.int32Arg(args, 3, in: bridge.context),
-                width: try Self.int32Arg(args, 4, in: bridge.context),
-                height: try Self.int32Arg(args, 5, in: bridge.context)
+                x: try Self.int32Arg(args, 2, in: realm.context),
+                y: try Self.int32Arg(args, 3, in: realm.context),
+                width: try Self.int32Arg(args, 4, in: realm.context),
+                height: try Self.int32Arg(args, 5, in: realm.context)
             )
             return .undefined
         }
 
-        api.method("getInternalformatParameter", length: 3) { [weak bridge] receiver, args in
-            guard let bridge else { return .null }
+        api.method("getInternalformatParameter", length: 3) { [weak realm] receiver, args in
+            guard let realm else { return .null }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 3 else { return .null }
             let maxSamples = gl.backend.getInteger(WebGLConstants.maxSamples)
@@ -4518,22 +4518,22 @@ final class WebGLBindings {
                 samples.append(s)
                 s /= 2
             }
-            return try Self.makeInt32Array(samples, in: bridge.context)
+            return try Self.makeInt32Array(samples, in: realm.context)
         }
 
         // ClearBuffer & Instanced / Range Draw ops
-        api.method("clearBufferfv", length: 3) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("clearBufferfv", length: 3) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 3 else { return .undefined }
-            let buffer = try Self.uint32Arg(args, 0, in: bridge.context)
-            let drawBuffer = try Self.int32Arg(args, 1, in: bridge.context)
-            let srcOffset = args.count >= 4 ? try Self.intOffsetArg(args, 3, in: bridge.context) : 0
+            let buffer = try Self.uint32Arg(args, 0, in: realm.context)
+            let drawBuffer = try Self.int32Arg(args, 1, in: realm.context)
+            let srcOffset = args.count >= 4 ? try Self.intOffsetArg(args, 3, in: realm.context) : 0
             let ok = try Self.withFloatSequence(
                 args[2],
                 srcOffset: srcOffset,
                 srcLength: 0,
-                in: bridge.context,
+                in: realm.context,
                 gl: gl
             ) { vals in
                 gl.backend.clearBufferfv(buffer, drawBuffer: drawBuffer, values: vals)
@@ -4542,18 +4542,18 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("clearBufferiv", length: 3) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("clearBufferiv", length: 3) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 3 else { return .undefined }
-            let buffer = try Self.uint32Arg(args, 0, in: bridge.context)
-            let drawBuffer = try Self.int32Arg(args, 1, in: bridge.context)
-            let srcOffset = args.count >= 4 ? try Self.intOffsetArg(args, 3, in: bridge.context) : 0
+            let buffer = try Self.uint32Arg(args, 0, in: realm.context)
+            let drawBuffer = try Self.int32Arg(args, 1, in: realm.context)
+            let srcOffset = args.count >= 4 ? try Self.intOffsetArg(args, 3, in: realm.context) : 0
             let ok = try Self.withInt32Sequence(
                 args[2],
                 srcOffset: srcOffset,
                 srcLength: 0,
-                in: bridge.context,
+                in: realm.context,
                 gl: gl
             ) { vals in
                 gl.backend.clearBufferiv(buffer, drawBuffer: drawBuffer, values: vals)
@@ -4562,18 +4562,18 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("clearBufferuiv", length: 3) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("clearBufferuiv", length: 3) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 3 else { return .undefined }
-            let buffer = try Self.uint32Arg(args, 0, in: bridge.context)
-            let drawBuffer = try Self.int32Arg(args, 1, in: bridge.context)
-            let srcOffset = args.count >= 4 ? try Self.intOffsetArg(args, 3, in: bridge.context) : 0
+            let buffer = try Self.uint32Arg(args, 0, in: realm.context)
+            let drawBuffer = try Self.int32Arg(args, 1, in: realm.context)
+            let srcOffset = args.count >= 4 ? try Self.intOffsetArg(args, 3, in: realm.context) : 0
             let ok = try Self.withUint32Sequence(
                 args[2],
                 srcOffset: srcOffset,
                 srcLength: 0,
-                in: bridge.context,
+                in: realm.context,
                 gl: gl
             ) { vals in
                 gl.backend.clearBufferuiv(buffer, drawBuffer: drawBuffer, values: vals)
@@ -4582,28 +4582,28 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("clearBufferfi", length: 4) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("clearBufferfi", length: 4) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 4 else { return .undefined }
             gl.backend.clearBufferfi(
-                try Self.uint32Arg(args, 0, in: bridge.context),
-                drawBuffer: try Self.int32Arg(args, 1, in: bridge.context),
-                depth: try Self.floatArg(args, 2, in: bridge.context),
-                stencil: try Self.int32Arg(args, 3, in: bridge.context)
+                try Self.uint32Arg(args, 0, in: realm.context),
+                drawBuffer: try Self.int32Arg(args, 1, in: realm.context),
+                depth: try Self.floatArg(args, 2, in: realm.context),
+                stencil: try Self.int32Arg(args, 3, in: realm.context)
             )
             gl.didMutateDrawFramebuffer()
             return .undefined
         }
 
-        api.method("drawArraysInstanced", length: 4) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("drawArraysInstanced", length: 4) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 4 else { return .undefined }
-            let mode = try Self.uint32Arg(args, 0, in: bridge.context)
-            let first = try Self.int32Arg(args, 1, in: bridge.context)
-            let count = try Self.int32Arg(args, 2, in: bridge.context)
-            let instanceCount = try Self.int32Arg(args, 3, in: bridge.context)
+            let mode = try Self.uint32Arg(args, 0, in: realm.context)
+            let first = try Self.int32Arg(args, 1, in: realm.context)
+            let count = try Self.int32Arg(args, 2, in: realm.context)
+            let instanceCount = try Self.int32Arg(args, 3, in: realm.context)
             guard first >= 0, count >= 0, instanceCount >= 0 else {
                 gl.recordError(WebGLConstants.invalidValue)
                 return .undefined
@@ -4618,15 +4618,15 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("drawElementsInstanced", length: 5) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("drawElementsInstanced", length: 5) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 5 else { return .undefined }
-            let mode = try Self.uint32Arg(args, 0, in: bridge.context)
-            let count = try Self.int32Arg(args, 1, in: bridge.context)
-            let type = try Self.uint32Arg(args, 2, in: bridge.context)
-            let offset = try Self.intOffsetArg(args, 3, in: bridge.context)
-            let instanceCount = try Self.int32Arg(args, 4, in: bridge.context)
+            let mode = try Self.uint32Arg(args, 0, in: realm.context)
+            let count = try Self.int32Arg(args, 1, in: realm.context)
+            let type = try Self.uint32Arg(args, 2, in: realm.context)
+            let offset = try Self.intOffsetArg(args, 3, in: realm.context)
+            let instanceCount = try Self.int32Arg(args, 4, in: realm.context)
             guard count >= 0, offset >= 0, instanceCount >= 0 else {
                 gl.recordError(WebGLConstants.invalidValue)
                 return .undefined
@@ -4642,16 +4642,16 @@ final class WebGLBindings {
             return .undefined
         }
 
-        api.method("drawRangeElements", length: 6) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("drawRangeElements", length: 6) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 6 else { return .undefined }
-            let mode = try Self.uint32Arg(args, 0, in: bridge.context)
-            let start = try Self.uint32Arg(args, 1, in: bridge.context)
-            let end = try Self.uint32Arg(args, 2, in: bridge.context)
-            let count = try Self.int32Arg(args, 3, in: bridge.context)
-            let type = try Self.uint32Arg(args, 4, in: bridge.context)
-            let offset = try Self.intOffsetArg(args, 5, in: bridge.context)
+            let mode = try Self.uint32Arg(args, 0, in: realm.context)
+            let start = try Self.uint32Arg(args, 1, in: realm.context)
+            let end = try Self.uint32Arg(args, 2, in: realm.context)
+            let count = try Self.int32Arg(args, 3, in: realm.context)
+            let type = try Self.uint32Arg(args, 4, in: realm.context)
+            let offset = try Self.intOffsetArg(args, 5, in: realm.context)
             guard end >= start, count >= 0, offset >= 0 else {
                 gl.recordError(WebGLConstants.invalidValue)
                 return .undefined
@@ -4669,13 +4669,13 @@ final class WebGLBindings {
         }
 
         // Queries
-        api.method("createQuery", length: 0) { [weak bridge] receiver, _ in
-            guard let bridge else { return .null }
+        api.method("createQuery", length: 0) { [weak realm] receiver, _ in
+            guard let realm else { return .null }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost else { return .null }
             let handle = gl.backend.createQuery()
             guard handle != 0 else { return .null }
-            let obj = bridge.context.makeHostObject(prototype: bridge.canvases.webgl.types.query)
+            let obj = realm.context.makeHostObject(prototype: realm.webgl.types.query)
             obj.hostState = WebGLQueryState(handle: handle, context: gl)
             return .object(obj)
         }
@@ -4708,8 +4708,8 @@ final class WebGLBindings {
             else { return .boolean(false) }
             return .boolean(gl.backend.isQuery(state.handle))
         }
-        api.method("beginQuery", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("beginQuery", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 2,
                 case .object(let obj) = args[1],
@@ -4719,39 +4719,39 @@ final class WebGLBindings {
                 gl.recordError(WebGLConstants.invalidOperation)
                 return .undefined
             }
-            let target = try Self.uint32Arg(args, 0, in: bridge.context)
+            let target = try Self.uint32Arg(args, 0, in: realm.context)
             state.everBound = true
             gl.activeQueries[target] = obj
             gl.backend.beginQuery(target: target, query: state.handle)
             return .undefined
         }
-        api.method("endQuery", length: 1) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("endQuery", length: 1) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost else { return .undefined }
-            let target = try Self.uint32Arg(args, 0, in: bridge.context)
+            let target = try Self.uint32Arg(args, 0, in: realm.context)
             gl.activeQueries.removeValue(forKey: target)
             gl.backend.endQuery(target: target)
             return .undefined
         }
-        api.method("getQuery", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .null }
+        api.method("getQuery", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .null }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 2 else { return .null }
-            let target = try Self.uint32Arg(args, 0, in: bridge.context)
-            let pname = try Self.uint32Arg(args, 1, in: bridge.context)
+            let target = try Self.uint32Arg(args, 0, in: realm.context)
+            let pname = try Self.uint32Arg(args, 1, in: realm.context)
             if pname == WebGLConstants.currentQuery {
                 return gl.activeQueries[target].map(JSValue.object) ?? .null
             }
             return .number(Double(gl.backend.getQuery(target: target, pname: pname)))
         }
-        api.method("getQueryParameter", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .null }
+        api.method("getQueryParameter", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .null }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 2,
                 let state = Self.requireQuery(args[0], gl: gl)
             else { return .null }
-            let pname = try Self.uint32Arg(args, 1, in: bridge.context)
+            let pname = try Self.uint32Arg(args, 1, in: realm.context)
             let val = gl.backend.getQueryParameter(state.handle, pname: pname)
             if pname == WebGLConstants.queryResultAvailable {
                 return .boolean(val != 0)
@@ -4760,15 +4760,15 @@ final class WebGLBindings {
         }
 
         // Sync objects
-        api.method("fenceSync", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .null }
+        api.method("fenceSync", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .null }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 2 else { return .null }
-            let condition = try Self.uint32Arg(args, 0, in: bridge.context)
-            let flags = try Self.uint32Arg(args, 1, in: bridge.context)
+            let condition = try Self.uint32Arg(args, 0, in: realm.context)
+            let flags = try Self.uint32Arg(args, 1, in: realm.context)
             let handle = gl.backend.fenceSync(condition: condition, flags: flags)
             guard handle != 0 else { return .null }
-            let obj = bridge.context.makeHostObject(prototype: bridge.canvases.webgl.types.sync)
+            let obj = realm.context.makeHostObject(prototype: realm.webgl.types.sync)
             obj.hostState = WebGLSyncState(handle: handle, context: gl)
             return .object(obj)
         }
@@ -4795,45 +4795,45 @@ final class WebGLBindings {
             }
             return .boolean(gl.backend.isSync(state.handle))
         }
-        api.method("clientWaitSync", length: 3) { [weak bridge] receiver, args in
-            guard let bridge else { return .number(Double(WebGLConstants.waitFailed)) }
+        api.method("clientWaitSync", length: 3) { [weak realm] receiver, args in
+            guard let realm else { return .number(Double(WebGLConstants.waitFailed)) }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 3,
                 let state = Self.requireSync(args[0], gl: gl)
             else { return .number(Double(WebGLConstants.waitFailed)) }
-            let flags = try Self.uint32Arg(args, 1, in: bridge.context)
-            let timeout = try Self.uint64Arg(args, 2, in: bridge.context)
+            let flags = try Self.uint32Arg(args, 1, in: realm.context)
+            let timeout = try Self.uint64Arg(args, 2, in: realm.context)
             return .number(Double(gl.backend.clientWaitSync(state.handle, flags: flags, timeout: timeout)))
         }
-        api.method("waitSync", length: 3) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("waitSync", length: 3) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 3,
                 let state = Self.requireSync(args[0], gl: gl)
             else { return .undefined }
-            let flags = try Self.uint32Arg(args, 1, in: bridge.context)
-            let timeout = try Self.uint64Arg(args, 2, in: bridge.context)
+            let flags = try Self.uint32Arg(args, 1, in: realm.context)
+            let timeout = try Self.uint64Arg(args, 2, in: realm.context)
             gl.backend.waitSync(state.handle, flags: flags, timeout: timeout)
             return .undefined
         }
-        api.method("getSyncParameter", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .null }
+        api.method("getSyncParameter", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .null }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 2,
                 let state = Self.requireSync(args[0], gl: gl)
             else { return .null }
-            let pname = try Self.uint32Arg(args, 1, in: bridge.context)
+            let pname = try Self.uint32Arg(args, 1, in: realm.context)
             return .number(Double(gl.backend.getSyncParameter(state.handle, pname: pname)))
         }
 
         // Transform Feedback
-        api.method("createTransformFeedback", length: 0) { [weak bridge] receiver, _ in
-            guard let bridge else { return .null }
+        api.method("createTransformFeedback", length: 0) { [weak realm] receiver, _ in
+            guard let realm else { return .null }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost else { return .null }
             let handle = gl.backend.createTransformFeedback()
             guard handle != 0 else { return .null }
-            let obj = bridge.context.makeHostObject(prototype: bridge.canvases.webgl.types.transformFeedback)
+            let obj = realm.context.makeHostObject(prototype: realm.webgl.types.transformFeedback)
             obj.hostState = WebGLTransformFeedbackState(handle: handle, context: gl)
             return .object(obj)
         }
@@ -4864,11 +4864,11 @@ final class WebGLBindings {
             else { return .boolean(false) }
             return .boolean(gl.backend.isTransformFeedback(state.handle))
         }
-        api.method("bindTransformFeedback", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("bindTransformFeedback", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 2 else { return .undefined }
-            let target = try Self.uint32Arg(args, 0, in: bridge.context)
+            let target = try Self.uint32Arg(args, 0, in: realm.context)
             switch args[1] {
             case .null, .undefined:
                 gl.boundTransformFeedback = nil
@@ -4888,12 +4888,12 @@ final class WebGLBindings {
             }
             return .undefined
         }
-        api.method("beginTransformFeedback", length: 1) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("beginTransformFeedback", length: 1) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost else { return .undefined }
             gl.backend.beginTransformFeedback(
-                primitiveMode: try Self.uint32Arg(args, 0, in: bridge.context)
+                primitiveMode: try Self.uint32Arg(args, 0, in: realm.context)
             )
             return .undefined
         }
@@ -4912,18 +4912,18 @@ final class WebGLBindings {
             if !gl.isContextLost { gl.backend.resumeTransformFeedback() }
             return .undefined
         }
-        api.method("transformFeedbackVaryings", length: 3) { [weak bridge] receiver, args in
-            guard let bridge else { return .undefined }
+        api.method("transformFeedbackVaryings", length: 3) { [weak realm] receiver, args in
+            guard let realm else { return .undefined }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 3,
                 let program = Self.requireProgram(args[0], gl: gl)
             else { return .undefined }
             var varyings: [String] = []
-            let ok = try bridge.context.forEachIterable(args[1]) { item in
-                varyings.append(try bridge.context.string(item))
+            let ok = try realm.context.forEachIterable(args[1]) { item in
+                varyings.append(try realm.context.string(item))
             }
             guard ok else { throw JSError.type("transformFeedbackVaryings requires an array of strings") }
-            let bufferMode = try Self.uint32Arg(args, 2, in: bridge.context)
+            let bufferMode = try Self.uint32Arg(args, 2, in: realm.context)
             gl.backend.transformFeedbackVaryings(
                 program.handle,
                 varyings: varyings,
@@ -4931,17 +4931,17 @@ final class WebGLBindings {
             )
             return .undefined
         }
-        api.method("getTransformFeedbackVarying", length: 2) { [weak bridge] receiver, args in
-            guard let bridge else { return .null }
+        api.method("getTransformFeedbackVarying", length: 2) { [weak realm] receiver, args in
+            guard let realm else { return .null }
             let gl = try WebGLContext.fromWebGL2(receiver)
             guard !gl.isContextLost, args.count >= 2,
                 let program = Self.requireProgram(args[0], gl: gl)
             else { return .null }
-            let index = try Self.uint32Arg(args, 1, in: bridge.context)
+            let index = try Self.uint32Arg(args, 1, in: realm.context)
             guard let info = gl.backend.getTransformFeedbackVarying(program.handle, index: index) else {
                 return .null
             }
-            let obj = bridge.context.makeHostObject(prototype: bridge.canvases.webgl.types.activeInfo)
+            let obj = realm.context.makeHostObject(prototype: realm.webgl.types.activeInfo)
             obj.hostState = WebGLActiveInfoState(info)
             return .object(obj)
         }

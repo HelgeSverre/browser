@@ -603,7 +603,7 @@ final class ScriptBridge {
         if let ready = clipboardChanges.nextDeadline { deadline = min(deadline ?? ready, ready) }
         if let ready = animationsDeadline { deadline = min(deadline ?? ready, ready) }
         if !selectionEvents.isEmpty || imageRequests.hasEvents || windowDocument.inbox.nextDeadline != nil
-            || workers?.hasEvents == true
+            || workers?.hasEvents == true || canvases.hasFrames
         {
             deadline = min(deadline ?? now, now)
         }
@@ -717,6 +717,10 @@ final class ScriptBridge {
             try imageRequests.deliver(in: context)
             return
         }
+        if canvases.hasFrames {
+            canvases.takeFrames()
+            return
+        }
         if let ready = mediaPresentation.nextDeadline, ready <= now, ready <= (next ?? ready) {
             let update = try mediaPresentation.deliver(before: ready, in: self)
             if update.didPresent {
@@ -804,6 +808,7 @@ final class ScriptBridge {
                 guard result.pendingJobs == 0, promiseRejections.hasPending else { break }
                 promiseRejections.notify()
             }
+            canvases.realm.sendFrames()
         } catch {
             reportException(error)
         }
