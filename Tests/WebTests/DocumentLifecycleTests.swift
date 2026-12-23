@@ -93,6 +93,66 @@ import Testing
         #expect(requests.withLock { $0 } == Array(repeating: .beforeunload, count: prompts))
     }
 
+    /// Nothing cancels these scripts from outside, and other realms and microtasks run some of them.
+    @Test(arguments: [
+        "onunload = spin", "onbeforeunload = spin",
+        "frames[0].onunload = frames[0].eval('() => parent.spin()')",
+        """
+        onunload = () => {
+          const frame = document.createElement("iframe");
+          document.body.append(frame);
+          frame.contentWindow.eval("while (true) {}");
+        }
+        """,
+        """
+        onunload = () => {
+          onunhandledrejection = () => { Promise.reject(); };
+          Promise.reject();
+        }
+        """,
+    ])
+    func endlessScriptsCannotKeepADocument(script: String) async throws {
+        let page = try await open(
+            """
+            <body><iframe></iframe><script>
+              function spin() { while (true) {} }
+              \(script);
+              addEventListener("unload", () => { document.title = "left"; });
+            </script>
+            """
+        )
+        defer { page.close() }
+        let start = ContinuousClock.now
+        #expect(page.confirmUnload(session: session, within: .milliseconds(50)))
+        page.unload(session: session, within: .milliseconds(50))
+        #expect(ContinuousClock.now - start >= .milliseconds(50))
+        #expect(page.title == "left")
+    }
+
+    @Test func waitingForAnAnswerTakesNoTimeFromTheListeners() async throws {
+        let options = PageAutomationOptions(dialogHandler: { _ in
+            Thread.sleep(forTimeInterval: 0.6)
+            return PageDialogResponse(accept: true)
+        })
+        let page = try await open(
+            """
+            <script>onbeforeunload = () => false</script>
+            <iframe srcdoc="<script>onbeforeunload = () => {
+              for (let i = 0; i < 2000; i++);
+              parent.document.title = 'asked';
+            }</script>"></iframe>
+            """,
+            options: options
+        )
+        defer { page.close() }
+        page.windowDocument.notifyActivation(
+            .key(KeyboardEventDetails(key: "a", code: "KeyA"), down: true),
+            at: page.frameClock()
+        )
+        #expect(page.confirmUnload(session: session, within: .milliseconds(500)))
+        #expect(page.title == "asked")
+    }
+
     @Test func documentEventsHaveTheirInterfaces() async throws {
         let page = try await open(
             """

@@ -378,6 +378,8 @@ final class ScriptBridge {
         events.afterCallback = { [weak self] in self?.checkpoint() }
         events.reportException = { [weak self] in self?.reportException($0) }
         events.reportThrownValue = { [weak self] in self?.reportThrownValue($0) }
+        // Scripts of one origin call into each other's realms, so each realm checks this itself.
+        context.setInterruptionCheck { UnloadBudget.isSpent }
         context.promiseRejectionTracker = { [weak self] event in
             self?.trackPromiseRejection(event)
         }
@@ -858,7 +860,10 @@ final class ScriptBridge {
                     try video.reconcile(in: self)
                     try mediaPresentation.reconcile(in: self)
                 }
-                guard result.pendingJobs == 0, promiseRejections.hasPending else { break }
+                // A rejection handler can cause the next rejection without end.
+                guard result.pendingJobs == 0, promiseRejections.hasPending,
+                    !context.interruptionRequested
+                else { break }
                 promiseRejections.notify()
             }
             canvases.realm.sendFrames()

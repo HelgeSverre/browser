@@ -36,10 +36,19 @@ extension ScriptBridge {
 }
 
 extension Page {
+    /// The time for one round of `beforeunload` or unload events. It leaves room for saving state,
+    /// while an endless script keeps neither the next page waiting nor a closed one alive.
+    package static let unloadTimeLimit = Duration.seconds(1)
+
     /// Fires the last events of this document and of those nested in it. The caller closes the
     /// page right after. Everything runs in this turn, so no other work can come in between.
-    package func unload(session: BrowserSession) {
-        for child in framesInTreeOrder { child.unload(session: session) }
+    /// Scripts still running after `limit` are interrupted. All documents share that time.
+    package func unload(session: BrowserSession, within limit: Duration = Page.unloadTimeLimit) {
+        UnloadBudget.run(limit) { _ in unloadTree(session: session) }
+    }
+
+    private func unloadTree(session: BrowserSession) {
+        for child in framesInTreeOrder { child.unloadTree(session: session) }
         guard let bridge = scripts else { return }
         runFinalTask(using: bridge, session: session) { try bridge.unload() }
     }
@@ -48,7 +57,16 @@ extension Page {
     ///
     /// Only a listener that asks for it, in a document the user has interacted with, shows the
     /// prompt, at most once. Without a dialog handler nobody can answer, so the page can go.
-    package func confirmUnload(session: BrowserSession, prompting: Bool = true) -> Bool {
+    /// Listeners share the time in `limit`, which leaves out the wait for an answer.
+    package func confirmUnload(
+        session: BrowserSession,
+        prompting: Bool = true,
+        within limit: Duration = Page.unloadTimeLimit
+    ) -> Bool {
+        UnloadBudget.run(limit) { confirmUnload(session: session, prompting: prompting, budget: $0) }
+    }
+
+    private func confirmUnload(session: BrowserSession, prompting: Bool, budget: UnloadBudget) -> Bool {
         var prompt = prompting ? automationOptions.dialogHandler : nil
         for page in pagesInTreeOrder {
             guard let bridge = page.scripts, bridge.eventListeners.observes("beforeunload") else { continue }
@@ -56,16 +74,17 @@ extension Page {
             page.runFinalTask(using: bridge, session: session) {
                 requested = try bridge.events.dispatchBeforeUnload(on: bridge.windowTarget)
             }
-            guard requested, page.windowDocument.activation.hasBeenActive, let handler = prompt else {
-                continue
-            }
+            // A listener can remove the frame of its own document, which then has nothing to keep.
+            guard requested, page.scripts === bridge, page.windowDocument.activation.hasBeenActive,
+                let handler = prompt
+            else { continue }
             prompt = nil
             let request = PageDialogRequest(
                 kind: .beforeunload,
                 message: "",
                 url: page.url.absoluteString
             )
-            guard handler(request).accept else { return false }
+            guard budget.pause(during: { handler(request).accept }) else { return false }
         }
         return true
     }
@@ -92,6 +111,7 @@ extension Page {
         if !writes.isEmpty {
             Task { [url] in await session.applyScriptCookieWrites(writes, for: url) }
         }
+        guard scripts === bridge else { return }
         bridge.fetches.startPending(session: session, now: bridge.timers.now)
     }
 }
