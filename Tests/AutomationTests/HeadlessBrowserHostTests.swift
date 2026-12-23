@@ -15,6 +15,10 @@ private final class HeadlessFrameProtocol: URLProtocol, @unchecked Sendable {
 
     override func startLoading() {
         var headers = ["Content-Type": "text/html"]
+        if ["/file", "/file-pending"].contains(request.url?.path) {
+            respondWithFile(isWhole: request.url?.path == "/file")
+            return
+        }
         if request.url?.path == "/strict" { headers["Set-Cookie"] = "strict=1; Path=/; SameSite=Strict" }
         let body: String
         if request.url?.path == "/embedding" {
@@ -28,6 +32,8 @@ private final class HeadlessFrameProtocol: URLProtocol, @unchecked Sendable {
                 """
         } else if request.url?.path == "/cookies" {
             body = "<title>\(request.value(forHTTPHeaderField: "Cookie") ?? "missing")</title>"
+        } else if request.url?.path == "/file-link" {
+            body = "<style>body{margin:0}a{display:block;height:40px}</style><a href='/file'>File</a>"
         } else if request.url?.host == "parent.example.test" {
             body = """
                 <script>
@@ -52,6 +58,18 @@ private final class HeadlessFrameProtocol: URLProtocol, @unchecked Sendable {
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(body.utf8))
         client?.urlProtocolDidFinishLoading(self)
+    }
+
+    private func respondWithFile(isWhole: Bool) {
+        let response = HTTPURLResponse(
+            url: request.url!,
+            statusCode: 200,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Type": "application/octet-stream", "Content-Length": "4"]
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(isWhole ? [0, 1, 127, 255] : [0]))
+        if isWhole { client?.urlProtocolDidFinishLoading(self) }
     }
 
     override func stopLoading() {}
@@ -393,6 +411,100 @@ struct HeadlessBrowserHostTests {
         }
         #expect(try await host.frameTree(targetId: target.id).url == "https://parent.example.test/embedding")
         try await waitForFrame(at: "/child")
+    }
+
+    @Test func aFileIsSavedAndLeavesTheDocumentInPlace() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [HeadlessFrameProtocol.self]
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let standard = root.appending(path: "standard")
+        let chosen = root.appending(path: "chosen")
+        try FileManager.default.createDirectory(at: standard, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let host = HeadlessBrowserHost(
+            defaultSession: BrowserSession(configuration: configuration),
+            downloadFolder: standard
+        )
+        var events = await host.events().makeAsyncIterator()
+        func finished() async throws -> AutomationDownload {
+            while let event = await events.next() {
+                if case .downloadChanged(let download) = event, download.state != .inProgress {
+                    return download
+                }
+            }
+            throw CancellationError()
+        }
+        func files(_ folder: URL) throws -> [String] {
+            try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        }
+        // A target that opens on a file shows a blank document.
+        let target = try await host.createTarget(
+            url: "https://parent.example.test/file",
+            width: 640,
+            height: 480,
+            userContextId: nil
+        )
+        #expect(target.url == "about:blank")
+        #expect(try await finished().state == .completed)
+        #expect(try files(standard).count == 1)
+
+        func open(_ path: String) async throws -> AutomationNavigateResult {
+            try await host.navigate(
+                targetId: target.id,
+                url: "https://parent.example.test" + path,
+                frameId: nil,
+                waitUntil: .complete
+            )
+        }
+        let page = try await open("/file-link")
+        try await host.setDownloadBehavior(.allow(folder: chosen.path, namedByID: true))
+        for kind in [AutomationMouseEvent.Kind.pressed, .released] {
+            try await host.dispatchMouseEvent(
+                targetId: target.id,
+                event: AutomationMouseEvent(kind: kind, x: 20, y: 20, button: "left")
+            )
+        }
+        let clicked = try await finished()
+        let file = chosen.appending(path: clicked.id)
+        #expect(
+            clicked
+                == AutomationDownload(
+                    id: clicked.id,
+                    received: 4,
+                    total: 4,
+                    state: .completed,
+                    path: file.path
+                )
+        )
+        #expect(try Data(contentsOf: file) == Data([0, 1, 127, 255]))
+
+        try await host.setDownloadBehavior(.deny)
+        let denied = try await open("/file")
+        #expect(denied.isDownload && denied.errorText == "net::ERR_ABORTED")
+        #expect(try await finished().state == .canceled)
+
+        try await host.setDownloadBehavior(.allow(folder: chosen.path, namedByID: false))
+        #expect(try await open("/file-pending").isDownload)
+        var pending: String?
+        while pending == nil, let event = await events.next() {
+            if case .downloadStarted(_, let id, let url, _) = event {
+                #expect(url == "https://parent.example.test/file-pending")
+                pending = id
+            }
+        }
+        let id = try #require(pending)
+        await #expect(throws: AutomationError.self) { try await host.cancelDownload("missing") }
+        try await host.cancelDownload(id)
+        #expect(try await finished().state == .canceled)
+
+        // The browser takes the partial file of a download that still arrives with it.
+        #expect(try await open("/file-pending").isDownload)
+        let frame = try await host.frameTree(targetId: target.id)
+        #expect(frame.url == "https://parent.example.test/file-link")
+        #expect(frame.loaderId == page.loaderId)
+        await host.closeBrowser()
+        #expect(try files(chosen) == [clicked.id])
+        #expect(try files(standard).count == 1)
     }
 
     @Test func aLinkFromAnotherSitesFrameSendsNoStrictCookies() async throws {

@@ -91,12 +91,63 @@ extension CDPRouter {
             try await permissionClients.reset()
             return .object([:])
 
-        case "setDownloadBehavior", "cancelDownload":
+        case "setDownloadBehavior":
+            try await requireBrowserContext(params)
+            try await setDownloadBehavior(params, allowsNaming: true, for: context)
+            let enabled = try params.optionalBool("eventsEnabled") ?? false
+            if let sessionId = context.sessionId {
+                connections[context.clientId]?.sessions[sessionId]?.downloadEventsEnabled = enabled
+            } else {
+                connections[context.clientId]?.downloadEventsEnabled = enabled
+            }
+            return .object([:])
+
+        case "cancelDownload":
+            try await requireBrowserContext(params)
+            try await backend.cancelDownload(try params.requireString("guid"))
             return .object([:])
 
         default:
             throw CDPError.methodNotFound("Browser.\(command)")
         }
+    }
+
+    // MARK: Downloads
+
+    private func requireBrowserContext(_ params: CDPParams) async throws {
+        guard let id = try params.optionalString("browserContextId") else { return }
+        guard await backend.listUserContexts().contains(id) else {
+            throw CDPError.invalidParams("Failed to find browser context for id \(id)")
+        }
+    }
+
+    func setDownloadBehavior(
+        _ params: CDPParams,
+        allowsNaming: Bool,
+        for context: CDPCommandContext
+    ) async throws {
+        let name = try params.requireString("behavior")
+        let behavior: AutomationDownloadBehavior
+        switch name {
+        case "default": behavior = .standard
+        case "deny": behavior = .deny
+        case "allow", allowsNaming ? "allowAndName" : "allow":
+            guard let folder = try params.optionalString("downloadPath"), folder.hasPrefix("/") else {
+                throw CDPError.invalidParams("Parameter 'downloadPath' must be an absolute path")
+            }
+            behavior = .allow(folder: folder, namedByID: name == "allowAndName")
+        default:
+            throw CDPError.invalidParams("Unknown download behavior '\(name)'")
+        }
+        try await backend.setDownloadBehavior(behavior)
+        downloadClient = context.clientId
+        // The command of a client that disconnects may finish after its connection has gone.
+        if connections[context.clientId] == nil { await resetDownloadBehavior() }
+    }
+
+    func resetDownloadBehavior() async {
+        downloadClient = nil
+        try? await backend.setDownloadBehavior(.standard)
     }
 
     // MARK: - Target Domain
