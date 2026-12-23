@@ -79,6 +79,7 @@ struct Resources: Sendable {
                     target.address,
                     as: .image,
                     inspector: network?.source(.image, from: base),
+                    collectTiming: true,
                     referrer: (base, referrerPolicy),
                     imageWidth: target.width
                 )
@@ -239,6 +240,7 @@ struct Resources: Sendable {
             as: .image,
             inspector: network?.source(.image, from: base),
             policy: boundary,
+            collectTiming: true,
             referrer: (base, policy.referrerPolicy),
             imageWidth: imageWidth
         )
