@@ -5,6 +5,8 @@ import Foundation
 package struct CSSResourceURL {
     package let range: Range<String.Index>
     package let value: String
+    /// Whether the URL names the sheet of an `@import`.
+    package let isImport: Bool
 }
 
 /// Finds URL values in CSS component input. The scan has its own token state so
@@ -20,7 +22,9 @@ package func cssResourceURLs(in css: String) -> [CSSResourceURL] {
             index = quotedString(in: css, from: index)?.end ?? css.endIndex
         } else if let url = parseURLFunction(css, from: index) {
             if !url.value.isEmpty, !url.value.hasPrefix("#") {
-                result.append(CSSResourceURL(range: index..<url.end, value: url.value))
+                let keyword = css[..<index].reversed().drop(while: isCSSWhitespace).prefix(7)
+                let isImport = String(keyword.reversed()).asciiLowercased == "@import"
+                result.append(CSSResourceURL(range: index..<url.end, value: url.value, isImport: isImport))
             }
             index = url.end
         } else {
