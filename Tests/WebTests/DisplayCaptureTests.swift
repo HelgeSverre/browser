@@ -130,19 +130,23 @@ private final class TestDisplayProvider: @unchecked Sendable, ScriptMediaCapture
     private(set) var requests = 0
     private var sources: [TestDisplaySource] = []
 
-    func permissionState(for kind: ScriptMediaCaptureKind, origin: String) -> String { "denied" }
+    func permissionState(for kind: ScriptMediaCaptureKind, requester: ScriptMediaRequester) -> String {
+        "denied"
+    }
 
-    func devices(for kinds: Set<ScriptMediaCaptureKind>, origin: String) throws -> [ScriptMediaDevice] { [] }
+    func devices(for kinds: Set<ScriptMediaCaptureKind>, requester: ScriptMediaRequester) throws
+        -> [ScriptMediaDevice]
+    { [] }
 
     func requestPermission(
         for kinds: Set<ScriptMediaCaptureKind>,
-        origin: String,
+        requester: ScriptMediaRequester,
         completion: @escaping (Bool) -> Void
     ) { completion(false) }
 
     func startCapture(
         for kinds: Set<ScriptMediaCaptureKind>,
-        origin: String,
+        requester: ScriptMediaRequester,
         selections: [ScriptMediaCaptureKind: ScriptCaptureSelection]
     ) throws -> [(
         kind: ScriptMediaCaptureKind, deviceID: String, label: String, source: (any ScriptMediaCaptureSource)?
@@ -151,7 +155,7 @@ private final class TestDisplayProvider: @unchecked Sendable, ScriptMediaCapture
     }
 
     func requestDisplayCapture(
-        origin: String,
+        site: String,
         completion: @escaping @Sendable (Result<ScriptDisplayCaptureResult, any Error>) -> Void
     ) {
         requests += 1

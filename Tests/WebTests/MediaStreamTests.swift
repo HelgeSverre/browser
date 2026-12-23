@@ -44,22 +44,27 @@ struct MediaStreamTests {
     }
 
     private final class TestCaptureProvider: @unchecked Sendable, ScriptMediaCaptureProvider {
-        private var granted = false
+        private var granted: Bool
         private(set) var permissionRequests = 0
+        private(set) var requesters: [ScriptMediaRequester] = []
         let source = TestCaptureSource()
         private(set) var selectedDeviceIDs: [ScriptMediaCaptureKind: String] = [:]
         private let completesOnBackgroundQueue: Bool
 
-        init(completesOnBackgroundQueue: Bool = false) {
+        init(granted: Bool = false, completesOnBackgroundQueue: Bool = false) {
+            self.granted = granted
             self.completesOnBackgroundQueue = completesOnBackgroundQueue
         }
 
-        func permissionState(for kind: ScriptMediaCaptureKind, origin: String) -> String {
+        func permissionState(for kind: ScriptMediaCaptureKind, requester: ScriptMediaRequester) -> String {
             granted ? "granted" : "prompt"
         }
 
-        func devices(for kinds: Set<ScriptMediaCaptureKind>, origin: String) throws -> [ScriptMediaDevice] {
-            kinds.flatMap { kind in
+        func devices(for kinds: Set<ScriptMediaCaptureKind>, requester: ScriptMediaRequester) throws
+            -> [ScriptMediaDevice]
+        {
+            requesters.append(requester)
+            return kinds.flatMap { kind in
                 ["first", "second"].map { id in
                     var modes = [ScriptVideoMode(width: 640, height: 480, frameRates: 15...30)]
                     if id == "second" { modes.append(.init(width: 1280, height: 720, frameRates: 30...60)) }
@@ -90,7 +95,7 @@ struct MediaStreamTests {
 
         func requestPermission(
             for kinds: Set<ScriptMediaCaptureKind>,
-            origin: String,
+            requester: ScriptMediaRequester,
             completion: @escaping (Bool) -> Void
         ) {
             permissionRequests += 1
@@ -104,7 +109,7 @@ struct MediaStreamTests {
 
         func startCapture(
             for kinds: Set<ScriptMediaCaptureKind>,
-            origin: String,
+            requester: ScriptMediaRequester,
             selections: [ScriptMediaCaptureKind: ScriptCaptureSelection]
         ) throws -> [(
             kind: ScriptMediaCaptureKind, deviceID: String, label: String,
@@ -183,6 +188,43 @@ struct MediaStreamTests {
         )
         #expect(result.description == "false,0,0,1,true,audio,1")
         #expect(page.diagnostics.isEmpty)
+    }
+
+    /// The site's answer covers its frames where the page's policy delegates the device. Each frame still
+    /// gets device identifiers of its own.
+    @Test func aFrameUsesTheAnswerOfItsSiteWhereThePolicyDelegatesTheDevice() async throws {
+        let provider = TestCaptureProvider(granted: true)
+        let page = Page(
+            html: """
+                <script>
+                const results = {};
+                onmessage = ({ data }) => {
+                  results[data.name] = data.result;
+                  if (Object.keys(results).length === 3)
+                    document.title = ["first", "second", "other"].map(name => results[name]).join("|");
+                };
+                </script>
+                \(["first", "second", "other"].map { name in
+                    """
+                    <iframe sandbox="allow-scripts" allow="\(name == "other" ? "" : "camera *")" srcdoc="<script>
+                    Promise.all([
+                      navigator.permissions.query({ name: 'camera' }), navigator.mediaDevices.enumerateDevices()
+                    ]).then(([status, devices]) => parent.postMessage(
+                      { name: '\(name)', result: status.state + ':' + devices.map(device => device.kind) }, '*'));
+                    </script>"></iframe>
+                    """
+                }.joined())
+                """,
+            url: URL(string: "https://media.example.test/")!
+        )
+        page.mediaCapture = provider
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        try await waitForResult(on: page, session: session) { !$0.title.isEmpty }
+        #expect(page.title == "granted:videoinput,videoinput|granted:videoinput,videoinput|denied:")
+        #expect(provider.requesters.allSatisfy { $0.site == "https://media.example.test" })
+        #expect(Set(provider.requesters.map(\.origin)).count == 3)
     }
 
     @Test func userMediaRequestsAnExplicitShellGrantBeforeOpeningTheTrack() async throws {

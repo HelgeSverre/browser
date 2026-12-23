@@ -115,16 +115,23 @@ extension ViewportTests {
         #expect(window.address.chips.isEmpty)
     }
 
-    @Test func aPageThatAsksForItsLocationReachesTheTabAsAWaitingRequest() async throws {
+    /// A frame asks in the name of the page it is on, whatever its own origin.
+    @Test(arguments: [nil, "", "sandbox='allow-scripts'"])
+    func aPageThatAsksForItsLocationReachesTheTabAsAWaitingRequest(frame attributes: String?) async throws {
         let browser = makeBrowser()
         let (window, tab) = try openWindow(browser)
         defer { tab.close() }
         await load("/start", in: tab)
         let console = try #require(await tab.viewport.content.console)
-        _ = try await tab.viewport.content.evaluateConsole(
-            "navigator.geolocation.getCurrentPosition(() => {}, () => {})",
-            in: console
-        )
+        let ask = "navigator.geolocation.getCurrentPosition(() => {}, () => {})"
+        let script =
+            attributes.map {
+                """
+                document.body.insertAdjacentHTML("beforeend",
+                  `<iframe \($0) allow="geolocation *" srcdoc="<script>\(ask)</script>"></iframe>`)
+                """
+            } ?? ask
+        _ = try await tab.viewport.content.evaluateConsole(script, in: console)
         try await waitFor { !tab.permissions.pending.isEmpty }
         let request = try #require(tab.permissions.pending.first)
         #expect(request.capabilities == [.location])

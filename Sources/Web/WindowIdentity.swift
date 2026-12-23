@@ -233,6 +233,17 @@ final class WindowDocument: Sendable {
         self.origin = origin
     }
 
+    /// Serialized origin of the top-level document, which is the site the user sees. A frame can run
+    /// before its page commits, so this follows the embedding documents and not what each window shows.
+    var site: String {
+        var document = self
+        while document.window.parent != nil {
+            guard let embedder = document.window.embedder else { return "null" }
+            document = embedder
+        }
+        return document.origin.serialized
+    }
+
     // Parser scripts may run on a separate task. Stage outbound effects until
     // each enclosing navigation commits, including scriptless intermediates.
     private func pendingSource(to target: WindowDocument) -> WindowDocument? {

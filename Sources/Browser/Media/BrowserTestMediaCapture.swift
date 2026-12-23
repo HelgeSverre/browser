@@ -35,12 +35,14 @@
             enabled = Self.isEnabled || testing
         }
 
-        func permissionState(for kind: ScriptMediaCaptureKind, origin: String) -> String {
-            enabled && Self.isLoopback(origin) ? "granted" : "denied"
+        func permissionState(for kind: ScriptMediaCaptureKind, requester: ScriptMediaRequester) -> String {
+            enabled && Self.isLoopback(requester.site) ? "granted" : "denied"
         }
 
-        func devices(for kinds: Set<ScriptMediaCaptureKind>, origin: String) throws -> [ScriptMediaDevice] {
-            guard enabled, Self.isLoopback(origin) else { throw ScriptMediaCaptureError.notAllowed }
+        func devices(for kinds: Set<ScriptMediaCaptureKind>, requester: ScriptMediaRequester) throws
+            -> [ScriptMediaDevice]
+        {
+            guard enabled, Self.isLoopback(requester.site) else { throw ScriptMediaCaptureError.notAllowed }
             return kinds.flatMap { kind in
                 switch kind {
                 case .video:
@@ -85,22 +87,22 @@
 
         func requestPermission(
             for kinds: Set<ScriptMediaCaptureKind>,
-            origin: String,
+            requester: ScriptMediaRequester,
             completion: @escaping (Bool) -> Void
         ) {
-            completion(enabled && Self.isLoopback(origin))
+            completion(enabled && Self.isLoopback(requester.site))
         }
 
         func startCapture(
             for kinds: Set<ScriptMediaCaptureKind>,
-            origin: String,
+            requester: ScriptMediaRequester,
             selections: [ScriptMediaCaptureKind: ScriptCaptureSelection]
         ) throws -> [(
             kind: ScriptMediaCaptureKind, deviceID: String, label: String,
             source: (any ScriptMediaCaptureSource)?
         )] {
-            guard enabled, Self.isLoopback(origin) else { throw ScriptMediaCaptureError.notAllowed }
-            let available = try devices(for: kinds, origin: origin)
+            guard enabled, Self.isLoopback(requester.site) else { throw ScriptMediaCaptureError.notAllowed }
+            let available = try devices(for: kinds, requester: requester)
             return try kinds.sorted { $0.rawValue < $1.rawValue }.map { kind in
                 guard let selection = selections[kind],
                     let device = available.first(where: {

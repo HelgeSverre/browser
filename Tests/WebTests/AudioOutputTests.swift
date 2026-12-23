@@ -21,15 +21,19 @@ struct AudioOutputTests {
         private(set) var selectionRequests = 0
         private(set) var routedDeviceIDs: [String] = []
 
-        func permissionState(for kind: ScriptMediaCaptureKind, origin: String) -> String { "prompt" }
+        func permissionState(for kind: ScriptMediaCaptureKind, requester: ScriptMediaRequester) -> String {
+            "prompt"
+        }
 
-        func devices(for kinds: Set<ScriptMediaCaptureKind>, origin: String) throws -> [ScriptMediaDevice] {
+        func devices(for kinds: Set<ScriptMediaCaptureKind>, requester: ScriptMediaRequester) throws
+            -> [ScriptMediaDevice]
+        {
             []
         }
 
         func requestPermission(
             for kinds: Set<ScriptMediaCaptureKind>,
-            origin: String,
+            requester: ScriptMediaRequester,
             completion: @escaping (Bool) -> Void
         ) {
             completion(false)
@@ -37,7 +41,7 @@ struct AudioOutputTests {
 
         func startCapture(
             for kinds: Set<ScriptMediaCaptureKind>,
-            origin: String,
+            requester: ScriptMediaRequester,
             selections: [ScriptMediaCaptureKind: ScriptCaptureSelection]
         ) throws -> [(
             kind: ScriptMediaCaptureKind, deviceID: String, label: String,
@@ -46,10 +50,10 @@ struct AudioOutputTests {
             []
         }
 
-        func audioOutputs(for origin: String) -> [ScriptAudioOutputDevice] { [selected] }
+        func audioOutputs(for requester: ScriptMediaRequester) -> [ScriptAudioOutputDevice] { [selected] }
 
         func requestAudioOutput(
-            for origin: String,
+            for requester: ScriptMediaRequester,
             requestedDeviceID: String?,
             completion: @escaping @Sendable (Result<ScriptAudioOutputDevice, any Error>) -> Void
         ) {
@@ -57,13 +61,13 @@ struct AudioOutputTests {
             completion(.success(selected))
         }
 
-        func routeAudioOutput(deviceID: String, origin: String) throws -> String {
+        func routeAudioOutput(deviceID: String, requester: ScriptMediaRequester) throws -> String {
             guard deviceID == selected.deviceID else { throw ScriptAudioOutputError.notFound }
             routedDeviceIDs.append(deviceID)
             return selected.routingID
         }
 
-        func revokeAudioOutputs(for origin: String) {}
+        func revokeAudioOutputs(for requester: ScriptMediaRequester) {}
     }
 
     @Test func selectingAnOutputRequiresActivationAndExposesOnlyOpaqueIdentity() async throws {

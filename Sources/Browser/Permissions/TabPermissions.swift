@@ -11,8 +11,9 @@ import Web
 /// fallback for sites with no answer. When
 /// none decides, the request waits in ``pending`` until the user answers it in the window.
 ///
-/// Answers are kept per requesting origin. Pages read their state synchronously on their document's
-/// executor, so the answers live behind a lock; the queue of waiting requests belongs to the main actor.
+/// Answers are kept per site: the origin of the page in the address field, also when a frame on that
+/// page asks. Pages read their state synchronously on their document's executor, so the answers live
+/// behind a lock; the queue of waiting requests belongs to the main actor.
 final class TabPermissions: @unchecked Sendable {
     enum State: Sendable, Equatable {
         case granted, denied, prompt
@@ -73,7 +74,7 @@ final class TabPermissions: @unchecked Sendable {
         var oldestEpoch = 0
     }
 
-    /// How every opaque origin is serialized. Sandboxed documents share it without sharing an identity,
+    /// How every opaque origin is serialized. Sandboxed pages share it without sharing an identity,
     /// so an answer for one of them would reach all the others.
     private static let opaqueOrigin = "null"
 
