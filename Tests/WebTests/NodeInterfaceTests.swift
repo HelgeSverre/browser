@@ -629,6 +629,8 @@ import Web
                   const p = document.querySelector("p");
                   observer.observe(p, { attributes: true });
                   p.title = "changed";
+                  const svg = name => document.createElementNS("http://www.w3.org/2000/svg", name);
+                  const [root, group] = [svg("svg"), svg("g")];
                   const samples = {
                     readyState: document, parsed: document.implementation.createHTMLDocument(""),
                     srcdoc: document.querySelector("iframe"), sheet: document.querySelector("style"),
@@ -639,6 +641,14 @@ import Web
                     oldValue: observer.takeRecords()[0], terminate: worker, toggle: p.classList,
                     currentNode: document.createTreeWalker(p), referenceNode: document.createNodeIterator(p),
                     onloading: document.fonts,
+                    ownerSVGElement: svg("desc"), getCTM: group, getTotalLength: svg("path"),
+                    getComputedTextLength: svg("text"), createSVGPoint: root, viewBox: root,
+                    setOrientToAuto: svg("marker"), gradientUnits: svg("linearGradient"), points: svg("polygon"),
+                    getItem: group.transform.baseVal, consolidate: svg("g").transform.baseVal,
+                    baseVal: root.width, animVal: group.className, unitType: root.createSVGLength(),
+                    value: root.createSVGNumber(), valueAsString: root.createSVGAngle(),
+                    matrix: root.createSVGTransform(), align: root.preserveAspectRatio.baseVal,
+                    numberOfItems: svg("polygon").points,
                   };
                   const failures = [];
                   for (const [member, object] of Object.entries(samples)) {
