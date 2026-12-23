@@ -134,7 +134,7 @@ final class LineProtocol: URLProtocol, @unchecked Sendable {
         {
             refuse(.exposedIdentity)
         } else {
-            complete(throwing: Self.urlError(error))
+            complete(throwing: URLError(error))
         }
     }
 
@@ -183,7 +183,7 @@ final class LineProtocol: URLProtocol, @unchecked Sendable {
         connection?.send(
             content: exchange.request,
             completion: .contentProcessed { [weak self] error in
-                if let error { self?.complete(throwing: Self.urlError(error)) }
+                if let error { self?.complete(throwing: URLError(error)) }
             }
         )
         receive(exchange)
@@ -205,7 +205,7 @@ final class LineProtocol: URLProtocol, @unchecked Sendable {
                     // Show what arrived. A file has to be whole.
                     complete(throwing: nil)
                 } else if let error {
-                    complete(throwing: Self.urlError(error))
+                    complete(throwing: URLError(error))
                 } else {
                     receive(exchange)
                 }
@@ -254,16 +254,20 @@ final class LineProtocol: URLProtocol, @unchecked Sendable {
         connection?.cancel()
         connection = nil
     }
+}
 
-    private static func urlError(_ error: NWError) -> URLError {
-        switch error {
-        case .dns: URLError(.cannotFindHost)
-        case .tls: URLError(.secureConnectionFailed)
-        case .posix(.ECONNREFUSED), .posix(.EHOSTUNREACH), .posix(.EHOSTDOWN): URLError(.cannotConnectToHost)
-        case .posix(.ENETDOWN), .posix(.ENETUNREACH): URLError(.notConnectedToInternet)
-        case .posix(.ETIMEDOUT): URLError(.timedOut)
-        default: URLError(.networkConnectionLost)
-        }
+extension URLError {
+    init(_ error: NWError) {
+        let code: Code =
+            switch error {
+            case .dns: .cannotFindHost
+            case .tls: .secureConnectionFailed
+            case .posix(.ECONNREFUSED), .posix(.EHOSTUNREACH), .posix(.EHOSTDOWN): .cannotConnectToHost
+            case .posix(.ENETDOWN), .posix(.ENETUNREACH): .notConnectedToInternet
+            case .posix(.ETIMEDOUT): .timedOut
+            default: .networkConnectionLost
+            }
+        self.init(code)
     }
 }
 

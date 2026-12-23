@@ -1,14 +1,6 @@
 import Foundation
 import Synchronization
 
-/// What the user chose for Gemini, set by the application and read by each request.
-package struct GeminiSettings: Equatable, Sendable {
-    package var identities = ClientIdentities()
-    package var proxy: GeminiProxy?
-
-    package init() {}
-}
-
 /// A server that fetches every Gemini address on the user's behalf. It reads everything it relays.
 package struct GeminiProxy: Equatable, Sendable {
     package let host: String

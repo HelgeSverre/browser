@@ -39,10 +39,10 @@ extension GopherAddress {
         isMenu && (tail.suffix(4) == Data("\n.\r\n".utf8) || tail.suffix(3) == Data("\n.\n".utf8))
     }
 
-    private static let imagePrefix = 12
+    static let imagePrefix = 12
 
     /// The signatures of MIME Sniffing §6.1 for the image formats in use.
-    private static func imageType(_ body: Data) -> String? {
+    static func imageType(_ body: Data) -> String? {
         let bytes = Array(body.prefix(imagePrefix))
         func starts(_ signature: [UInt8]) -> Bool { bytes.starts(with: signature) }
         if starts(Array("GIF87a".utf8)) || starts(Array("GIF89a".utf8)) { return "image/gif" }
