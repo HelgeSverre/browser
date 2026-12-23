@@ -34,7 +34,7 @@ import Web
                 statement.cssText, layer.name + " " + layer.cssRules[0].parentRule.name,
                 supports.conditionText + " " + supports.matches + " " + supports.cssRules.length,
                 [property.name, property.syntax, property.inherits, property.initialValue].join(),
-                property.cssText, page.selectorText + " " + page.style.marginTop,
+                property.cssText, page.selectorText + " " + page.style.margin,
                 face.style.constructor.name + " " + face.style.ascentOverride + " " +
                   Object.hasOwn(CSSFontFaceDescriptors.prototype, "ascentOverride"));
               page.selectorText = "narrow:left";
