@@ -588,6 +588,8 @@ import Testing
         let bgBtnFrame = try #require(layout.frames[ObjectIdentifier(bgBtn)])
         let bgPoint = CGPoint(x: bgBtnFrame.midX, y: bgBtnFrame.midY)
         #expect(layout.hitRegions.last { $0.contains(bgPoint) } == nil)
+        // The blocked root element is no fallback target either.
+        #expect(page.inputRegions(in: layout).last { $0.contains(bgPoint) }?.nodeID == nil)
 
         func sendPointer(
             _ phase: DocumentInput.PointerPhase,

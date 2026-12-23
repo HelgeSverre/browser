@@ -24,6 +24,9 @@ package struct DocumentLink: Sendable {
 extension MouseEventDetails {
     /// A Command-click or a middle click opens a link in a new tab, whatever the link targets.
     package var opensLinkInNewTab: Bool { modifiers.metaKey || button == 1 }
+
+    /// On macOS a Control-click asks for a context menu, as a right click does.
+    var asksForContextMenu: Bool { button == 2 || button == 0 && modifiers.ctrlKey }
 }
 
 /// Only identities and input data cross the window/document actor boundary.
@@ -110,7 +113,7 @@ package struct DocumentHitRegion: Sendable {
     /// curved clips. The event's client coordinates stay relative to the window.
     package func offset(by dy: Double, clippedTo viewport: CGRect) -> Self? {
         let visible = rect.offsetBy(dx: 0, dy: dy).intersection(viewport)
-        guard !visible.isEmpty, let boundary else { return nil }
+        guard !visible.isEmpty else { return nil }
         return Self(
             documentID: documentID,
             nodeID: nodeID,
@@ -118,7 +121,7 @@ package struct DocumentHitRegion: Sendable {
             rect: visible,
             viewportOrigin: viewportOrigin,
             linkBase: linkBase,
-            boundary: Boundary(region: boundary.region, origin: CGPoint(x: 0, y: dy)),
+            boundary: boundary.map { Boundary(region: $0.region, origin: CGPoint(x: 0, y: dy)) },
             containingFrameBoundaries: containingFrameBoundaries
         )
     }
@@ -169,7 +172,7 @@ final class DocumentInteraction {
     let rangeInteraction = RangeInteraction()
     private var elements: [ObjectIdentifier: Node]?
     private var hovered: [Node] = []
-    private var press: (path: [Node], button: Int)?
+    private var press: (path: [Node], button: Int, asksForContextMenu: Bool)?
     private var keyboardPress: [Node] = []
     private var pendingChanges: UserActionState = []
     private var selectSession: SelectSession?
@@ -445,7 +448,7 @@ final class DocumentInteraction {
             case .down:
                 releaseKeyboardPress()
                 releasePress()
-                press = (path, mouse.button)
+                press = (path, mouse.button, mouse.asksForContextMenu)
                 if mouse.button == 0 {
                     set(.active, from: [], to: path)
                     result.changes.insert(.active)
@@ -472,6 +475,11 @@ final class DocumentInteraction {
                     }
                     if let target, canPick(target) { result.selectPicker = openPicker(target) }
                 }
+                if let target, mouse.asksForContextMenu {
+                    var menu = mouse
+                    menu.detail = 0
+                    try sendClick("contextmenu", to: target, mouse: menu, byPointer: true)
+                }
             case .up:
                 let original = press
                 let list = pressedListBox
@@ -489,7 +497,9 @@ final class DocumentInteraction {
                 try rangeInteraction.commit()
                 // When down and up hit different descendants, click their
                 // nearest common inclusive ancestor, never an unrelated link.
+                // A Control-click asked for a menu, so it is no click.
                 if !suppressesClick, let original, original.button == mouse.button,
+                    mouse.button != 0 || !original.asksForContextMenu,
                     let common = commonAncestor(of: original.path, and: path),
                     !common.excludedFromInteraction, common.flatTreeElementAncestors.last?.parent === document
                 {
@@ -505,13 +515,15 @@ final class DocumentInteraction {
                         }
                     } else {
                         let activation = try click(common, mouse: mouse, byPointer: true)
-                        if activation.allowed, common.tag == "video",
-                            try videoControlAction?(common, CGPoint(x: mouse.clientX, y: mouse.clientY))
+                        let usedVideoControl =
+                            try activation.allowed && common.tag == "video" && mouse.button != 2
+                            && videoControlAction?(common, CGPoint(x: mouse.clientX, y: mouse.clientY))
                                 == true
-                        {
-                            break
-                        }
-                        result.link = activation.link
+                        if !usedVideoControl { result.link = activation.link }
+                    }
+                    // UI Events §3.5. The second click of a pair comes before its dblclick.
+                    if mouse.button == 0, mouse.detail == 2 {
+                        try send("dblclick", to: common, mouse: mouse)
                     }
                 }
             case .cancel:
@@ -593,7 +605,8 @@ final class DocumentInteraction {
         guard try sendClick(type, to: node, mouse: mouse, byPointer: byPointer) else {
             return (false, nil)
         }
-        guard let link, let href = link["href"], !link.excludedFromInteraction,
+        // Only the primary and the middle button follow a link.
+        guard mouse.button < 2, let link, let href = link["href"], !link.excludedFromInteraction,
             link.flatTreeElementAncestors.last?.parent === document
         else { return (true, nil) }
         let relations = (link["rel"] ?? "").asciiLowercased.asciiWhitespaceCollapsed.split(separator: " ")
@@ -787,6 +800,7 @@ final class DocumentInteraction {
     }
 
     /// Pointer Events §4.2. A click is a PointerEvent that names the pointer it came from.
+    /// So is the contextmenu event.
     @discardableResult
     private func sendClick(
         _ type: String,

@@ -99,13 +99,19 @@ extension NSEvent {
         details.screenY = point.y
         details.time = instant
         switch type {
-        case .leftMouseDown, .leftMouseUp, .otherMouseDown, .otherMouseUp:
+        case .leftMouseDown, .leftMouseUp:
+            details.detail = clickCount
+        case .otherMouseDown, .otherMouseUp:
             details.button = buttonNumber == 2 ? 1 : 0
+            details.detail = clickCount
+        case .rightMouseDown, .rightMouseUp:
+            details.button = 2
             details.detail = clickCount
         default: break
         }
         switch type {
         case .leftMouseDown, .leftMouseDragged: details.buttons = 1
+        case .rightMouseDown, .rightMouseDragged: details.buttons = 2
         case .otherMouseDown, .otherMouseDragged: details.buttons = 4
         default: break
         }

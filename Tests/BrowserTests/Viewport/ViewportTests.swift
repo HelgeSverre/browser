@@ -1383,6 +1383,47 @@ struct ViewportTests {
         }
     }
 
+    /// CSSOM View §6. A page and a frame that are shorter than their viewports.
+    @Test func pointerInputBesideTheContentReachesTheRootElement() async throws {
+        try await withSelectionPage(
+            """
+            <style>body { margin:0 } iframe { position:absolute; left:30px; top:40px; border:0 }</style>
+            <iframe width=100 height=60 srcdoc="<body style='margin:0'><script>
+              oncontextmenu = e => parent.postMessage(e.target.nodeName, '*');
+            </script>"></iframe>
+            <script>
+              onmessage = e => { document.title = 'frame ' + e.data; };
+              onmousedown = e => { document.title = 'page ' + e.target.nodeName; };
+              document.documentElement.onpointerleave = () => { document.title = 'left'; };
+            </script>
+            """
+        ) { viewport, _, _ in
+            var titles: [String] = []
+            viewport.onDocumentUpdate = { if let title = $0.title { titles.append(title) } }
+            @MainActor func press(_ type: NSEvent.EventType, _ up: NSEvent.EventType, at point: CGPoint)
+                throws
+            {
+                let down = try mouseEvent(type, in: viewport, at: point)
+                let release = try mouseEvent(up, in: viewport, at: point)
+                if type == .rightMouseDown {
+                    viewport.rightMouseDown(with: down)
+                    viewport.rightMouseUp(with: release)
+                } else {
+                    viewport.mouseDown(with: down)
+                    viewport.mouseUp(with: release)
+                }
+            }
+            try press(.leftMouseDown, .leftMouseUp, at: CGPoint(x: 10, y: 20))
+            try await waitFor { titles.last == "page HTML" }
+            try press(.rightMouseDown, .rightMouseUp, at: CGPoint(x: 50, y: 70))
+            try await waitFor { titles.last == "frame HTML" }
+            // A point outside the viewport is on no element.
+            viewport.mouseMoved(with: try mouseEvent(.mouseMoved, in: viewport, at: CGPoint(x: 10, y: 20)))
+            viewport.mouseMoved(with: try mouseEvent(.mouseMoved, in: viewport, at: CGPoint(x: -5, y: 20)))
+            try await waitFor { titles.last == "left" }
+        }
+    }
+
     @Test func staticStylesFollowAStationaryPointerWhenScrolling() async throws {
         let browser = makeBrowser()
         let tab = browser.openTab()
