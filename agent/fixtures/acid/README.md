@@ -64,5 +64,7 @@ The raw full-resolution PNGs and unmodified channel deltas remain available in
 Run `swift test --filter AcidTests` for integrity checks, fragment alignment
 and regression limits. Use `BROWSER_WRITE_ACID=1` to save the same artifacts
 without opening Preview. `BROWSER_STRICT_ACID=1 swift test --filter AcidTests`
-requires zero differing RGBA pixels on all three tests and a clean 100/100 on Acid3.
+requires zero differing RGBA pixels on Acid1 and Acid3 and a clean 100/100 on Acid3.
+Acid2 may differ by one level per channel. Its reference truncates blended colors,
+while Core Graphics rounds them to the nearest level.
 Regression limits guard progress and do not count as a full pass.

@@ -17,6 +17,9 @@ public struct PixelDifference: Sendable {
     /// Number of pixels with at least one distinct R, G, B, or A component.
     public var count: Int
 
+    /// Largest absolute difference in any R, G, B, or A component.
+    public var maximumChannelDifference: UInt8
+
     /// An sRGB RGBA diagnostic image. Matching pixels are transparent black.
     /// Differing pixels use the absolute per-channel difference with opaque alpha.
     public var image: CGImage
@@ -32,6 +35,7 @@ public struct PixelDifference: Sendable {
         let rhsPixels = try Self.rgbaPixels(from: rhs)
         var differencePixels = [UInt8](repeating: 0, count: lhsPixels.count)
         var differentPixelCount = 0
+        var maximumChannelDifference: UInt8 = 0
 
         for offset in stride(from: 0, to: lhsPixels.count, by: 4) {
             let red = Self.absoluteDifference(lhsPixels[offset], rhsPixels[offset])
@@ -40,6 +44,7 @@ public struct PixelDifference: Sendable {
             let alpha = Self.absoluteDifference(lhsPixels[offset + 3], rhsPixels[offset + 3])
             if red != 0 || green != 0 || blue != 0 || alpha != 0 {
                 differentPixelCount += 1
+                maximumChannelDifference = max(maximumChannelDifference, red, green, blue, alpha)
                 differencePixels[offset] = red
                 differencePixels[offset + 1] = green
                 differencePixels[offset + 2] = blue
@@ -48,6 +53,7 @@ public struct PixelDifference: Sendable {
         }
 
         count = differentPixelCount
+        self.maximumChannelDifference = maximumChannelDifference
         image = try Self.makeImage(width: lhs.width, height: lhs.height, pixels: differencePixels)
     }
 
