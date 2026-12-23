@@ -39,8 +39,14 @@ struct FontLoadingAndHitTestTests {
                     unicodeRange: "u+0041-005a",
                     variant: "small-caps",
                     featureSettings: '"liga" 1',
-                    display: "swap"
+                    display: "swap",
+                    ascentOverride: "90%",
+                    sizeAdjust: "120%"
                   });
+                  const invalid = [["lineGapOverride", "-1%"], ["sizeAdjust", "normal"]].map(([name, value]) => {
+                    try { face[name] = value } catch (error) { return error.name }
+                  });
+                  face.descentOverride = "20.0%";
                   const bad = new FontFace("BadFont", new Uint8Array([0, 1, 2, 3]));
                   const dataFace = new FontFace("DataFont", "url(data:font/ttf;base64,\(base64))");
                   const initialStatus = face.status;
@@ -63,6 +69,8 @@ struct FontLoadingAndHitTestTests {
                       face.variant,
                       face.featureSettings,
                       face.display,
+                      [face.ascentOverride, face.descentOverride, face.lineGapOverride, face.sizeAdjust],
+                      invalid,
                       dataFace.status,
                       dataResolved === dataFace,
                       bad.status,
@@ -81,7 +89,7 @@ struct FontLoadingAndHitTestTests {
         #expect(page.diagnostics.isEmpty)
         #expect(
             page.title
-                == "unloaded|loaded|true|true|TestFont|italic|700|condensed|U+41-5A|small-caps|\"liga\" 1|swap|loaded|true|error|SyntaxError"
+                == "unloaded|loaded|true|true|TestFont|italic|700|condensed|U+41-5A|small-caps|\"liga\" 1|swap|90%,20%,normal,120%|SyntaxError,SyntaxError|loaded|true|error|SyntaxError"
         )
     }
 

@@ -141,6 +141,7 @@ final class NodeInterfaces {
             inheriting: node,
             configure: { [attributes] interface in
                 bridge.installElementPrototype(on: interface)
+                bridge.installComputedStyleMap(on: interface)
                 bridge.installAssignedSlot(on: interface)
                 bridge.installFullscreen(on: interface)
                 attributes.install(onElement: interface, in: bridge)
@@ -243,7 +244,7 @@ final class NodeInterfaces {
                 case .webHTMLLinkElement:
                     bridge.installLinkPrototype(interface)
                     bridge.installOwnedStyleSheet(on: interface)
-                case .webHTMLStyleElement: bridge.installOwnedStyleSheet(on: interface)
+                case .webHTMLStyleElement: bridge.installStyleElement(on: interface)
                 case .webHTMLSelectElement, .webHTMLOptionElement, .webHTMLOptGroupElement:
                     bridge.installSelectionMembers(on: interface, kind: kind)
                 case .webHTMLScriptElement: bridge.installScriptPrototype(interface)

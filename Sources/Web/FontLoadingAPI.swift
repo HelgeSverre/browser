@@ -23,6 +23,36 @@ final class ScriptFontFace: JSReferenceHolder {
     var featureSettings: String = "normal"
     var display: String = "auto"
 
+    /// The descriptors that replace or scale metrics of the font, with their initial values.
+    static let metricDescriptors = [
+        (member: "ascentOverride", descriptor: "ascent-override", initial: "normal"),
+        (member: "descentOverride", descriptor: "descent-override", initial: "normal"),
+        (member: "lineGapOverride", descriptor: "line-gap-override", initial: "normal"),
+        (member: "sizeAdjust", descriptor: "size-adjust", initial: "100%"),
+    ]
+    /// The values that differ from the initial ones, by descriptor.
+    private var metrics: [String: String] = [:]
+
+    func metric(_ descriptor: String) -> String? { metrics[descriptor] }
+
+    func setMetric(_ descriptor: String, to value: String) throws {
+        guard let value = FontFaceRule.descriptor(value, named: descriptor) else {
+            throw JSHostException("SyntaxError", "Invalid \(descriptor) descriptor")
+        }
+        metrics[descriptor] = value
+    }
+
+    /// Takes the metrics of an `@font-face` rule.
+    func setMetrics(from rule: FontFaceRule) {
+        func text(_ percentage: Double?) -> String? {
+            percentage.map { JSValue.number($0).description + "%" }
+        }
+        metrics["ascent-override"] = text(rule.metrics.ascent)
+        metrics["descent-override"] = text(rule.metrics.descent)
+        metrics["line-gap-override"] = text(rule.metrics.lineGap)
+        metrics["size-adjust"] = text(rule.sizeAdjust)
+    }
+
     private(set) var status: Status = .unloaded
     let sourceURL: String?
     let isLocal: Bool
@@ -697,6 +727,7 @@ final class ScriptFontFaceSet: ScriptEventTarget {
                 isBinary: false,
                 binaryData: nil
             )
+            state.setMetrics(from: rule)
             if rule.italic { state.style = "italic" }
             if let weight = rule.weight {
                 state.weight =
@@ -819,6 +850,11 @@ extension ScriptBridge {
                     } else {
                         state.weight = try context.string(context.property("weight", of: descriptors))
                     }
+                    for metric in ScriptFontFace.metricDescriptors {
+                        let value = try context.property(metric.member, of: descriptors)
+                        if case .undefined = value { continue }
+                        try state.setMetric(metric.descriptor, to: context.string(value))
+                    }
                 default:
                     throw JSError.type("FontFace descriptors must be an object")
                 }
@@ -853,6 +889,13 @@ extension ScriptBridge {
             )
         }
 
+        for metric in ScriptFontFace.metricDescriptors {
+            installDescriptor(
+                metric.member,
+                get: { $0.metric(metric.descriptor) ?? metric.initial },
+                set: { try $0.setMetric(metric.descriptor, to: $1) }
+            )
+        }
         installDescriptor("family", get: \.family) { $0.family = $1 }
         installDescriptor("style", get: \.style) { $0.style = $1 }
         installDescriptor("weight", get: \.weight) { $0.weight = $1 }
