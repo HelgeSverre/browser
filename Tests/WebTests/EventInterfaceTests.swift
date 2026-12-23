@@ -1386,7 +1386,12 @@ import Testing
                   const kind = e => `${e.constructor.name}:${e.pointerId}:${e.pointerType}:${e.isPrimary}`;
                   for (const type of ["click", "auxclick"])
                     button.addEventListener(type, e => log.push(`${type}:${kind(e)}:${e.detail}`));
-                  const late = e => log.push(`${e.type}:${performance.now() - e.timeStamp >= 40}`);
+                  let pressed;
+                  const late = e => {
+                    const expected = e.button ? e.timeStamp > pressed : performance.now() - e.timeStamp >= 40;
+                    log.push(`${e.type}:${expected}`);
+                    if (e.type === "mousedown") pressed = e.timeStamp;
+                  };
                   for (const type of ["mousedown", "keydown", "wheel"]) addEventListener(type, late);
                   addEventListener("pointermove", e => {
                     const all = e.getCoalescedEvents();
@@ -1444,7 +1449,7 @@ import Testing
                 "mousedown:true", "up0", "click:PointerEvent:1:mouse:true:1",
                 "wheel:true",
                 "keydown:true", "click:PointerEvent:-1::false:0",
-                "mousedown:false", "up0", "auxclick:PointerEvent:1:mouse:true:1",
+                "mousedown:true", "up0", "auxclick:PointerEvent:1:mouse:true:1",
                 "click:PointerEvent:-1::false:0",
                 "8+3,14+6,20+6=15", "true", "true",
             ]
