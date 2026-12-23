@@ -221,7 +221,7 @@ struct MediaStreamTests {
         defer { page.close() }
         let session = BrowserSession()
         try await page.prepare(session: session)
-        try await waitForResult(on: page, session: session) { !$0.title.isEmpty }
+        try await waitForResult(on: page, session: session) { $0.title.contains("|") }
         #expect(page.title == "granted:videoinput,videoinput|granted:videoinput,videoinput|denied:")
         #expect(provider.requesters.allSatisfy { $0.site == "https://media.example.test" })
         #expect(Set(provider.requesters.map(\.origin)).count == 3)
