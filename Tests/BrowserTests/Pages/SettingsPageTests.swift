@@ -16,6 +16,7 @@ extension ViewportTests {
         settings store: Store<Settings>,
         permissions: Store<SitePermissions> = UserProfile().permissions,
         credentials: any CredentialStoreBackend = UserProfile().credentials,
+        links: LinkHandler = LinkHandler(opens: { _ in false }, request: { _ in }, isAvailable: true),
         width: CGFloat = 1280,
         show: @escaping @MainActor (InternalPage) -> Void = { _ in }
     ) throws -> (page: SettingsPage, window: NSWindow) {
@@ -39,6 +40,7 @@ extension ViewportTests {
             show: show
         )
         let page = try #require(made as? SettingsPage)
+        page.linkHandler = links
         page.frame = root.bounds
         root.addSubview(page)
         root.layoutSubtreeIfNeeded()
@@ -342,7 +344,8 @@ extension ViewportTests {
             (.search, kVK_DownArrow, .privacy), (.privacy, kVK_UpArrow, .search),
             (.privacy, kVK_RightArrow, .history), (.history, kVK_UpArrow, .privacy),
             (.history, kVK_RightArrow, .downloads), (.downloads, kVK_LeftArrow, .history),
-            (.downloads, kVK_RightArrow, nil), (.downloads, kVK_DownArrow, nil),
+            (.downloads, kVK_RightArrow, .advanced), (.advanced, kVK_UpArrow, .downloads),
+            (.advanced, kVK_RightArrow, nil), (.advanced, kVK_DownArrow, nil),
         ]
         for (section, key, next) in cases {
             var shown: [InternalPage] = []
@@ -396,6 +399,7 @@ extension ViewportTests {
             "  RadioButton settings-nav-privacy 'Privacy' = \(selected[4])",
             "  RadioButton settings-nav-history 'History' = \(selected[5])",
             "  RadioButton settings-nav-downloads 'Downloads' = \(selected[6])",
+            "  RadioButton settings-nav-advanced 'Advanced' = \(selected[7])",
             "ScrollArea settings-content '\(section.title)'",
             "  StaticText settings-title = \(section.title)",
         ]
@@ -491,6 +495,18 @@ extension ViewportTests {
                     "    Group setting-clear-history-row 'Browsing history'",
                     "      Button setting-clear-history 'Clear History…'",
                 ]
+            case .advanced:
+                [
+                    "  StaticText settings-group-links-from-other-applications-heading "
+                        + "'Links from other applications' = Links from other applications",
+                    "  Group settings-group-links-from-other-applications 'Links from other applications'",
+                    "    Group setting-default-gopher-row 'Gopher links'",
+                    "      Button setting-default-gopher 'Set as Default…'",
+                    "    Group setting-default-gemini-row 'Gemini links'",
+                    "      Button setting-default-gemini 'Set as Default…'",
+                    "    Group setting-default-ftp-row 'FTP and SFTP links'",
+                    "      Button setting-default-ftp 'Set as Default…'",
+                ]
             }
         #expect(outline(of: page) == navigation + content)
 
@@ -555,6 +571,7 @@ extension ViewportTests {
                 ]
             case .history: ["setting-clear-history"]
             case .downloads: ["setting-download-folder"]
+            case .advanced: ["setting-default-gopher", "setting-default-gemini", "setting-default-ftp"]
             }
         #expect(visited == ["settings-nav"] + controls)
         // Every control joins the loop whatever the full keyboard access setting.
@@ -677,6 +694,36 @@ extension ViewportTests {
         #expect(menu.item(withTitle: "First") == nil)
         #expect(tab.current?.path == "/start")
         #expect(tab.canGoBack)
+    }
+
+    // MARK: Links from other applications
+
+    @Test func aKindOfLinkIsRequestedUntilItOpensHereAndLeavesTheOthersAlone() async throws {
+        var mine: Set<String> = ["ftp"]
+        var requested: [String] = []
+        let links = LinkHandler(
+            opens: { mine.contains($0) },
+            request: { scheme in
+                requested.append(scheme)
+                // The user declines the first request.
+                if requested.count == 1 { throw CancellationError() }
+                mine.insert(scheme)
+            },
+            isAvailable: true
+        )
+        let (page, window) = try hostedPage(.advanced, settings: UserProfile().settings, links: links)
+        let button = try #require(try element("setting-default-ftp", in: page) as? Button)
+
+        // Declining one keeps macOS from asking about the rest.
+        try press("setting-default-ftp", in: page)
+        try await waitFor { requested == ["ftpes"] }
+        #expect(button.isEnabled)
+
+        try press("setting-default-ftp", in: page)
+        try await waitFor { !button.isEnabled }
+        #expect(requested == ["ftpes", "ftpes", "ftps", "sftp"])
+        #expect(try #require(try element("setting-default-gemini", in: page) as? Button).isEnabled)
+        withExtendedLifetime(window) {}
     }
 
     // MARK: User agent

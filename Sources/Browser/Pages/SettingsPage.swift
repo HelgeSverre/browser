@@ -14,6 +14,7 @@ extension InternalPage.SettingsSection {
         case .privacy: .shield
         case .history: .history
         case .downloads: .download
+        case .advanced: .sliders
         }
     }
 }
@@ -30,6 +31,10 @@ final class SettingsPage: NSView {
     let credentials: any CredentialStoreBackend
     /// How the user confirms that an identity is deleted.
     var confirmDeletion = SettingsPage.askToDelete
+    /// Which application opens links from others, and how to become it.
+    var linkHandler = LinkHandler.system {
+        didSet { build() }
+    }
     private let history: HistoryController
     private let scroll = NSScrollView()
     private let column: SettingsColumn
@@ -222,6 +227,8 @@ final class SettingsPage: NSView {
             privacyGroups() + [("Identity", userAgentRows()), ("Gemini", geminiRows())] + savedLogins()
         case .history:
             [("Saved visits", [historyRow(history)])]
+        case .advanced:
+            advancedGroups()
         }
     }
 

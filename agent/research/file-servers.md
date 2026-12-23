@@ -34,7 +34,7 @@ The login comes from the address, then from this launch, then from the saved one
 
 ## Links in other applications
 
-The app bundle declares all four schemes. macOS sends a link here at once if no other application claims its scheme. For the rest, such as `ftp`, the user chooses **Set as Default for FTP and SFTP Links…**, which asks for each scheme that does not open here yet.
+The app bundle declares all four schemes. macOS sends a link here at once if no other application claims its scheme. For the rest, such as `ftp`, the user chooses **Set as Default…** under **Settings → Advanced**, which asks for each scheme that does not open here yet.
 
 ## Left out
 
