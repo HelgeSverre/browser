@@ -645,7 +645,8 @@ import Web
                   const failures = [];
                   for (const [member, object] of Object.entries(samples)) {
                     const own = Object.getOwnPropertyNames(object).filter(name => !/^\\d+$/.test(name));
-                    if (own.join() !== (object instanceof Document ? "location" : ""))
+                    const unforgeable = object instanceof Document ? "location" : object instanceof Event ? "isTrusted" : "";
+                    if (own.join() !== unforgeable)
                       failures.push(member + " owns " + own.slice(0, 5));
                     let holder = object;
                     while (holder && !Object.hasOwn(holder, member)) holder = Object.getPrototypeOf(holder);

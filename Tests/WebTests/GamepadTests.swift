@@ -122,6 +122,33 @@ struct GamepadTests {
         #expect(try await evaluate("navigator.getGamepads().length", on: page) == "1")
     }
 
+    @Test func aPermissionsPolicyCanRefuseGamepads() async throws {
+        let url = URL(string: "https://example.org/")!
+        let page = Page(
+            html:
+                "<script>try { navigator.getGamepads() } catch (error) { document.title = error.name }</script>",
+            url: url
+        )
+        defer { page.close() }
+        page.gamepads = GamepadDevices()
+        try await page.prepare(
+            response: Response(
+                data: Data(),
+                url: url,
+                status: 200,
+                mimeType: "text/html",
+                headers: ["Permissions-Policy": ["gamepad=()"]]
+            ),
+            hintContainer: ClientHintPolicy(url: url, permissionsPolicy: []).container(allow: nil, src: url),
+            session: session,
+            viewport: nil,
+            screen: nil,
+            network: DocumentNetwork(navigation: nil),
+            timeOrigin: .now
+        )
+        #expect(page.title == "SecurityError")
+    }
+
     @Test func gamepadInterfacesValidateTheirArguments() async throws {
         let page = makePage(
             """
