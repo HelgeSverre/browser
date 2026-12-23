@@ -198,10 +198,14 @@ public final class JSObject: CustomStringConvertible {
         case suppressed = "SuppressedError"
     }
     var nativeError: NativeError?
-    var realm: JSRealm?
     /// Intrinsic prototypes are retained by the interpreter, so releasing a
     /// reference to one cannot trigger nested object destruction.
     var isIntrinsicPrototype = false
+    /// The position that the cycle pass `graphPass` gave this object. The fields above and
+    /// this one share a word, which keeps the object the size it had without them.
+    var graphPosition: Int32 = 0
+    var graphPass: UInt64 = 0
+    var realm: JSRealm?
     var prototype: JSObject? {
         didSet {
             if prototype !== oldValue { baseShapeID &+= 1 }
@@ -1533,6 +1537,9 @@ final class JSScope {
         /// values of that table. Both are nil for any other table.
         var fixedLayout: UnsafeMutableRawPointer?
         var fixedValues: UnsafeMutablePointer<Binding>?
+        /// The position that the cycle pass `graphPass` gave this record.
+        var graphPass: UInt64 = 0
+        var graphPosition: Int32 = 0
         var layoutID: UnsafeMutableRawPointer?
         var objectRaw: UnsafeMutableRawPointer?
         var varScopeRaw: UnsafeMutableRawPointer?
@@ -1568,6 +1575,15 @@ final class JSScope {
     /// Records whether the table still holds a layout in fixed buckets.
     private func noteFixedLayout() {
         (header.pointee.fixedLayout, header.pointee.fixedValues) = header.pointee.bindings.fixedStorage
+    }
+
+    var graphPass: UInt64 {
+        @inline(__always) get { header.pointee.graphPass }
+        @inline(__always) set { header.pointee.graphPass = newValue }
+    }
+    var graphPosition: Int32 {
+        @inline(__always) get { header.pointee.graphPosition }
+        @inline(__always) set { header.pointee.graphPosition = newValue }
     }
 
     /// The header, which a compiled frame keeps for the record it runs in.
