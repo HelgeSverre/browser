@@ -1255,7 +1255,7 @@ struct FramePolicyTests {
                 name = 7;
                 log.push(typeof name, name);
                 onmessage = event => {
-                  if (log.push(event.data) < 5) frames[0].location.reload();
+                  if (log.push(event.data) < 5) document.querySelector("iframe").srcdoc += " ";
                   else document.title = log.join();
                 };
                 </script>
