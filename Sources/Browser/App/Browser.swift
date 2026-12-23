@@ -44,6 +44,11 @@ final class Browser: NSObject, NSApplicationDelegate {
             title: "Set as Default Browser…",
             action: #selector(setAsDefaultBrowser(_:))
         ),
+        MenuCommand(
+            menu: .app,
+            title: "Set as Default for Gopher Links…",
+            action: #selector(setAsDefaultGopherBrowser(_:))
+        ),
         .separator(in: .app),
         MenuCommand(menu: .file, title: "New Window", action: #selector(newBrowserWindow(_:)), key: "n"),
     ]
@@ -351,7 +356,7 @@ final class Browser: NSObject, NSApplicationDelegate {
     /// The system sends the links opened in other applications here, those that launched the browser
     /// before `applicationDidFinishLaunching`.
     func application(_ application: NSApplication, open urls: [URL]) {
-        let addresses = urls.filter(\.isWebAddress)
+        let addresses = urls.filter(\.isNavigable)
         if addressesBeforeLaunch == nil {
             open(addresses)
         } else {

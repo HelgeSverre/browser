@@ -32,6 +32,17 @@ struct FormSubmission: Sendable {
         let method = Method(button?["formmethod"] ?? form["method"])
         guard method != .dialog else { return nil }
         let action = button?["formaction"] ?? form["action"] ?? ""
+        if documentURL.isGopherAddress, method == .get,
+            let search = Self.gopherSearch(
+                action.isEmpty ? documentURL : URL(string: action, relativeTo: baseURL)?.absoluteURL,
+                entries: entries ?? Self.entries(of: form, submitter: submitter)
+            )
+        {
+            url = search
+            post = nil
+            target = form.navigationTarget(button?["formtarget"])
+            return
+        }
         guard
             var address = URLRecord.parse(
                 action.isEmpty ? documentURL.absoluteString : action,
@@ -54,6 +65,13 @@ struct FormSubmission: Sendable {
         guard let url = URL(string: address.href) else { return nil }
         self.url = url
         target = form.navigationTarget(button?["formtarget"])
+    }
+
+    /// A Gopher search has one string of words, without field names.
+    private static func gopherSearch(_ action: URL?, entries: [FormEntry]) -> URL? {
+        guard let server = action.flatMap(GopherAddress.init), server.isSearch else { return nil }
+        let words = entries.map(\.value).filter { !$0.isEmpty }
+        return server.searching(for: words.joined(separator: " "))?.url
     }
 
     static func encoding(for form: Node) -> WebTextEncoding {

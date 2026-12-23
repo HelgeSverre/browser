@@ -27,6 +27,9 @@ enum NavigatedDocument {
     /// The document for a response that is not HTML, or nil when the response
     /// should be parsed as HTML.
     static func nonHTML(for response: Response) -> Node? {
+        if let address = GopherAddress(response.url) {
+            return GopherDocument.content(for: response, at: address)
+        }
         guard let type = response.mimeType?.trimmingCharacters(in: .whitespaces).lowercased()
         else { return nil }
         if let xml = xmlContentType(type) {
@@ -47,7 +50,7 @@ enum NavigatedDocument {
             return document
         }
         if type.hasPrefix("image/") {
-            return imageDocument(response.url)
+            return imageDocument(response.url.absoluteString)
         }
         return nil
     }
@@ -106,7 +109,7 @@ enum NavigatedDocument {
         }
     }
 
-    private static func textDocument(_ text: String) -> Node {
+    static func textDocument(_ text: String) -> Node {
         let document = HTMLParser.parse(
             "<html><head><meta name=\"color-scheme\" content=\"light dark\"></head>"
                 + "<body><pre></pre></body></html>",
@@ -119,14 +122,14 @@ enum NavigatedDocument {
         return document
     }
 
-    private static func imageDocument(_ url: URL) -> Node {
+    static func imageDocument(_ source: String) -> Node {
         let document = HTMLParser.parse(
             "<html><head></head><body><img></body></html>",
             scriptingEnabled: false
         )
         document.quirksMode = false
         document.descendants.first(where: { $0.tag == "img" })?
-            .setAttribute("src", value: url.absoluteString)
+            .setAttribute("src", value: source)
         return document
     }
 }

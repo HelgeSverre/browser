@@ -23,7 +23,7 @@ package struct FormNavigation: Sendable, Equatable {
     }
 
     func allows(_ destination: URL) -> Bool {
-        destination.isWebAddress && destination.user == nil && destination.password == nil
+        destination.isNavigable && destination.user == nil && destination.password == nil
             && actions.allSatisfy { $0.allowsExternal(destination, documentURL: source) }
     }
 }

@@ -165,7 +165,7 @@ final class DocumentLocation {
             return
         }
         let fragmentChange = destination.fragment != nil && destination.hasSameDocumentURL(as: url)
-        guard fragmentChange || (!url.isFileURL && destination.isWebAddress) else {
+        guard fragmentChange || (!url.isFileURL && destination.isNavigable) else {
             rejected = true
             return
         }
@@ -182,6 +182,9 @@ extension URL {
     public var isWebAddress: Bool {
         ["http", "https"].contains(scheme?.lowercased() ?? "") && host?.isEmpty == false
     }
+
+    /// Whether a tab can open the address. Frames and subresources need a web address.
+    public var isNavigable: Bool { isWebAddress || isGopherAddress }
 
     public func hasSameDocumentURL(as other: URL) -> Bool {
         absoluteString.prefix { $0 != "#" } == other.absoluteString.prefix { $0 != "#" }

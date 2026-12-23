@@ -91,7 +91,7 @@ final class BrowserTab: Hashable {
         didSet { host?.tab(self, changed: .title) }
     }
     var committedWebPage: (url: URL, title: String)? {
-        guard let current, current.isWebAddress else { return nil }
+        guard let current, current.isNavigable else { return nil }
         return (current, committedTitle)
     }
 
@@ -309,14 +309,14 @@ final class BrowserTab: Hashable {
         case .reload:
             navigate(current, action: .scriptReload, replacing: history.current)
         case .traverse(let target):
-            guard history.contains(target), target.url.isWebAddress else { return }
+            guard history.contains(target), target.url.isNavigable else { return }
             navigate(target.url, action: .initiatedBy(current), replacing: target)
         }
     }
 
     /// A link in a frame navigates on behalf of the frame's document, not the tab's.
     private func follow(_ url: URL, disposition: Viewport.LinkDisposition, from document: URL?) {
-        guard let current, url.isWebAddress else { return }
+        guard let current, url.isNavigable else { return }
         let source = document ?? current
         switch disposition {
         case .currentTab: navigate(url, action: .initiatedBy(source))
@@ -474,7 +474,7 @@ final class BrowserTab: Hashable {
             document.title.isEmpty ? document.url.host ?? document.url.absoluteString : document.title
         host?.tab(self, changed: .history)
         load = .idle
-        if document.url.isWebAddress { profile.history.record(url: document.url, title: committedTitle) }
+        if document.url.isNavigable { profile.history.record(url: document.url, title: committedTitle) }
         if addressText == requested { addressText = document.url.absoluteString }
         viewport.startPage()
     }
@@ -530,7 +530,7 @@ final class BrowserTab: Hashable {
         action: NavigationAction = .direct,
         replacing entry: NavigationHistory.Entry? = nil
     ) {
-        guard url.isWebAddress else {
+        guard url.isNavigable else {
             host?.tabRejectedInput(self)
             return
         }

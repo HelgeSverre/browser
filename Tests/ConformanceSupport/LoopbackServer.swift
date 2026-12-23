@@ -46,6 +46,59 @@ package func withWebSocketEchoServer(
     }
 }
 
+/// The bytes of a Gopher reply, sent part by part. An open connection waits for the client to close it.
+package struct GopherReply: Sendable {
+    let parts: [Data]
+    let staysOpen: Bool
+
+    package init(_ parts: Data..., staysOpen: Bool = false) {
+        self.parts = parts
+        self.staysOpen = staysOpen
+    }
+}
+
+/// Serve Gopher on loopback. `reply` gets every byte of the request line, with its line break.
+package func withGopherServer(
+    closed: @escaping @Sendable () -> Void = {},
+    reply: @escaping @Sendable (Data) -> GopherReply,
+    run: (URL) async throws -> Void
+) async throws {
+    let parameters = NWParameters.tcp
+    (parameters.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options)?.noDelay = true
+    let listener = try loopbackListener(on: .any, parameters: parameters)
+    try await withListener(listener, scheme: "gopher", run: run) { connection, queue in
+        connection.start(queue: queue)
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, _, _ in
+            guard let data else { return connection.cancel() }
+            let reply = reply(data)
+            send(reply.parts[...], staysOpen: reply.staysOpen, on: connection, queue: queue)
+            guard reply.staysOpen else { return }
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, _, _ in closed() }
+        }
+    }
+}
+
+/// Pause between the parts so that the client reads them separately.
+private func send(
+    _ parts: ArraySlice<Data>,
+    staysOpen: Bool,
+    on connection: NWConnection,
+    queue: DispatchQueue
+) {
+    guard let part = parts.first else {
+        if !staysOpen { connection.cancel() }
+        return
+    }
+    connection.send(
+        content: part,
+        completion: .contentProcessed { _ in
+            queue.asyncAfter(deadline: .now() + .milliseconds(20)) {
+                send(parts.dropFirst(), staysOpen: staysOpen, on: connection, queue: queue)
+            }
+        }
+    )
+}
+
 private func echo(on connection: NWConnection) {
     connection.receiveMessage { data, context, _, error in
         guard error == nil,

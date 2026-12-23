@@ -43,7 +43,7 @@ Sources disagree on `p`: the Gopher-II draft uses it for markup such as TeX, Wik
 
 ## How it fits the browser
 
-**Request.** Add a Gopher address type and a connection to `Networking`, using `NWConnection`. Dispatch by scheme in [`BrowserSession.navigate`](../../Sources/Networking/BrowserSession.swift), before the HTTP request loop. That loop rejects other schemes, which also stops an HTTP redirect to Gopher. Keep it that way.
+**Request.** `GopherAddress` holds the address and `GopherProtocol` the connection, an `NWConnection` behind a `URLProtocol`. That way response collection, downloads, cancellation and the network log work as for HTTP. Dispatch by scheme in [`BrowserSession.navigate`](../../Sources/Networking/BrowserSession.swift), before the HTTP request loop. That loop rejects other schemes, which also stops an HTTP redirect to Gopher. Keep it that way.
 
 **Address.** Take the type and selector from the encoded path plus any `?query`, then percent-decode to bytes, not to a string. Split at the first two tabs. Two traps need tests:
 
@@ -56,7 +56,7 @@ Sources disagree on `p`: the Gopher-II draft uses it for markup such as TeX, Wik
 - Remove a final `.` line. Undo doubled periods only when that line was present, because servers that omit it may not double periods either. This is our choice; the RFC does not cover it.
 - An image document loads its address a second time through `<img src>`. That request would fail for Gopher, so hand the received bytes to the image.
 
-**Downloads.** [`Download` and `DownloadTransfers`](../../Sources/Networking/Download.swift) hold a `URLSessionTask`. They need a cancellation that also covers a Gopher connection. Without a length the total stays unknown, and a truncated transfer cannot be told from a complete one.
+**Downloads.** [`Download`](../../Sources/Networking/Download.swift) holds a `URLSessionTask`, which the `URLProtocol` provides. Without a length the total stays unknown, and a truncated transfer cannot be told from a complete one.
 
 **Shell.** `URL.isWebAddress` is used in nearly 40 places, including fetch, forms, beacons and content policy. Leave it alone and add a separate check for addresses a tab may open. Use it for the address field, links, script navigation, history, session restore, bookmark import and addresses from other apps. Two `Profile` files repeat the `http`/`https` check instead of calling it: `BrowsingHistory` and `BookmarkTree`.
 

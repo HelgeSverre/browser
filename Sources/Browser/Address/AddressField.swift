@@ -163,7 +163,7 @@ final class AddressField: KitView, NSTextFieldDelegate {
     /// The host of a web address. Any other text, such as an internal page's address or a draft,
     /// is shown as it is.
     static func site(of address: String) -> String {
-        guard let url = URL(string: address), url.isWebAddress, let host = url.host(percentEncoded: false)
+        guard let url = URL(string: address), url.isNavigable, let host = url.host(percentEncoded: false)
         else { return address }
         return host
     }

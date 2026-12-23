@@ -105,7 +105,7 @@ enum Suggestions {
 
         init(_ typed: String) {
             var text = typed.lowercased()
-            for scheme in ["https://", "http://"] where text.hasPrefix(scheme) {
+            for scheme in ["https://", "http://", "gopher://"] where text.hasPrefix(scheme) {
                 text.removeFirst(scheme.count)
             }
             self.text = text

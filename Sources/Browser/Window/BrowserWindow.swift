@@ -293,7 +293,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
                 automationPermissions: browser?.automationPermissions ?? AutomationPermissions()
             )
             let saved = snapshot.pages.first { $0.id == entry.id }
-            if let url = saved?.url, url.isWebAddress {
+            if let url = saved?.url, url.isNavigable {
                 tab.restore(url, title: saved?.title ?? "")
             } else {
                 tab.show(saved?.url.flatMap(InternalPage.init(url:)) ?? .start)

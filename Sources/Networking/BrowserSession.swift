@@ -38,7 +38,7 @@ public struct Response: Sendable {
     }
 
     /// For a streamed attachment the body is delivered here and data remains empty.
-    public fileprivate(set) var download: Download?
+    public internal(set) var download: Download?
     public let data: Data
     public let url: URL
     public let status: Int
@@ -47,7 +47,7 @@ public struct Response: Sendable {
     /// Fetch's internal response policy applies even when CORS does not expose the header to script.
     package let referrerPolicy: ReferrerPolicy?
     public let navigationContext: NavigationContext
-    package fileprivate(set) var navigationTiming: NavigationFetchTiming?
+    package internal(set) var navigationTiming: NavigationFetchTiming?
     /// Resource Timing names the initial request even after a redirect.
     package fileprivate(set) var timingRequestURL: URL?
     package fileprivate(set) var timingAllowOrigin: [String] = []
@@ -280,7 +280,7 @@ public actor BrowserSession {
 
     // Fetch's HTTP-redirect fetch algorithm rejects the next hop after twenty redirects.
     private static let maximumRedirects = 20
-    private let session: URLSession
+    let session: URLSession
     var cookieStore: CookieStore
     private let writeCookies: (@Sendable ([Cookie]) -> Bool)?
     private var savedCookies: [Cookie]
@@ -338,6 +338,7 @@ public actor BrowserSession {
             isReadOnly: isReadOnly,
             persists: persistsLocalStorage
         )
+        copied.protocolClasses = (copied.protocolClasses ?? []) + [GopherProtocol.self]
         session = URLSession(configuration: copied)
         let restored = CookieStore(restoring: savedCookies)
         cookieStore = restored
@@ -496,6 +497,14 @@ public actor BrowserSession {
         opaqueInitiator: Bool = false,
         clientHints: ClientHintContext? = nil
     ) async throws -> Response {
+        if url.isGopherAddress, formPost == nil {
+            return try await navigateGopher(
+                to: url,
+                requestPolicy: requestPolicy,
+                downloadFolder: downloadFolder,
+                inspector: inspector
+            )
+        }
         // RFC 6265bis §5.2.1 uses the sandboxed document's URL for its
         // cookie site. An opaque origin sends Origin: null and no Referer.
         let provenance: (site: URL?, initiator: URL?) =
@@ -1853,7 +1862,7 @@ private func parseHTTPDate(_ text: String) -> Date? {
     return nil
 }
 
-private func responseHeaders(_ response: HTTPURLResponse) -> (fields: [String: [String]], cookies: [String]) {
+func responseHeaders(_ response: HTTPURLResponse) -> (fields: [String: [String]], cookies: [String]) {
     var fields = response.allHeaderFields.reduce(into: [String: [String]]()) { headers, field in
         let name = String(describing: field.key).lowercased()
         let values = field.value as? [String] ?? [String(describing: field.value)]
