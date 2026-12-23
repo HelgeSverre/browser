@@ -1,0 +1,56 @@
+import CoreGraphics
+import DOM
+import Foundation
+import Graphics
+
+/// An element that shows text or an image, as Largest Contentful Paint measures it.
+package struct ContentRegion {
+    package let node: Node
+    /// Visible area in square CSS pixels.
+    package let area: Double
+    /// The source of an image. Text has none.
+    package let imageSource: String?
+}
+
+extension LayoutEngine {
+    /// The visible text blocks and images of a painted frame in tree order.
+    package func contentRegions(in result: LayoutResult, scroll: Double) -> [ContentRegion] {
+        let screen = CGRect(origin: .zero, size: engine.viewport)
+        var regions: [ContentRegion] = []
+        func area(_ rect: CGRect) -> Double { rect.isEmpty ? 0 : rect.width * rect.height }
+
+        func visit(_ box: Box, clip: CGRect) {
+            guard !box.isGenerated, let frame = result.frames[ObjectIdentifier(box.node)],
+                box.groupEffects?.isAlwaysTransparent != true
+            else { return }
+            var clip = box.positioning == .fixed ? screen : clip
+            if let shape = box.insetClip(in: frame) { clip = clip.intersection(shape.rect) }
+            if let image = box.image, let source = box.node.imageSource, !box.isHidden {
+                let content = box.contentBox(in: frame)
+                let visible = area(content.intersection(clip))
+                let natural = image.naturalSize.width * image.naturalSize.height
+                // An image that fills the viewport counts as a background, and
+                // enlarging an image does not make its content larger.
+                if visible > 0, visible < area(screen) {
+                    let scale = min(1, natural / area(content))
+                    regions.append(ContentRegion(node: box.node, area: visible * scale, imageSource: source))
+                }
+            }
+            if box.clipsContents { clip = clip.intersection(box.overflow.clip(frame.inset(by: box.border))) }
+            let content = box.scrolledContent(in: frame)
+            let text = box.textSources.reduce(CGRect.null) { bounds, source in
+                guard source.isVisible, case .text(let text, _, let color, _, _) = source.command,
+                    color.w > 0, text.contains(where: { !$0.isWhitespace })
+                else { return bounds }
+                return bounds.union(source.bounds.offsetBy(dx: content.minX, dy: content.minY))
+            }
+            let visible = area(text.intersection(clip))
+            if visible > 0, let element = box.node.elementAncestors.first {
+                regions.append(ContentRegion(node: element, area: visible, imageSource: nil))
+            }
+            for child in box.children { visit(child, clip: clip) }
+        }
+        visit(root, clip: screen.offsetBy(dx: 0, dy: scroll))
+        return regions
+    }
+}

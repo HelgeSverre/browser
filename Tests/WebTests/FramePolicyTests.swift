@@ -1209,6 +1209,70 @@ struct FramePolicyTests {
         for path in expected.keys { #expect(referrers[path] == embedder.absoluteString, "\(path)") }
     }
 
+    @Test func framesReportTheirAncestorsAndStorageAccess() async throws {
+        let report = """
+            document.hasStorageAccess().then(access => top.postMessage(
+              [name, access, location.ancestorOrigins.length, ...location.ancestorOrigins].join(), `*`));
+            """
+        let page = Page(
+            html: """
+                <title>waiting</title><script>
+                const log = [];
+                onmessage = async event => {
+                  if (log.push(event.data) < 3) return;
+                  const own = location.ancestorOrigins, frame = frames[0].location.ancestorOrigins;
+                  const inactive = new Document().hasStorageAccess().catch(e => e.name);
+                  document.title = [...log.sort(), own instanceof DOMStringList, own === location.ancestorOrigins,
+                    own.length, own.item(0), frame.contains(origin), await document.hasStorageAccess(),
+                    await inactive].join(" ");
+                };
+                </script>
+                <iframe name="a" srcdoc="<script>\(report)</script>"></iframe>
+                <iframe name="b" sandbox="allow-scripts" srcdoc="<script>\(report)</script>
+                  <iframe name='c' srcdoc='<script>\(report)</script>'></iframe>"></iframe>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        for _ in 0..<200 where page.title == "waiting" {
+            while try await page.runDueTask(session: session) != nil {}
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let origin = "https://embedder.example.test"
+        #expect(
+            page.title
+                == "a,true,1,\(origin) b,false,1,\(origin) c,false,2,null,\(origin) true true 0 true true InvalidStateError"
+        )
+    }
+
+    @Test func windowNamesCanChangeAndSurviveNavigation() async throws {
+        let page = Page(
+            html: """
+                <title>waiting</title><script>
+                const log = [name];
+                name = 7;
+                log.push(typeof name, name);
+                onmessage = event => {
+                  if (log.push(event.data) < 5) document.querySelector("iframe").srcdoc += " ";
+                  else document.title = log.join();
+                };
+                </script>
+                <iframe name="first" srcdoc="<script>parent.postMessage(name, '*'); name = 'second'</script>"></iframe>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        for _ in 0..<200 where page.title == "waiting" {
+            while try await page.runDueTask(session: session) != nil {}
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(page.title == ",string,7,first,second")
+    }
+
     @Test func lastModifiedIsTheResponseTimeInLocalTime() async throws {
         FramePolicyProtocol.reset()
         let session = BrowserSession(configuration: FramePolicyProtocol.configuration())

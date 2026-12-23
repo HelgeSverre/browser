@@ -138,7 +138,6 @@ import Testing
             sandboxedOrigin: false,
             allowsForms: true,
             allowedNavigation: .unrestricted,
-            name: "",
             sessionStorage: page.sessionStorage
         )
         context.window = WindowIdentity(embedder: page.windowDocument)

@@ -57,7 +57,14 @@ struct SVGInterfaces {
             bridge.installNonce(on: interface, namespace: .svg)
             reflect("className", attribute: "class", on: interface)
         }
-        graphics = context.installHostInterface("SVGGraphicsElement", inheriting: element)
+        graphics = context.installHostInterface("SVGGraphicsElement", inheriting: element) { interface in
+            interface.method("getBBox", length: 0) { [weak bridge] receiver, _ in
+                guard let bridge else { return .undefined }
+                let node = try bridge.wrappedElement(from: receiver)
+                guard node.namespace == .svg else { throw JSError.type("Expected an SVGGraphicsElement") }
+                return bridge.rectangles.rectangle(bridge.clientGeometry?.svgBoundingBox(of: node) ?? .zero)
+            }
+        }
         let geometry = context.installHostInterface("SVGGeometryElement", inheriting: graphics)
         let animatedLength = SVGLengthBinding.install(in: bridge)
         rectangle = context.installHostInterface("SVGRectElement", inheriting: geometry) { interface in

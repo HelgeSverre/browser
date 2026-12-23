@@ -279,6 +279,20 @@ extension ScriptBridge {
             )
             return .string(text)
         }
+        // Storage Access API §3.1. Frames keep access to their unpartitioned cookies.
+        prototype.method("hasStorageAccess", length: 0) { [weak self] receiver, _ in
+            guard let self else { return .undefined }
+            let promise = try context.makePromise()
+            do {
+                guard try wrappedParent(receiver, as: .document) === document else {
+                    throw JSHostException("InvalidStateError", "The document is not active")
+                }
+                try context.resolve(promise, with: .boolean(!policy.opaqueOrigin))
+            } catch {
+                try context.reject(promise, because: error)
+            }
+            return promise.value
+        }
         prototype.getter("contentType") { [weak self] receiver in
             guard let self else { return .undefined }
             return .string(try wrappedParent(receiver, as: .document).contentType.rawValue)

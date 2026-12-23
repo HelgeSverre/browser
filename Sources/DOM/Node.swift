@@ -204,6 +204,8 @@ public final class Node: DOMEventTarget {
     package var queueDetailsToggle: ((Node) -> Void)?
     package var focusLabeledControl: ((Node) -> Void)?
     package var submitForm: ((Node, FormSubmissionTrigger) -> Void)?
+    /// Called before a trusted event of this document is dispatched. The result runs after its listeners.
+    package var measureDispatch: ((DOMEvent, Node) -> (() -> Void)?)?
     package var compilePattern: ((DOMString) -> ((DOMString) -> Bool)?)?
     package var isAbsoluteURL: ((String) -> Bool)?
     private var customElementDefined = false

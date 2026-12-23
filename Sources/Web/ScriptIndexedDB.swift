@@ -13,13 +13,6 @@ final class ScriptIndexedDB: JSReferenceHolder {
         let range: IDBKeyRangeValue
     }
 
-    final class StringListState {
-        let names: () -> [String]
-        init(_ names: @escaping () -> [String]) {
-            self.names = names
-        }
-    }
-
     weak var context: JSContext?
     weak var events: EventInterfaces?
     weak var timers: ScriptTimers?
@@ -46,7 +39,7 @@ final class ScriptIndexedDB: JSReferenceHolder {
     var cursorWithValuePrototype: JSObject!
     var keyRangePrototype: JSObject!
     var versionChangeEventPrototype: JSObject!
-    var stringListPrototype: JSObject!
+    let stringLists: DOMStringLists
 
     // Weakly tracked open connections in this realm for versionchange/blocked delivery.
     var openConnections: [IDBExactName: [WeakConnection]] = [:]
@@ -65,8 +58,14 @@ final class ScriptIndexedDB: JSReferenceHolder {
     private let oldVersionSlot = JSHostSlot("idbOldVersion")
     private let newVersionSlot = JSHostSlot("idbNewVersion")
 
-    private init(context: JSContext, events: EventInterfaces, timers: ScriptTimers) {
+    private init(
+        context: JSContext,
+        events: EventInterfaces,
+        timers: ScriptTimers,
+        stringLists: DOMStringLists
+    ) {
         self.context = context
+        self.stringLists = stringLists
         self.events = events
         self.timers = timers
 
@@ -221,16 +220,21 @@ final class ScriptIndexedDB: JSReferenceHolder {
     static func install(
         in context: JSContext,
         events: EventInterfaces,
-        timers: ScriptTimers
+        timers: ScriptTimers,
+        stringLists: DOMStringLists
     ) -> ScriptIndexedDB {
-        let manager = ScriptIndexedDB(context: context, events: events, timers: timers)
+        let manager = ScriptIndexedDB(
+            context: context,
+            events: events,
+            timers: timers,
+            stringLists: stringLists
+        )
         manager.installInterfaces(in: context, events: events)
         timers.onCancelAll { [weak manager] in manager?.close() }
         return manager
     }
 
     private func installInterfaces(in context: JSContext, events: EventInterfaces) {
-        installDOMStringList(in: context)
         installVersionChangeEvent(in: context, events: events)
         installKeyRange(in: context)
         installRequestInterfaces(in: context, events: events)
@@ -240,65 +244,6 @@ final class ScriptIndexedDB: JSReferenceHolder {
         installIndexInterface(in: context)
         installCursorInterfaces(in: context)
         installFactoryInterface(in: context)
-    }
-
-    // MARK: - DOMStringList
-
-    private func installDOMStringList(in context: JSContext) {
-        stringListPrototype = context.installHostInterface("DOMStringList") { interface in
-            interface.getter("length") { receiver in
-                let list = try Self.requireStringList(receiver)
-                return .number(Double(list.names().count))
-            }
-            interface.method("item", length: 1) { [weak context] receiver, arguments in
-                let list = try Self.requireStringList(receiver)
-                guard let context else { throw JSError.host("Context closed") }
-                guard let arg = arguments.first else {
-                    throw JSError.type("DOMStringList.item requires an index")
-                }
-                let index = UInt32(bitPattern: try context.int32(arg))
-                let items = list.names()
-                let pos = Int(index)
-                return items.indices.contains(pos) ? .string(items[pos]) : .null
-            }
-            interface.method("contains", length: 1) { [weak context] receiver, arguments in
-                let list = try Self.requireStringList(receiver)
-                guard let context else { throw JSError.host("Context closed") }
-                guard let arg = arguments.first else {
-                    throw JSError.type("DOMStringList.contains requires a string argument")
-                }
-                let needle = try context.string(arg)
-                let exact = IDBExactName(needle)
-                return .boolean(list.names().contains { IDBExactName($0) == exact })
-            }
-        }
-        context.installArrayLikeIterator(on: stringListPrototype)
-    }
-
-    func makeStringList(_ names: @escaping () -> [String], in context: JSContext) -> JSObject {
-        let state = StringListState(names)
-        let object = context.makeHostObject(prototype: stringListPrototype)
-        object.hostState = state
-        object.defineLiveProperties(
-            indexed: true,
-            keys: { state.names().indices.map(String.init) },
-            value: { key in
-                guard let index = JSObject.arrayIndex(key) else { return nil }
-                let items = state.names()
-                guard items.indices.contains(index) else { return nil }
-                return .string(items[index])
-            }
-        )
-        return object
-    }
-
-    private static func requireStringList(_ receiver: JSValue) throws -> StringListState {
-        guard case .object(let object) = receiver,
-            let state = object.hostState as? StringListState
-        else {
-            throw JSError.type("Illegal invocation: expected a DOMStringList receiver")
-        }
-        return state
     }
 
     // MARK: - IDBVersionChangeEvent

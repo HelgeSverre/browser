@@ -1,3 +1,4 @@
+import DOM
 import Foundation
 import Networking
 import Synchronization
@@ -261,6 +262,112 @@ import Testing
         #expect(page.diagnostics.isEmpty)
     }
 
+    private func press(_ key: KeyboardEventDetails, on page: Page) async throws {
+        let input = DocumentInput(documentID: ObjectIdentifier(page.document), action: .key(key, down: true))
+        _ = try await page.runDueTask(session: session, input: input)
+    }
+
+    @Test func eventEntriesLastUntilTheFrameThatShowsTheirEffect() async throws {
+        let clock = Mutex(ContinuousClock.now)
+        let page = Page(
+            html: """
+                <body><p>text</p><script>
+                  const log = [];
+                  function observe(type, durationThreshold) {
+                    new PerformanceObserver(list => {
+                      for (const e of list.getEntries())
+                        log.push([type, e.name, e.duration, e.target === document.body, e.interactionId,
+                          e instanceof PerformanceEventTiming && e.toJSON().cancelable === true &&
+                          e.startTime <= e.processingStart && e.processingStart <= e.processingEnd].join());
+                    }).observe({type, buffered: true, durationThreshold});
+                  }
+                  onkeydown = e => { if (e.key === "a") document.querySelector("p").textContent = "next"; };
+                  observe("event", 1);
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+        _ = page.layout(viewport: CGSize(width: 200, height: 100))
+        for name in ["b", "a"] {
+            var key = KeyboardEventDetails(key: name, code: "Key" + name.uppercased())
+            key.time = clock.withLock { $0 }
+            try await press(key, on: page)
+            try await drainImports(on: page, session: session)
+        }
+        clock.withLock { $0 += .milliseconds(120) }
+        _ = page.layout(viewport: CGSize(width: 200, height: 100))
+        _ = try await page.evaluateConsole(
+            "observe('first-input'); observe('event'); dispatchEvent(new Event('keydown'));",
+            in: page.console,
+            session: session
+        )
+        try await drainImports(on: page, session: session)
+        _ = try await page.evaluateConsole(
+            """
+            const counts = performance.eventCounts;
+            document.title = [...log, counts.get("keydown"), counts.get("click"), counts.has("scroll"),
+              [...counts].length === counts.size, performance.interactionCount,
+              performance.getEntriesByType("event").length].join(" ");
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "event,keydown,120,true,2,true first-input,keydown,0,true,1,true event,keydown,120,true,2,true 2 0 false true 2 0"
+        )
+    }
+
+    @Test func largestContentfulPaintReportsGrowingContentUntilInput() async throws {
+        let page = Page(
+            html: """
+                <style>body, p { margin: 0; font: 10px/10px monospace } img { display: block }</style>
+                <p id="first">ab</p><script>
+                  const log = [];
+                  function observe() {
+                    new PerformanceObserver(list => {
+                      for (const e of list.getEntries())
+                        log.push([e.id, e.element === document.getElementById(e.id), e.url.slice(0, 5),
+                          e.url ? e.size : e.size > 0, e.startTime === e.renderTime,
+                          e instanceof LargestContentfulPaint].join());
+                    }).observe({type: "largest-contentful-paint", buffered: true});
+                  }
+                  observe();
+                  function add(html) { document.body.insertAdjacentHTML("beforeend", html); }
+                  function image(id, size, natural) {
+                    add(`<img id="${id}" width="${size}" height="${size}" src="data:image/svg+xml,` +
+                      `<svg xmlns='http://www.w3.org/2000/svg' width='${natural}' height='${natural}'></svg>">`);
+                  }
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        func present(_ script: String) async throws {
+            _ = try await page.evaluateConsole(script, in: page.console, session: session)
+            try await drainImports(on: page, session: session)
+            _ = page.layout(viewport: CGSize(width: 200, height: 200))
+            try await drainImports(on: page, session: session)
+        }
+        try await present("")
+        try await present("image('enlarged', 50, 2); image('native', 40, 40); image('smaller', 30, 30)")
+        try await press(KeyboardEventDetails(key: "a", code: "KeyA"), on: page)
+        try await present("image('late', 60, 60)")
+        try await present("observe()")
+        _ = try await page.evaluateConsole(
+            "document.title = [...log, performance.getEntriesByType('largest-contentful-paint').length].join(' ')",
+            in: page.console,
+            session: session
+        )
+        #expect(page.diagnostics.isEmpty)
+        let entries = "first,true,,true,true,true native,true,data:,1600,true,true"
+        #expect(page.title == "\(entries) \(entries) 0")
+    }
+
     @Test func performanceObserverOptionsReplaceListsAndPreserveSingleTypeMode() async throws {
         let page = Page(
             html: """
@@ -288,7 +395,7 @@ import Testing
                   p.mark("next");
                   log.push(other.takeRecords().map(e => e.name).join("+"));
                   other.disconnect();
-                  if (Object.isFrozen(supported) && supported.join() === "mark,measure,navigation,paint,resource,visibility-state")
+                  if (Object.isFrozen(supported) && supported.join() === "event,first-input,largest-contentful-paint,mark,measure,navigation,paint,resource,visibility-state")
                     document.title = log.join();
                 </script>
                 """,

@@ -183,7 +183,7 @@ extension Page {
             // A name inside the link's own subtree wins over the same name elsewhere.
             for subtree in [own, top] {
                 let match = subtree.inclusiveDescendants.first {
-                    $0.page.inlineFrameContext.name == name && canNavigate($0)
+                    $0.page.windowDocument.window.name == name && canNavigate($0)
                 }
                 if let match { return .existing(match) }
             }
@@ -277,7 +277,7 @@ final class InlineFrameDocument {
         return page.isLoadPending ? nil : inlineLoad
     }
 
-    /// A navigable gets its name when it is created. Changing the attribute later does not rename it.
+    /// A window gets its name when it is created. Changing the attribute later does not rename it.
     private static func context(for element: Node, parent: Page, replacing existing: Page?)
         -> InlineFrameContext
     {
@@ -287,10 +287,11 @@ final class InlineFrameDocument {
             sandboxedOrigin: parent.sandboxedOrigin || !sandbox.preservesOrigin,
             allowsForms: parent.permitsForms && sandbox.allowsForms,
             allowedNavigation: parent.allowedNavigation.intersection(sandbox.navigation),
-            name: existing?.inlineFrameContext.name ?? element["name"] ?? "",
             sessionStorage: parent.sessionStorage
         )
-        context.window = existing?.windowDocument.window ?? WindowIdentity(embedder: parent.windowDocument)
+        context.window =
+            existing?.windowDocument.window
+            ?? WindowIdentity(embedder: parent.windowDocument, name: element["name"] ?? "")
         return context
     }
 

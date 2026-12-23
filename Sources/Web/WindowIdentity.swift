@@ -20,6 +20,7 @@ final class WindowIdentity: Sendable {
         weak var opener: WindowIdentity?
         weak var creator: WindowDocument?
         weak var firstNavigation: WindowDocument?
+        var name: String
         var retired = false
         var disowned = false
         var auxiliaries: Set<ObjectIdentifier> = []
@@ -27,14 +28,20 @@ final class WindowIdentity: Sendable {
 
     private let state: Mutex<State>
 
-    init(embedder: WindowDocument? = nil) {
+    init(embedder: WindowDocument? = nil, name: String = "") {
         parent = embedder?.window
-        state = Mutex(State(embedder: embedder))
+        state = Mutex(State(embedder: embedder, name: name))
     }
 
-    init(context: AuxiliaryContext, creator: WindowDocument? = nil) {
+    init(context: AuxiliaryContext, creator: WindowDocument? = nil, name: String = "") {
         parent = nil
-        state = Mutex(State(context: context, opener: creator?.window, creator: creator))
+        state = Mutex(State(context: context, opener: creator?.window, creator: creator, name: name))
+    }
+
+    /// HTML §7.3.1. The target name survives navigation, and scripts can change it.
+    var name: String {
+        get { state.withLock { $0.name } }
+        set { state.withLock { $0.name = newValue } }
     }
 
     var context: AuxiliaryContext? { state.withLock { $0.context } }
@@ -242,6 +249,17 @@ final class WindowDocument: Sendable {
             document = embedder
         }
         return document.origin.serialized
+    }
+
+    /// HTML §7.2.4. The serialized origins of the embedding documents, from the parent outwards.
+    var ancestorOrigins: [String] {
+        var origins: [String] = []
+        var document = self
+        while let embedder = document.window.embedder {
+            origins.append(embedder.origin.serialized)
+            document = embedder
+        }
+        return origins
     }
 
     // Parser scripts may run on a separate task. Stage outbound effects until

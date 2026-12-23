@@ -98,7 +98,7 @@ extension Page {
             frame = nil
         case "_blank": return
         default:
-            if submission.target == inlineFrameContext.name {
+            if submission.target == windowDocument.window.name {
                 frame = nil
             } else {
                 guard

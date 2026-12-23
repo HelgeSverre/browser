@@ -131,7 +131,7 @@ package enum SVGImage {
         guard stack.hasSpace, style.visible else { return }
         context.saveGState()
         defer { context.restoreGState() }
-        if let transform = Transform(node["transform"]) { context.concatenate(transform.affine) }
+        context.concatenate(transform(of: node))
 
         if style.opacity < 1 {
             context.setAlpha(CGFloat(style.opacity))
@@ -185,7 +185,11 @@ package enum SVGImage {
         }
     }
 
-    private static func path(for node: Node) -> CGPath? {
+    static func transform(of node: Node) -> CGAffineTransform {
+        Transform(node["transform"])?.affine ?? .identity
+    }
+
+    static func path(for node: Node) -> CGPath? {
         switch node.tag {
         case "path": return node["d"].flatMap(svgPathData)
         case "rect":
@@ -367,7 +371,7 @@ private func svgOpacity(_ value: String?, default fallback: Float) -> Float {
     value.flatMap(normalizedComponent).map(Float.init) ?? fallback
 }
 
-private func svgNumber(_ value: String?) -> Double? {
+func svgNumber(_ value: String?) -> Double? {
     guard let text = value, let value = SVGNumbers(text).values.first, value.isFinite else { return nil }
     return value
 }
