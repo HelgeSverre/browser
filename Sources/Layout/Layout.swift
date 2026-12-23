@@ -698,6 +698,46 @@ struct Edges {
     var vertical: Double { top + bottom }
 }
 
+/// The contents a query container had at the other sizes it was measured at.
+///
+/// One layout can measure a container at several sizes, and each has its own styles. Keeping them lets
+/// the next layout of the same document reuse the boxes instead of running the cascade again.
+private struct OtherContainerContents {
+    struct Size: Hashable {
+        let width: Double
+        let height: Double?
+    }
+
+    struct Contents {
+        let children: [Box]
+        let childrenBeforeFlattening: [Box]?
+        let hiddenChildren: [Node]
+        /// The last layout that measured the container at this size.
+        let layout: UInt64
+    }
+
+    private var contents: [Size: Contents] = [:]
+    private var cascade: UInt64 = 0
+    private var layout: UInt64 = 0
+
+    /// Drop contents styled by an earlier cascade, or for a size that the previous layout did not use.
+    mutating func begin(layout: UInt64, cascade: UInt64) {
+        guard layout != self.layout || cascade != self.cascade else { return }
+        if cascade != self.cascade {
+            contents.removeAll()
+        } else {
+            contents = contents.filter { $0.value.layout == self.layout }
+        }
+        self.layout = layout
+        self.cascade = cascade
+    }
+
+    mutating func exchange(_ current: Contents, at size: Size, for next: Size) -> Contents? {
+        contents[size] = current
+        return contents.removeValue(forKey: next)
+    }
+}
+
 enum UsedUserSelect {
     case none, text, all
 }
@@ -854,6 +894,7 @@ final class Box {
     var ancestorContainerWidth: Double?
     var ancestorContainerHeight: Double?
     var resolvedContainerSize: (width: Double, height: Double?)?
+    fileprivate var otherContents = OtherContainerContents()
     var isQueryContainer: Bool {
         guard !isGenerated, display != "none", display != "contents" else { return false }
         let type = style["container-type"]?.asciiLowercased
@@ -1255,6 +1296,14 @@ final class Box {
         return (true, needsLayout, false)
     }
 
+    /// Give contents that were built or reused during layout the values that ancestors animate.
+    func propagateAnimatedStyleToContents(fonts: FontBook?, sheet: StyleSheet?) {
+        var keys = Set(animatedBaseStyle.keys).union(inheritedAnimatedBaseStyle.keys)
+            .filter(Self.isInheritedAnimatedProperty)
+        for child in styleChildren { keys.formUnion(child.inheritedAnimatedBaseStyle.keys) }
+        _ = propagateInheritedAnimatedStyle(keys: keys, fonts: fonts, sheet: sheet)
+    }
+
     private func propagateInheritedAnimatedStyle(
         keys: Set<String>,
         fonts: FontBook?,
@@ -1439,9 +1488,13 @@ final class Engine {
     var intrinsicWidths: [IntrinsicWidthKey: Double] = [:]
     var minimumWidths: [MinimumWidthKey: Double] = [:]
     private var prepareGeneration: UInt64 = 0
+    /// Counts the changes that can leave the unused contents of a query container out of date.
+    private var cascadeGeneration: UInt64 = 0
     private(set) var inlineOutlines = Set<ObjectIdentifier>()
     private(set) var generatedAttributes = Set<String>()
     private(set) var topLayerBoxes: [ObjectIdentifier: Box] = [:]
+
+    func discardOtherContainerContents() { cascadeGeneration &+= 1 }
 
     func clearMatches() {
         matched.removeAll(keepingCapacity: true)
@@ -1615,6 +1668,38 @@ final class Engine {
         box.hiddenChildren.removeAll(keepingCapacity: true)
         box.childrenBeforeFlattening = nil
         buildChildren(of: box)
+    }
+
+    private func resizeContainer(_ box: Box, to size: (width: Double, height: Double?)) {
+        box.otherContents.begin(layout: prepareGeneration, cascade: cascadeGeneration)
+        let previous = box.resolvedContainerSize
+        guard previous?.width != size.width || previous?.height != size.height else { return }
+        box.resolvedContainerSize = size
+        let reused = previous.flatMap {
+            box.otherContents.exchange(
+                .init(
+                    children: box.children,
+                    childrenBeforeFlattening: box.childrenBeforeFlattening,
+                    hiddenChildren: box.hiddenChildren,
+                    layout: prepareGeneration
+                ),
+                at: .init(width: $0.width, height: $0.height),
+                for: .init(width: size.width, height: size.height)
+            )
+        }
+        if let reused {
+            box.children = reused.children
+            box.childrenBeforeFlattening = reused.childrenBeforeFlattening
+            box.hiddenChildren = reused.hiddenChildren
+            if !topLayerBoxes.isEmpty {
+                box.visitStyleTree { [self] in
+                    if $0.isTopLayer { topLayerBoxes[ObjectIdentifier($0.node)] = $0 }
+                }
+            }
+        } else {
+            rebuildChildren(of: box)
+        }
+        timeline?.applyEffects(toContentsOf: box, fonts: fonts, sheet: sheet)
     }
 
     private func estimateContainerSize(for box: Box, parent: Box?) -> (width: Double, height: Double?) {
@@ -1857,6 +1942,7 @@ final class Engine {
         parentInheritedChanged: Bool = false,
         update: inout PaintStyleUpdate
     ) -> Bool {
+        if parent == nil { discardOtherContainerContents() }
         let nodeID = ObjectIdentifier(box.node)
         let isSVGInvalidated = update.invalidatedSVG.contains(nodeID)
         if isSVGInvalidated { box.image = nil }
@@ -2287,6 +2373,7 @@ final class Engine {
 
     func layoutDocument(_ root: Box) {
         scrollGeometry = nil
+        discardOtherContainerContents()
         timeline?.update(root, sheet: sheet, viewport: viewport, fonts: fonts)
         relayoutForAnimation(root)
     }
@@ -2403,12 +2490,7 @@ final class Engine {
         if box.isQueryContainer {
             let actualHeight: Double? =
                 box.isSizeContainer ? (h ?? max(minimum, viewport.height)) : nil
-            let actualSize = (width: w, height: actualHeight)
-            let previous = box.resolvedContainerSize
-            if previous?.width != actualSize.width || previous?.height != actualSize.height {
-                box.resolvedContainerSize = actualSize
-                rebuildChildren(of: box)
-            }
+            resizeContainer(box, to: (width: w, height: actualHeight))
         }
         let flowButton = box.isFlowButton
         var natural = 0.0
