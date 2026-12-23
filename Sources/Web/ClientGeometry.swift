@@ -21,7 +21,10 @@ final class ClientGeometry {
     private var measurement: LayoutEngine?
     private var textChange: (parent: Node, previous: [Node])?
     private(set) var viewport: LayoutViewport?
-    private var boxes: [ObjectIdentifier: ClientBox]?
+    private var boxes: [ObjectIdentifier: ClientBox]? {
+        didSet { if boxes == nil { svgText = nil } }
+    }
+    private var svgText: (element: Node, layout: SVGTextLayout)?
     private var cachedHitRegions: [HitRegion]?
     var didScroll: ((Node?) -> Void)?
     private var requestedScroll: Double?
@@ -115,6 +118,29 @@ final class ClientGeometry {
 
     func svgBoundingBox(of node: Node) -> CGRect? {
         currentLayout()?.svgBoundingBox(of: node)
+    }
+
+    func svgLengths(of node: Node) -> SVGLengthContext? {
+        currentLayout()?.svgLengths(of: node)
+    }
+
+    /// Maps an element's coordinates to its nearest viewport, or to viewport coordinates.
+    func svgTransform(of node: Node, toScreen: Bool) -> CGAffineTransform? {
+        guard let transform = currentLayout()?.svgTransform(of: node, toOutermost: toScreen) else {
+            return nil
+        }
+        guard toScreen else { return transform }
+        let outermost = node.elementAncestors.prefix { $0.namespace == .svg }.last { $0.tag == "svg" }
+        return outermost.flatMap { box(for: $0)?.svgTransform }.map(transform.concatenating)
+    }
+
+    /// Scripts measure one text element repeatedly, so keep its characters until layout changes.
+    func svgTextLayout(of text: Node) -> SVGTextLayout? {
+        guard let layout = currentLayout() else { return nil }
+        if let svgText, svgText.element === text { return svgText.layout }
+        guard let characters = layout.svgTextLayout(of: text) else { return nil }
+        svgText = (text, characters)
+        return characters
     }
 
     func frameViewports() -> [ObjectIdentifier: LayoutViewport] {

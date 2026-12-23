@@ -42,7 +42,7 @@ package enum SVGImage {
     }
 
     static func intrinsicSize(_ node: Node) -> CGSize {
-        let viewBox = ViewBox(node["viewBox"])
+        let viewBox = SVGViewBox(node["viewBox"])
         let width = svgNumber(node["width"]) ?? viewBox?.width ?? 300
         let height = svgNumber(node["height"]) ?? viewBox?.height ?? 150
         guard width.isFinite, height.isFinite, width > 0, height > 0 else {
@@ -66,7 +66,7 @@ package enum SVGImage {
         if let width, let height, width > 0, height > 0 {
             return (CGSize(width: width, height: height), width / height)
         }
-        if let viewBox = ViewBox(node["viewBox"]) {
+        if let viewBox = SVGViewBox(node["viewBox"]) {
             let ratio = viewBox.width / viewBox.height
             let w = width ?? height.map { $0 * ratio } ?? viewBox.width
             return (CGSize(width: w, height: height ?? w / ratio), ratio)
@@ -106,13 +106,11 @@ package enum SVGImage {
         // Without a viewBox a standalone image is scaled from its declared dimensions.
         let fallback = fallbackSize ?? viewport
         let viewBox =
-            ViewBox(node["viewBox"]) ?? ViewBox(x: 0, y: 0, width: fallback.width, height: fallback.height)
+            SVGViewBox(node["viewBox"])
+            ?? SVGViewBox(x: 0, y: 0, width: fallback.width, height: fallback.height)
         guard viewBox.width > 0, viewBox.height > 0 else { return nil }
-        applyViewport(
-            viewBox,
-            to: viewport,
-            preserveAspectRatio: node["preserveAspectRatio"],
-            context: context
+        context.concatenate(
+            viewportTransform(viewBox, to: viewport, preserveAspectRatio: node["preserveAspectRatio"])
         )
         var root = PaintStyle(currentColor: currentColor).applying(rootStyle ?? sheet.style(for: node))
         // The enclosing layout box already composites its computed opacity.
@@ -186,21 +184,33 @@ package enum SVGImage {
     }
 
     static func transform(of node: Node) -> CGAffineTransform {
-        Transform(node["transform"])?.affine ?? .identity
+        node["transform"].flatMap(SVGTransformFunction.parse).map(SVGTransformFunction.combined) ?? .identity
     }
 
     static func path(for node: Node) -> CGPath? {
+        path(for: node) { name, _ in svgNumber(node[name]) }
+    }
+
+    /// The equivalent path of a basic shape or path element, given its geometry in user units.
+    static func path(for node: Node, number: (String, SVGAxis) -> Double?) -> CGPath? {
+        /// SVG 2 §10.2. An automatic radius uses the other axis. Negative radii are automatic.
+        func radii() -> (Double, Double) {
+            let rx = number("rx", .horizontal).flatMap { $0 < 0 ? nil : $0 }
+            let ry = number("ry", .vertical).flatMap { $0 < 0 ? nil : $0 }
+            return (rx ?? ry ?? 0, ry ?? rx ?? 0)
+        }
         switch node.tag {
         case "path": return node["d"].flatMap(svgPathData)
         case "rect":
-            let x = svgNumber(node["x"]) ?? 0
-            let y = svgNumber(node["y"]) ?? 0
-            let width = svgNumber(node["width"]) ?? 0
-            let height = svgNumber(node["height"]) ?? 0
+            let x = number("x", .horizontal) ?? 0
+            let y = number("y", .vertical) ?? 0
+            let width = number("width", .horizontal) ?? 0
+            let height = number("height", .vertical) ?? 0
             guard width >= 0, height >= 0 else { return nil }
-            let rx = min(svgNumber(node["rx"]) ?? 0, width / 2)
-            let ry = min(svgNumber(node["ry"]) ?? rx, height / 2)
-            return rx > 0 || ry > 0
+            var (rx, ry) = radii()
+            rx = min(rx, width / 2)
+            ry = min(ry, height / 2)
+            return rx > 0 && ry > 0
                 ? CGPath(
                     roundedRect: CGRect(x: x, y: y, width: width, height: height),
                     cornerWidth: rx,
@@ -209,25 +219,23 @@ package enum SVGImage {
                 )
                 : CGPath(rect: CGRect(x: x, y: y, width: width, height: height), transform: nil)
         case "circle":
-            let radius = svgNumber(node["r"]) ?? 0
+            let radius = number("r", .other) ?? 0
             guard radius >= 0 else { return nil }
             return CGPath(
                 ellipseIn: CGRect(
-                    x: (svgNumber(node["cx"]) ?? 0) - radius,
-                    y: (svgNumber(node["cy"]) ?? 0) - radius,
+                    x: (number("cx", .horizontal) ?? 0) - radius,
+                    y: (number("cy", .vertical) ?? 0) - radius,
                     width: radius * 2,
                     height: radius * 2
                 ),
                 transform: nil
             )
         case "ellipse":
-            let rx = svgNumber(node["rx"]) ?? 0
-            let ry = svgNumber(node["ry"]) ?? 0
-            guard rx >= 0, ry >= 0 else { return nil }
+            let (rx, ry) = radii()
             return CGPath(
                 ellipseIn: CGRect(
-                    x: (svgNumber(node["cx"]) ?? 0) - rx,
-                    y: (svgNumber(node["cy"]) ?? 0) - ry,
+                    x: (number("cx", .horizontal) ?? 0) - rx,
+                    y: (number("cy", .vertical) ?? 0) - ry,
                     width: rx * 2,
                     height: ry * 2
                 ),
@@ -235,8 +243,8 @@ package enum SVGImage {
             )
         case "line":
             let path = CGMutablePath()
-            path.move(to: CGPoint(x: svgNumber(node["x1"]) ?? 0, y: svgNumber(node["y1"]) ?? 0))
-            path.addLine(to: CGPoint(x: svgNumber(node["x2"]) ?? 0, y: svgNumber(node["y2"]) ?? 0))
+            path.move(to: CGPoint(x: number("x1", .horizontal) ?? 0, y: number("y1", .vertical) ?? 0))
+            path.addLine(to: CGPoint(x: number("x2", .horizontal) ?? 0, y: number("y2", .vertical) ?? 0))
             return path
         case "polyline", "polygon":
             let numbers = SVGNumbers(node["points"] ?? "").values
@@ -252,12 +260,12 @@ package enum SVGImage {
         }
     }
 
-    private static func applyViewport(
-        _ viewBox: ViewBox,
+    /// SVG 2 §8.2. Maps user units of the viewBox to the coordinates of its viewport.
+    static func viewportTransform(
+        _ viewBox: SVGViewBox,
         to viewport: CGSize,
-        preserveAspectRatio: String?,
-        context: CGContext
-    ) {
+        preserveAspectRatio: String?
+    ) -> CGAffineTransform {
         let sx = viewport.width / viewBox.width
         let sy = viewport.height / viewBox.height
         let parts = preserveAspectRatio?.lowercased().split(whereSeparator: \.isWhitespace) ?? []
@@ -270,12 +278,14 @@ package enum SVGImage {
         let align = parts.first ?? "xmidymid"
         let offsetX = align.contains("xmin") ? 0 : align.contains("xmax") ? excessX : excessX / 2
         let offsetY = align.contains("ymin") ? 0 : align.contains("ymax") ? excessY : excessY / 2
-        context.translateBy(x: offsetX - viewBox.x * scaleX, y: offsetY - viewBox.y * scaleY)
-        context.scaleBy(x: scaleX, y: scaleY)
+        return CGAffineTransform(
+            translationX: offsetX - viewBox.x * scaleX,
+            y: offsetY - viewBox.y * scaleY
+        ).scaledBy(x: scaleX, y: scaleY)
     }
 }
 
-private struct ViewBox {
+struct SVGViewBox {
     let x: Double
     let y: Double
     let width: Double
@@ -380,56 +390,110 @@ extension SIMD4 where Scalar == Float {
     fileprivate func with(alpha: Float) -> Color { Color(x, y, z, alpha) }
 }
 
-private struct Transform {
-    let affine: CGAffineTransform
-    init?(_ source: String?) {
-        guard let source else { return nil }
+/// SVG 2 §8.5. One function of a `transform` attribute.
+package struct SVGTransformFunction: Equatable, Sendable {
+    package enum Kind: String, Sendable {
+        case matrix, translate, scale, rotate, skewX, skewY
+    }
+
+    package let kind: Kind
+    package let values: [Double]
+
+    package init?(_ kind: Kind, _ values: [Double]) {
+        let counts: ClosedRange<Int> =
+            switch kind {
+            case .matrix: 6...6
+            case .translate, .scale: 1...2
+            case .rotate: 1...3
+            case .skewX, .skewY: 1...1
+            }
+        guard counts.contains(values.count), kind != .rotate || values.count != 2 else { return nil }
+        self.kind = kind
+        self.values = values
+    }
+
+    package init(_ affine: CGAffineTransform) {
+        kind = .matrix
+        values = [affine.a, affine.b, affine.c, affine.d, affine.tx, affine.ty]
+    }
+
+    package var affine: CGAffineTransform {
+        switch kind {
+        case .matrix:
+            return CGAffineTransform(
+                a: values[0],
+                b: values[1],
+                c: values[2],
+                d: values[3],
+                tx: values[4],
+                ty: values[5]
+            )
+        case .translate:
+            return CGAffineTransform(translationX: values[0], y: values.count > 1 ? values[1] : 0)
+        case .scale:
+            return CGAffineTransform(scaleX: values[0], y: values.count > 1 ? values[1] : values[0])
+        case .rotate:
+            let angle = values[0] * .pi / 180
+            guard values.count == 3 else { return CGAffineTransform(rotationAngle: angle) }
+            return CGAffineTransform(translationX: values[1], y: values[2])
+                .rotated(by: angle).translatedBy(x: -values[1], y: -values[2])
+        case .skewX:
+            return CGAffineTransform(a: 1, b: 0, c: tan(values[0] * .pi / 180), d: 1, tx: 0, ty: 0)
+        case .skewY:
+            return CGAffineTransform(a: 1, b: tan(values[0] * .pi / 180), c: 0, d: 1, tx: 0, ty: 0)
+        }
+    }
+
+    /// CSS Transforms §3, §7. Each function acts in the coordinate
+    /// system established by its predecessors, like nested SVG groups.
+    package static func combined(_ functions: [Self]) -> CGAffineTransform {
+        functions.reduce(.identity) { $1.affine.concatenating($0) }
+    }
+
+    private static let kinds = Dictionary(
+        uniqueKeysWithValues: [Kind.matrix, .translate, .scale, .rotate, .skewX, .skewY].map {
+            ($0.rawValue.lowercased(), $0)
+        }
+    )
+
+    /// Returns nil when any part of the list is invalid, which discards the whole attribute.
+    package static func parse(_ source: String) -> [Self]? {
         var remaining = source[...]
-        var output = CGAffineTransform.identity
+        var output: [Self] = []
         while let open = remaining.firstIndex(of: "(") {
             let name = remaining[..<open].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            guard let close = remaining[open...].firstIndex(of: ")") else { return nil }
-            let values = SVGNumbers(String(remaining[remaining.index(after: open)..<close])).values
-            let transform: CGAffineTransform
-            switch name {
-            case "translate" where (1...2).contains(values.count):
-                transform = CGAffineTransform(translationX: values[0], y: values.count > 1 ? values[1] : 0)
-            case "scale" where (1...2).contains(values.count):
-                transform = CGAffineTransform(scaleX: values[0], y: values.count > 1 ? values[1] : values[0])
-            case "rotate" where [1, 3].contains(values.count):
-                let angle = values[0] * .pi / 180
-                if values.count == 3 {
-                    transform = CGAffineTransform(translationX: values[1], y: values[2])
-                        .rotated(by: angle).translatedBy(x: -values[1], y: -values[2])
-                } else {
-                    transform = CGAffineTransform(rotationAngle: angle)
-                }
-            case "matrix" where values.count == 6:
-                transform = CGAffineTransform(
-                    a: values[0],
-                    b: values[1],
-                    c: values[2],
-                    d: values[3],
-                    tx: values[4],
-                    ty: values[5]
+            guard let close = remaining[open...].firstIndex(of: ")"), let kind = kinds[name],
+                let function = Self(
+                    kind,
+                    SVGNumbers(String(remaining[remaining.index(after: open)..<close])).values
                 )
-            default: return nil
-            }
-            // CSS Transforms §3, §7. Each function acts in the coordinate
-            // system established by its predecessors, like nested SVG groups.
-            output = transform.concatenating(output)
+            else { return nil }
+            output.append(function)
             remaining = remaining[remaining.index(after: close)...].drop(while: \.isWhitespace)
             if remaining.first == "," {
                 remaining = remaining.dropFirst().drop(while: \.isWhitespace)
                 guard !remaining.isEmpty else { return nil }
             }
         }
-        guard remaining.allSatisfy(\.isWhitespace) else { return nil }
-        affine = output
+        return remaining.allSatisfy(\.isWhitespace) ? output : nil
     }
 }
 
-private struct SVGNumbers {
+/// A number and the unit after it, such as `12.5` and `px`. A plain number has an empty unit.
+package func svgDimension(_ text: String) -> (number: Double, unit: String)? {
+    var scanner = Scanner(text.trimmingCharacters(in: .whitespacesAndNewlines))
+    guard scanner.characters.first != ",", let number = scanner.number() else { return nil }
+    let unit = String(scanner.characters[scanner.index...])
+    guard unit == "%" || unit.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) }) else {
+        return nil
+    }
+    return (number, unit.lowercased())
+}
+
+/// The numbers of a list, or none when any part of it is invalid.
+package func svgNumbers(_ text: String) -> [Double] { SVGNumbers(text).values }
+
+struct SVGNumbers {
     let values: [Double]
     init(_ text: String) {
         var scanner = Scanner(text)
@@ -519,7 +583,7 @@ package func svgPathData(_ text: String) -> CGPath? {
             guard let rx = scanner.number(), let ry = scanner.number(), let rotation = scanner.number(),
                 let large = scanner.flag(), let sweep = scanner.flag(), let next = point(relative)
             else { return validPrefix() }
-            addArc(
+            addSVGArc(
                 from: current,
                 to: next,
                 rx: rx,
@@ -607,7 +671,7 @@ private struct Scanner {
     }
 }
 
-private func addArc(
+func addSVGArc(
     from start: CGPoint,
     to end: CGPoint,
     rx rawX: Double,

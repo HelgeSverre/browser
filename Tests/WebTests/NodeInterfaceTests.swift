@@ -631,6 +631,8 @@ import Web
                   p.title = "changed";
                   customElements.define("x-sample", class extends HTMLElement {});
                   const internals = document.createElement("x-sample").attachInternals();
+                  const svg = name => document.createElementNS("http://www.w3.org/2000/svg", name);
+                  const [root, group] = [svg("svg"), svg("g")];
                   const samples = {
                     setFormValue: internals, clear: internals.states, attachInternals: document.body,
                     popoverTargetAction: document.createElement("input"),
@@ -651,6 +653,14 @@ import Web
                     transferFromImageBitmap: document.createElement("canvas").getContext("bitmaprenderer"),
                     shadowBlur: document.createElement("canvas").getContext("2d"),
                     letterSpacing: new OffscreenCanvas(1, 1).getContext("2d"),
+                    ownerSVGElement: svg("desc"), getCTM: group, getTotalLength: svg("path"),
+                    getComputedTextLength: svg("text"), createSVGPoint: root, viewBox: root,
+                    setOrientToAuto: svg("marker"), gradientUnits: svg("linearGradient"), points: svg("polygon"),
+                    getItem: group.transform.baseVal, consolidate: svg("g").transform.baseVal,
+                    baseVal: root.width, animVal: group.className, unitType: root.createSVGLength(),
+                    value: root.createSVGNumber(), valueAsString: root.createSVGAngle(),
+                    matrix: root.createSVGTransform(), align: root.preserveAspectRatio.baseVal,
+                    numberOfItems: svg("polygon").points,
                   };
                   const failures = [];
                   for (const [member, object] of Object.entries(samples)) {
