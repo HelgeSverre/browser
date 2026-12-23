@@ -184,7 +184,7 @@ extension URL {
     }
 
     /// Whether a tab can open the address. Frames and subresources need a web address.
-    public var isNavigable: Bool { isWebAddress || isGopherAddress }
+    public var isNavigable: Bool { isWebAddress || isGopherAddress || isGeminiAddress }
 
     public func hasSameDocumentURL(as other: URL) -> Bool {
         absoluteString.prefix { $0 != "#" } == other.absoluteString.prefix { $0 != "#" }

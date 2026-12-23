@@ -14,12 +14,6 @@ extension GopherAddress {
 
     private var isImage: Bool { "gIp:".utf8.contains(type) }
 
-    /// The last name in the selector, for a file saved from this address.
-    package var filename: String {
-        let name = String(decoding: selector, as: UTF8.self).split { "/\\:".contains($0) }.last ?? ""
-        return name.contains { $0 != "." } ? String(name) : "Download"
-    }
-
     /// Header fields with the meaning an HTTP response would give this item, so that documents and
     /// downloads treat both alike. Nil asks for more of the body: image items do not name their format.
     func headers(startingWith body: Data, isComplete: Bool) -> [String: String]? {
@@ -33,14 +27,9 @@ extension GopherAddress {
             guard isComplete || body.count >= Self.imagePrefix else { return nil }
             if let type = Self.imageType(body) { return ["Content-Type": type] }
         }
-        let quoted = filename.unicodeScalars.allSatisfy { $0.isASCII && $0.value >= 32 && $0 != "\"" }
-        let name =
-            quoted
-            ? "filename=\"\(filename)\""
-            : "filename*=UTF-8''"
-                + (filename.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")
         return [
-            "Content-Type": "application/octet-stream", "Content-Disposition": "attachment; \(name)",
+            "Content-Type": "application/octet-stream",
+            "Content-Disposition": LineReply.attachment(named: LineReply.filename(in: selector)),
         ]
     }
 

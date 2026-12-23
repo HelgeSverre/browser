@@ -35,13 +35,14 @@ let noteMigrations: [Migration] = [
         history.record(url: URL(string: "gopher://name@example.test/")!, title: "Private")
         #expect(history.value.visits.isEmpty)
         history.record(url: URL(string: "gopher://example.test/1/docs")!, title: "Menu", at: day)
+        history.record(url: URL(string: "gemini://example.test/docs")!, title: "Page", at: day)
         let titles = (1...1_010).map { "Visit \($0)" }
         for title in titles {
             history.record(url: page("read"), title: title, at: day)
         }
         let saved = try JSONEncoder().encode(history.value)
         let restored = try JSONDecoder().decode(BrowsingHistory.self, from: saved)
-        #expect(restored.visits.map(\.title) == titles.reversed() + ["Menu"])
+        #expect(restored.visits.map(\.title) == titles.reversed() + ["Page", "Menu"])
     }
 
     @Test func historyIsReadOnlyUnderALockAndClearingCannotBeUndoneByAQueuedWrite() throws {

@@ -4,8 +4,8 @@ import Foundation
 package enum GopherMenu {
     package enum Target: Equatable, Sendable {
         case item(GopherAddress)
-        /// A web page, which menus spell as an HTML item with the selector `URL:` and its address.
-        case web(URL)
+        /// A page elsewhere, which menus spell as an HTML item with the selector `URL:` and its address.
+        case page(URL)
     }
 
     package struct Line: Equatable, Sendable {
@@ -42,9 +42,10 @@ package enum GopherMenu {
         let selector = fields[1]
         if type == UInt8(ascii: "h"), selector.starts(with: "URL:".utf8) {
             let url = URL(string: String(decoding: selector.dropFirst(4), as: UTF8.self))
-            guard let url, ["http", "https"].contains(url.scheme?.lowercased()), url.host?.isEmpty == false
+            guard let url, ["http", "https", "gemini"].contains(url.scheme?.lowercased()),
+                url.host?.isEmpty == false
             else { return nil }
-            return .web(url)
+            return .page(url)
         }
         guard fields.count >= 4, let port = Int(text(fields[3])) else { return nil }
         return GopherAddress(host: text(fields[2]), port: port, type: type, selector: selector).map(

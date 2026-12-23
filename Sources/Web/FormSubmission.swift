@@ -32,13 +32,13 @@ struct FormSubmission: Sendable {
         let method = Method(button?["formmethod"] ?? form["method"])
         guard method != .dialog else { return nil }
         let action = button?["formaction"] ?? form["action"] ?? ""
-        if documentURL.isGopherAddress, method == .get,
-            let search = Self.gopherSearch(
-                action.isEmpty ? documentURL : URL(string: action, relativeTo: baseURL)?.absoluteURL,
-                entries: entries ?? Self.entries(of: form, submitter: submitter)
+        if documentURL.isGopherAddress || documentURL.isGeminiAddress, method == .get,
+            let answer = Self.answer(
+                to: action.isEmpty ? documentURL : URL(string: action, relativeTo: baseURL)?.absoluteURL,
+                with: entries ?? Self.entries(of: form, submitter: submitter)
             )
         {
-            url = search
+            url = answer
             post = nil
             target = form.navigationTarget(button?["formtarget"])
             return
@@ -67,11 +67,13 @@ struct FormSubmission: Sendable {
         target = form.navigationTarget(button?["formtarget"])
     }
 
-    /// A Gopher search has one string of words, without field names.
-    private static func gopherSearch(_ action: URL?, entries: [FormEntry]) -> URL? {
-        guard let server = action.flatMap(GopherAddress.init), server.isSearch else { return nil }
-        let words = entries.map(\.value).filter { !$0.isEmpty }
-        return server.searching(for: words.joined(separator: " "))?.url
+    /// A Gopher search and a Gemini prompt take one string, without field names.
+    private static func answer(to action: URL?, with entries: [FormEntry]) -> URL? {
+        guard let action else { return nil }
+        let text = entries.map(\.value).filter { !$0.isEmpty }.joined(separator: " ")
+        if action.isGeminiAddress { return action.answering(with: text) }
+        guard let server = GopherAddress(action), server.isSearch else { return nil }
+        return server.searching(for: text)?.url
     }
 
     static func encoding(for form: Node) -> WebTextEncoding {

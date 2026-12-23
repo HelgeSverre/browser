@@ -43,7 +43,7 @@ Sources disagree on `p`: the Gopher-II draft uses it for markup such as TeX, Wik
 
 ## How it fits the browser
 
-**Request.** `GopherAddress` holds the address and `GopherProtocol` the connection, an `NWConnection` behind a `URLProtocol`. That way response collection, downloads, cancellation and the network log work as for HTTP. Dispatch by scheme in [`BrowserSession.navigate`](../../Sources/Networking/BrowserSession.swift), before the HTTP request loop. That loop rejects other schemes, which also stops an HTTP redirect to Gopher. Keep it that way.
+**Request.** `GopherAddress` holds the address and `LineProtocol` the connection, an `NWConnection` behind a `URLProtocol`, shared with [Gemini](gemini.md). That way response collection, downloads, cancellation and the network log work as for HTTP. Dispatch by scheme in [`BrowserSession.navigate`](../../Sources/Networking/BrowserSession.swift), before the HTTP request loop. That loop rejects other schemes, which also stops an HTTP redirect to Gopher. Keep it that way.
 
 **Address.** Take the type and selector from the encoded path plus any `?query`, then percent-decode to bytes, not to a string. Split at the first two tabs. Two traps need tests:
 

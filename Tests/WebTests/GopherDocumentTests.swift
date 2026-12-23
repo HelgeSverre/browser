@@ -54,7 +54,7 @@ struct GopherDocumentTests {
         let requests = Mutex<[String]>([])
         try await withGopherServer { data in
             requests.withLock { $0.append(String(decoding: data, as: UTF8.self)) }
-            return GopherReply(Data("1Found\t/found\texample.test\t70\r\n".utf8))
+            return ServerReply(Data("1Found\t/found\texample.test\t70\r\n".utf8))
         } run: { server in
             let session = BrowserSession()
             let url = try #require(URL(string: server.absoluteString + "7/find"))
@@ -89,7 +89,7 @@ struct GopherDocumentTests {
 
     @Test func anHTMLItemRunsNoScriptAndHasNoOrigin() async throws {
         try await withGopherServer { _ in
-            GopherReply(Data("<title>Before</title><script>document.title = 'After'</script>".utf8))
+            ServerReply(Data("<title>Before</title><script>document.title = 'After'</script>".utf8))
         } run: { server in
             let url = try #require(URL(string: server.absoluteString + "h/page"))
             let page = try await Page.load(url, session: BrowserSession())
@@ -103,7 +103,7 @@ struct GopherDocumentTests {
         let requests = Mutex<[String]>([])
         try await withGopherServer { data in
             requests.withLock { $0.append(String(decoding: data, as: UTF8.self)) }
-            return GopherReply(Data("Local".utf8))
+            return ServerReply(Data("Local".utf8))
         } run: { server in
             let address = server.absoluteString
             try await withLoopbackServer { line, _, _ in

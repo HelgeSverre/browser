@@ -59,6 +59,8 @@ public struct Response: Sendable {
     package fileprivate(set) var crossedOrigin = false
     package fileprivate(set) var isCORS = false
     package fileprivate(set) var isOpaque = false
+    /// The status line, for a response over Gemini.
+    package internal(set) var gemini: GeminiReply?
     package fileprivate(set) var referrer: String?
     package fileprivate(set) var headers: [String: [String]]
 
@@ -284,6 +286,8 @@ public actor BrowserSession {
     var cookieStore: CookieStore
     private let writeCookies: (@Sendable ([Cookie]) -> Bool)?
     private var savedCookies: [Cookie]
+    var knownServers: KnownServers
+    let writeKnownServers: (@Sendable (KnownServers) -> Bool)?
     var automation = SessionAutomationControls()
     private var clientHints = ClientHintStore()
     private let networkHints = NetworkHints()
@@ -324,7 +328,9 @@ public actor BrowserSession {
         isReadOnly: Bool = false,
         persistsLocalStorage: Bool = true,
         savedCookies: [Cookie],
-        writeCookies: (@Sendable ([Cookie]) -> Bool)?
+        writeCookies: (@Sendable ([Cookie]) -> Bool)?,
+        knownServers: KnownServers = KnownServers(),
+        writeKnownServers: (@Sendable (KnownServers) -> Bool)? = nil
     ) {
         let copied = configuration.copy() as! URLSessionConfiguration
         copied.httpShouldSetCookies = false
@@ -338,11 +344,13 @@ public actor BrowserSession {
             isReadOnly: isReadOnly,
             persists: persistsLocalStorage
         )
-        copied.protocolClasses = (copied.protocolClasses ?? []) + [GopherProtocol.self]
+        copied.protocolClasses = (copied.protocolClasses ?? []) + [LineProtocol.self]
         session = URLSession(configuration: copied)
         let restored = CookieStore(restoring: savedCookies)
         cookieStore = restored
         self.writeCookies = writeCookies
+        self.knownServers = knownServers
+        self.writeKnownServers = writeKnownServers
         // Remove cookies that expired between launches, even if this session makes no writes.
         if savedCookies != restored.entries, writeCookies?(restored.entries) == true {
             self.savedCookies = restored.entries
@@ -499,6 +507,14 @@ public actor BrowserSession {
     ) async throws -> Response {
         if url.isGopherAddress, formPost == nil {
             return try await navigateGopher(
+                to: url,
+                requestPolicy: requestPolicy,
+                downloadFolder: downloadFolder,
+                inspector: inspector
+            )
+        }
+        if url.isGeminiAddress, formPost == nil {
+            return try await navigateGemini(
                 to: url,
                 requestPolicy: requestPolicy,
                 downloadFolder: downloadFolder,

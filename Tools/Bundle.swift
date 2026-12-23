@@ -69,6 +69,11 @@ func build(_ configuration: String) throws {
                 "CFBundleTypeRole": "Viewer",
                 "CFBundleURLSchemes": ["gopher"],
             ],
+            [
+                "CFBundleURLName": "Gemini address",
+                "CFBundleTypeRole": "Viewer",
+                "CFBundleURLSchemes": ["gemini"],
+            ],
         ],
         // Explicit HTTP navigations and their resources use URLSession in our own engine.
         "NSAppTransportSecurity": ["NSAllowsArbitraryLoads": true],

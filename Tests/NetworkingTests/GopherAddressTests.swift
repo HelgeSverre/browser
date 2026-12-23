@@ -95,7 +95,7 @@ struct GopherAddressTests {
         #expect(
             lines.map(\.target) == [
                 nil, item("0", "/about?", "example.test"), item("0", "/copy", "mirror.test", 7070),
-                item("1", "", "example.test"), .web(URL(string: "https://example.org/")!), nil, nil, nil, nil,
+                item("1", "", "example.test"), .page(URL(string: "https://example.org/")!), nil, nil, nil, nil,
                 nil,
             ]
         )

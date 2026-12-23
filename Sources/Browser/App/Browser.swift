@@ -49,6 +49,11 @@ final class Browser: NSObject, NSApplicationDelegate {
             title: "Set as Default for Gopher Links…",
             action: #selector(setAsDefaultGopherBrowser(_:))
         ),
+        MenuCommand(
+            menu: .app,
+            title: "Set as Default for Gemini Links…",
+            action: #selector(setAsDefaultGeminiBrowser(_:))
+        ),
         .separator(in: .app),
         MenuCommand(menu: .file, title: "New Window", action: #selector(newBrowserWindow(_:)), key: "n"),
     ]
@@ -130,11 +135,14 @@ final class Browser: NSObject, NSApplicationDelegate {
 
     private static func makeSession(profile: UserProfile) -> BrowserSession {
         let snapshot = profile.openSnapshot("cookies", default: [Cookie]())
+        let servers = profile.openSnapshot("servers", default: KnownServers())
         return BrowserSession(
             storageDirectory: profile.storageDirectory,
             isReadOnly: profile.isReadOnly,
             savedCookies: snapshot.value,
-            writeCookies: snapshot.write
+            writeCookies: snapshot.write,
+            knownServers: servers.value,
+            writeKnownServers: servers.write
         )
     }
 

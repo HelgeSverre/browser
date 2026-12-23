@@ -46,8 +46,8 @@ package func withWebSocketEchoServer(
     }
 }
 
-/// The bytes of a Gopher reply, sent part by part. An open connection waits for the client to close it.
-package struct GopherReply: Sendable {
+/// The bytes of a reply, sent part by part. An open connection waits for the client to close it.
+package struct ServerReply: Sendable {
     let parts: [Data]
     let staysOpen: Bool
 
@@ -55,18 +55,43 @@ package struct GopherReply: Sendable {
         self.parts = parts
         self.staysOpen = staysOpen
     }
+
+    package init(_ text: String) { self.init(Data(text.utf8)) }
 }
 
 /// Serve Gopher on loopback. `reply` gets every byte of the request line, with its line break.
 package func withGopherServer(
     closed: @escaping @Sendable () -> Void = {},
-    reply: @escaping @Sendable (Data) -> GopherReply,
+    reply: @escaping @Sendable (Data) -> ServerReply,
     run: (URL) async throws -> Void
 ) async throws {
-    let parameters = NWParameters.tcp
+    try await withLineServer("gopher", parameters: .tcp, closed: closed, reply: reply, run: run)
+}
+
+/// Serve Gemini on loopback, on a given port to stand in for a server that changed its identity.
+package func withGeminiServer(
+    as identity: LoopbackIdentity = .first,
+    port: Int? = nil,
+    reply: @escaping @Sendable (Data) -> ServerReply,
+    run: (URL) async throws -> Void
+) async throws {
+    let port = port.flatMap { UInt16(exactly: $0) }.flatMap(NWEndpoint.Port.init(rawValue:))
+    let parameters = try identity.parameters()
+    try await withLineServer("gemini", parameters: parameters, port: port ?? .any, reply: reply, run: run)
+}
+
+private func withLineServer(
+    _ scheme: String,
+    parameters: NWParameters,
+    port: NWEndpoint.Port = .any,
+    closed: @escaping @Sendable () -> Void = {},
+    reply: @escaping @Sendable (Data) -> ServerReply,
+    run: (URL) async throws -> Void
+) async throws {
     (parameters.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options)?.noDelay = true
-    let listener = try loopbackListener(on: .any, parameters: parameters)
-    try await withListener(listener, scheme: "gopher", run: run) { connection, queue in
+    parameters.allowLocalEndpointReuse = true
+    let listener = try loopbackListener(on: port, parameters: parameters)
+    try await withListener(listener, scheme: scheme, run: run) { connection, queue in
         connection.start(queue: queue)
         connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, _, _ in
             guard let data else { return connection.cancel() }
@@ -86,7 +111,15 @@ private func send(
     queue: DispatchQueue
 ) {
     guard let part = parts.first else {
-        if !staysOpen { connection.cancel() }
+        if !staysOpen {
+            // The final message closes TLS properly, which tells the client that nothing is missing.
+            connection.send(
+                content: nil,
+                contentContext: .finalMessage,
+                isComplete: true,
+                completion: .contentProcessed { _ in connection.cancel() }
+            )
+        }
         return
     }
     connection.send(

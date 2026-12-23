@@ -11,7 +11,7 @@ struct GopherSessionTests {
         let request = Mutex(Data())
         try await withGopherServer { data in
             request.withLock { $0 = data }
-            return GopherReply(Data("one\r".utf8), Data("\n.\r\n".utf8), Data("two".utf8))
+            return ServerReply(Data("one\r".utf8), Data("\n.\r\n".utf8), Data("two".utf8))
         } run: { server in
             let url = try #require(URL(string: server.absoluteString + "0/a%2F..%2Fb%20?c%23%FF"))
             let response = try await BrowserSession().navigate(to: url)
@@ -26,7 +26,7 @@ struct GopherSessionTests {
     func aMenuEndsAtThePeriodWhenTheServerKeepsTheConnectionOpen() async throws {
         let closed = AsyncStream<Void>.makeStream()
         try await withGopherServer(closed: { closed.continuation.finish() }) { _ in
-            GopherReply(Data("iHello\t\t\t0\r\n.".utf8), Data("\r\n".utf8), staysOpen: true)
+            ServerReply(Data("iHello\t\t\t0\r\n.".utf8), Data("\r\n".utf8), staysOpen: true)
         } run: { url in
             let response = try await BrowserSession().navigate(to: url)
             #expect(response.mimeType == GopherAddress.menuType)
@@ -39,7 +39,7 @@ struct GopherSessionTests {
     func aBinaryItemIsSavedByteForByte() async throws {
         let bytes = Data([0, 0x0D, 0x0A, 0x2E, 0x0D, 0x0A, 0xFF])
         try await withGopherServer { _ in
-            GopherReply(bytes.prefix(3), bytes.dropFirst(3))
+            ServerReply(bytes.prefix(3), bytes.dropFirst(3))
         } run: { server in
             try await withFolder { folder in
                 let session = BrowserSession()
@@ -58,7 +58,7 @@ struct GopherSessionTests {
     func cancellingADownloadClosesTheConnectionAndLeavesNoFile() async throws {
         let closed = AsyncStream<Void>.makeStream()
         try await withGopherServer(closed: { closed.continuation.finish() }) { _ in
-            GopherReply(Data("ab".utf8), staysOpen: true)
+            ServerReply(Data("ab".utf8), staysOpen: true)
         } run: { server in
             try await withFolder { folder in
                 let download = try #require(
@@ -80,7 +80,7 @@ struct GopherSessionTests {
         let requests = Mutex(0)
         try await withGopherServer { _ in
             requests.withLock { $0 += 1 }
-            return GopherReply(Data("x".utf8))
+            return ServerReply(Data("x".utf8))
         } run: { server in
             let session = BrowserSession()
             func load(_ path: String) async throws -> Response {
@@ -107,7 +107,7 @@ struct GopherSessionTests {
     func aRefusedConnectionFails() async throws {
         var closed: URL?
         try await withGopherServer { _ in
-            GopherReply()
+            ServerReply()
         } run: {
             closed = $0
         }

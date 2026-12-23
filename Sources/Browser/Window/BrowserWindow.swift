@@ -12,7 +12,7 @@ import Workspace
 @MainActor
 final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     private(set) weak var browser: Browser?
-    private let session: BrowserSession
+    let session: BrowserSession
     let profile: UserProfile
     private(set) lazy var history = HistoryController(store: profile.history)
     private var historyObservation: Profile.Observation?
@@ -65,6 +65,11 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     private(set) lazy var developer = DeveloperPanelController(window: self)
     /// How the user learns that the selected tab refused an address.
     var onRejectedInput: () -> Void = { NSSound.beep() }
+    /// How the user decides about a server that shows another certificate than before.
+    var confirmServerIdentity:
+        (ServerCertificateChanged, NSWindow, @escaping @MainActor (Bool) -> Void) -> Void = {
+            BrowserWindow.askToTrust($0, in: $1, answer: $2)
+        }
     /// How groups are drawn and where a tab opened from a grouped tab goes.
     var tabStripPreferences = TabStripPreferences() {
         didSet {

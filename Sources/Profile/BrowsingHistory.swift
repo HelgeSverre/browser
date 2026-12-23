@@ -34,7 +34,7 @@ public struct BrowsingHistory: Codable, Equatable, Sendable {
 
 extension URL {
     /// Whether the scheme is one a tab loads pages with, so that the address can be saved.
-    var hasPageScheme: Bool { ["http", "https", "gopher"].contains(scheme?.lowercased()) }
+    var hasPageScheme: Bool { ["http", "https", "gopher", "gemini"].contains(scheme?.lowercased()) }
 }
 
 extension Store where Value == BrowsingHistory {

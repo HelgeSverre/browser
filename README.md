@@ -36,7 +36,7 @@ just screenshot https://example.com/  # Save and open a full-page PNG
 
 Choose **Browser → Set as Default Browser…** in the installed app to open links from other applications in it. macOS asks you to confirm.
 
-The browser also opens `gopher://` addresses. **Browser → Set as Default for Gopher Links…** does the same for links to them.
+The browser also opens `gopher://` and `gemini://` addresses. **Browser → Set as Default for Gopher Links…** and **Set as Default for Gemini Links…** do the same for links to them.
 
 ## Profiles
 

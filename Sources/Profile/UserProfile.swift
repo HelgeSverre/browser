@@ -35,7 +35,7 @@ public enum ProfileLocation: Sendable, Equatable {
             // Retention and clearing apply to every copy of history and cookies, and a withdrawn
             // permission must not return from a backup.
             case .directory(let url):
-                ProfileFiles(directory: url, unarchived: ["history", "cookies", "permissions"])
+                ProfileFiles(directory: url, unarchived: ["history", "cookies", "permissions", "servers"])
             }
         let bookmarks = Self.open("bookmarks", default: BookmarkTree(), migrations: [], files, scheduler)
         let favorites = Self.open("favorites", default: Favorites(), migrations: [], files, scheduler)

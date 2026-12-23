@@ -30,7 +30,7 @@ package struct GopherAddress: Hashable, Sendable {
     /// follows a second tab, is not supported.
     package init?(_ url: URL) {
         guard url.isGopherAddress, url.user == nil, url.password == nil,
-            let host = url.host(percentEncoded: false)
+            let host = url.serverName
         else { return nil }
         let address = url.absoluteString.utf8.prefix { $0 != UInt8(ascii: "#") }
         let authority = address.dropFirst("gopher://".utf8.count)

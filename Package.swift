@@ -170,6 +170,7 @@ let package = Package(
             name: "BrowserTests",
             dependencies: [
                 "Browser", "DOM", "Layout", "Networking", "Automation", "Interface", "Workspace", "Profile",
+                "ConformanceSupport",
             ]
         ),
         .testTarget(

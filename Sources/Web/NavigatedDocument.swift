@@ -30,6 +30,11 @@ enum NavigatedDocument {
         if let address = GopherAddress(response.url) {
             return GopherDocument.content(for: response, at: address)
         }
+        if let reply = response.gemini,
+            let document = GeminiDocument.content(for: response, reply: reply)
+        {
+            return document
+        }
         guard let type = response.mimeType?.trimmingCharacters(in: .whitespaces).lowercased()
         else { return nil }
         if let xml = xmlContentType(type) {
@@ -50,7 +55,7 @@ enum NavigatedDocument {
             return document
         }
         if type.hasPrefix("image/") {
-            return imageDocument(response.url.absoluteString)
+            return imageDocument(response)
         }
         return nil
     }
@@ -122,7 +127,24 @@ enum NavigatedDocument {
         return document
     }
 
-    static func imageDocument(_ source: String) -> Node {
+    /// A document made by the browser, whose own text is added as nodes.
+    static func generatedDocument(_ body: String, style: String = "", titled title: String) -> Node {
+        let document = HTMLParser.parse(
+            "<html><head><meta name=\"color-scheme\" content=\"light dark\"><title></title>"
+                + "<style>\(style)</style></head><body>\(body)</body></html>",
+            scriptingEnabled: false
+        )
+        document.quirksMode = false
+        document.descendants.first { $0.tag == "title" }?.append(Node(tag: "#text", data: title))
+        return document
+    }
+
+    static func imageDocument(_ response: Response) -> Node {
+        // Gopher and Gemini documents may not request the image again. Use the bytes that arrived.
+        let source =
+            response.url.isGopherAddress || response.url.isGeminiAddress
+            ? "data:\(response.mimeType ?? "");base64,\(response.data.base64EncodedString())"
+            : response.url.absoluteString
         let document = HTMLParser.parse(
             "<html><head></head><body><img></body></html>",
             scriptingEnabled: false

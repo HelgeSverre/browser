@@ -14,8 +14,7 @@ enum GopherDocument {
                 ? search(address) : menu(response.data, at: address)
         case "text/plain": text(GopherText.body(response.data))
         case let type? where type.hasPrefix("image/"):
-            // The document may not send a second request for its own bytes.
-            NavigatedDocument.imageDocument("data:\(type);base64,\(response.data.base64EncodedString())")
+            NavigatedDocument.imageDocument(response)
         default: nil
         }
     }
@@ -35,7 +34,11 @@ enum GopherDocument {
 
     private static func menu(_ data: Data, at address: GopherAddress) -> Node {
         let encoding = encoding(of: data)
-        let document = skeleton("<pre></pre>", titled: title(of: address, in: encoding))
+        let document = NavigatedDocument.generatedDocument(
+            "<pre></pre>",
+            style: "pre { white-space: pre-wrap }",
+            titled: title(of: address, in: encoding)
+        )
         document.documentCharset = encoding.documentName
         guard let list = document.descendants.first(where: { $0.tag == "pre" }) else { return document }
         for line in GopherMenu.lines(data) {
@@ -57,22 +60,11 @@ enum GopherDocument {
     }
 
     private static func search(_ address: GopherAddress) -> Node {
-        let document = skeleton(
+        let document = NavigatedDocument.generatedDocument(
             "<form><input type=search name=q aria-label=Search autofocus> <button>Search</button></form>",
             titled: title(of: address, in: .utf8)
         )
         document.documentCharset = WebTextEncoding.utf8.documentName
-        return document
-    }
-
-    private static func skeleton(_ body: String, titled title: String) -> Node {
-        let document = HTMLParser.parse(
-            "<html><head><meta name=\"color-scheme\" content=\"light dark\"><title></title>"
-                + "<style>pre { white-space: pre-wrap }</style></head><body>\(body)</body></html>",
-            scriptingEnabled: false
-        )
-        document.quirksMode = false
-        document.descendants.first { $0.tag == "title" }?.append(Node(tag: "#text", data: title))
         return document
     }
 
@@ -109,7 +101,7 @@ extension GopherMenu.Target {
     fileprivate var url: URL? {
         switch self {
         case .item(let address): address.url
-        case .web(let url): url
+        case .page(let url): url
         }
     }
 }

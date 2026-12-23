@@ -1,6 +1,7 @@
 import AppKit
 
-/// Making this application the one that opens web addresses, and separately Gopher addresses.
+/// Making this application the one that opens web addresses, and separately Gopher and Gemini
+/// addresses.
 extension Browser: NSMenuItemValidation {
     /// Whether macOS sends addresses with `scheme` to this application. Launch Services remembers an
     /// identifier, so another copy of the same bundle counts.
@@ -21,10 +22,14 @@ extension Browser: NSMenuItemValidation {
         Self.requestAddresses(with: ["http", "https"])
     }
 
-    /// A choice of its own: another application may open Gopher links for someone who browses the web
-    /// here, and declining it leaves the web as it is.
+    /// Gopher and Gemini are choices of their own: another application may open those links for someone
+    /// who browses the web here, and declining one leaves the others as they are.
     @objc func setAsDefaultGopherBrowser(_ sender: Any?) {
         Self.requestAddresses(with: ["gopher"])
+    }
+
+    @objc func setAsDefaultGeminiBrowser(_ sender: Any?) {
+        Self.requestAddresses(with: ["gemini"])
     }
 
     private static func requestAddresses(with schemes: [String]) {
@@ -49,6 +54,7 @@ extension Browser: NSMenuItemValidation {
         switch item.action {
         case #selector(setAsDefaultBrowser(_:)): isDefault = Self.isDefaultBrowser
         case #selector(setAsDefaultGopherBrowser(_:)): isDefault = Self.opensAddresses(with: "gopher")
+        case #selector(setAsDefaultGeminiBrowser(_:)): isDefault = Self.opensAddresses(with: "gemini")
         default: return true
         }
         item.state = isDefault ? .on : .off
