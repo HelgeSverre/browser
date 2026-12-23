@@ -1,9 +1,9 @@
-import BrowserTestSupport
 import CoreGraphics
 import Foundation
+import Layout
+import Networking
 import Testing
-
-@testable import Web
+import Web
 
 @Suite("SVG interfaces")
 struct SVGInterfaceTests {
