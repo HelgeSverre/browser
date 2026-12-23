@@ -79,7 +79,7 @@ struct GopherDocumentTests {
                 return
             }
             #expect(navigation.url.absoluteString == url.absoluteString + "%09two%20words")
-            #expect(requests.withLock(\.isEmpty))
+            #expect(requests.withLock { $0.isEmpty })
             let result = try await Page.load(navigation.url, session: session)
             defer { result.close() }
             #expect(requests.withLock { $0 } == ["/find\ttwo words\r\n"])
@@ -119,7 +119,7 @@ struct GopherDocumentTests {
                 let session = BrowserSession()
                 let embedding = try await Page.load(web.appending(path: "embed"), session: session)
                 embedding.close()
-                #expect(requests.withLock(\.isEmpty))
+                #expect(requests.withLock { $0.isEmpty })
                 let page = try await Page.load(web, session: session)
                 defer { page.close() }
                 #expect(page.url.absoluteString == address + "0local")

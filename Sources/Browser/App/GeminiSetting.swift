@@ -20,8 +20,13 @@ enum GeminiSetting {
         let settings = profile.settings
         apply(identities.value, settings.value)
         return [
-            identities.observe { _, new in apply(new, settings.value) },
-            settings.observe { _, new in apply(identities.value, new) },
+            // Weak, or the two stores would keep each other and the profile's lock.
+            identities.observe { [weak settings] _, new in
+                if let settings { apply(new, settings.value) }
+            },
+            settings.observe { [weak identities] _, new in
+                if let identities { apply(identities.value, new) }
+            },
         ]
     }
 }

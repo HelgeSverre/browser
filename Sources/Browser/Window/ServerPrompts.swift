@@ -118,7 +118,7 @@ struct ServerPrompts {
 @MainActor
 final class IdentityForm: NSStackView {
     private let identities: [ClientIdentity]
-    private let menu = NSPopUpButton()
+    private let chooser = NSPopUpButton()
     private let name = NSTextField()
     private let place = NSPopUpButton()
 
@@ -127,19 +127,19 @@ final class IdentityForm: NSStackView {
         super.init(frame: NSRect(x: 0, y: 0, width: 280, height: 96))
         // Add to the menu itself: a pop-up button drops an earlier item with the same title.
         for title in identities.map(\.name) + ["New Identity"] {
-            menu.menu?.addItem(NSMenuItem(title: title, action: nil, keyEquivalent: ""))
+            chooser.menu?.addItem(NSMenuItem(title: title, action: nil, keyEquivalent: ""))
         }
-        menu.selectItem(at: 0)
-        menu.target = self
-        menu.action = #selector(menuChanged)
-        menu.setAccessibilityLabel("Identity")
+        chooser.selectItem(at: 0)
+        chooser.target = self
+        chooser.action = #selector(menuChanged)
+        chooser.setAccessibilityLabel("Identity")
         name.placeholderString = "Name the server will see"
         name.setAccessibilityLabel("Name of the new identity")
         place.addItems(withTitles: ["Use on this page and those below it", "Use on the whole server"])
         place.setAccessibilityLabel("Where to use the identity")
         orientation = .vertical
         alignment = .leading
-        for view in [menu, name, place] {
+        for view in [chooser, name, place] {
             addArrangedSubview(view)
             view.widthAnchor.constraint(equalToConstant: 280).isActive = true
         }
@@ -149,7 +149,8 @@ final class IdentityForm: NSStackView {
     required init?(coder: NSCoder) { nil }
 
     private var selected: ClientIdentity? {
-        identities.indices.contains(menu.indexOfSelectedItem) ? identities[menu.indexOfSelectedItem] : nil
+        identities.indices.contains(chooser.indexOfSelectedItem)
+            ? identities[chooser.indexOfSelectedItem] : nil
     }
 
     @objc private func menuChanged() { name.isEnabled = selected == nil }

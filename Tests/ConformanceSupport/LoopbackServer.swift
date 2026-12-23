@@ -70,6 +70,7 @@ package struct ServerReply: Sendable {
 package func withGopherServer(
     closed: @escaping @Sendable () -> Void = {},
     reply: @escaping @Sendable (Data) -> ServerReply,
+    isolation: isolated (any Actor)? = #isolation,
     run: (URL) async throws -> Void
 ) async throws {
     try await withLineServer("gopher", parameters: .tcp, closed: closed, reply: reply, run: run)
@@ -84,6 +85,7 @@ package func withGeminiServer(
     maximumTLS version: tls_protocol_version_t = .TLSv13,
     client: (@Sendable (Data) -> Void)? = nil,
     reply: @escaping @Sendable (Data) -> ServerReply,
+    isolation: isolated (any Actor)? = #isolation,
     run: (URL) async throws -> Void
 ) async throws {
     let port = port.flatMap { UInt16(exactly: $0) }.flatMap(NWEndpoint.Port.init(rawValue:))
@@ -121,6 +123,7 @@ private func withLineServer(
     port: NWEndpoint.Port = .any,
     closed: @escaping @Sendable () -> Void = {},
     reply: @escaping @Sendable (Data) -> ServerReply,
+    isolation: isolated (any Actor)? = #isolation,
     run: (URL) async throws -> Void
 ) async throws {
     (parameters.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options)?.noDelay = true
@@ -192,6 +195,7 @@ private func echo(on connection: NWConnection) {
 private func withListener(
     _ listener: NWListener,
     scheme: String,
+    isolation: isolated (any Actor)? = #isolation,
     run: (URL) async throws -> Void,
     accept: @escaping @Sendable (NWConnection, DispatchQueue) -> Void
 ) async throws {
