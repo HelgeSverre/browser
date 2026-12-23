@@ -389,6 +389,19 @@ public final class JSObject: CustomStringConvertible {
     /// Own `length`, `name` and `prototype` properties of a function that have
     /// not yet been materialized into `storage`. Bits: 1 length, 2 name, 4 prototype.
     private var lazyFunctionBits: UInt8 = 0
+    /// A built-in whose call a compiled call site carries out itself, so that the arguments
+    /// of the function it calls go straight into that function's registers.
+    enum Forwarding: UInt8 {
+        case none
+        /// `Function.prototype.call`.
+        case call
+        /// `Function.prototype.apply`.
+        case apply
+        /// `Reflect.apply`.
+        case reflectApply
+    }
+    /// Shares the padding before `lazyBuiltinLength`.
+    var forwarding = Forwarding.none
     /// Packed into the padding before `lazyFunctionSequenceBase` so `JSObject` size does not grow.
     private var lazyBuiltinLength: UInt16 = 0
     private var lazyFunctionSequenceBase: Int32 = 0

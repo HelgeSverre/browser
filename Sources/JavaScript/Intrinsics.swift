@@ -34,8 +34,13 @@ extension JSInterpreter {
         return function
     }
 
-    func method(_ object: JSObject, _ name: String, _ length: Int, _ body: @escaping JSBuiltinBody) {
-        object.defineOwn(name, .hidden(.object(makeBuiltin(name, length, body))))
+    @discardableResult
+    func method(_ object: JSObject, _ name: String, _ length: Int, _ body: @escaping JSBuiltinBody)
+        -> JSObject
+    {
+        let function = makeBuiltin(name, length, body)
+        object.defineOwn(name, .hidden(.object(function)))
+        return function
     }
 
     func getter(_ object: JSObject, _ name: String, _ body: @escaping JSBuiltinBody) -> JSObject {
@@ -758,7 +763,7 @@ extension JSInterpreter {
                 this: arguments.at(0),
                 Array(arguments.dropFirst())
             )
-        }
+        }.forwarding = .call
         method(functionPrototype, "apply", 2) { interpreter, this, arguments, _ in
             let function = try interpreter.requireCallable(this, "Function.prototype.apply")
             if JSInterpreter.isNullish(arguments.at(1)) {
@@ -769,7 +774,7 @@ extension JSInterpreter {
                 this: arguments.at(0),
                 try interpreter.list(fromArrayLike: arguments.at(1))
             )
-        }
+        }.forwarding = .apply
         method(functionPrototype, "bind", 1) { interpreter, this, arguments, _ in
             guard case .object(let target) = this, target.callable != nil else {
                 throw JSError.type("Function.prototype.bind requires a function")

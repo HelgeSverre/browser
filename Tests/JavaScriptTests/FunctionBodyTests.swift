@@ -135,6 +135,51 @@ struct FunctionBodyTests {
         )
     }
 
+    @Test("call, apply, Reflect.apply and bound functions pass on their arguments", arguments: [false, true])
+    func forwardedCalls(traced: Bool) throws {
+        let context = JSContext()
+        if traced { context.enableSourceTracking() }
+        let result = try context.evaluate(
+            """
+            (function () {
+              const out = [];
+              function add(a, b) { return (this && this.base || 0) + a + b; }
+              const holder = { base: 1 };
+              function strictThis() { 'use strict'; return typeof this; }
+              function sloppyThis() { return typeof this; }
+              function count() { return arguments.length; }
+              function rest(...r) { return r.join('+'); }
+              let log = [];
+              const t = (tag, v) => { log.push(tag); return v; };
+              out.push(add.call(t('t', holder), t('a', 1), t('b', 2), t('c', 3)) + log.join('')); log = [];
+              out.push([add.apply(t('t', holder), [t('a', 1), t('b', 2)]), add.apply(holder, [1]), add.apply(holder), add.apply(holder, null), add.apply(null, [1, 2])].join('/') + log.join('')); log = [];
+              out.push([Reflect.apply(t('f', add), t('t', holder), [t('a', 1), t('b', 2)]), Reflect.apply(add, undefined, { length: 2, 0: 5, 1: 6 })].join('/') + log.join('')); log = [];
+              const bound = add.bind(holder, 10), twice = bound.bind(null, 20), full = add.bind(holder, 1, 2, 3);
+              out.push([bound(1), bound(), twice(), twice(99), full(4)].join('/'));
+              out.push([strictThis.call(1), sloppyThis.call(1), strictThis.call(), sloppyThis.call(), strictThis.apply(null, []), Reflect.apply(sloppyThis, 's', [])].join('/'));
+              out.push([count.call(null, 1, 2, 3), count.apply(null, [1, 2]), Reflect.apply(count, null, [1]), rest.call(null, 1, 2), rest.apply(null, [3, 4]), Reflect.apply(rest, null, [5, 6]), count.bind(null, 1)(2, 3)].join('/'));
+              out.push([Math.max.call(null, 1, 5, 3), Math.max.apply(null, [4, 2]), Array.prototype.slice.call([1, 2, 3], 1).join(''), Object.prototype.hasOwnProperty.call(holder, 'base')].join('/'));
+              const name = f => { try { return f(); } catch (e) { return e.name[0]; } };
+              class K { constructor() { this.v = 1; } }
+              out.push([() => Function.prototype.call.call(1), () => add.apply(holder, 5), () => Reflect.apply(1, null, []), () => Reflect.apply(add, null), () => Reflect.apply(add, null, 3), () => K.call({}), () => K.apply({}, []), () => Reflect.apply(K, {}, []), () => K.bind(null)()].map(name).join(''));
+              let self = function (n) { self = null; return n + 1; };
+              out.push(self.call(null, 1)); self = function (n) { self = null; return n + 2; }; out.push(Reflect.apply(self, null, [1]));
+              const original = Function.prototype.call; Function.prototype.call = function () { return 'patched'; };
+              try { out.push(add.call(holder, 1, 2)); } finally { Function.prototype.call = original; } out.push(add.call(holder, 1, 2));
+              out.push([add.apply(holder, [, 2]), add.apply(holder, [...[1, 2]]), count.apply(null, { get length() { log.push('L'); return 1; }, get 0() { log.push('0'); return 7; } })].join('/') + log.join(''));
+              function down() { return down.call(null); }
+              out.push(name(down));
+              return out.join();
+            })()
+            """
+        )
+        #expect(
+            result.description
+                == "4tabc,4/NaN/NaN/NaN/3tab,4/11ftab,12/NaN/31/31/4,number/object/undefined/object/object/object,"
+                + "3/2/1/1+2/3+4/5+6/3,5/4/23/true,TTTTTTTTT,2,3,patched,4,NaN/4/1L0,R"
+        )
+    }
+
     @Test("Array access follows integrity levels and prototype changes", arguments: [false, true])
     func arrays(traced: Bool) throws {
         let context = JSContext()
