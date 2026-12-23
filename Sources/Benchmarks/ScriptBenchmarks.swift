@@ -169,7 +169,116 @@ enum ScriptBenchmarks {
         ),
         bytecodeMachine("js.bytecode-switch", dispatch: "switch"),
         bytecodeMachine("js.bytecode-table", dispatch: "table"),
+        // A closure reads and writes variables of the two functions around it.
+        ScriptWorkload(
+            name: "js.captured-variables",
+            source: """
+                (function () {
+                    var a = 1, b = 2, sum = 0;
+                    function outer() {
+                        var c = 3;
+                        function inner() { sum = sum + a + b + c; c = c + 1; }
+                        for (var i = 0; i < 100; i++) inner();
+                        return c;
+                    }
+                    return function () {
+                        sum = 0;
+                        var last = 0;
+                        for (var n = 0; n < 40; n++) last = outer();
+                        return sum + last;
+                    };
+                })()
+                """,
+            expected: 40 * (100 * 3 + (3 + 102) * 100 / 2) + 103
+        ),
+        stringIndex,
+        // Eight objects of two shapes share one read site for each property and method.
+        ScriptWorkload(
+            name: "js.property-lookup",
+            source: """
+                (function () {
+                    function Shape(kind, w, h) { this.kind = kind; this.w = w; this.h = h; }
+                    Shape.prototype.area = function () { return this.w * this.h; };
+                    var shapes = [];
+                    for (var i = 0; i < 8; i++) {
+                        var shape = new Shape(i, i + 1, 2);
+                        if (i & 1) shape.label = "odd";
+                        shapes.push(shape);
+                    }
+                    return function () {
+                        var sum = 0;
+                        for (var n = 0; n < 250; n++) {
+                            for (var i = 0; i < shapes.length; i++) {
+                                var s = shapes[i];
+                                sum += s.w + s.h + s.kind + s.area();
+                            }
+                        }
+                        return sum;
+                    };
+                })()
+                """,
+            expected: 250 * (36 + 16 + 28 + 72)
+        ),
+        // One function called through `Reflect.apply`, `call`, `apply` and a bound function.
+        ScriptWorkload(
+            name: "js.indirect-calls",
+            source: """
+                (function () {
+                    function add(a, b) { return this.base + a + b; }
+                    var holder = { base: 1 };
+                    var bound = add.bind(holder, 2);
+                    return function () {
+                        var sum = 0;
+                        for (var i = 0; i < 1000; i++) {
+                            sum += Reflect.apply(add, holder, [i, 1]);
+                            sum += add.call(holder, i, 2);
+                            sum += add.apply(holder, [i, 3]);
+                            sum += bound(i);
+                        }
+                        return sum;
+                    };
+                })()
+                """,
+            expected: 4 * (999 * 1000 / 2) + 12 * 1000
+        ),
+        // Each node is in a cycle with itself and holds an array. One in fifty outlives the run.
+        ScriptWorkload(
+            name: "js.object-churn",
+            source: """
+                (function () {
+                    var keep = [];
+                    for (var i = 0; i < 2000; i++) {
+                        var node = { id: i, items: [i, i + 1], next: null };
+                        node.self = node;
+                        if (i % 50 === 0) keep.push(node);
+                    }
+                    return keep.length;
+                })
+                """,
+            expected: 40
+        ),
     ]
+
+    /// Reads every UTF-16 code unit of a string that holds characters outside ASCII.
+    private static var stringIndex: ScriptWorkload {
+        let piece = "a\u{e9}\u{65e5}\u{672c}x-"
+        let text = (0..<256).map { piece + String($0) }.joined()
+        return ScriptWorkload(
+            name: "js.string-index",
+            source: """
+                (function () {
+                    var text = "";
+                    for (var i = 0; i < 256; i++) text += "\(piece)" + i;
+                    return function () {
+                        var sum = 0;
+                        for (var i = 0; i < text.length; i++) sum = (sum + text.charCodeAt(i)) & 65535;
+                        return sum;
+                    };
+                })()
+                """,
+            expected: text.utf16.reduce(0) { ($0 + Int($1)) & 65535 }
+        )
+    }
 
     /// A small register machine decodes masked bytes, then reaches its registers through
     /// helper closures. Each run executes 1,204 instructions, through a `switch` or a table
