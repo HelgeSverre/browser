@@ -93,6 +93,10 @@ package struct MouseEventDetails: Sendable {
     package var movementX = 0.0
     package var movementY = 0.0
     package var modifiers = DOMEventModifiers()
+    /// When the input happened. Nil for an event that no native input caused.
+    package var time: ContinuousClock.Instant?
+    /// Earlier moves, oldest first, that this one replaced while they waited for the document.
+    package var mergedMoves: [MouseEventDetails] = []
 
     package init() {}
 }
@@ -128,6 +132,13 @@ package struct PointerEventDetails: Sendable {
     package var isPrimary = false
 
     package init() {}
+
+    /// Pointer Events §4.2. A click from a keyboard or a script comes from no pointer.
+    package static var withoutPointer: PointerEventDetails {
+        var details = PointerEventDetails()
+        details.pointerId = -1
+        return details
+    }
 }
 
 package struct KeyboardEventDetails: Sendable {
@@ -139,6 +150,8 @@ package struct KeyboardEventDetails: Sendable {
     package var isRepeat = false
     package var isComposing = false
     package var modifiers = DOMEventModifiers()
+    /// When the key moved. Nil for a key that no native input caused.
+    package var time: ContinuousClock.Instant?
 
     package init(key: String, code: String) {
         self.key = key
@@ -235,12 +248,14 @@ public final class DOMEvent {
     public private(set) var type: String
     public private(set) var bubbles: Bool
     public private(set) var cancelable: Bool
-    package let created = ContinuousClock.now
+    /// DOM §2.5. The time of the input that caused the event, or else of its creation.
+    package var created = ContinuousClock.now
     package var composed = false
     package var isTrusted = true
     package var initialized = true
     fileprivate var path: [EventPathItem] = []
     fileprivate var dispatchObjects: [AnyObject] = []
+    private var samples: [DOMEvent]?
     package var mouse: MouseEventDetails?
     package var wheel: WheelEventDetails?
     package var pointer: PointerEventDetails?
@@ -311,6 +326,36 @@ public final class DOMEvent {
     /// even if no listener has saved a reference to it.
     package func retainDuringDispatch(_ object: AnyObject) {
         if dispatching { dispatchObjects.append(object) }
+    }
+
+    /// Pointer Events §4.3. The samples that a trusted pointermove stands for, ending with its own.
+    package func coalescedEvents() -> [DOMEvent] {
+        guard isTrusted, type == "pointermove", let mouse else { return [] }
+        let events = samples ?? Self.samples(of: mouse).map(sample)
+        samples = events
+        for event in events { event.target = target }
+        return events
+    }
+
+    private static func samples(of mouse: MouseEventDetails) -> [MouseEventDetails] {
+        var last = mouse
+        last.mergedMoves = []
+        if let previous = mouse.mergedMoves.last {
+            last.movementX = mouse.clientX - previous.clientX
+            last.movementY = mouse.clientY - previous.clientY
+        }
+        return mouse.mergedMoves + [last]
+    }
+
+    private func sample(_ mouse: MouseEventDetails) -> DOMEvent {
+        let event = DOMEvent(type: type)
+        event.created = mouse.time ?? created
+        event.composed = composed
+        event.mouse = mouse
+        event.mouse?.button = -1
+        event.mouse?.detail = 0
+        event.pointer = pointer
+        return event
     }
 
     /// DOM's legacy event initialization keeps the original timestamp and composed flag.

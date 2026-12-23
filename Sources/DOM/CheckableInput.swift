@@ -133,6 +133,8 @@ extension Node {
         event.composed = true
         event.isTrusted = source?.isTrusted ?? false
         event.mouse = source?.mouse ?? MouseEventDetails()
+        event.pointer = source?.pointer ?? .withoutPointer
+        if let source { event.created = source.created }
         if !event.isTrusted { event.mouse?.detail = 0 }
         try dispatchEvent(event)
     }
