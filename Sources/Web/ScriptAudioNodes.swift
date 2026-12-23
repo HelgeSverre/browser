@@ -13,6 +13,21 @@ final class ScriptAudioNodeState: ScriptEventTarget {
         case constant
         case oscillator
         case bufferSource
+        case splitter
+        case compressor
+        case biquad
+        case iir
+        case analyser
+        case shaper
+        case delay
+        case stereoPanner
+        case panner
+        case convolver
+
+        /// The processing of these nodes is defined for mono and stereo only.
+        var isStereoBound: Bool {
+            self == .compressor || self == .stereoPanner || self == .panner || self == .convolver
+        }
 
         var isSource: Bool { self == .constant || self == .oscillator || self == .bufferSource }
     }
@@ -24,10 +39,16 @@ final class ScriptAudioNodeState: ScriptEventTarget {
     let outputs: Int
     let target = DOMEventTarget()
     let listeners: ScriptEventListeners
-    fileprivate var params: [JSObject] = []
-    /// The stream of a MediaStream destination or the buffer of a buffer source.
-    fileprivate var attachment: JSObject?
-    fileprivate var hasSetBuffer = false
+    fileprivate(set) var params: [JSObject] = []
+    /// The stream of a MediaStream destination, the buffer of a buffer source or
+    /// convolver, or the curve of a wave shaper.
+    var attachment: JSObject?
+    /// Buffer sources and wave shapers accept one attachment only.
+    var hasSetAttachment = false
+    /// Whether a convolver scales the next impulse response to an even loudness.
+    var normalizesResponse = true
+    /// The analysis that script reads from an AnalyserNode.
+    let spectrum: AudioSpectrum?
 
     init(
         _ kind: Kind,
@@ -42,6 +63,7 @@ final class ScriptAudioNodeState: ScriptEventTarget {
         self.context = context
         self.inputs = inputs
         self.outputs = outputs
+        spectrum = kind == .analyser ? AudioSpectrum() : nil
         listeners = events.listeners.forSingleTarget()
     }
 
@@ -59,7 +81,7 @@ final class ScriptAudioNodeState: ScriptEventTarget {
         attachment = nil
     }
 
-    fileprivate static func require(
+    static func require(
         _ receiver: JSValue,
         where matches: (Kind) -> Bool = { _ in true }
     ) throws -> (object: JSObject, state: ScriptAudioNodeState) {
@@ -69,7 +91,7 @@ final class ScriptAudioNodeState: ScriptEventTarget {
         return (object, state)
     }
 
-    fileprivate func edit<Result>(_ body: (inout AudioGraph) throws -> Result) rethrows -> Result {
+    func edit<Result>(_ body: (inout AudioGraph) throws -> Result) rethrows -> Result {
         node.graph.synchronize()
         return try node.graph.withGraph(body)
     }
@@ -78,6 +100,14 @@ final class ScriptAudioNodeState: ScriptEventTarget {
 
     fileprivate func setChannelCount(_ count: Int) throws {
         switch kind {
+        case .splitter:
+            guard count == outputs else {
+                throw JSHostException("InvalidStateError", "A splitter has one channel for each output")
+            }
+        case let kind where kind.isStereoBound:
+            guard (1...2).contains(count) else {
+                throw JSHostException("NotSupportedError", "The channel count must be 1 or 2")
+            }
         case .merger:
             guard count == 1 else {
                 throw JSHostException("InvalidStateError", "A merger input always has one channel")
@@ -100,21 +130,31 @@ final class ScriptAudioNodeState: ScriptEventTarget {
     fileprivate func setChannelCountMode(_ mode: AudioGraph.ChannelCountMode) throws {
         let isFixed =
             switch kind {
-            case .merger, .destination(_, isFixed: true): true
+            case .merger, .splitter, .destination(_, isFixed: true): true
             default: false
             }
         guard !isFixed || mode == .explicit else {
             throw JSHostException("InvalidStateError", "The channel count mode of this node is fixed")
         }
+        guard !kind.isStereoBound || mode != .max else {
+            throw JSHostException("NotSupportedError", "This node has at most two channels")
+        }
         edit { $0[channels: node.id].mode = mode }
+    }
+
+    fileprivate func setChannelInterpretation(_ interpretation: AudioGraph.ChannelInterpretation) throws {
+        guard kind != .splitter || interpretation == .discrete else {
+            throw JSHostException("InvalidStateError", "A splitter always keeps its channels apart")
+        }
+        edit { $0[channels: node.id].interpretation = interpretation }
     }
 }
 
 /// Script-visible state of one AudioParam. It keeps the owning graph node.
-private final class ScriptAudioParam {
+final class ScriptAudioParam {
     let node: ScriptAudioNode
     let id: AudioGraph.ParamID
-    /// Buffer sources read their parameters once per quantum.
+    /// Some nodes read their parameters once per quantum.
     let hasFixedRate: Bool
 
     init(node: ScriptAudioNode, index: Int, hasFixedRate: Bool) {
@@ -147,22 +187,49 @@ private final class ScriptAudioParam {
             throw JSHostException("NotSupportedError", "The event overlaps a value curve")
         }
     }
+
+    func setValue(_ value: Float) throws {
+        try update { param, now in
+            param.current = value
+            try param.timeline.setValue(value, at: now)
+        }
+    }
 }
 
 /// Creates the AudioNode interfaces of a realm and the nodes themselves.
 final class ScriptAudioNodes {
     typealias Kind = ScriptAudioNodeState.Kind
 
-    static let factories: [(name: String, kind: Kind)] = [
-        ("createGain", .gain),
-        ("createChannelMerger", .merger),
-        ("createConstantSource", .constant),
-        ("createOscillator", .oscillator),
-        ("createBufferSource", .bufferSource),
+    static let factories: [(name: String, length: Int, kind: Kind)] = [
+        ("createGain", 0, .gain),
+        ("createChannelMerger", 0, .merger),
+        ("createChannelSplitter", 0, .splitter),
+        ("createConstantSource", 0, .constant),
+        ("createOscillator", 0, .oscillator),
+        ("createBufferSource", 0, .bufferSource),
+        ("createDynamicsCompressor", 0, .compressor),
+        ("createBiquadFilter", 0, .biquad),
+        ("createIIRFilter", 2, .iir),
+        ("createAnalyser", 0, .analyser),
+        ("createWaveShaper", 0, .shaper),
+        ("createDelay", 0, .delay),
+        ("createStereoPanner", 0, .stereoPanner),
+        ("createPanner", 0, .panner),
+        ("createConvolver", 0, .convolver),
     ]
 
-    private weak var bridge: ScriptBridge?
+    /// The arguments that decide the structure of a node. A factory method takes
+    /// them directly, and a constructor from its options.
+    struct Structure {
+        var inputs: Int?
+        var outputs: Int?
+        var maximumDelay: Double?
+        var transfer: AudioTransferFunction?
+    }
+
+    private(set) weak var bridge: ScriptBridge?
     private let paramPrototype: JSObject
+    private let listenerPrototype: JSObject
     let destinationPrototype: JSObject
     private var prototypes: [(kind: Kind, prototype: JSObject)] = []
 
@@ -170,6 +237,7 @@ final class ScriptAudioNodes {
         self.bridge = bridge
         let context = bridge.context
         paramPrototype = Self.installParam(in: context)
+        listenerPrototype = Self.installListener(in: context)
         let node = Self.installNode(in: context, inheriting: bridge.events.targetPrototype)
         let source = Self.installScheduledSource(in: context, inheriting: node)
         destinationPrototype = context.installHostInterface("AudioDestinationNode", inheriting: node) {
@@ -185,27 +253,29 @@ final class ScriptAudioNodes {
             return state.attachment.map(JSValue.object) ?? .undefined
         }
         let gain = install("GainNode", .gain, in: context, inheriting: node)
-        Self.installParams(["gain"], of: .gain, on: gain)
+        Self.installParams(of: .gain, on: gain)
         _ = install("ChannelMergerNode", .merger, in: context, inheriting: node)
         let constant = install("ConstantSourceNode", .constant, in: context, inheriting: source)
-        Self.installParams(["offset"], of: .constant, on: constant)
+        Self.installParams(of: .constant, on: constant)
         let oscillator = install("OscillatorNode", .oscillator, in: context, inheriting: source)
-        Self.installParams(["frequency", "detune"], of: .oscillator, on: oscillator)
+        Self.installParams(of: .oscillator, on: oscillator)
         Self.installOscillatorType(on: oscillator, in: context)
         let buffer = install("AudioBufferSourceNode", .bufferSource, in: context, inheriting: source)
-        Self.installParams(["playbackRate", "detune"], of: .bufferSource, on: buffer)
+        Self.installParams(of: .bufferSource, on: buffer)
         Self.installBufferSource(on: buffer, in: context)
+        installEffects(in: context, inheriting: node)
     }
 
     // MARK: Creation
 
-    private func install(
+    func install(
         _ name: String,
         _ kind: Kind,
         in context: JSContext,
         inheriting parent: JSObject
     ) -> JSHostInterface {
-        let interface = context.installHostInterface(name, length: 1, inheriting: parent) {
+        let length = kind == .iir ? 2 : 1
+        let interface = context.installHostInterface(name, length: length, inheriting: parent) {
             [weak self] object, arguments in
             guard let self, let bridge else { throw JSError.host("\(name) realm closed") }
             guard case .object(let owner) = try arguments.required(0),
@@ -213,7 +283,8 @@ final class ScriptAudioNodes {
                 kind != .stream || audio.graph is ScriptWebAudioContext
             else { throw JSError.type("\(name) requires an audio context") }
             let options = try ScriptAudioOptions(arguments.optional(1), in: bridge.context)
-            try initialize(object, kind, in: owner, audio.graph, options: options, bridge)
+            let structure = try Self.structure(of: kind, options: options)
+            try initialize(object, kind, in: owner, audio, options: options, structure, bridge)
         }
         prototypes.append((kind, interface.prototype))
         return interface
@@ -225,9 +296,9 @@ final class ScriptAudioNodes {
             let prototype = prototypes.first(where: { $0.kind == kind })?.prototype
         else { throw JSError.host("AudioContext realm closed") }
         let object = bridge.context.makeHostObject(prototype: prototype)
-        let inputs = kind == .merger ? try arguments.optional(0).map(bridge.context.audioUnsignedLong) : nil
+        let structure = try Self.structure(of: kind, arguments: arguments, in: bridge.context)
         let options = try ScriptAudioOptions(nil, in: bridge.context)
-        try initialize(object, kind, in: owner, audio.graph, options: options, inputs: inputs, bridge)
+        try initialize(object, kind, in: owner, audio, options: options, structure, bridge)
         return object
     }
 
@@ -235,12 +306,14 @@ final class ScriptAudioNodes {
         _ object: JSObject,
         _ kind: Kind,
         in owner: JSObject,
-        _ graph: ScriptAudioGraph,
+        _ audio: ScriptAudioContextState,
         options: ScriptAudioOptions,
-        inputs: Int? = nil,
+        _ structure: Structure,
         _ bridge: ScriptBridge
     ) throws {
+        let graph = audio.graph
         var inputCount = kind.isSource ? 0 : 1
+        var outputCount = kind == .stream ? 0 : 1
         let node: ScriptAudioNode
         switch kind {
         case .destination: throw JSError.type("An AudioDestinationNode cannot be created")
@@ -251,7 +324,7 @@ final class ScriptAudioNodes {
             node = live.makeDestination()
         case .gain: node = ScriptAudioNode(.gain, in: graph, inputs: 1, params: [.init(default: 1)])
         case .merger:
-            inputCount = try inputs ?? options.unsignedLong("numberOfInputs") ?? 6
+            inputCount = structure.inputs ?? 6
             guard (1...ScriptAudioBuffer.maximumChannelCount).contains(inputCount) else {
                 throw JSHostException("IndexSizeError", "The number of inputs must be from 1 to 32")
             }
@@ -274,34 +347,84 @@ final class ScriptAudioNodes {
                     .init(default: 0, isCompound: true, isAudioRate: false),
                 ]
             )
+        case .splitter:
+            outputCount = structure.outputs ?? 6
+            guard (1...ScriptAudioBuffer.maximumChannelCount).contains(outputCount) else {
+                throw JSHostException("IndexSizeError", "The number of outputs must be from 1 to 32")
+            }
+            node = ScriptAudioNode(
+                .splitter,
+                in: graph,
+                inputs: 1,
+                channels: .init(count: outputCount, mode: .explicit, interpretation: .discrete)
+            )
+        case .compressor, .biquad, .iir, .analyser, .shaper, .delay, .stereoPanner, .panner, .convolver:
+            node = try Self.makeEffect(kind, structure, in: graph)
         }
         let state = ScriptAudioNodeState(
             kind,
             node: node,
             context: owner,
             inputs: inputCount,
-            outputs: kind == .stream ? 0 : 1,
+            outputs: outputCount,
             events: bridge.events
         )
         try apply(options, to: state, in: bridge.context)
         if let source = node as? ScriptWebAudioDestinationSource {
             state.attachment = try ScriptMedia.makeLocalStream(kind: .audio, source: source, in: bridge)
         }
-        state.params = Self.paramNames(of: kind).indices.map { index in
-            let param = bridge.context.makeHostObject(prototype: paramPrototype)
-            param.hostState = ScriptAudioParam(node: node, index: index, hasFixedRate: kind == .bufferSource)
-            return param
+        if kind == .panner, let listener = try listener(of: audio).hostState as? ScriptAudioListener {
+            state.edit { $0.setListener(listener.node.id, of: node.id) }
         }
+        state.params = makeParams(
+            Self.paramNames(of: kind).count,
+            of: node,
+            hasFixedRate: kind == .bufferSource || kind == .compressor,
+            in: bridge.context
+        )
         object.hostState = state
     }
 
-    private static func paramNames(of kind: Kind) -> [String] {
+    private func makeParams(
+        _ count: Int,
+        of node: ScriptAudioNode,
+        hasFixedRate: Bool = false,
+        in context: JSContext
+    ) -> [JSObject] {
+        (0..<count).map { index in
+            let param = context.makeHostObject(prototype: paramPrototype)
+            param.hostState = ScriptAudioParam(node: node, index: index, hasFixedRate: hasFixedRate)
+            return param
+        }
+    }
+
+    /// The listener of a context, created when script or a panner first needs it.
+    func listener(of audio: ScriptAudioContextState) throws -> JSObject {
+        if let listener = audio.listener { return listener }
+        guard let bridge else { throw JSError.host("AudioContext realm closed") }
+        let node = Self.makeListener(in: audio.graph)
+        let listener = bridge.context.makeHostObject(prototype: listenerPrototype)
+        listener.hostState = ScriptAudioListener(
+            node: node,
+            params: makeParams(ScriptAudioListener.paramNames.count, of: node, in: bridge.context)
+        )
+        audio.listener = listener
+        return listener
+    }
+
+    static func paramNames(of kind: Kind) -> [String] {
         switch kind {
         case .gain: ["gain"]
         case .constant: ["offset"]
         case .oscillator: ["frequency", "detune"]
         case .bufferSource: ["playbackRate", "detune"]
-        case .destination, .stream, .merger: []
+        case .compressor: ["threshold", "knee", "ratio", "attack", "release"]
+        case .biquad: ["frequency", "detune", "Q", "gain"]
+        case .delay: ["delayTime"]
+        case .stereoPanner: ["pan"]
+        case .panner:
+            ["positionX", "positionY", "positionZ", "orientationX", "orientationY", "orientationZ"]
+        case .destination, .stream, .merger, .splitter, .iir, .analyser, .shaper, .convolver: []
         }
     }
 
@@ -319,7 +442,7 @@ final class ScriptAudioNodes {
         )
         if let count { try state.setChannelCount(count) }
         if let mode { try state.setChannelCountMode(mode) }
-        if let interpretation { state.edit { $0[channels: state.node.id].interpretation = interpretation } }
+        if let interpretation { try state.setChannelInterpretation(interpretation) }
         for (index, name) in Self.paramNames(of: state.kind).enumerated() {
             guard let value = try options.float(name) else { continue }
             let id = AudioGraph.ParamID(node: state.node.id, index: index)
@@ -357,12 +480,13 @@ final class ScriptAudioNodes {
                 }
             }
         }
+        try Self.applyEffectOptions(options, to: state, in: context)
     }
 
     // MARK: AudioParam
 
-    private static func installParams(_ names: [String], of kind: Kind, on interface: JSHostInterface) {
-        for (index, name) in names.enumerated() {
+    static func installParams(of kind: Kind, on interface: JSHostInterface) {
+        for (index, name) in paramNames(of: kind).enumerated() {
             interface.getter(name) { receiver in
                 let state = try ScriptAudioNodeState.require(receiver, where: { $0 == kind }).state
                 return .object(state.params[index])
@@ -381,11 +505,7 @@ final class ScriptAudioNodes {
                 get: { .number(Double(try ScriptAudioParam.require($0).param.current)) },
                 set: { receiver, value in
                     let param = try ScriptAudioParam.require(receiver)
-                    let value = try realm().audioFloat(value)
-                    try param.update { param, now in
-                        param.current = value
-                        try param.timeline.setValue(value, at: now)
-                    }
+                    try param.setValue(try realm().audioFloat(value))
                 }
             )
             interface.accessor(
@@ -520,7 +640,7 @@ final class ScriptAudioNodes {
                     let state = try ScriptAudioNodeState.require(receiver).state
                     guard let value = AudioGraph.ChannelInterpretation(rawValue: try realm().string(value))
                     else { return }
-                    state.edit { $0[channels: state.node.id].interpretation = value }
+                    try state.setChannelInterpretation(value)
                 }
             )
             interface.method("connect", length: 1) { receiver, arguments in
@@ -557,7 +677,7 @@ final class ScriptAudioNodes {
         if let param = object.hostState as? ScriptAudioParam {
             try requireSameContext(param.node)
             try requireIndex(output, below: source.outputs, "output")
-            source.edit { $0.connect(source.node.id, to: param.id) }
+            source.edit { $0.connect(.init(node: source.node.id, index: output), to: param.id) }
             return .undefined
         }
         guard let state = object.hostState as? ScriptAudioNodeState else {
@@ -567,7 +687,7 @@ final class ScriptAudioNodes {
         try requireSameContext(state.node)
         try requireIndex(output, below: source.outputs, "output")
         try requireIndex(input, below: state.inputs, "input")
-        source.node.connect(to: state.node, input: input)
+        source.node.connect(to: state.node, output: output, input: input)
         return destination
     }
 
@@ -582,25 +702,28 @@ final class ScriptAudioNodes {
         }
         let found: Bool
         if case .object(let object) = target, let param = object.hostState as? ScriptAudioParam {
-            let output = try arguments.optional(1).map(context.audioUnsignedLong) ?? 0
-            try requireIndex(output, below: source.outputs, "output")
+            let output = try arguments.optional(1).map(context.audioUnsignedLong)
+            if let output { try requireIndex(output, below: source.outputs, "output") }
             found =
                 param.node.graph === source.node.graph
-                && source.edit { $0.disconnect(source.node.id, from: param.id) }
+                && source.edit { $0.disconnect(source.node.id, output: output, from: param.id) }
         } else if case .object(let object) = target, let state = object.hostState as? ScriptAudioNodeState {
-            let output = try arguments.optional(1).map(context.audioUnsignedLong) ?? 0
+            let output = try arguments.optional(1).map(context.audioUnsignedLong)
             let input = try arguments.optional(2).map(context.audioUnsignedLong)
-            try requireIndex(output, below: source.outputs, "output")
+            if let output { try requireIndex(output, below: source.outputs, "output") }
             if let input { try requireIndex(input, below: state.inputs, "input") }
             found =
                 state.node.graph === source.node.graph
-                && source.edit { $0.disconnect(source.node.id, from: state.node.id, input: input) }
+                && source.edit {
+                    $0.disconnect(source.node.id, output: output, from: state.node.id, input: input)
+                }
         } else {
             guard arguments.count == 1 else {
                 throw JSError.type("disconnect requires an AudioNode or AudioParam")
             }
-            try requireIndex(try context.audioUnsignedLong(target), below: source.outputs, "output")
-            source.edit { $0.disconnect(source.node.id) }
+            let output = try context.audioUnsignedLong(target)
+            try requireIndex(output, below: source.outputs, "output")
+            source.edit { $0.disconnect(source.node.id, output: output) }
             return
         }
         guard found else {
@@ -696,10 +819,10 @@ final class ScriptAudioNodes {
             return
         }
         let buffer = try ScriptAudioBuffer.require(value)
-        guard !state.hasSetBuffer else {
+        guard !state.hasSetAttachment else {
             throw JSHostException("InvalidStateError", "The buffer has already been set")
         }
-        state.hasSetBuffer = true
+        state.hasSetAttachment = true
         if case .object(let object) = value { state.attachment = object }
         guard state.edit({ $0.isStarted(state.node.id) }) else { return }
         try acquire(buffer, for: state, in: context)
@@ -772,7 +895,7 @@ final class ScriptAudioNodes {
 }
 
 extension JSValue {
-    fileprivate var isNullish: Bool {
+    var isNullish: Bool {
         switch self {
         case .null, .undefined: true
         default: false

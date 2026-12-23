@@ -629,6 +629,7 @@ import Web
                   const p = document.querySelector("p");
                   observer.observe(p, { attributes: true });
                   p.title = "changed";
+                  const audio = new OfflineAudioContext(1, 128, 48000);
                   const samples = {
                     readyState: document, parsed: document.implementation.createHTMLDocument(""),
                     srcdoc: document.querySelector("iframe"), sheet: document.querySelector("style"),
@@ -639,6 +640,11 @@ import Web
                     oldValue: observer.takeRecords()[0], terminate: worker, toggle: p.classList,
                     currentNode: document.createTreeWalker(p), referenceNode: document.createNodeIterator(p),
                     onloading: document.fonts,
+                    reduction: audio.createDynamicsCompressor(), detune: audio.createBiquadFilter(),
+                    getFrequencyResponse: audio.createIIRFilter([1], [1]), fftSize: audio.createAnalyser(),
+                    curve: audio.createWaveShaper(), delayTime: audio.createDelay(),
+                    pan: audio.createStereoPanner(), panningModel: audio.createPanner(),
+                    normalize: audio.createConvolver(), forwardX: audio.listener,
                   };
                   const failures = [];
                   for (const [member, object] of Object.entries(samples)) {

@@ -340,7 +340,10 @@ struct ScriptWebAudioTests {
             const names = ['BaseAudioContext', 'AudioContext', 'OfflineAudioContext', 'AudioNode', 'AudioParam',
               'AudioBuffer', 'AudioScheduledSourceNode', 'AudioDestinationNode', 'ConstantSourceNode',
               'OscillatorNode', 'GainNode', 'AudioBufferSourceNode', 'ChannelMergerNode',
-              'MediaStreamAudioDestinationNode', 'OfflineAudioCompletionEvent', 'MediaStream'];
+              'MediaStreamAudioDestinationNode', 'OfflineAudioCompletionEvent', 'MediaStream',
+              'DynamicsCompressorNode', 'BiquadFilterNode', 'IIRFilterNode', 'AnalyserNode', 'WaveShaperNode',
+              'DelayNode', 'StereoPannerNode', 'ChannelSplitterNode', 'ConvolverNode', 'PannerNode',
+              'AudioListener'];
             const context = new AudioContext();
             const gain = context.createGain();
             gain.connect(context.destination);
@@ -722,7 +725,7 @@ struct ScriptWebAudioTests {
     private static let silence = try! RTCPCMFrame(samples: [0], sampleRate: 48_000, channelCount: 1)
 
     /// Runs an async script body and returns the title it leaves behind.
-    private func run(
+    func run(
         _ script: String,
         url: String = "https://audio.example.test/"
     ) async throws -> String {
@@ -744,7 +747,7 @@ struct ScriptWebAudioTests {
         return page.title
     }
 
-    private func livePage(_ script: String) -> Page {
+    func livePage(_ script: String) -> Page {
         Page(
             html: """
                 <button>Start</button>
@@ -765,7 +768,7 @@ struct ScriptWebAudioTests {
         return try #require((object.hostState as? ScriptAudioContextState)?.graph as? ScriptWebAudioContext)
     }
 
-    private func click(_ page: Page, session: BrowserSession) async throws {
+    func click(_ page: Page, session: BrowserSession) async throws {
         let button = try #require(page.document.descendants.first { $0.tag == "button" })
         for phase in [DocumentInput.PointerPhase.down, .up] {
             let input = DocumentInput(

@@ -53,8 +53,8 @@ class ScriptAudioNode: @unchecked Sendable {
 
     deinit { graph.withGraph { $0.release(id) } }
 
-    final func connect(to node: ScriptAudioNode, input: Int = 0) {
-        graph.withGraph { $0.connect(id, to: node.id, input: input) }
+    final func connect(to node: ScriptAudioNode, output: Int = 0, input: Int = 0) {
+        graph.withGraph { $0.connect(.init(node: id, index: output), to: node.id, input: input) }
     }
 }
 
@@ -86,7 +86,7 @@ final class ScriptWebAudioOscillator: ScriptAudioNode, @unchecked Sendable {
 /// destinations being read are rendered in step with their stream. Without one,
 /// a started context renders into a silent sink that follows the clock.
 ///
-/// Only a playing source or a stream needs the timer. While neither exists,
+/// Only a playing source, an effect that rings or a stream needs the timer. Without any,
 /// time passes without any work until script looks at the graph.
 ///
 /// The render cadence is ten milliseconds, which is the native frame duration
@@ -147,7 +147,7 @@ final class ScriptWebAudioContext: ScriptAudioGraph, @unchecked Sendable {
     private var hasConsumer: Bool { destinations.contains { $0.source?.hasHandlers == true } }
 
     /// Requires the lock.
-    private var hasWork: Bool { isRunning && (hasConsumer || withGraph { $0.isPlaying }) }
+    private var hasWork: Bool { isRunning && (hasConsumer || withGraph { $0.isSounding }) }
 
     /// Changes arrive on whichever thread caused them.
     func observe(_ observer: @escaping @Sendable (Change) -> Void) {
@@ -223,7 +223,7 @@ final class ScriptWebAudioContext: ScriptAudioGraph, @unchecked Sendable {
         guard let anchor, timer == nil else { return }
         let target = frame(at: .now, from: anchor)
         withGraph { graph in
-            if !graph.isPlaying { graph.skip(to: target) }
+            if !graph.isSounding { graph.skip(to: target) }
         }
     }
 
@@ -244,7 +244,7 @@ final class ScriptWebAudioContext: ScriptAudioGraph, @unchecked Sendable {
             // device. Catching up without a bound would hold the lock forever.
             let limit = min(target, graph.frame + Int(sampleRate / 20))
             var ended: [AudioGraph.NodeID] = []
-            while graph.isPlaying, graph.frame + AudioGraph.quantum <= limit { ended += graph.render() }
+            while graph.isSounding, graph.frame + AudioGraph.quantum <= limit { ended += graph.render() }
             if limit < target { self.anchor = (now, graph.frame) }
             return ended
         }
