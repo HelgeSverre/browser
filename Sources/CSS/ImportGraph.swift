@@ -25,11 +25,11 @@ package struct ImportSequence: Hashable, Sendable {
 /// a chain of imports that varies them can still grow exponentially.
 package struct ImportGraph: Sendable {
     package struct Sheet: Sendable {
-        let prelude: ImportPrelude
+        fileprivate(set) var prelude: ImportPrelude
         /// The requested and final address. No sheet applies inside another with the same address.
-        let addresses: Set<Int>
+        package let addresses: Set<Int>
         /// The sheet for each import, or nil when it has none to apply.
-        let targets: [Int?]
+        package fileprivate(set) var targets: [Int?]
 
         package init(_ prelude: ImportPrelude, addresses: Set<Int>, targets: [Int?]) {
             self.prelude = prelude
@@ -38,9 +38,21 @@ package struct ImportGraph: Sendable {
         }
     }
 
-    package let sheets: [Sheet]
+    package private(set) var sheets: [Sheet]
 
     package init(_ sheets: [Sheet]) { self.sheets = sheets }
+
+    /// Adds a copy of a sheet at the same address and returns its number.
+    package mutating func duplicate(_ sheet: Int) -> Int {
+        sheets.append(sheets[sheet])
+        return sheets.count - 1
+    }
+
+    /// Changes the imports of a sheet, and its statements if there is new text.
+    package mutating func update(_ sheet: Int, css: String?, targets: [Int?]) {
+        if let css { sheets[sheet].prelude = ImportPrelude(css: css) }
+        sheets[sheet].targets = targets
+    }
 
     /// Layers and conditions that enclose a sheet, without the identity of anonymous layers.
     private struct Context: Hashable {

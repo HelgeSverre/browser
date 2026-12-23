@@ -364,15 +364,25 @@ public struct StyleSheet: Sendable {
     /// from cascade output because CSSOM exposes author input before matching,
     /// inheritance, shorthand expansion, and value resolution.
     package static func cssRules(in source: String, viewportWidth: Double) -> [CSSRule] {
-        CSSParser(source, viewportWidth: viewportWidth, purpose: .cssOM).parse().styleRules
+        var rules = CSSParser(source, viewportWidth: viewportWidth, purpose: .cssOM).parse().styleRules
+        let prelude = ImportPrelude(css: source)
+        if !prelude.imports.isEmpty {
+            rules.insert(contentsOf: prelude.imports.map(CSSRule.init), at: prelude.leadingLayerCount)
+        }
+        return rules
     }
 
     /// Unlike parsing a sheet, insertRule requires exactly one complete rule.
     package static func cssRule(_ text: String, viewportWidth: Double, nestingDepth: Int = 0) -> CSSRule? {
         let source = CSSComponentScanner.strippingComments(text).trimmingASCIIWhitespace()
-        guard let open = CSSComponentScanner.ruleBoundary(in: source, from: source.startIndex) else {
-            return nil
+        let boundary = CSSComponentScanner.ruleBoundary(in: source, from: source.startIndex)
+        let statement = source[..<(boundary ?? source.endIndex)]
+        if statement.prefix(7).lowercased() == "@import" {
+            // The end of the text also completes the statement.
+            if let boundary, source[boundary...] != ";" { return nil }
+            return StyleSheetImport(String(statement.dropFirst(7))).map(CSSRule.init)
         }
+        guard let open = boundary else { return nil }
         let end = source[open] == "{" ? matchingBrace(in: source, from: open) : open
         if let end, source.index(after: end) != source.endIndex { return nil }
         if nestingDepth > 0 {
@@ -851,11 +861,13 @@ public struct StyleSheet: Sendable {
         if let resets = candidates.removeValue(forKey: "all") {
             applyAll(resets, to: &candidates, inheriting: originatingStyle, highlight: true)
         }
+        let rollback = SubstitutedRollback { candidates[$0] ?? [] }
         return SelectionStyle(
             declarations: candidates.compactMapValues { Candidate.winner($0)?.declaration },
             originatingStyle: originatingStyle,
             inheriting: parent,
-            registrations: registeredProperties
+            registrations: registeredProperties,
+            rollBack: rollback.next
         )
     }
 
@@ -896,6 +908,7 @@ public struct StyleSheet: Sendable {
                             origin: rule.origin,
                             specificity: specificity,
                             order: sourceOrder,
+                            rule: rule.styleRule,
                             contextOrder: contextOrder,
                             fromHost: fromHost
                         )
@@ -936,11 +949,10 @@ public struct StyleSheet: Sendable {
         // substitution once before deciding which layer or origin it affects.
         if resets.contains(where: { $0.declaration.value.contains("(") }) {
             let custom = candidates.filter { $0.key.hasPrefix("--") }
-            var values = cascadedValues(custom, inheriting: parent)
+            let values = cascadedValues(custom, inheriting: parent)
             for index in resets.indices where resets[index].declaration.value.contains("(") {
-                values["all"] = resets[index].declaration.value
                 var resolver = CustomPropertyResolver(values: values, registrations: registeredProperties)
-                let value = resolver.resolve("all")?.lowercased() ?? ""
+                let value = resolver.substituting(resets[index].declaration.value)?.lowercased() ?? ""
                 resets[index].declaration = Declaration(
                     name: "all",
                     value: CSSPropertyValue.cssWideKeywords.contains(value) ? value : "unset",
@@ -953,16 +965,12 @@ public struct StyleSheet: Sendable {
             ? ["color", "background-color"] : Set(candidates.keys).union(parent.keys)
         for name in properties
         where name != "direction" && name != "unicode-bidi" && !name.hasPrefix("--") {
-            if let choices = candidates[name] {
-                candidates[name] = Candidate.winner(choices + resets).map { [$0] }
-            } else {
-                candidates[name] = resets
-            }
+            candidates[name, default: []] += resets
         }
     }
 
     /// Flat single-pass cascade that tracks only the winning candidate per property.
-    /// Falls back to per-property history only when a `revert`/`revert-layer` or `all` declaration appears.
+    /// Falls back to per-property history only when a keyword that rolls back or an `all` declaration appears.
     private func cascadeWinners(
         for matched: MatchedRules,
         containers: [ContainerSnapshot],
@@ -979,9 +987,7 @@ public struct StyleSheet: Sendable {
                 hasAll = true
                 return
             }
-            if let wide = candidate.declaration.wideKeyword, wide == .revert || wide == .revertLayer {
-                needsHistory.insert(name)
-            }
+            if candidate.declaration.wideKeyword?.rollsBack == true { needsHistory.insert(name) }
             if let existing = winners[name] {
                 if existing.precedes(candidate) { winners[name] = candidate }
             } else {
@@ -1019,6 +1025,7 @@ public struct StyleSheet: Sendable {
                             origin: rule.origin,
                             specificity: specificity,
                             order: sourceOrder,
+                            rule: rule.styleRule,
                             contextOrder: contextOrder,
                             fromHost: fromHost
                         )
@@ -1066,19 +1073,17 @@ public struct StyleSheet: Sendable {
         var winners: [String: Candidate] = [:]
         winners.reserveCapacity(candidates.count)
         for (name, choices) in candidates {
-            guard var winner = choices.max(by: { $0.precedes($1) }) else { continue }
-            if let wide = winner.declaration.wideKeyword, wide == .revert || wide == .revertLayer {
-                guard let previous = Candidate.winner(choices) else { continue }
-                winner = previous
-            }
-            winners[name] = winner
+            winners[name] = Candidate.winner(choices)
         }
-        return cascadedValues(winners: winners, inheriting: parent)
+        return cascadedValues(winners: winners, inheriting: parent) { candidates[$0] ?? [] }
     }
 
-    private func cascadedValues(winners: [String: Candidate], inheriting parent: [String: String])
-        -> [String: String]
-    {
+    /// `history` supplies every candidate of a property, for a substitution that rolls back.
+    private func cascadedValues(
+        winners: [String: Candidate],
+        inheriting parent: [String: String],
+        history: (String) -> [Candidate]
+    ) -> [String: String] {
         let hasRegistrations = !registeredProperties.isEmpty
         // Unregistered custom properties inherit universally. A registration can
         // opt out while still exposing its initial value to var().
@@ -1109,7 +1114,7 @@ public struct StyleSheet: Sendable {
                 let inherits =
                     registration?.inherits ?? (name.hasPrefix("--") || inheritedProperties.contains(name))
                 result[name] = (inherits ? parent[name] : nil) ?? registration?.initialValue
-            case .revert, .revertLayer:
+            case .revert, .revertLayer, .revertRule:
                 break
             case nil:
                 if declaration.hasSubstitution {
@@ -1126,7 +1131,14 @@ public struct StyleSheet: Sendable {
             }
         }
         if !deferred.isEmpty {
-            resolveVariables(deferred, in: &result, inheriting: parent)
+            withoutActuallyEscaping(history) {
+                resolveVariables(
+                    deferred,
+                    in: &result,
+                    inheriting: parent,
+                    rollback: SubstitutedRollback(history: $0)
+                )
+            }
         }
         return result
     }
@@ -1166,7 +1178,11 @@ public struct StyleSheet: Sendable {
             }
             result = cascadedValues(candidates, inheriting: parent)
         } else {
-            result = cascadedValues(winners: winners, inheriting: parent)
+            result = cascadedValues(winners: winners, inheriting: parent) { name in
+                cascadeCandidates(for: matched, containers: containers, rootFontSize: rootFontSize) {
+                    $0.name == name
+                }[name] ?? []
+            }
         }
         result["font-width"] = CSSFontWidth.computed(result["font-width"], inheriting: parent["font-width"])
         result["font-weight"] = CSSFontWeight.computed(
@@ -1194,59 +1210,70 @@ public struct StyleSheet: Sendable {
     private func resolveVariables(
         _ deferred: [Declaration],
         in result: inout [String: String],
-        inheriting parent: [String: String]
+        inheriting parent: [String: String],
+        rollback: SubstitutedRollback
     ) {
         var resolver = CustomPropertyResolver(
             values: result,
             inherited: parent,
-            registrations: registeredProperties
+            registrations: registeredProperties,
+            rollBack: rollback.next
         )
+        for declaration in deferred where declaration.name.hasPrefix("--") {
+            let name = declaration.name
+            let registration = registeredProperties[name]
+            result[name] =
+                resolver.resolve(name) ?? (registration?.inherits == true ? parent[name] : nil)
+                ?? registration?.initialValue
+        }
         // A shorthand with a pending substitution participates in the cascade as individual
         // longhands, but its token stream can only be parsed after substitution.
-        var expansions: [String: [Declaration]] = [:]
-        for declaration in deferred {
+        var expansions: [PendingShorthand: [Declaration]] = [:]
+        for var declaration in deferred where !declaration.name.hasPrefix("--") {
             let name = declaration.name
             let inherited = inheritedProperties.contains(name) ? parent[name] : nil
-            if declaration.pendingShorthand == nil,
-                name == "image-rendering" || name == "overflow-x" || name == "overflow-y"
-                    || name == "text-overflow" || name.hasPrefix("animation-")
-                    || name.hasPrefix("transition-")
-            {
-                let resolved = resolver.resolve(name).flatMap { CSSPropertyValue.normalized($0, for: name) }
-                switch resolved {
-                case "initial": result[name] = nil
-                case "inherit": result[name] = parent[name]
-                case "unset", nil: result[name] = inherited
-                default: result[name] = resolved
-                }
-                continue
-            }
-            guard let shorthand = declaration.pendingShorthand else {
-                let fallback: String? =
-                    if name.hasPrefix("--"), let registration = registeredProperties[name] {
-                        (registration.inherits ? parent[name] : nil) ?? registration.initialValue
-                    } else {
-                        inherited
+            // A substitution can roll back to a declaration that needs its own substitution.
+            while true {
+                let value: String?
+                if let shorthand = declaration.pendingShorthand {
+                    let pending = PendingShorthand(name: shorthand, value: declaration.value)
+                    if expansions[pending] == nil {
+                        expansions[pending] =
+                            resolver.substituting(declaration.value).map {
+                                CSSParser.expand(name: shorthand, value: $0, important: declaration.important)
+                            } ?? []
                     }
-                // A substituted value must still match the property's grammar.
-                // If it doesn't, the cascade has already selected the winner.
-                if let value = resolver.resolve(name),
-                    name.hasPrefix("--") || CSSPropertyValue.normalized(value, for: name) != nil
-                {
-                    result[name] = value
+                    value = expansions[pending]?.first { $0.name == name }?.value
+                } else if declaration.hasSubstitution {
+                    // A substituted value must still match the property's grammar.
+                    // If it doesn't, the cascade has already selected the winner.
+                    value = resolver.substituting(declaration.value).flatMap {
+                        guard let normalized = CSSPropertyValue.normalized($0, for: name) else { return nil }
+                        return storesNormalizedSubstitution(name) ? normalized : $0
+                    }
                 } else {
-                    result[name] = fallback
+                    value = declaration.value
                 }
-                continue
+                switch value.flatMap(CSSWideKeyword.init(substituted:)) {
+                case .inherit: result[name] = parent[name]
+                case .initial: result[name] = nil
+                case .unset: result[name] = inherited
+                case let keyword?:
+                    if let next = rollback.next(name, keyword) {
+                        declaration = next
+                        continue
+                    }
+                    result[name] = inherited
+                case nil: result[name] = value ?? inherited
+                }
+                break
             }
-            if expansions[shorthand] == nil {
-                expansions[shorthand] =
-                    resolver.resolve(name).map {
-                        CSSParser.expand(name: shorthand, value: $0, important: declaration.important)
-                    } ?? []
-            }
-            result[name] = expansions[shorthand]?.first { $0.name == name }?.value ?? inherited
         }
+    }
+
+    private func storesNormalizedSubstitution(_ name: String) -> Bool {
+        name == "image-rendering" || name == "overflow-x" || name == "overflow-y" || name == "text-overflow"
+            || name.hasPrefix("animation-") || name.hasPrefix("transition-")
     }
 
     private func resolvingFloat(in style: [String: String]) -> [String: String] {
@@ -1362,7 +1389,7 @@ public struct StyleSheet: Sendable {
     ) -> IndexedRules {
         var result = IndexedRules()
         var sourceOrder = 0
-        for rule in parsed {
+        for (styleRule, rule) in parsed.enumerated() {
             if !rule.containers.isEmpty { result.hasContainerQueries = true }
             for selector in rule.selectors {
                 actions.formUnion(selector.userActions)
@@ -1374,7 +1401,8 @@ public struct StyleSheet: Sendable {
                     media: rule.media,
                     containers: rule.containers,
                     origin: rule.origin,
-                    sourceOrder: sourceOrder
+                    sourceOrder: sourceOrder,
+                    styleRule: styleRule
                 )
                 if selector.isSlotted {
                     if let pseudoElement = selector.pseudoElement {
@@ -1636,6 +1664,15 @@ enum CSSWideKeyword: UInt8, Sendable {
     case unset
     case revert
     case revertLayer
+    case revertRule
+
+    /// Whether the value comes from a lower declaration in the cascade.
+    var rollsBack: Bool {
+        switch self {
+        case .revert, .revertLayer, .revertRule: true
+        case .inherit, .initial, .unset: false
+        }
+    }
 
     init?(_ value: String) {
         let count = value.utf8.count
@@ -1646,8 +1683,16 @@ enum CSSWideKeyword: UInt8, Sendable {
         case "unset": self = .unset
         case "revert": self = .revert
         case "revert-layer": self = .revertLayer
+        case "revert-rule": self = .revertRule
         default: return nil
         }
+    }
+
+    /// CSS Values 5, Appendix A. A keyword that is all a substitution leaves acts as if it were declared.
+    init?(substituted value: String) {
+        let text = CSSComponentScanner.strippingComments(value[...]).trimmingASCIIWhitespaceSlice()
+        guard (5...12).contains(text.utf8.count) else { return nil }
+        self.init(String(text))
     }
 }
 
@@ -1827,6 +1872,8 @@ private struct SelectorRule: Sendable {
     let containers: [ContainerQuery]
     let origin: Origin
     let sourceOrder: Int
+    /// The rule in the indexed sheet that this selector belongs to.
+    let styleRule: Int
     func mediaMatches(_ width: Double, height: Double? = nil) -> Bool {
         media?.matches(width, height: height) ?? true
     }
@@ -1845,33 +1892,43 @@ private struct Candidate {
     let inline: Bool
     let origin: Origin
     let specificity: Int
+    /// Unique among the candidates of one property.
     let order: Int
+    /// Unique within a context. Inline and presentation declarations have no rule.
+    var rule: Int?
     var contextOrder = 0
     var fromHost = false
 
     static func winner(_ candidates: [Candidate]) -> Candidate? {
-        var remaining = candidates
-        while let winner = remaining.max(by: { $0.precedes($1) }) {
-            switch winner.declaration.wideKeyword {
-            case .revert:
-                remaining.removeAll { $0.origin.rawValue >= winner.origin.rawValue }
-            case .revertLayer:
-                // Skip this layer and the cascade levels between its important
-                // and normal declarations.
-                remaining.removeAll {
-                    // The outer context falls between the inner context's
-                    // normal and important layers, never the reverse.
-                    if $0.origin == winner.origin, $0.contextOrder != winner.contextOrder {
-                        return winner.contextOrder > $0.contextOrder
-                    }
-                    if winner.inline { return $0.inline }
-                    return $0.important || ($0.origin == winner.origin && $0.layer >= winner.layer)
-                }
-            default:
-                return winner
-            }
+        guard let first = candidates.max(by: { $0.precedes($1) }) else { return nil }
+        guard first.declaration.wideKeyword?.rollsBack == true else { return first }
+        return CascadeRollback(candidates).current
+    }
+
+    /// Whether a rollback of this declaration can reach the other one. Importance matters only
+    /// to revert-rule: an origin or a layer includes its normal and its important declarations.
+    func rollsBack(to other: Candidate, by keyword: CSSWideKeyword) -> Bool {
+        switch keyword {
+        case .revert:
+            // CSS Cascade 5 §6.5. Only for this keyword, presentational hints belong to the author origin.
+            return other.origin == .userAgent && origin != .userAgent
+        case .revertLayer:
+            if other.origin != origin { return other.origin.rawValue < origin.rawValue }
+            // The outer context falls between the inner context's
+            // normal and important layers, never the reverse.
+            if other.contextOrder != contextOrder { return other.contextOrder > contextOrder }
+            if inline { return !other.inline }
+            return other.layer < layer
+        case .revertRule:
+            return other.precedes(self) && !isInSameRule(as: other)
+        case .inherit, .initial, .unset:
+            return false
         }
-        return nil
+    }
+
+    private func isInSameRule(as other: Candidate) -> Bool {
+        origin == other.origin && inline == other.inline && rule == other.rule
+            && contextOrder == other.contextOrder && fromHost == other.fromHost
     }
 
     func precedes(_ other: Candidate) -> Bool {
@@ -1891,4 +1948,62 @@ private struct Candidate {
         if specificity != other.specificity { return specificity < other.specificity }
         return order < other.order
     }
+}
+
+/// CSS Cascade 5 §7.3.4 to §7.3.6. Walks one property down from its winner
+/// for as long as the reached declaration rolls back.
+private struct CascadeRollback {
+    private let candidates: [Candidate]
+    /// nil when nothing is left, which leaves the property unset.
+    private(set) var current: Candidate?
+    private var visited: Set<Int> = []
+
+    init(_ candidates: [Candidate]) {
+        self.candidates = candidates
+        current = candidates.max { $0.precedes($1) }
+        followDeclaredKeywords()
+    }
+
+    /// Continues from the current declaration as if the keyword were its value.
+    mutating func rollBack(by keyword: CSSWideKeyword) {
+        step(keyword)
+        followDeclaredKeywords()
+    }
+
+    private mutating func followDeclaredKeywords() {
+        while let keyword = current?.declaration.wideKeyword, keyword.rollsBack { step(keyword) }
+    }
+
+    private mutating func step(_ keyword: CSSWideKeyword) {
+        guard let from = current else { return }
+        // revert-layer can reach an important declaration of a lower layer, which
+        // can roll back to it in turn. Such a cycle has no value.
+        guard visited.insert(from.order).inserted else {
+            current = nil
+            return
+        }
+        current = candidates.filter { from.rollsBack(to: $0, by: keyword) }.max { $0.precedes($1) }
+    }
+}
+
+/// Rolls back declarations whose keyword is only known after substitution. Most styles never need it.
+private final class SubstitutedRollback {
+    private let history: (String) -> [Candidate]
+    private var positions: [String: CascadeRollback] = [:]
+
+    init(history: @escaping (String) -> [Candidate]) {
+        self.history = history
+    }
+
+    func next(_ name: String, _ keyword: CSSWideKeyword) -> Declaration? {
+        var position = positions[name] ?? CascadeRollback(history(name))
+        position.rollBack(by: keyword)
+        positions[name] = position
+        return position.current?.declaration
+    }
+}
+
+private struct PendingShorthand: Hashable {
+    let name: String
+    let value: String
 }

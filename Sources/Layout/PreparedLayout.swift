@@ -90,6 +90,7 @@ extension Engine {
     ) -> ImageUpdate {
         self.images = images
         imageProvider = provider
+        discardOtherContainerContents()
         var update = ImageUpdate.paint
         root.visitStyleTree { box in
             let resolved =

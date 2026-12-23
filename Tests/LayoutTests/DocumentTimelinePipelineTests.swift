@@ -16,7 +16,8 @@ struct DocumentTimelinePipelineTests {
     private func makeEngine(
         _ document: Node,
         sheet: StyleSheet,
-        timeline: DocumentTimeline
+        timeline: DocumentTimeline,
+        imageProvider: LayoutEngine.ImageProvider? = nil
     ) -> LayoutEngine {
         let prepared = PreparedLayout(
             document,
@@ -26,7 +27,8 @@ struct DocumentTimelinePipelineTests {
             fontSources: [],
             scale: 1,
             scrollbarStyle: .overlay,
-            scrollOffsets: ElementScrollOffsets()
+            scrollOffsets: ElementScrollOffsets(),
+            imageProvider: imageProvider
         )
         return LayoutEngine(prepared, timeline: timeline)
     }
@@ -34,7 +36,8 @@ struct DocumentTimelinePipelineTests {
     private func makeLayout(
         html: String,
         css: String,
-        timeline: DocumentTimeline
+        timeline: DocumentTimeline,
+        imageProvider: LayoutEngine.ImageProvider? = nil
     ) -> (document: Node, sheet: StyleSheet, layout: LayoutEngine) {
         let document = HTMLParser.parse(html)
         let sheet = LayoutEngine.styleSheet(
@@ -42,7 +45,7 @@ struct DocumentTimelinePipelineTests {
             scriptingEnabled: false,
             viewportWidth: viewport.width
         )
-        let layout = makeEngine(document, sheet: sheet, timeline: timeline)
+        let layout = makeEngine(document, sheet: sheet, timeline: timeline, imageProvider: imageProvider)
         return (document, sheet, layout)
     }
 
@@ -224,6 +227,82 @@ struct DocumentTimelinePipelineTests {
         var box2: Box?
         layout2.root.visitStyleTree { if $0.node === div2 { box2 = $0 } }
         #expect(box2?.cascadedStyle["width"] == "100px")
+    }
+
+    /// Flex measures a column item before it knows the item's height. Building a box asks
+    /// for its image once, so the requests count how often the contents are styled.
+    @Test(arguments: [false, true])
+    func animationKeepsTheContentsOfAFlexedQueryContainer(nested: Bool) throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let timeline = DocumentTimeline(now: { clock.withLock { $0 } })
+        var requests = 0
+        let content = "<img><p></p><i></i>"
+        let (document, _, layout) = makeLayout(
+            html:
+                "<main><section>\(nested ? "<section>\(content)</section>" : content)</section><b></b></main>",
+            css: """
+                body { margin: 0 }
+                @keyframes grow { from { height: 10px } to { height: 30px } }
+                main { width: 200px; height: 120px }
+                main, section { display: flex; flex-direction: column }
+                section { container-type: size; flex: 1 }
+                b { flex: none; height: 20px }
+                img { width: 5px; height: 5px }
+                p { margin: 0; height: 10px; flex: none; animation: grow 1s linear forwards }
+                i { flex: none; width: 50cqw; height: 25cqh }
+                @container (max-height: 110px) { i { width: 30cqw } }
+                """,
+            timeline: timeline,
+            imageProvider: { _, _ in
+                requests += 1
+                return (nil, nil)
+            }
+        )
+        let growing = try #require(document.descendants.first { $0.tag == "p" })
+        let sized = try #require(document.descendants.first { $0.tag == "i" })
+        func check(height: CGFloat) {
+            let frames = layout.paint(scroll: 0).frames
+            #expect(frames[ObjectIdentifier(growing)]?.height == height)
+            #expect(frames[ObjectIdentifier(sized)]?.size == CGSize(width: 60, height: 25))
+        }
+        check(height: 10)
+
+        let initial = requests
+        for step in 1...4 {
+            clock.withLock { $0 = start + .milliseconds(250 * step) }
+            #expect(layout.refreshAnimatedStyles() == .rebuild)
+            check(height: 10 + 5 * CGFloat(step))
+        }
+        #expect(requests == initial)
+    }
+
+    @Test func queryContainerContentsFollowASizeThatAnAnimationChanges() throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let timeline = DocumentTimeline(now: { clock.withLock { $0 } })
+        let (document, _, layout) = makeLayout(
+            html: "<main><section><i></i></section><b></b></main>",
+            css: """
+                body { margin: 0 }
+                @keyframes grow { from { height: 40px } to { height: 140px } }
+                main { display: flex; flex-direction: column; width: 100px; height: 240px }
+                section { container-type: size; flex: 1 }
+                b { flex: none; animation: grow 1s linear infinite alternate }
+                i { display: block; width: 7px; height: 50cqh }
+                @container (max-height: 150px) { i { width: 20px } }
+                """,
+            timeline: timeline
+        )
+        let sized = try #require(document.descendants.first { $0.tag == "i" })
+        for (milliseconds, width, height) in [
+            (0, 7.0, 100.0), (1000, 20, 50), (2000, 7, 100), (2500, 20, 75),
+        ] {
+            clock.withLock { $0 = start + .milliseconds(milliseconds) }
+            _ = layout.refreshAnimatedStyles()
+            let frame = layout.paint(scroll: 0).frames[ObjectIdentifier(sized)]
+            #expect(frame?.size == CGSize(width: width, height: height))
+        }
     }
 
     @Test func multiPropertyTransitionsStartReverseAndDoNotRetriggerOnTicks() throws {

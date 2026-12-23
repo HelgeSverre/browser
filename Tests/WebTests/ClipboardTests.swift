@@ -202,7 +202,7 @@ import Testing
         // Both reads were waiting on the same question, so the host is asked once.
         let requests = provider.requests
         #expect(requests.count == prompts)
-        #expect(requests.allSatisfy { $0.name == "clipboard-read" && $0.origin == "https://example.test" })
+        #expect(requests.allSatisfy { $0.name == "clipboard-read" && $0.site == "https://example.test" })
         #expect(requests.allSatisfy { $0.hasTransientActivation })
     }
 

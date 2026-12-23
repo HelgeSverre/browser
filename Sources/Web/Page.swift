@@ -1414,7 +1414,7 @@ public final class Page {
         for ((node, text), loaded) in zip(sheetNodes, loadedSheets) {
             sheets[ObjectIdentifier(node)] = loaded
             if let text, let imports = loaded.imports {
-                authorSheets.setImports(imports, of: node, source: text)
+                authorSheets.setImports(imports, graph: loaded.graph, of: node, source: text)
             }
         }
         let bridge = needsScripts ? try installScripts(policy: policy, session: session) : nil
@@ -1464,7 +1464,7 @@ public final class Page {
                 activateStyleSheet(
                     node,
                     externalSheet: loaded?.sheet.map {
-                        .init(node: node, external: $0, imports: loaded?.imports)
+                        .init(node: node, external: $0, imports: loaded?.imports, graph: loaded?.graph)
                     }
                 )
             case "meta" where node.root(composed: false) === document:
@@ -3440,7 +3440,8 @@ public final class Page {
         var result = ""
         var cursor = css.startIndex
         for reference in cssResourceURLs(in: css) {
-            guard let target = Resources.resolve(reference.value, relativeTo: base),
+            // An import keeps the URL that CSSOM exposes. Its loader knows the base.
+            guard !reference.isImport, let target = Resources.resolve(reference.value, relativeTo: base),
                 target.absoluteString != reference.value
             else { continue }
             result += css[cursor..<reference.range.lowerBound]

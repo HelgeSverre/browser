@@ -22,14 +22,14 @@ public struct ScriptAudioOutputDevice: Sendable, Equatable {
 /// The shell owns consent and device identity. A request always represents one
 /// user-mediated selection, allowing a document to retain only opaque IDs.
 public protocol ScriptAudioOutputProvider: AnyObject, Sendable {
-    func audioOutputs(for origin: String) -> [ScriptAudioOutputDevice]
+    func audioOutputs(for requester: ScriptMediaRequester) -> [ScriptAudioOutputDevice]
     func requestAudioOutput(
-        for origin: String,
+        for requester: ScriptMediaRequester,
         requestedDeviceID: String?,
         completion: @escaping @Sendable (Result<ScriptAudioOutputDevice, any Error>) -> Void
     )
-    func routeAudioOutput(deviceID: String, origin: String) throws -> String
-    func revokeAudioOutputs(for origin: String)
+    func routeAudioOutput(deviceID: String, requester: ScriptMediaRequester) throws -> String
+    func revokeAudioOutputs(for requester: ScriptMediaRequester)
 }
 
 public enum ScriptAudioOutputError: Error, Sendable {
@@ -99,7 +99,7 @@ enum ScriptAudioOutput {
                         }
                     }
                     provider.requestAudioOutput(
-                        for: bridge.windowDocument.origin.serialized,
+                        for: bridge.mediaRequester,
                         requestedDeviceID: requestedDeviceID
                     ) { result in
                         requests.reply(result, for: request, at: .now)
@@ -144,7 +144,7 @@ enum ScriptAudioOutput {
                             "Audio output selection blocked by Permissions Policy"
                         )
                     }
-                    let origin = bridge.windowDocument.origin.serialized
+                    let requester = bridge.mediaRequester
                     if deviceID.isEmpty {
                         try apply(route: nil, to: node, object: element, in: bridge)
                         sinkIDSlot[element] = .string("")
@@ -154,7 +154,7 @@ enum ScriptAudioOutput {
                     guard let provider = bridge.mediaCapture as? any ScriptAudioOutputProvider else {
                         throw ScriptAudioOutputError.notFound
                     }
-                    let route = try provider.routeAudioOutput(deviceID: deviceID, origin: origin)
+                    let route = try provider.routeAudioOutput(deviceID: deviceID, requester: requester)
                     try apply(route: route, to: node, object: element, in: bridge)
                     sinkIDSlot[element] = .string(deviceID)
                     try context.resolve(promise, with: .undefined)

@@ -173,6 +173,25 @@ struct FrameLinkTests {
             #expect(tree(page) == "/[/menu[/inner] \(href)]")
             #expect(try await click("/menu", target: "preview", in: page) == "new")
         }
+        frame.element.setAttribute("src", value: "/content?again")
+        page.startFrameNavigations(using: session)
+        try await settle(page)
+        #expect(tree(page) == intact)
+        #expect(try await click("/menu", target: "preview", href: "/next", in: page) == "new")
+        #expect(try await click("/menu", target: "content", in: page) == "none")
+        #expect(tree(page) == "/[/menu[/inner] /next]")
+    }
+
+    @Test(arguments: ["/image", "/missing"])
+    func aLinkInAnObjectsDocumentShowsItsResponse(href: String) async throws {
+        let page = try await load("<object data=/content></object>")
+        defer { page.close() }
+        #expect(tree(page) == "/[/content]")
+        #expect(try await click("/content", href: href, in: page) == "none")
+        #expect(tree(page) == "/[" + href + "]")
+        let shown = try #require(document(href, in: page))
+        #expect(shown.document.descendants.contains { $0.tag == (href == "/image" ? "img" : "a") })
+        #expect(page.diagnostics.isEmpty)
     }
 
     @Test(
@@ -197,6 +216,35 @@ struct FrameLinkTests {
         #expect(try await click(source, target: target, href: "/file", in: page) == result)
         #expect(tree(page) == intact)
         #expect(embedder.diagnostics == (result == "none" ? [.navigationPolicyRejected] : []))
+    }
+
+    /// The frame's script arrives only after the file was requested. The frame is added late because a page
+    /// that is loading waits for its frames.
+    @Test(arguments: [("", "download"), ("allow-same-origin allow-scripts", "none")])
+    func aFileKeepsThePendingLoadOfTheFramesDocument(sandbox: String, result: String) async throws {
+        let page = try await load(
+            "<script>document.addEventListener('load', event => event.target.title += 1, true)</script>"
+        )
+        defer { page.close() }
+        let element = Node(tag: "iframe", attributes: ["src": "/pending"])
+        if !sandbox.isEmpty { element.setAttribute("sandbox", value: sandbox) }
+        try #require(page.document.descendants.first { $0.tag == "body" }).append(element)
+        page.startFrameNavigations(using: session)
+        let end = ContinuousClock.now + eventWaitLimit
+        while document("/pending", in: page) == nil
+            || !FrameLinkPages.requests.withLock({ $0.contains { $0.hasPrefix("/held") } })
+        {
+            try #require(ContinuousClock.now < end)
+            if try await page.runDueTask(session: session) == nil {
+                try await Task.sleep(for: .milliseconds(2))
+            }
+        }
+        let frame = try #require(page.inlineFrames.values.first)
+        #expect(frame.isLoading)
+        #expect(frame.element["title"] == nil)
+        #expect(try await click("/pending", in: page) == result)
+        #expect(tree(page) == "/[/pending]")
+        #expect(frame.element["title"] == "1")
     }
 
     @Test(arguments: ["/long", "/"])
@@ -356,6 +404,8 @@ private final class FrameLinkClock: Sendable {
 private final class FrameLinkPages: URLProtocol, @unchecked Sendable {
     /// Each requested path with the referrer it carried.
     static let requests = Mutex<[String]>([])
+    /// A request for `/held` is answered after the next one for `/file`.
+    private static let held = Mutex<[@Sendable () -> Void]>([])
 
     static func session() -> BrowserSession {
         let configuration = URLSessionConfiguration.ephemeral
@@ -375,12 +425,40 @@ private final class FrameLinkPages: URLProtocol, @unchecked Sendable {
             client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
             return
         }
+        if url.path == "/held" {
+            let respond: @Sendable () -> Void = { self.respond(to: url) }
+            Self.held.withLock { $0.append(respond) }
+            return
+        }
+        respond(to: url)
+        if url.path == "/file" {
+            let released = Self.held.withLock { held in
+                let requests = held
+                held.removeAll()
+                return requests
+            }
+            for respond in released { respond() }
+        }
+    }
+
+    private func respond(to url: URL) {
         var status = 200
         var headers = ["Content-Type": "text/html"]
         var body = "<a href=/next>Next</a>"
         switch url.path {
         case "/menu": body += "<iframe name=inner src=/inner></iframe>"
         case "/file": headers["Content-Disposition"] = "attachment; filename=file.html"
+        case "/pending":
+            body = """
+                <a href=/file>File</a><script>
+                document.head.append(Object.assign(document.createElement("script"), { src: "/held" }))
+                </script>
+                """
+        case "/held":
+            headers["Content-Type"] = "text/javascript"
+            body = ""
+        case "/image": headers["Content-Type"] = "image/png"
+        case "/missing": status = 404
         case "/denied": headers["X-Frame-Options"] = "DENY"
         case "/home":
             status = 302

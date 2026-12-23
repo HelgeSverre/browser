@@ -47,6 +47,16 @@ share_openssl() {
     done
 }
 
+# Agents read AGENTS.md from the checkout they start in, so an old main checkout gives them old rules.
+check_main() {
+    local branch behind
+    branch=$(git -C "$main" symbolic-ref --quiet --short HEAD || echo 'a detached commit')
+    behind=$(git -C "$main" rev-list --count HEAD..refs/remotes/origin/main 2>/dev/null) || return 0
+    [[ $branch != main || $behind -gt 0 ]] || return 0
+    echo "agent/worktree: the main checkout is on $branch, $behind commits behind origin/main;" \
+        "sessions started there read an old AGENTS.md" >&2
+}
+
 # Free slots, fewest changed files from the commit first: that build is the shortest.
 nearest_free_slots() {
     local slot
@@ -105,6 +115,7 @@ new() {
         git -C "$slot/browser" switch --quiet --no-track -c "$branch" "$commit" >&2 || die "cannot create $branch"
     fi
     share_openssl "$slot/browser"
+    check_main
     claimed= # The caller holds the claim from here.
     echo "$slot/browser"
 }
@@ -125,6 +136,7 @@ release() {
 
 list() {
     local slot checkout state
+    check_main
     for slot in $(slots); do
         checkout=$slot/browser
         [[ -e $checkout/.git ]] || continue

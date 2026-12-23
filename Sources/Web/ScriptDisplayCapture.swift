@@ -6,7 +6,7 @@ import JavaScript
 /// a fresh choice by the person using the browser.
 public protocol ScriptDisplayCaptureProvider: AnyObject, Sendable {
     func requestDisplayCapture(
-        origin: String,
+        site: String,
         completion: @escaping @Sendable (Result<ScriptDisplayCaptureResult, any Error>) -> Void
     )
 }
@@ -109,7 +109,7 @@ enum ScriptDisplayCapture {
                             try? context.reject(promise, because: error)
                         }
                     }
-                    provider.requestDisplayCapture(origin: bridge.windowDocument.origin.serialized) {
+                    provider.requestDisplayCapture(site: bridge.windowDocument.site) {
                         result in
                         queue.reply(result, for: request, at: .now)
                     }

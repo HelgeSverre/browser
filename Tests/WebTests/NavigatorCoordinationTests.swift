@@ -29,7 +29,7 @@ final class TestPermissionProvider: ScriptPermissionProvider, Sendable {
 
     var requests: [ScriptPermissionRequest] { state.withLock { $0.requests } }
 
-    func permissionState(for name: String, origin: String) -> ScriptPermissionState? {
+    func permissionState(for name: String, site: String) -> ScriptPermissionState? {
         state.withLock { $0.answers[name] }
     }
 
@@ -935,42 +935,51 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
         // A dismissed prompt stays undecided, so the second call asks again.
         let requests = provider.requests
         #expect(requests.count == (reply == .prompt ? 2 * prompts : prompts))
-        #expect(requests.allSatisfy { $0.name == "geolocation" && $0.origin == "https://example.test" })
+        #expect(requests.allSatisfy { $0.name == "geolocation" && $0.site == "https://example.test" })
         #expect(requests.allSatisfy { !$0.hasTransientActivation })
     }
 
     /// Only the delegated location request reaches the host.
-    @Test(arguments: [
-        ("", "geolocation", "denied", [String]()), ("geolocation *", "geolocation", "granted", ["null"]),
-        ("notifications *", "notifications", "denied", []),
-    ])
-    func framesAskTheHostWithTheirOwnOriginWhenThePolicyDelegates(
-        allow: String,
-        name: String,
-        expected: String,
-        origins: [String]
+    @Test(
+        arguments: [
+            ("", "geolocation", "denied", [String]()),
+            ("geolocation *", "geolocation", "granted", ["https://example.test"]),
+            ("notifications *", "notifications", "denied", []),
+        ],
+        [true, false]
+    )
+    func framesAskTheHostInTheNameOfTheirSiteWhenThePolicyDelegates(
+        request: (allow: String, name: String, expected: String, sites: [String]),
+        isSandboxed: Bool
     ) async throws {
+        let (allow, name, expected, sites) = request
         let provider = TestPermissionProvider([name: .prompt])
-        let result = try await runPage(
-            """
-            const frame = document.createElement("iframe");
-            frame.sandbox = "allow-scripts";
-            frame.allow = "\(allow)";
-            frame.srcdoc = `<script>(async () => {
+        let content = """
+            <script>(async () => {
               if ("\(name)" === "notifications") await Notification.requestPermission();
               else await new Promise(done => navigator.geolocation.getCurrentPosition(done, done));
               const status = await navigator.permissions.query({ name: "\(name)" });
               parent.postMessage(status.state, "*");
-            })();<\\/script>`;
+            })();</script>
+            """
+        let address = uniqueOrigin(prefix: "frame").absoluteString
+        CoordinationStubProtocol.register(address, headers: ["Content-Type": "text/html"], body: content)
+        let result = try await runPage(
+            """
+            const frame = document.createElement("iframe");
+            if (\(isSandboxed)) frame.sandbox = "allow-scripts";
+            frame.allow = "\(allow)";
+            frame.src = "\(address)";
             const reply = new Promise(resolve => { onmessage = event => resolve(event.data); });
             document.body.append(frame);
             document.title = await reply;
             """,
             url: URL(string: "https://example.test/")!,
+            session: CoordinationStubProtocol.makeSession(),
             configure: { $0.permissions = provider }
         )
         #expect(result == expected)
-        #expect(provider.requests.map(\.origin) == origins)
+        #expect(provider.requests.map(\.site) == sites)
     }
 
     @Test func aPageWithoutASecureContextIsRefusedWithoutAPrompt() async throws {
@@ -991,7 +1000,7 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
     @Test func aRequestAfterAClickReachesAHostThatIsStillAsked() {
         final class Host: ScriptPermissionProvider, Sendable {
             let asked = Mutex<[(Bool, @Sendable (ScriptPermissionState) -> Void)]>([])
-            func permissionState(for name: String, origin: String) -> ScriptPermissionState? { .prompt }
+            func permissionState(for name: String, site: String) -> ScriptPermissionState? { .prompt }
             func requestPermission(
                 _ request: ScriptPermissionRequest,
                 completion: @escaping @Sendable (ScriptPermissionState) -> Void
@@ -1002,7 +1011,7 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
         let host = Host()
         var isActive = false
         let gate = ScriptPermissionGate(
-            origin: { "https://example.test" },
+            site: { "https://example.test" },
             hasTransientActivation: { isActive },
             now: { .now }
         )
@@ -1022,7 +1031,7 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
     @Test func cancelledPermissionRepliesNeverReachTheirContinuation() {
         let provider = TestPermissionProvider(["geolocation": .prompt])
         let gate = ScriptPermissionGate(
-            origin: { "https://example.test" },
+            site: { "https://example.test" },
             hasTransientActivation: { false },
             now: { .now }
         )

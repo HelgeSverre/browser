@@ -289,7 +289,7 @@ final class ScriptBridge {
         if windowDocument == nil { self.windowDocument.window.activate(self.windowDocument) }
         let clientHintPolicy = policy.network?.clientHints.policy
         permissionGate = ScriptPermissionGate(
-            origin: { [document = self.windowDocument] in document.origin.serialized },
+            site: { [document = self.windowDocument] in document.site },
             isAllowed: { name in
                 guard policy.isSecureContext else { return false }
                 // Notifications have no Permissions Policy feature that could delegate them to a frame

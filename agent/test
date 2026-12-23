@@ -4,6 +4,10 @@
 #   agent/test SelectorTests NavigatorCoordinationTests   find each bundle under Tests/
 #   agent/test -p LayoutTests [<pattern>...]              name the bundle; without patterns, run all of it
 #   agent/test SelectorTests -- --skip-build              pass the rest to swift test
+#   agent/test -v SelectorTests                           print everything, such as a test's own output
+#
+# Prints errors, failures and the summary. The full output stays in .build/agent-test/ for a day, so
+# read the log instead of piping this command, which would hide its exit status.
 #
 # `swift test --filter` builds every test bundle and executable before it filters. `--test-product`
 # builds one bundle; `swift test --help` does not list it in Swift 6.4.
@@ -11,15 +15,17 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 usage() {
-    sed -n '4,6s/^# *//p' "$0" >&2
+    sed -n '4,7s/^# *//p' "$0" >&2
     exit 64
 }
 
 bundle=
+verbose=
 names=()
 while (($#)); do
     case $1 in
         -p) [[ $# -ge 2 ]] || usage; bundle=$2; shift 2 ;;
+        -v) verbose=1; shift ;;
         --) shift; break ;;
         -*) usage ;;
         *) IFS='|' read -ra parts <<<"$1"; names+=("${parts[@]}"); shift ;;
@@ -59,8 +65,15 @@ else
 fi
 
 Tools/BuildWebRTCOpenSSL.sh >/dev/null
-log=$(mktemp -t agent-test)
-trap 'rm -f "$log"' EXIT
+logs=.build/agent-test
+mkdir -p "$logs"
+find "$logs" -name '*.log' -mtime +1 -delete
+
+report() {
+    if [[ -n $verbose ]]; then cat; return; fi
+    grep --line-buffered -E 'error:|atal error|✘|↳|Another instance of SwiftPM|(Test run with|Executed) [1-9][0-9]* test' \
+        | grep --line-buffered -vE '↳ (Testing Library Version|Target Platform):' || true
+}
 
 result=0
 for product in $(cut -f1 <<<"$plan" | sort -u); do
@@ -69,11 +82,15 @@ for product in $(cut -f1 <<<"$plan" | sort -u); do
         if [[ $owner == "$product" && -n $filter ]]; then command+=(--filter "$filter"); fi
     done <<<"$plan"
     command+=("$@")
+    log=$logs/$product-$$.log
     echo "agent/test: ${command[*]}" >&2
+    echo "agent/test: full output in $PWD/$log" >&2
     code=0
-    "${command[@]}" 2>&1 | tee "$log" || code=${PIPESTATUS[0]}
+    "${command[@]}" 2>&1 | tee "$log" | report || code=${PIPESTATUS[0]}
     if ((code)); then
         result=$code
+        # A crash or a failed launch may print none of the lines above.
+        [[ -n $verbose ]] || grep -qE 'error:|✘' "$log" || tail -n 20 "$log"
     elif ! grep -qE '(Test run with|Executed) [1-9][0-9]* test' "$log"; then
         # swift test exits 0 when a filter matches nothing.
         echo "agent/test: no test ran in $product" >&2

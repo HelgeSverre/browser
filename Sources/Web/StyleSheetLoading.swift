@@ -4,11 +4,11 @@ import Networking
 
 /// A stylesheet response bound to the URL and origin it came from.
 struct ExternalStyleSheet: Hashable, Sendable {
-    let css: String
+    private(set) var css: String
     let href: URL
     let originClean: Bool
     /// Rewritten references leave no source map for diagnostics.
-    let rebased: Bool
+    private(set) var rebased: Bool
     /// The policy for requests the sheet starts, which never inherit the document's.
     let referrerPolicy: ReferrerPolicy
 
@@ -22,12 +22,62 @@ struct ExternalStyleSheet: Hashable, Sendable {
         rebased = css != original
         referrerPolicy = response.referrerPolicy ?? .strictOriginWhenCrossOrigin
     }
+
+    /// The same sheet after CSSOM changed its rules.
+    func edited(_ css: String) -> Self {
+        var result = self
+        result.css = css
+        result.rebased = true
+        return result
+    }
 }
 
 /// The distinct sheets that an owner imports, directly or not, and how they apply.
 struct ImportedStyleSheets: Hashable, Sendable {
     let sheets: [ExternalStyleSheet]
     let sequence: ImportSequence
+}
+
+/// Every sheet loaded for an owner, including those that cannot affect the cascade.
+struct StyleSheetGraph: Sendable {
+    private var graph: ImportGraph
+    /// Nil for the text of a style element.
+    private var sheets: [ExternalStyleSheet?]
+    let root: Int
+
+    init(_ graph: ImportGraph, sheets: [ExternalStyleSheet?], root: Int) {
+        self.graph = graph
+        self.sheets = sheets
+        self.root = root
+    }
+
+    /// An owner without loaded imports.
+    init(css: String) {
+        let prelude = ImportPrelude(css: css)
+        let targets = [Int?](repeating: nil, count: prelude.imports.count)
+        self.init(ImportGraph([.init(prelude, addresses: [], targets: targets)]), sheets: [nil], root: 0)
+    }
+
+    subscript(sheet: Int) -> ExternalStyleSheet? { sheets[sheet] }
+    func addresses(of sheet: Int) -> Set<Int> { graph.sheets[sheet].addresses }
+    func targets(of sheet: Int) -> [Int?] { graph.sheets[sheet].targets }
+
+    mutating func duplicate(_ sheet: Int) -> Int {
+        sheets.append(sheets[sheet])
+        return graph.duplicate(sheet)
+    }
+
+    mutating func update(_ sheet: Int, css: String?, targets: [Int?]) {
+        graph.update(sheet, css: css, targets: targets)
+        if let css { sheets[sheet] = sheets[sheet]?.edited(css) }
+    }
+
+    /// What the imports of a sheet add to the cascade. Throws only when the task is cancelled.
+    func imports(of sheet: Int) throws -> ImportedStyleSheets? {
+        guard !graph.sheets[sheet].targets.isEmpty else { return nil }
+        let (sequence, used) = try graph.sequence(of: sheet)
+        return ImportedStyleSheets(sheets: used.compactMap { sheets[$0] }, sequence: sequence)
+    }
 }
 
 /// Everything that determines the parse of one author sheet.
@@ -146,6 +196,7 @@ struct StyleSheetLoader {
         fileprivate(set) var sheet: ExternalStyleSheet?
         /// Nil for an owner without imports.
         fileprivate(set) var imports: ImportedStyleSheets?
+        fileprivate(set) var graph: StyleSheetGraph?
         /// Responses the document may observe, with the owner first.
         fileprivate(set) var transfers: [Transfer] = []
         fileprivate(set) var failed = false
@@ -332,8 +383,9 @@ struct StyleSheetLoader {
             guard let number = numbers[root], sources[root].prelude?.imports.isEmpty == false else {
                 return result
             }
-            let (sequence, used) = try graph.sequence(of: number)
-            result.imports = ImportedStyleSheets(sheets: used.compactMap { sheets[$0] }, sequence: sequence)
+            let loaded = StyleSheetGraph(graph, sheets: sheets, root: number)
+            result.imports = try loaded.imports(of: number)
+            result.graph = loaded
             return result
         }
     }

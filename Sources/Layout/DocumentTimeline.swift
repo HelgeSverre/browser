@@ -1383,6 +1383,8 @@ package final class DocumentTimeline {
     private var pendingEvents: [LifecycleEvent] = []
     private var terminatedHandles: [(AnimationHandle, HandleTermination)] = []
     private var nextRelease: Instant?
+    /// When the box tree last received its animated values.
+    private var sampledAt: Instant?
     private var pendingStyleTickImpact: StyleTickImpact = .none
     var needsBoxSync: Bool = false
 
@@ -2067,6 +2069,7 @@ package final class DocumentTimeline {
         var refresh = LayoutEngine.AttributeStyleUpdate.unchanged
         nextRelease = nil
         needsBoxSync = false
+        sampledAt = time
 
         var current = [Target: State](minimumCapacity: states.count)
 
@@ -2159,9 +2162,27 @@ package final class DocumentTimeline {
     ) -> RefreshOutcome {
         nextRelease = nil
         needsBoxSync = false
+        sampledAt = time
 
         var outcome = RefreshOutcome(update: initialUpdate, structureChanged: false)
+        syncEffects(root, parent: nil, fonts: fonts, sheet: sheet, at: time, outcome: &outcome)
+        if nextRelease == nil {
+            nextPaintDeadline = nil
+        } else if releaseDue || nextPaintDeadline == nil {
+            nextPaintDeadline = nextRelease
+        }
+        recomputeStyleTick(at: time)
+        return outcome
+    }
 
+    private func syncEffects(
+        _ box: Box,
+        parent: Box?,
+        fonts: FontBook?,
+        sheet: StyleSheet?,
+        at time: Instant,
+        outcome: inout RefreshOutcome
+    ) {
         func recordEffectChange(opacityChanged: Bool, transformChanged: Bool, on box: Box) {
             guard opacityChanged || transformChanged else { return }
             if (box.isInlineContainer && opacityChanged)
@@ -2191,49 +2212,56 @@ package final class DocumentTimeline {
             }
         }
 
-        func visit(_ box: Box, parent: Box?) {
-            let node = box.isGenerated ? box.node.parent : box.node
-            if let node, node.isElement, box.display != "none" {
-                let key = Target(node, pseudo: box.pseudoElement)
-                if let state = states[key], state.node === node {
-                    let hadOpacity = box.opacityEffect != nil
-                    let hadTransform = box.transformEffect != nil
-                    attachComposited(state, to: box, at: time)
-                    recordEffectChange(
-                        opacityChanged: hadOpacity != (box.opacityEffect != nil),
-                        transformChanged: hadTransform != (box.transformEffect != nil),
-                        on: box
-                    )
-                    let mt = state.sampleMainThreadOverrides(at: time)
-                    applyMainThread(mt.overrides, to: box, parent: parent)
-                } else if box.opacityEffect != nil || box.transformEffect != nil
-                    || !box.animatedBaseStyle.isEmpty
-                {
-                    let hadOpacity = box.opacityEffect != nil
-                    let hadTransform = box.transformEffect != nil
-                    box.opacityEffect = nil
-                    box.transformEffect = nil
-                    recordEffectChange(
-                        opacityChanged: hadOpacity,
-                        transformChanged: hadTransform,
-                        on: box
-                    )
-                    applyMainThread([:], to: box, parent: parent)
-                }
-            }
-            for child in box.styleChildren {
-                visit(child, parent: box)
+        let node = box.isGenerated ? box.node.parent : box.node
+        if let node, node.isElement, box.display != "none" {
+            let key = Target(node, pseudo: box.pseudoElement)
+            if let state = states[key], state.node === node {
+                let hadOpacity = box.opacityEffect != nil
+                let hadTransform = box.transformEffect != nil
+                attachComposited(state, to: box, at: time)
+                recordEffectChange(
+                    opacityChanged: hadOpacity != (box.opacityEffect != nil),
+                    transformChanged: hadTransform != (box.transformEffect != nil),
+                    on: box
+                )
+                let mt = state.sampleMainThreadOverrides(at: time)
+                applyMainThread(mt.overrides, to: box, parent: parent)
+            } else if box.opacityEffect != nil || box.transformEffect != nil
+                || !box.animatedBaseStyle.isEmpty
+            {
+                let hadOpacity = box.opacityEffect != nil
+                let hadTransform = box.transformEffect != nil
+                box.opacityEffect = nil
+                box.transformEffect = nil
+                recordEffectChange(
+                    opacityChanged: hadOpacity,
+                    transformChanged: hadTransform,
+                    on: box
+                )
+                applyMainThread([:], to: box, parent: parent)
             }
         }
+        for child in box.styleChildren {
+            syncEffects(child, parent: box, fonts: fonts, sheet: sheet, at: time, outcome: &outcome)
+        }
+    }
 
-        visit(root, parent: nil)
-        if nextRelease == nil {
-            nextPaintDeadline = nil
-        } else if releaseDue || nextPaintDeadline == nil {
-            nextPaintDeadline = nextRelease
+    /// Layout can build or reuse the contents of a query container after the box tree was sampled.
+    /// Bring those boxes to the same point in time as the rest of the tree.
+    func applyEffects(toContentsOf container: Box, fonts: FontBook, sheet: StyleSheet) {
+        guard let sampledAt, !states.isEmpty else { return }
+        container.propagateAnimatedStyleToContents(fonts: fonts, sheet: sheet)
+        var outcome = RefreshOutcome(update: .unchanged, structureChanged: false)
+        for child in container.styleChildren {
+            syncEffects(
+                child,
+                parent: container,
+                fonts: fonts,
+                sheet: sheet,
+                at: sampledAt,
+                outcome: &outcome
+            )
         }
-        recomputeStyleTick(at: time)
-        return outcome
     }
 
     func expireEffects(

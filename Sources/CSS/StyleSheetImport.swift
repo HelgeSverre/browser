@@ -5,7 +5,9 @@ package struct StyleSheetImport: Sendable {
     /// The specified URL, relative to the importing sheet.
     package let url: String
     /// The target cascade layer. An empty name is an anonymous layer.
-    let layer: String?
+    package let layer: String?
+    /// The text between the parentheses of `supports()`.
+    package let supportsText: String?
     /// A false `supports()` condition prevents the fetch and hides the layer.
     package let isSupported: Bool
     let media: String
@@ -43,16 +45,26 @@ package struct StyleSheetImport: Sendable {
         }
         self.layer = layer
 
-        var isSupported = true
+        var supportsText: String?
         if String(rest.prefix(9)).asciiLowercased == "supports(" {
             let open = rest.index(rest.startIndex, offsetBy: 8)
             if let close = matchingParen(in: rest, from: open) {
-                isSupported = StyleSheet.supports(String(rest[rest.index(after: open)..<close]))
+                supportsText = rest[rest.index(after: open)..<close].trimmingCSSWhitespace()
                 rest = rest[rest.index(after: close)...].trimmingCSSWhitespace()
             }
         }
-        self.isSupported = isSupported
+        self.supportsText = supportsText
+        isSupported = supportsText.map(StyleSheet.supports) ?? true
         media = rest
+    }
+
+    /// CSSOM §6.4.4. The media list of the rule can differ from the parsed one.
+    func cssText(media: String) -> String {
+        var parts = ["@import", "url(\(serializedCSSString(url)))"]
+        if let layer { parts.append(layer.isEmpty ? "layer" : "layer(\(layer))") }
+        if let supportsText { parts.append("supports(\(supportsText))") }
+        if !media.isEmpty { parts.append(media) }
+        return parts.joined(separator: " ") + ";"
     }
 }
 
@@ -68,6 +80,11 @@ package struct ImportPrelude: Sendable {
 
     private(set) var statements: [Statement] = []
     package private(set) var imports: [StyleSheetImport] = []
+
+    /// The number of `@layer` statements before the first import.
+    var leadingLayerCount: Int {
+        statements.prefix { if case .layers = $0 { true } else { false } }.count
+    }
 
     private static let blockRules: Set<String> = [
         "-webkit-keyframes", "container", "counter-style", "font-face", "font-feature-values",

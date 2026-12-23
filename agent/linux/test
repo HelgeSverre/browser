@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Build and test the modules that need no Apple framework, on Linux.
+#
+#   agent/linux/test                            CSSTests, HTMLTests and SourceIndependenceTests
+#   agent/linux/test --filter StyleSheetTests   pass the arguments to swift test; skips SourceIndependenceTests
+set -euo pipefail
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+work=$repo/agent/output/linux
+export PATH=$HOME/.local/bin:$PATH
+command -v swift >/dev/null || { echo "agent/linux/test: run .agents/setup first" >&2; exit 69; }
+
+mkdir -p "$work"
+cd "$work"
+rm -rf Sources Tests
+mkdir -p Sources/DOM Tests
+ln -sfn "$repo/agent" agent
+ln -sfn "$repo/agent/linux/shims" shims
+ln -sfn "$repo/agent/linux/Package.swift" Package.swift
+for target in Platform HTML CSS; do ln -s "$repo/Sources/$target" "Sources/$target"; done
+for target in CSSTests HTMLTests; do ln -s "$repo/Tests/$target" "Tests/$target"; done
+# Foundation on Linux cannot enumerate words, so DOM builds with a stand-in for that one option.
+ln -s "$repo"/Sources/DOM/* Sources/DOM/
+rm Sources/DOM/TextGranularity.swift
+sed 's/\.byWords/.byComposedCharacterSequences/' "$repo/Sources/DOM/TextGranularity.swift" \
+    > Sources/DOM/TextGranularity.swift
+
+swift test "$@"
+(($# == 0)) || exit 0
+
+# This suite scans its own package and skips symbolic links, so it needs real copies.
+copy=$work/independence
+rm -rf "$copy/Sources" "$copy/Tests"
+mkdir -p "$copy/agent/fixtures"
+cp -r "$repo/Sources" "$repo/Tests" "$copy/"
+cp "$repo/agent/fixtures/site-markers.txt" "$copy/agent/fixtures/"
+cat > "$copy/Package.swift" <<'EOF'
+// swift-tools-version: 6.2
+import PackageDescription
+
+let package = Package(name: "Independence", targets: [.testTarget(name: "SourceIndependenceTests")])
+EOF
+swift test --package-path "$copy"

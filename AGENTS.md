@@ -3,12 +3,23 @@
 ## Commands
 
 - Work in a pool worktree: `cd "$(agent/worktree new <branch>)"`. It starts from the current `origin/main` and keeps earlier build output, so the first build is incremental. A plain `git worktree add` starts with a full build of several minutes. If your tool already placed you in its own worktree, stay there.
+- Keep the main checkout clean and on the current `main`, and never switch it to a task branch. Agents read this file from the checkout they start in, so an old checkout gives them old rules. After a merge, run `git pull --ff-only` there.
 - Default to the smallest relevant checks with `agent/test <Suite or test>...` or `swift run js --test path/to/test.js`. `agent/test` builds only the test bundles that declare those names and fails when no test ran. Avoid `swift test --filter` alone: it builds all test bundles and executables first. Include `SourceIndependenceTests` when touching engine code, behavior tests or target markers.
 - Agents report the tested commit and results. The integrator reuses that evidence and checks interactions and conflict resolutions. Avoid repeating suites for unchanged code.
 - Reserve `swift test` for changes with broad impact, release candidates or failures that need a whole-suite run. Coordinate one such run on the integrated revision when justified.
 - For Flexbox, Grid, text or paint changes compare the affected [Layout Atlas](agent/fixtures/layout/README.md) pages before and after on the same Mac (`agent/layout-atlas F06 G04`). Use the full atlas when shared sizing or rendering changes warrant it. Report new or changed differences separately and check geometry even when clipping hides pixel changes.
 - After changing pinned or generator inputs: `swift run SpecGen --check`, then review the generated files.
 - Format only the files you touched: `swift-format format -i <file>`.
+
+### Build only what you check
+
+Several agents share one Mac, so each unneeded build slows the others.
+
+- **Build one product:** `swift build --product <executable or test bundle>`. `swift build --build-tests` builds every bundle and executable, and `swift test --skip-build --filter` loads every bundle. Build everything once before handoff if you changed a `public` or `package` declaration, to catch broken callers.
+- **Group declaration changes in low modules.** An edit inside a function body recompiles one file. A new `public` or `package` member in `DOM` or `CSS` recompiles most of the package, so finish those edits before you build.
+- **Build debug.** Use `-c release` only to measure speed or memory, to run a full conformance suite or to prepare a release. Every release build recompiles the changed modules whole. Screenshots (`swift run Snapshot`), layout comparisons and `SpecGen --check` work in debug.
+- **Read the log instead of running again.** `agent/test` prints failures and names its full log. Send other Swift output to a file under `agent/output/`, check the exit status, then search the file. A pipe into `grep` or `tail` hides a failed build and drops the lines you need next.
+- **Run one Swift command per checkout.** A second one waits for the first. Agents working in parallel each take their own slot.
 
 [README.md](README.md) lists the conformance harnesses and their environment variables.
 

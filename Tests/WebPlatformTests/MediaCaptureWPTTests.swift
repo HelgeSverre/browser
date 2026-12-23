@@ -91,9 +91,13 @@ private final class MediaCaptureWPTProvider: @unchecked Sendable, ScriptMediaCap
         voiceIsolation: false
     )
 
-    func permissionState(for kind: ScriptMediaCaptureKind, origin: String) -> String { "granted" }
+    func permissionState(for kind: ScriptMediaCaptureKind, requester: ScriptMediaRequester) -> String {
+        "granted"
+    }
 
-    func devices(for kinds: Set<ScriptMediaCaptureKind>, origin: String) throws -> [ScriptMediaDevice] {
+    func devices(for kinds: Set<ScriptMediaCaptureKind>, requester: ScriptMediaRequester) throws
+        -> [ScriptMediaDevice]
+    {
         kinds.map { kind in
             ScriptMediaDevice(
                 kind: kind,
@@ -111,7 +115,7 @@ private final class MediaCaptureWPTProvider: @unchecked Sendable, ScriptMediaCap
 
     func requestPermission(
         for kinds: Set<ScriptMediaCaptureKind>,
-        origin: String,
+        requester: ScriptMediaRequester,
         completion: @escaping (Bool) -> Void
     ) {
         completion(true)
@@ -119,7 +123,7 @@ private final class MediaCaptureWPTProvider: @unchecked Sendable, ScriptMediaCap
 
     func startCapture(
         for kinds: Set<ScriptMediaCaptureKind>,
-        origin: String,
+        requester: ScriptMediaRequester,
         selections: [ScriptMediaCaptureKind: ScriptCaptureSelection]
     ) throws -> [(
         kind: ScriptMediaCaptureKind, deviceID: String, label: String, source: (any ScriptMediaCaptureSource)?
