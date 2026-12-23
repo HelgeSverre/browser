@@ -24,6 +24,10 @@ final class LiveAutomationEventBus: Sendable {
     }
 
     private let state = Mutex(State())
+    /// Runs when the last subscriber leaves.
+    private let onIdle = Mutex<(@Sendable () -> Void)?>(nil)
+
+    func whenIdle(_ action: @escaping @Sendable () -> Void) { onIdle.withLock { $0 = action } }
 
     var hasSubscribers: Bool {
         state.withLock { !$0.listeners.isEmpty }
@@ -33,7 +37,12 @@ final class LiveAutomationEventBus: Sendable {
         let (stream, continuation) = AsyncStream<AutomationEvent>.makeStream()
         let id = UUID()
         continuation.onTermination = { [weak self] _ in
-            self?.state.withLock { _ = $0.listeners.removeValue(forKey: id) }
+            guard let self else { return }
+            let isIdle = state.withLock {
+                $0.listeners[id] = nil
+                return $0.listeners.isEmpty && !$0.closed
+            }
+            if isIdle { onIdle.withLock({ $0 })?() }
         }
         let open = state.withLock { state -> Bool in
             guard !state.closed else { return false }
@@ -207,18 +216,26 @@ final class LiveContentAutomation {
     var consoleTask: Task<Void, Never>?
     var networkTask: Task<Void, Never>?
     var networkForwarderTargetId: String?
+    /// Where to report documents that no client asked for.
+    var observer: (targetId: String, eventBus: LiveAutomationEventBus)?
+    /// Whether the document arrived by itself and has not fired `load` yet.
+    var awaitsLoad = false
 
     func resetDocumentState() {
         nodeRegistry.reset()
         childFrameIDs.removeAll()
     }
 
-    func close() {
+    func stopForwarding() {
         consoleTask?.cancel()
         consoleTask = nil
         networkTask?.cancel()
         networkTask = nil
         networkForwarderTargetId = nil
+    }
+
+    func close() {
+        stopForwarding()
         currentContextID = nil
         resetDocumentState()
     }
@@ -274,7 +291,7 @@ actor BrowserAutomationAdapter: AutomationBackend {
 
     private var globalPreloadScripts: [(id: String, source: String)] = []
     private var nextPreloadID = 1
-    private var reportsDownloads = false
+    private var tabs: LiveTabs?
 
     init(
         browser: Browser,
@@ -288,13 +305,84 @@ actor BrowserAutomationAdapter: AutomationBackend {
 
     func events() async -> AsyncStream<AutomationEvent> {
         let stream = eventBus.subscribe()
-        if !reportsDownloads {
-            reportsDownloads = true
-            await MainActor.run { [browser, weak eventBus] in
-                browser?.downloads.listen { eventBus?.emit(Self.event(for: $0)) }
+        if tabs == nil, let browser {
+            let tabs = LiveTabs(browser: browser, eventBus: eventBus)
+            self.tabs = tabs
+            eventBus.whenIdle { [weak self] in Task { await self?.stopObserving() } }
+            await MainActor.run { [weak eventBus] in
+                browser.downloads.listen { eventBus?.emit(Self.event(for: $0)) }
+                browser.onTabsChanged = { tabs.report() }
             }
         }
+        await tabs?.observe()
         return stream
+    }
+
+    private func stopObserving() async {
+        guard !eventBus.hasSubscribers, let browser else { return }
+        for viewport in await MainActor.run(body: { Self.orderedTabs(in: browser).map(\.viewport) }) {
+            if await viewport.content.automationStopObserving() {
+                await viewport.refreshAfterAutomationMutation()
+            }
+        }
+    }
+
+    func observeNetwork(targetId: String) async throws {
+        let snapshot = try await resolveSnapshot(for: targetId)
+        await snapshot.content.automationObserveNetwork(targetId: targetId, eventBus: eventBus)
+    }
+
+    /// Reports the tabs that open, close or change, whoever does it.
+    @MainActor
+    private final class LiveTabs {
+        private weak var browser: Browser?
+        private let eventBus: LiveAutomationEventBus
+        private var known: [AutomationTargetInfo]?
+
+        nonisolated init(browser: Browser, eventBus: LiveAutomationEventBus) {
+            self.browser = browser
+            self.eventBus = eventBus
+        }
+
+        func report() {
+            guard let browser, let before = known else { return }
+            let tabs = BrowserAutomationAdapter.orderedTabs(in: browser)
+            let now = tabs.map(BrowserAutomationAdapter.targetInfo(for:))
+            known = now
+            let old = Dictionary(uniqueKeysWithValues: before.map { ($0.id, $0) })
+            for info in before where !now.contains(where: { $0.id == info.id }) {
+                eventBus.emit(.targetDestroyed(targetId: info.id))
+            }
+            for (tab, info) in zip(tabs, now) {
+                guard let last = old[info.id] else {
+                    eventBus.emit(.targetCreated(info))
+                    observe(tab, info.id)
+                    continue
+                }
+                if last != info { eventBus.emit(.targetInfoChanged(info)) }
+            }
+        }
+
+        func observe() {
+            guard let browser else { return }
+            report()
+            let tabs = BrowserAutomationAdapter.orderedTabs(in: browser)
+            known = tabs.map(BrowserAutomationAdapter.targetInfo(for:))
+            for tab in tabs { observe(tab, tab.id.raw.uuidString) }
+        }
+
+        private func observe(_ tab: BrowserTab, _ targetId: String) {
+            guard eventBus.hasSubscribers else { return }
+            Task { [content = tab.viewport.content, eventBus] in
+                await content.automationObserve(targetId: targetId, eventBus: eventBus)
+            }
+        }
+
+        /// The browser closes and has reported its tabs.
+        func end() {
+            known = nil
+            browser?.onTabsChanged = nil
+        }
     }
 
     // MARK: - Targets & Contexts
@@ -326,12 +414,12 @@ actor BrowserAutomationAdapter: AutomationBackend {
 
         if let width, let height, width > 0, height > 0 {
             await snapshot.content.automationSetViewport(
-                AutomationViewportOverride(width: width, height: height)
+                AutomationViewportOverride(width: width, height: height),
+                snapshot: snapshot
             )
         }
 
-        let initialInfo = await MainActor.run { Self.targetInfo(for: snapshot.tab) }
-        eventBus.emit(.targetCreated(initialInfo))
+        await tabs?.report()
 
         let targetURL = url.isEmpty ? "about:blank" : url
         let wait: AutomationWaitUntil =
@@ -353,7 +441,7 @@ actor BrowserAutomationAdapter: AutomationBackend {
         await MainActor.run {
             snapshot.tab.close()
         }
-        eventBus.emit(.targetDestroyed(targetId: targetId))
+        await tabs?.report()
     }
 
     func activateTarget(_ targetId: String) async throws {
@@ -370,6 +458,7 @@ actor BrowserAutomationAdapter: AutomationBackend {
     func closeBrowser() async {
         dialogs.cancelAll()
         if let browser {
+            await tabs?.end()
             let snapshots: [LiveViewportSnapshot] = await MainActor.run {
                 Self.orderedTabs(in: browser).map(Self.makeSnapshot(for:))
             }
@@ -434,7 +523,7 @@ actor BrowserAutomationAdapter: AutomationBackend {
                 historyMode: historyMode,
                 eventBus: eventBus
             )
-            eventBus.emit(.targetInfoChanged(await MainActor.run { Self.targetInfo(for: snapshot.tab) }))
+            await tabs?.report()
             return result
         }
         let globalPreloads = globalPreloadScripts.map(\.source)
@@ -457,11 +546,10 @@ actor BrowserAutomationAdapter: AutomationBackend {
             )
             switch outcome {
             case .page(let navigation, let result):
-                let updatedInfo = await MainActor.run {
+                await MainActor.run {
                     snapshot.tab.commitAutomationNavigation(navigation, requested: requestedAddress)
-                    return Self.targetInfo(for: snapshot.tab)
                 }
-                eventBus.emit(.targetInfoChanged(updatedInfo))
+                await tabs?.report()
                 return result
             case .download(let download, let result):
                 await MainActor.run {
@@ -1148,7 +1236,7 @@ actor BrowserAutomationAdapter: AutomationBackend {
 
     func setViewport(targetId: String, override: AutomationViewportOverride?) async throws {
         let snapshot = try await resolveSnapshot(for: targetId)
-        await snapshot.content.automationSetViewport(override)
+        await snapshot.content.automationSetViewport(override, snapshot: snapshot)
         await MainActor.run {
             snapshot.tab.viewport.refreshAfterAutomationMutation()
         }
@@ -1415,15 +1503,17 @@ extension Content {
         return created
     }
 
+    /// The viewport that a client chose in place of the one the window has.
+    var automationViewport: (size: CGSize, scale: Double)? {
+        guard let override = automationState?.viewportOverride else { return nil }
+        let size = CGSize(width: max(1, override.width), height: max(1, override.height))
+        return (size, override.deviceScaleFactor > 0 ? override.deviceScaleFactor : 1)
+    }
+
     private func effectiveViewport(from snapshot: LiveViewportSnapshot) -> (
         size: CGSize, scale: Double
     ) {
-        if let override = automationState?.viewportOverride {
-            let size = CGSize(width: max(1, override.width), height: max(1, override.height))
-            let scale = override.deviceScaleFactor > 0 ? override.deviceScaleFactor : 1
-            return (size, scale)
-        }
-        return (snapshot.viewportSize, snapshot.scale)
+        automationViewport ?? (snapshot.viewportSize, snapshot.scale)
     }
 
     private func ensureAutomationPage(snapshot: LiveViewportSnapshot) async throws -> Page {
@@ -1561,64 +1651,9 @@ extension Content {
             in: state
         )
 
-        let now = Date().timeIntervalSince1970
-        let frame = buildFrameTree(
-            for: loadedPage,
-            targetId: snapshot.targetId,
-            id: snapshot.targetId,
-            parentId: nil,
-            name: ""
-        )
-        eventBus.emit(.frameNavigated(targetId: snapshot.targetId, frame: frame))
-        eventBus.emit(
-            .executionContextCreated(
-                targetId: snapshot.targetId,
-                contextId: contextId,
-                frameId: snapshot.targetId,
-                origin: loadedPage.automationSecurityOrigin,
-                name: ""
-            )
-        )
-        eventBus.emit(
-            .domContentLoaded(
-                targetId: snapshot.targetId,
-                frameId: snapshot.targetId,
-                url: loadedPage.url.absoluteString,
-                timestamp: now
-            )
-        )
-        eventBus.emit(
-            .lifecycleEvent(
-                targetId: snapshot.targetId,
-                frameId: snapshot.targetId,
-                loaderId: loaderId,
-                name: "DOMContentLoaded",
-                timestamp: now
-            )
-        )
-        eventBus.emit(
-            .loadEventFired(
-                targetId: snapshot.targetId,
-                frameId: snapshot.targetId,
-                url: loadedPage.url.absoluteString,
-                timestamp: now
-            )
-        )
-        eventBus.emit(
-            .lifecycleEvent(
-                targetId: snapshot.targetId,
-                frameId: snapshot.targetId,
-                loaderId: loaderId,
-                name: "load",
-                timestamp: now
-            )
-        )
-
-        state.consoleTask = Self.startConsoleForwarder(
-            console: loadedPage.console,
-            targetId: snapshot.targetId,
-            eventBus: eventBus
-        )
+        announce(loadedPage, contextId: contextId, targetId: snapshot.targetId, eventBus: eventBus)
+        announceLoad(of: loadedPage, targetId: snapshot.targetId, eventBus: eventBus)
+        state.awaitsLoad = false
 
         let result = AutomationNavigateResult(
             frameId: snapshot.targetId,
@@ -1627,6 +1662,137 @@ extension Content {
             errorText: nil
         )
         return .page(navigation, result)
+    }
+
+    /// Reports the document that the content just installed, and forwards its console.
+    private func announce(
+        _ page: Page,
+        contextId: Int,
+        targetId: String,
+        eventBus: LiveAutomationEventBus
+    ) {
+        let state = automation
+        let now = Date().timeIntervalSince1970
+        let frame = buildFrameTree(for: page, targetId: targetId, id: targetId, parentId: nil, name: "")
+        eventBus.emit(.frameNavigated(targetId: targetId, frame: frame))
+        eventBus.emit(
+            .executionContextCreated(
+                targetId: targetId,
+                contextId: contextId,
+                frameId: targetId,
+                origin: page.automationSecurityOrigin,
+                name: ""
+            )
+        )
+        eventBus.emit(
+            .domContentLoaded(
+                targetId: targetId,
+                frameId: targetId,
+                url: page.url.absoluteString,
+                timestamp: now
+            )
+        )
+        eventBus.emit(
+            .lifecycleEvent(
+                targetId: targetId,
+                frameId: targetId,
+                loaderId: state.currentLoaderID,
+                name: "DOMContentLoaded",
+                timestamp: now
+            )
+        )
+        state.consoleTask?.cancel()
+        state.consoleTask = Self.startConsoleForwarder(
+            console: page.console,
+            targetId: targetId,
+            eventBus: eventBus
+        )
+    }
+
+    private func announceLoad(of page: Page, targetId: String, eventBus: LiveAutomationEventBus) {
+        let now = Date().timeIntervalSince1970
+        eventBus.emit(
+            .loadEventFired(
+                targetId: targetId,
+                frameId: targetId,
+                url: page.url.absoluteString,
+                timestamp: now
+            )
+        )
+        eventBus.emit(
+            .lifecycleEvent(
+                targetId: targetId,
+                frameId: targetId,
+                loaderId: automation.currentLoaderID,
+                name: "load",
+                timestamp: now
+            )
+        )
+    }
+
+    /// Reports what this tab shows from now on, also when the user navigates it. The page cannot tell.
+    fileprivate func automationObserve(targetId: String, eventBus: LiveAutomationEventBus) {
+        let state = automation
+        state.observer = (targetId, eventBus)
+        guard let page, state.consoleTask == nil else { return }
+        if state.currentContextID == nil {
+            state.currentContextID = state.nextContextID
+            state.nextContextID += 1
+        }
+        state.consoleTask = Self.startConsoleForwarder(
+            console: page.console,
+            targetId: targetId,
+            eventBus: eventBus
+        )
+    }
+
+    fileprivate func automationObserveNetwork(targetId: String, eventBus: LiveAutomationEventBus) {
+        ensureNetworkForwarder(targetId: targetId, eventBus: eventBus)
+    }
+
+    /// The last client left.
+    /// - Returns: Whether the page must take the size of its window again.
+    fileprivate func automationStopObserving() -> Bool {
+        guard let state = automationState else { return false }
+        state.observer = nil
+        state.stopForwarding()
+        networkLog.isObserved = false
+        defer { state.viewportOverride = nil }
+        return state.viewportOverride != nil
+    }
+
+    /// The user, or the page itself, brought a new document.
+    func automationDocumentArrived() {
+        guard let page, let state = automationState, let (targetId, eventBus) = state.observer else { return }
+        state.currentLoaderID = "loader-\(state.nextLoaderID)"
+        state.nextLoaderID += 1
+        eventBus.emit(
+            .navigationStarted(
+                targetId: targetId,
+                frameId: targetId,
+                url: page.url.absoluteString,
+                navigationId: state.currentLoaderID
+            )
+        )
+        if let oldContext = state.currentContextID {
+            eventBus.emit(.executionContextDestroyed(targetId: targetId, contextId: oldContext))
+        }
+        let contextId = state.nextContextID
+        state.nextContextID += 1
+        state.currentContextID = contextId
+        announce(page, contextId: contextId, targetId: targetId, eventBus: eventBus)
+        if networkLog.isObserved { ensureNetworkForwarder(targetId: targetId, eventBus: eventBus) }
+        state.awaitsLoad = true
+        automationReportLoad()
+    }
+
+    func automationReportLoad() {
+        guard let page, let state = automationState, state.awaitsLoad, page.automationHasLoaded else {
+            return
+        }
+        state.awaitsLoad = false
+        guard let (targetId, eventBus) = state.observer else { return }
+        announceLoad(of: page, targetId: targetId, eventBus: eventBus)
     }
 
     /// Shows a page the shell draws itself. It has no document, so the client gets its address and
@@ -2771,14 +2937,14 @@ extension Content {
 
     // MARK: Emulation & Network
 
-    fileprivate func automationSetViewport(_ override: AutomationViewportOverride?) {
-        let state = automation
-        state.viewportOverride = override
-        if let override {
-            let size = CGSize(width: max(1, override.width), height: max(1, override.height))
-            let scale = override.deviceScaleFactor > 0 ? override.deviceScaleFactor : 1
-            page?.automationSetViewport(size: size, scale: scale)
-        }
+    fileprivate func automationSetViewport(
+        _ override: AutomationViewportOverride?,
+        snapshot: LiveViewportSnapshot
+    ) {
+        guard override != nil || automationState?.viewportOverride != nil else { return }
+        automation.viewportOverride = override
+        let (size, scale) = effectiveViewport(from: snapshot)
+        page?.automationSetViewport(size: size, scale: scale)
         invalidateLayout()
     }
 
@@ -2788,7 +2954,7 @@ extension Content {
     ) {
         let state = automation
         state.emulatedMediaType = media.media
-        let current = state.emulatedPreferences ?? basePreferences
+        let current = basePreferences
         let dark =
             media.features["prefers-color-scheme"].map { $0.lowercased() == "dark" } ?? current.dark
         let reducedMotion =
@@ -2806,7 +2972,7 @@ extension Content {
             reducedTransparency: reducedTransparency,
             increasedContrast: increasedContrast
         )
-        state.emulatedPreferences = updated
+        state.emulatedPreferences = media.features.isEmpty ? nil : updated
         page?.automationSetEmulatedMedia(media: state.emulatedMediaType, preferences: updated)
         invalidateLayout()
     }
@@ -2859,7 +3025,9 @@ extension Content {
     fileprivate func automationGetResponseBody(
         requestId: String
     ) throws -> (body: Data, base64Encoded: Bool) {
-        guard let numericId = UInt64(requestId), let body = networkLog.body(for: numericId) else {
+        guard let numericId = AutomationNetworkRecord.number(requestId),
+            let body = networkLog.body(for: numericId)
+        else {
             throw AutomationError.invalidParams(
                 "No response body available for requestId: \(requestId)"
             )
@@ -2871,7 +3039,7 @@ extension Content {
 
     private func ensureNetworkForwarder(targetId: String, eventBus: LiveAutomationEventBus) {
         let state = automation
-        networkLog.isRecording = true
+        networkLog.isObserved = true
         guard state.networkTask == nil || state.networkForwarderTargetId != targetId else { return }
         state.networkTask?.cancel()
         state.networkForwarderTargetId = targetId
@@ -3136,7 +3304,7 @@ extension Content {
                 for record in networkLog.snapshot where record.isReadyForRequestEvent {
                     var state = tracked[record.id] ?? Progress()
                     let timestamp = Date().timeIntervalSince1970
-                    let requestId = String(record.id)
+                    let requestId = "\(targetId).\(record.id)"
                     let autoRecord = AutomationNetworkRecord(
                         requestId: requestId,
                         frameId: targetId,

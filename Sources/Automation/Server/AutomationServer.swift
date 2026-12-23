@@ -124,12 +124,29 @@ public actor AutomationServer {
         return boundPort
     }
 
+    /// Writes the port and the path of the browser endpoint to `DevToolsActivePort` in the profile, where
+    /// clients of Chromium look for them. Only this user can read it. It is removed on `stop`.
+    public func publishPort(in profile: URL) throws {
+        guard let actualPort else { return }
+        let file = profile.appending(path: "DevToolsActivePort", directoryHint: .notDirectory)
+        try? FileManager.default.removeItem(at: file)
+        let created = FileManager.default.createFile(
+            atPath: file.path,
+            contents: Data("\(actualPort)\n/devtools/browser/\(browserId)".utf8),
+            attributes: [.posixPermissions: 0o600]
+        )
+        guard created else { throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: file.path]) }
+        portFile = file
+    }
+
     /// Cancels the listener and closes all active client connections, awaiting teardown.
     public func stop() async {
         let currentListener = listener
         listener = nil
         actualPort = nil
         currentListener?.cancel()
+        if let portFile { try? FileManager.default.removeItem(at: portFile) }
+        portFile = nil
 
         let entries = Array(activeConnections.values)
         activeConnections.removeAll()
@@ -148,7 +165,9 @@ public actor AutomationServer {
     }
 
     private func acceptConnection(_ connection: NWConnection) {
-        guard let port = actualPort else {
+        guard let port = actualPort ?? listener?.port?.rawValue,
+            activeConnections.count < Self.maximumConnections
+        else {
             connection.cancel()
             return
         }
@@ -176,6 +195,12 @@ public actor AutomationServer {
         activeConnections[connectionID] = ActiveConnection(connection: connection, task: task)
     }
 
+    private static let maximumConnections = 100
+    /// How long a connection may take to send its request.
+    private static let requestTimeLimit = Duration.seconds(10)
+
+    private var portFile: URL?
+
     private func removeConnection(_ id: UUID) {
         activeConnections.removeValue(forKey: id)
     }
@@ -192,6 +217,12 @@ public actor AutomationServer {
             connection.cancel()
             return
         }
+
+        let expiry = Task {
+            try await Task.sleep(for: requestTimeLimit)
+            connection.cancel()
+        }
+        defer { expiry.cancel() }
 
         var buffer = Data()
         var parsedRequest: AutomationHTTPRequest?
@@ -231,7 +262,23 @@ public actor AutomationServer {
             }
         }
 
+        expiry.cancel()
         guard let request = parsedRequest else {
+            connection.cancel()
+            return
+        }
+
+        guard !request.comesFromAWebPage else {
+            let response = AutomationHTTPResponse.text(
+                "Web pages cannot use remote control",
+                status: 403,
+                reason: "Forbidden"
+            )
+            try? await sendData(
+                connection,
+                data: HTTPWireCodec.serializeResponse(response),
+                context: .finalMessage
+            )
             connection.cancel()
             return
         }
@@ -356,6 +403,9 @@ public actor AutomationServer {
         } catch WebSocketCodecError.invalidUTF8, WebSocketCodecError.invalidClosePayload {
             await client.close(code: 1007, reason: "Invalid frame payload")
             return false
+        } catch WebSocketCodecError.messageTooLarge {
+            await client.close(code: 1009, reason: "Message too large")
+            return false
         } catch {
             await client.close(code: 1002, reason: "Protocol error")
             return false
@@ -366,13 +416,17 @@ public actor AutomationServer {
             case .text(let text):
                 // Dispatch without blocking the read loop so concurrent commands
                 // (e.g. handling an open JS dialog) can unblock in-flight requests.
-                inFlight.launch {
+                let launched = inFlight.launch {
                     await router.client(client, didReceiveText: text)
+                }
+                guard launched else {
+                    await client.close(code: 1008, reason: "Too many commands")
+                    return false
                 }
             case .binary:
                 continue
             case .ping(let payload):
-                try? await client.sendPong(payload)
+                await client.sendPong(payload)
             case .pong:
                 continue
             case .close(let code, let reason):
@@ -524,15 +578,20 @@ public actor AutomationServer {
 }
 
 private final class CommandTaskTracker: Sendable {
+    private static let maximumTasks = 1000
     private let tasks = Mutex<[UUID: Task<Void, Never>]>([:])
 
-    func launch(_ operation: @escaping @Sendable () async -> Void) {
+    /// Starts `operation`, or returns `false` when too many are unfinished.
+    func launch(_ operation: @escaping @Sendable () async -> Void) -> Bool {
         let id = UUID()
-        let task = Task { [weak self] in
-            await operation()
-            self?.tasks.withLock { _ = $0.removeValue(forKey: id) }
+        return tasks.withLock { tasks in
+            guard tasks.count < Self.maximumTasks else { return false }
+            tasks[id] = Task { [weak self] in
+                await operation()
+                self?.tasks.withLock { _ = $0.removeValue(forKey: id) }
+            }
+            return true
         }
-        tasks.withLock { $0[id] = task }
     }
 
     func cancelAll() {
@@ -547,11 +606,15 @@ private final class CommandTaskTracker: Sendable {
     }
 }
 
+/// Sends without waiting for the peer to read, so a client that stops reading cannot hold up the others.
 private actor NWWebSocketClient: WebSocketClient {
+    /// A client that leaves more than this unread is disconnected. One larger message still passes.
+    private static let maximumUnsentBytes = 64 << 20
     nonisolated let id: UUID
     nonisolated let path: String
     private let connection: NWConnection
     private(set) var isClosed = false
+    private let unsentBytes = Mutex(0)
 
     init(id: UUID = UUID(), path: String, connection: NWConnection) {
         self.id = id
@@ -563,20 +626,38 @@ private actor NWWebSocketClient: WebSocketClient {
         guard !isClosed else {
             throw AutomationServerError.connectionClosed
         }
-        let frame = WebSocketCodec.encodeText(text)
-        try await AutomationServer.sendData(connection, data: frame)
+        enqueue(WebSocketCodec.encodeText(text))
     }
 
-    func sendPong(_ payload: Data) async throws {
+    func sendPong(_ payload: Data) {
         guard !isClosed else { return }
-        let frame = WebSocketCodec.encodePong(payload)
-        try await AutomationServer.sendData(connection, data: frame)
+        enqueue(WebSocketCodec.encodePong(payload))
+    }
+
+    private func enqueue(_ frame: Data) {
+        guard unsentBytes.withLock({ $0 }) <= Self.maximumUnsentBytes else {
+            isClosed = true
+            connection.forceCancel()
+            return
+        }
+        unsentBytes.withLock { $0 += frame.count }
+        connection.send(
+            content: frame,
+            completion: .contentProcessed { [weak self] _ in
+                self?.unsentBytes.withLock { $0 -= frame.count }
+            }
+        )
     }
 
     func close(code: UInt16, reason: String) async {
         guard !isClosed else { return }
         isClosed = true
         let frame = WebSocketCodec.encodeClose(code: code, reason: reason)
+        let expiry = Task { [connection] in
+            try await Task.sleep(for: .seconds(1))
+            connection.forceCancel()
+        }
+        defer { expiry.cancel() }
         try? await AutomationServer.sendData(connection, data: frame, context: .finalMessage)
         connection.cancel()
     }

@@ -41,7 +41,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     /// The view of each tab that shows an internal page.
     private var internalViews: [TabID: NSView] = [:]
     private(set) var strip = TabStrip()
-    private(set) var tabs: [TabID: BrowserTab] = [:]
+    private(set) var tabs: [TabID: BrowserTab] = [:] {
+        didSet { browser?.tabsChanged() }
+    }
     var selectedTab: BrowserTab? { strip.selected.flatMap { tabs[$0] } }
     /// The tab whose viewport is visible. It differs from `selectedTab` only inside `present()`.
     private(set) var shown: BrowserTab?
@@ -450,6 +452,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     func makeAuxiliaryContext() -> AuxiliaryContext? { browser?.makeAuxiliaryContext() }
 
     func tab(_ tab: BrowserTab, changed change: BrowserTab.Change) {
+        browser?.tabsChanged()
         guard tabs[tab.id] === tab else { return }
         if change == .icon || (change == .history && tab.icon != nil),
             let url = tab.current, tab.page == nil, icons[url] !== tab.icon

@@ -67,7 +67,10 @@ extension BiDiRouter {
         )
     }
 
-    func handleScriptAddPreloadScript(params: [String: JSONValue]) async throws -> JSONValue {
+    func handleScriptAddPreloadScript(
+        params: [String: JSONValue],
+        owner: AutomationOverrideClients.Owner
+    ) async throws -> JSONValue {
         let functionDeclaration = try Self.requireString(params, key: "functionDeclaration")
         let rawArgs = params["arguments"]?.arrayValue ?? []
         let serializedArgs = try rawArgs.map(BiDiSerializer.localValueToJSExpression).joined(separator: ", ")
@@ -78,7 +81,7 @@ extension BiDiRouter {
             underlyingIDs.reserveCapacity(contexts.count)
             for context in contexts {
                 let (targetId, _) = try await resolveContext(context)
-                let id = try await backend.addPreloadScript(targetId: targetId, source: source)
+                let id = try await overrideClients.addScript(source, to: targetId, for: owner)
                 underlyingIDs.append(id)
             }
             let scriptId = underlyingIDs[0]
@@ -86,7 +89,7 @@ extension BiDiRouter {
             return ["script": .string(scriptId)]
         }
 
-        let scriptId = try await backend.addPreloadScript(targetId: nil, source: source)
+        let scriptId = try await overrideClients.addScript(source, to: nil, for: owner)
         preloadScriptIDs[scriptId] = [scriptId]
         return ["script": .string(scriptId)]
     }
@@ -95,7 +98,7 @@ extension BiDiRouter {
         let scriptId = try Self.requireString(params, key: "script")
         let underlyingIDs = preloadScriptIDs.removeValue(forKey: scriptId) ?? [scriptId]
         for id in underlyingIDs {
-            try await backend.removePreloadScript(identifier: id)
+            try await overrideClients.removeScript(id)
         }
         return [:]
     }

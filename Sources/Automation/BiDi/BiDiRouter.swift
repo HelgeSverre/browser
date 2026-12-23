@@ -45,6 +45,7 @@ public actor BiDiRouter: AutomationProtocolRouter {
     let backend: any AutomationBackend
     let permissionClients: AutomationPermissionClients
     let downloadClients: AutomationDownloadClients
+    let overrideClients: AutomationOverrideClients
     let webSocketURL: String?
 
     var clients: [UUID: any WebSocketClient] = [:]
@@ -70,6 +71,7 @@ public actor BiDiRouter: AutomationProtocolRouter {
         self.backend = backend
         permissionClients = AutomationPermissionClients(backend)
         downloadClients = AutomationDownloadClients(backend)
+        overrideClients = AutomationOverrideClients(backend)
         self.webSocketURL = webSocketURL
     }
 
@@ -93,11 +95,19 @@ public actor BiDiRouter: AutomationProtocolRouter {
             eventTask?.cancel()
             eventTask = nil
         }
+        await release(clientID)
+    }
+
+    /// Ends what the client changed for the whole browser or on a page.
+    func release(_ clientID: UUID) async {
         await permissionClients.release(clientID)
         await downloadClients.release(clientID)
+        for targetId in await overrideClients.release(clientID) { emulatedMediaByTarget[targetId] = nil }
     }
 
     public func client(_ client: any WebSocketClient, didReceiveText text: String) async {
+        // The server cancels the commands of a client before it reports the disconnection.
+        guard !Task.isCancelled else { return }
         let message: JSONValue
         do {
             message = try JSONValue.decode(text)
@@ -222,7 +232,7 @@ public actor BiDiRouter: AutomationProtocolRouter {
         case "browsingContext.captureScreenshot":
             return try await handleBrowsingContextCaptureScreenshot(params: params)
         case "browsingContext.setViewport":
-            return try await handleBrowsingContextSetViewport(params: params)
+            return try await handleBrowsingContextSetViewport(params: params, owner: .init(client: client.id))
         case "browsingContext.handleUserPrompt":
             return try await handleBrowsingContextHandleUserPrompt(params: params)
         case "browsingContext.locateNodes":
@@ -234,7 +244,7 @@ public actor BiDiRouter: AutomationProtocolRouter {
         case "script.callFunction":
             return try await handleScriptCallFunction(params: params)
         case "script.addPreloadScript":
-            return try await handleScriptAddPreloadScript(params: params)
+            return try await handleScriptAddPreloadScript(params: params, owner: .init(client: client.id))
         case "script.removePreloadScript":
             return try await handleScriptRemovePreloadScript(params: params)
         case "script.disown":
@@ -260,7 +270,7 @@ public actor BiDiRouter: AutomationProtocolRouter {
 
         // network
         case "network.setCacheBehavior":
-            return try await handleNetworkSetCacheBehavior(params: params)
+            return try await handleNetworkSetCacheBehavior(params: params, owner: .init(client: client.id))
         case "network.addDataCollector":
             return try handleNetworkAddDataCollector(params: params)
         case "network.removeDataCollector":
@@ -274,17 +284,35 @@ public actor BiDiRouter: AutomationProtocolRouter {
 
         // emulation
         case "emulation.setGeolocationOverride":
-            return try await handleEmulationSetGeolocationOverride(params: params)
+            return try await handleEmulationSetGeolocationOverride(
+                params: params,
+                owner: .init(client: client.id)
+            )
         case "emulation.setMediaFeaturesOverride":
-            return try await handleEmulationSetMediaFeaturesOverride(params: params)
+            return try await handleEmulationSetMediaFeaturesOverride(
+                params: params,
+                owner: .init(client: client.id)
+            )
         case "emulation.setColorSchemeOverride":
-            return try await handleEmulationSetColorSchemeOverride(params: params)
+            return try await handleEmulationSetColorSchemeOverride(
+                params: params,
+                owner: .init(client: client.id)
+            )
         case "emulation.setReducedMotionOverride":
-            return try await handleEmulationSetReducedMotionOverride(params: params)
+            return try await handleEmulationSetReducedMotionOverride(
+                params: params,
+                owner: .init(client: client.id)
+            )
         case "emulation.setNetworkConditions":
-            return try await handleEmulationSetNetworkConditions(params: params)
+            return try await handleEmulationSetNetworkConditions(
+                params: params,
+                owner: .init(client: client.id)
+            )
         case "emulation.setUserAgentOverride":
-            return try await handleEmulationSetUserAgentOverride(params: params)
+            return try await handleEmulationSetUserAgentOverride(
+                params: params,
+                owner: .init(client: client.id)
+            )
 
         default:
             throw AutomationError.unsupported("Unknown command: \(method)")
@@ -309,6 +337,11 @@ public actor BiDiRouter: AutomationProtocolRouter {
     private func handleBackendEvent(_ event: AutomationEvent) async {
         switch event {
         case .targetCreated(let info):
+            if subscriptions.contains(where: {
+                $0.contexts == nil && $0.events.contains(where: Self.isNetworkEvent)
+            }) {
+                try? await backend.observeNetwork(targetId: info.id)
+            }
             let params: JSONValue = [
                 "context": .string(info.id),
                 "url": .string(info.url),

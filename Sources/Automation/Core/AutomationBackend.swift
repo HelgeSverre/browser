@@ -12,6 +12,8 @@ public protocol AutomationBackend: Sendable {
 
     /// Broadcast stream of target, lifecycle, console, network, and dialog events.
     func events() async -> AsyncStream<AutomationEvent>
+    /// A client wants the requests of this page. Pages that a client navigates report them anyway.
+    func observeNetwork(targetId: String) async throws
 
     // MARK: Targets & Contexts
     func listTargets() async -> [AutomationTargetInfo]
@@ -181,6 +183,7 @@ extension AutomationBackend {
     public var browserName: String { "Browser" }
     public var browserVersion: String { "0.1.0" }
 
+    public func observeNetwork(targetId: String) async throws {}
     public func listUserContexts() async -> [String] { ["default"] }
     public func createUserContext() async throws -> String {
         throw AutomationError.unsupported("createUserContext")

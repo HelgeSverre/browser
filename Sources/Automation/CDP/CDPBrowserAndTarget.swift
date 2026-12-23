@@ -236,7 +236,15 @@ extension CDPRouter {
                     removed.append(state)
                 }
             }
+            guard !removed.isEmpty else {
+                throw CDPError.sessionNotFound(
+                    requestedSessionId ?? context.sessionId ?? requestedTargetId ?? ""
+                )
+            }
             connections[context.clientId] = connection
+            for state in removed {
+                await overrideClients.release(context.clientId, session: state.sessionId)
+            }
             for state in removed {
                 await sendEvent(
                     to: context.client,

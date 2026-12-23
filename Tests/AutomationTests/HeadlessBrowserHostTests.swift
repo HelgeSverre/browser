@@ -564,6 +564,69 @@ struct HeadlessBrowserHostTests {
         #expect(try await host.frameTree(targetId: target.id) == before)
     }
 
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    func aScriptThatWaitsDoesNotHoldUpANavigationOrAClose(closes: Bool) async throws {
+        let host = HeadlessBrowserHost()
+        defer { Task { await host.closeBrowser() } }
+        let target = try await host.createTarget(
+            url: "about:blank",
+            width: nil,
+            height: nil,
+            userContextId: nil
+        )
+        let waits = (0..<2).map { _ in
+            Task {
+                try await host.evaluate(
+                    targetId: target.id,
+                    frameId: nil,
+                    expression: "new Promise(() => {})",
+                    awaitPromise: true,
+                    returnByValue: true,
+                    objectGroup: nil
+                )
+            }
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        if closes {
+            try await host.closeTarget(target.id)
+        } else {
+            _ = try await host.navigate(
+                targetId: target.id,
+                url: "data:text/html,<title>Next</title>",
+                frameId: nil,
+                waitUntil: .complete
+            )
+            #expect(await host.listTargets().first?.title == "Next")
+        }
+        for wait in waits { await #expect(throws: AutomationError.self) { try await wait.value } }
+    }
+
+    @Test func emulatedMediaEndsWhenAClientClearsIt() async throws {
+        let host = HeadlessBrowserHost()
+        defer { Task { await host.closeBrowser() } }
+        let target = try await host.createTarget(
+            url: "about:blank",
+            width: nil,
+            height: nil,
+            userContextId: nil
+        )
+        func isDark() async throws -> JSONValue? {
+            try await host.evaluate(
+                targetId: target.id,
+                frameId: nil,
+                expression: "matchMedia('(prefers-color-scheme: dark)').matches",
+                awaitPromise: false,
+                returnByValue: true,
+                objectGroup: nil
+            ).result.value
+        }
+        let dark = AutomationEmulatedMedia(media: nil, features: ["prefers-color-scheme": "dark"])
+        try await host.setEmulatedMedia(targetId: target.id, media: dark)
+        #expect(try await isDark() == .bool(true))
+        try await host.setEmulatedMedia(targetId: target.id, media: AutomationEmulatedMedia())
+        #expect(try await isDark() == .bool(false))
+    }
+
     @Test func aDownloadBehaviorHoldsForItsOwnContext() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

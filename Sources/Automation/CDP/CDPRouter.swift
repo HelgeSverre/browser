@@ -15,6 +15,8 @@ struct CDPCommandContext: Sendable {
     let clientId: UUID
     let client: any WebSocketClient
     let sessionId: String?
+
+    var owner: AutomationOverrideClients.Owner { .init(client: clientId, session: sessionId) }
 }
 
 /// Chrome DevTools Protocol (CDP 1.3) router implementing `AutomationProtocolRouter`.
@@ -50,10 +52,14 @@ public actor CDPRouter: AutomationProtocolRouter {
     let backend: any AutomationBackend
     let permissionClients: AutomationPermissionClients
     let downloadClients: AutomationDownloadClients
+    let overrideClients: AutomationOverrideClients
 
     var connections: [UUID: ClientConnection] = [:]
     var defaultContextIds: [String: Int] = [:]
-    var contextFrames: [Int: String] = [:]
+    /// The frame of each execution context, for each page. The IDs are unique in the whole browser.
+    var contextFrames: [String: [Int: String]] = [:]
+    /// The ID that clients see for each execution context of a page. Every page counts its own from 1.
+    private var contextIds: [String: [Int: Int]] = [:]
     var targetWindowIds: [String: Int] = [:]
     var windowTargets: [Int: String] = [:]
 
@@ -71,6 +77,7 @@ public actor CDPRouter: AutomationProtocolRouter {
         self.backend = backend
         permissionClients = AutomationPermissionClients(backend)
         downloadClients = AutomationDownloadClients(backend)
+        overrideClients = AutomationOverrideClients(backend)
     }
 
     deinit {
@@ -94,11 +101,19 @@ public actor CDPRouter: AutomationProtocolRouter {
 
     public func clientDisconnected(_ clientID: UUID) async {
         connections.removeValue(forKey: clientID)
+        if connections.isEmpty {
+            // A page asks clients to answer its dialogs only while someone listens.
+            eventTask?.cancel()
+            eventTask = nil
+        }
         await permissionClients.release(clientID)
         await downloadClients.release(clientID)
+        await overrideClients.release(clientID)
     }
 
     public func client(_ client: any WebSocketClient, didReceiveText text: String) async {
+        // The server cancels the commands of a client before it reports the disconnection.
+        guard !Task.isCancelled else { return }
         registerClientIfNeeded(client)
         await ensureEventLoopStarted()
 
@@ -241,22 +256,17 @@ public actor CDPRouter: AutomationProtocolRouter {
         }
 
         if let deferredTargetId {
-            let remaining = (deferringNavCount[deferredTargetId] ?? 1) - 1
-            if remaining <= 0 {
-                deferringNavCount.removeValue(forKey: deferredTargetId)
-                let queued = deferredNavEvents.removeValue(forKey: deferredTargetId) ?? []
-                if !queued.isEmpty {
-                    // Deliver post-navigation lifecycle events in a separate turn after the
-                    // Page.navigate/reload response has been written, matching Chromium's wire
-                    // timing so clients subscribing to Page.loadEventFired right after awaiting
-                    // Page.navigate never miss the event.
-                    Task {
-                        try? await Task.sleep(for: .milliseconds(15))
-                        await self.flushDeferredNavigationEvents(queued)
-                    }
-                }
+            if deferringNavCount[deferredTargetId] == 1, deferredNavEvents[deferredTargetId] == nil {
+                deferringNavCount[deferredTargetId] = nil
             } else {
-                deferringNavCount[deferredTargetId] = remaining
+                // Deliver post-navigation lifecycle events in a separate turn after the
+                // Page.navigate/reload response has been written, matching Chromium's wire
+                // timing so clients subscribing to Page.loadEventFired right after awaiting
+                // Page.navigate never miss the event.
+                Task {
+                    try? await Task.sleep(for: .milliseconds(15))
+                    await self.finishDeferring(deferredTargetId)
+                }
             }
         }
     }
@@ -340,7 +350,7 @@ public actor CDPRouter: AutomationProtocolRouter {
         isStartingEventLoop = true
         let stream = await backend.events()
         isStartingEventLoop = false
-        guard eventTask == nil else { return }
+        guard eventTask == nil, !connections.isEmpty else { return }
         eventTask = Task { [weak self] in
             for await event in stream {
                 guard let self else { break }
@@ -389,12 +399,6 @@ public actor CDPRouter: AutomationProtocolRouter {
     func targetId(forWindowId windowId: Int) async throws -> String {
         if let targetId = windowTargets[windowId] {
             return targetId
-        }
-        let targets = await backend.listTargets()
-        if let first = targets.first {
-            targetWindowIds[first.id] = windowId
-            windowTargets[windowId] = first.id
-            return first.id
         }
         throw AutomationError.targetNotFound("window-\(windowId)")
     }
@@ -549,17 +553,25 @@ public actor CDPRouter: AutomationProtocolRouter {
             .loadEventFired(let targetId, _, _, _),
             .lifecycleEvent(let targetId, _, _, _, _),
             .executionContextCreated(let targetId, _, _, _, _),
-            .executionContextDestroyed(let targetId, _):
+            .executionContextDestroyed(let targetId, _),
+            .consoleMessage(let targetId, _),
+            .exceptionThrown(let targetId, _, _):
             return targetId
         default:
             return nil
         }
     }
 
-    private func flushDeferredNavigationEvents(_ events: [AutomationEvent]) async {
-        for event in events {
-            await handleBackendEvent(event)
+    /// Delivers the events that a navigation held back, unless another navigation of the page runs.
+    /// Events that arrive meanwhile wait behind them.
+    private func finishDeferring(_ targetId: String) async {
+        while deferringNavCount[targetId] == 1, let next = deferredNavEvents[targetId]?.first {
+            deferredNavEvents[targetId]?.removeFirst()
+            await deliver(next)
         }
+        let remaining = (deferringNavCount[targetId] ?? 1) - 1
+        deferringNavCount[targetId] = remaining > 0 ? remaining : nil
+        if remaining <= 0 { deferredNavEvents[targetId] = nil }
     }
 
     private func handleBackendEvent(_ event: AutomationEvent) async {
@@ -569,6 +581,10 @@ public actor CDPRouter: AutomationProtocolRouter {
             deferredNavEvents[targetId, default: []].append(event)
             return
         }
+        await deliver(event)
+    }
+
+    private func deliver(_ event: AutomationEvent) async {
         switch event {
         case .targetCreated(let info):
             await fanOutTargetCreated(info)
@@ -679,40 +695,25 @@ public actor CDPRouter: AutomationProtocolRouter {
                 )
             }
 
-        case .executionContextCreated(let targetId, let contextId, let frameId, let origin, let name):
-            if defaultContextIds[targetId] == nil && name.isEmpty {
-                defaultContextIds[targetId] = contextId
+        case .executionContextCreated(let targetId, let backendId, let frameId, let origin, let name):
+            let contextId = allocateContextId()
+            contextIds[targetId, default: [:]][backendId] = contextId
+            if name.isEmpty {
+                // The frame has a new document, so its other contexts are gone.
+                let stale = contextFrames[targetId]?.filter { $0.value == frameId }.keys.sorted() ?? []
+                for id in stale { await announceContextDestroyed(id, in: targetId) }
+                if frameId == targetId { defaultContextIds[targetId] = contextId }
             }
-            if contextId >= nextContextId {
-                nextContextId = contextId + 1
+            await announceContext(contextId, in: targetId, frameId: frameId, origin: origin, name: name)
+            guard name.isEmpty else { return }
+            for world in await overrideClients.worlds(of: targetId) {
+                let id = allocateContextId()
+                await announceContext(id, in: targetId, frameId: frameId, origin: origin, name: world)
             }
-            contextFrames[contextId] = frameId
-            let contextJSON = CDPSerializer.executionContextDescription(
-                id: contextId,
-                targetId: targetId,
-                frameId: frameId,
-                origin: origin,
-                name: name,
-                isDefault: name.isEmpty
-            )
-            await fanOutTargetEvent(
-                targetId: targetId,
-                domain: .runtime,
-                method: "Runtime.executionContextCreated",
-                params: .object(["context": contextJSON])
-            )
 
-        case .executionContextDestroyed(let targetId, let contextId):
-            contextFrames.removeValue(forKey: contextId)
-            await fanOutTargetEvent(
-                targetId: targetId,
-                domain: .runtime,
-                method: "Runtime.executionContextDestroyed",
-                params: .object([
-                    "executionContextId": .int(contextId),
-                    "executionContextUniqueId": .string("\(targetId)-\(contextId)"),
-                ])
-            )
+        case .executionContextDestroyed(let targetId, let backendId):
+            guard let contextId = contextIds[targetId]?.removeValue(forKey: backendId) else { return }
+            await announceContextDestroyed(contextId, in: targetId)
 
         case .consoleMessage(let targetId, let message):
             let args: [JSONValue]
@@ -964,8 +965,48 @@ public actor CDPRouter: AutomationProtocolRouter {
         }
     }
 
+    private func announceContext(
+        _ contextId: Int,
+        in targetId: String,
+        frameId: String,
+        origin: String,
+        name: String
+    ) async {
+        contextFrames[targetId, default: [:]][contextId] = frameId
+        let description = CDPSerializer.executionContextDescription(
+            id: contextId,
+            targetId: targetId,
+            frameId: frameId,
+            origin: origin,
+            name: name,
+            isDefault: name.isEmpty
+        )
+        await fanOutTargetEvent(
+            targetId: targetId,
+            domain: .runtime,
+            method: "Runtime.executionContextCreated",
+            params: .object(["context": description])
+        )
+    }
+
+    private func announceContextDestroyed(_ contextId: Int, in targetId: String) async {
+        guard contextFrames[targetId]?.removeValue(forKey: contextId) != nil else { return }
+        if defaultContextIds[targetId] == contextId { defaultContextIds[targetId] = nil }
+        await fanOutTargetEvent(
+            targetId: targetId,
+            domain: .runtime,
+            method: "Runtime.executionContextDestroyed",
+            params: .object([
+                "executionContextId": .int(contextId),
+                "executionContextUniqueId": .string("\(targetId)-\(contextId)"),
+            ])
+        )
+    }
+
     private func fanOutTargetDestroyed(_ targetId: String) async {
         defaultContextIds.removeValue(forKey: targetId)
+        contextFrames[targetId] = nil
+        contextIds[targetId] = nil
         if let windowId = targetWindowIds.removeValue(forKey: targetId) {
             windowTargets.removeValue(forKey: windowId)
         }

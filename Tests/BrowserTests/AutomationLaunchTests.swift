@@ -192,6 +192,100 @@ struct AutomationLaunchTests {
             #expect(targetsAfterClose.first?.id == initialTab.id.raw.uuidString)
         }
 
+        /// What a client learns when the user opens, navigates, moves and closes a tab.
+        @Test(.timeLimit(.minutes(1))) func reportsWhatTheUserDoes() async throws {
+            let browser = AutomationLaunchTests.makeTestBrowser()
+            defer { for tab in browser.tabs { tab.close() } }
+            let first = browser.openTab()
+            let adapter = BrowserAutomationAdapter(browser: browser)
+            let selected = (first.host as? BrowserWindow)?.selectedTab
+            var events = await adapter.events().makeAsyncIterator()
+            #expect((first.host as? BrowserWindow)?.selectedTab === selected && browser.tabs == [first])
+
+            let tab = browser.openTab()
+            let id = tab.id.raw.uuidString
+            guard case .targetCreated(let info) = await events.next() else {
+                Issue.record("The new tab was not reported")
+                return
+            }
+            #expect(info.id == id)
+            _ = await adapter.listTargets()
+            tab.addressText = "https://example.test/next"
+            tab.go()
+            var seen: [String] = []
+            while !seen.contains("load"), let event = await events.next() {
+                switch event {
+                case .frameNavigated(id, let frame):
+                    seen.append("frame")
+                    #expect(frame.url == "https://example.test/next")
+                case .executionContextCreated(id, _, _, _, _): seen.append("context")
+                case .domContentLoaded(id, _, _, _): seen.append("content")
+                case .loadEventFired(id, _, _, _): seen.append("load")
+                case .targetDestroyed, .targetCreated: Issue.record("Unexpected \(event)")
+                default: break
+                }
+            }
+            #expect(seen == ["frame", "context", "content", "load"])
+
+            _ = browser.moveToNewWindow(tab)
+            let title = try await adapter.evaluate(
+                targetId: id,
+                frameId: nil,
+                expression: "location.pathname",
+                awaitPromise: false,
+                returnByValue: true,
+                objectGroup: nil
+            )
+            #expect(title.result.value == .string("/next"))
+            tab.close()
+            while let event = await events.next() {
+                if case .targetCreated = event { Issue.record("A moved tab is not new") }
+                if case .targetDestroyed(let closed) = event {
+                    #expect(closed == id)
+                    break
+                }
+            }
+            await #expect(throws: AutomationError.targetNotFound(id)) {
+                _ = try await adapter.frameTree(targetId: id)
+            }
+        }
+
+        /// The window draws the page too, at its own size.
+        @Test func aChosenViewportHoldsWhileTheWindowDraws() async throws {
+            let browser = AutomationLaunchTests.makeTestBrowser()
+            defer { for tab in browser.tabs { tab.close() } }
+            let tab = browser.openTab()
+            let id = tab.id.raw.uuidString
+            let adapter = BrowserAutomationAdapter(browser: browser)
+            _ = try await adapter.navigate(
+                targetId: id,
+                url: "https://example.test/next",
+                frameId: nil,
+                waitUntil: .complete
+            )
+            func width() async throws -> JSONValue? {
+                try await adapter.evaluate(
+                    targetId: id,
+                    frameId: nil,
+                    expression: "innerWidth",
+                    awaitPromise: false,
+                    returnByValue: true,
+                    objectGroup: nil
+                ).result.value
+            }
+            let request = FrameRequest(size: CGSize(width: 640, height: 480), scale: 1, scroll: 0)
+            let content = tab.viewport.content
+            _ = try await content.prepareFrame(for: request, scrolling: nil)
+            #expect(try await width() == .int(640))
+            let chosen = AutomationViewportOverride(width: 200, height: 100)
+            try await adapter.setViewport(targetId: id, override: chosen)
+            _ = try await content.prepareFrame(for: request, scrolling: nil)
+            #expect(try await width() == .int(200))
+            try await adapter.setViewport(targetId: id, override: nil)
+            _ = try await content.prepareFrame(for: request, scrolling: nil)
+            #expect(try await width() == .int(640))
+        }
+
         @Test func navigatingToASettingsAddressShowsTheSettingsPage() async throws {
             let browser = AutomationLaunchTests.makeTestBrowser()
             defer { for tab in browser.tabs { tab.close() } }

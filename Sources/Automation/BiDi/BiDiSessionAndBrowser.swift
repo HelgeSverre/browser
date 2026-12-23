@@ -40,8 +40,7 @@ extension BiDiRouter {
     func handleSessionEnd(client: any WebSocketClient) async -> JSONValue {
         sessions.removeValue(forKey: client.id)
         subscriptions.removeAll { $0.clientID == client.id }
-        await permissionClients.release(client.id)
-        await downloadClients.release(client.id)
+        await release(client.id)
         return [:]
     }
 
@@ -74,8 +73,15 @@ extension BiDiRouter {
                 contexts: contexts.map(Set.init)
             )
         )
+        if eventList.contains(where: Self.isNetworkEvent) {
+            for target in await backend.listTargets() where contexts?.contains(target.id) ?? true {
+                try await backend.observeNetwork(targetId: target.id)
+            }
+        }
         return ["subscription": .string(subscriptionId)]
     }
+
+    static func isNetworkEvent(_ name: String) -> Bool { name == "network" || name.hasPrefix("network.") }
 
     func handleSessionUnsubscribe(
         params: [String: JSONValue],

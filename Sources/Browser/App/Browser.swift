@@ -21,7 +21,12 @@ final class Browser: NSObject, NSApplicationDelegate {
     let downloads = DownloadList()
     /// The permission answers an automation client set. Every tab consults them before its own.
     let automationPermissions = AutomationPermissions()
-    private(set) var windows: [BrowserWindow] = []
+    private(set) var windows: [BrowserWindow] = [] {
+        didSet { tabsChanged() }
+    }
+    /// Remote control learns here that tabs opened, closed or changed their title or address.
+    var onTabsChanged: (@MainActor () -> Void)?
+    private var reportsTabChange = false
     var tabs: Set<BrowserTab> { Set(windows.flatMap(\.tabs.values)) }
     /// The open windows as the profile saves them for the next launch.
     let windowSession: WindowSession
@@ -229,6 +234,7 @@ final class Browser: NSObject, NSApplicationDelegate {
                 do {
                     _ = try await candidate.start()
                     server = candidate
+                    await publishPort(of: candidate, in: profile.location)
                     if let devtoolsURL = await candidate.webSocketDebuggerURL {
                         writeStderr("DevTools listening on \(devtoolsURL)")
                     }
@@ -312,6 +318,17 @@ final class Browser: NSObject, NSApplicationDelegate {
         startAutomationServerIfNeeded()
     }
 
+    private nonisolated static func publishPort(of server: AutomationServer, in location: ProfileLocation)
+        async
+    {
+        guard case .directory(let folder) = location else { return }
+        do {
+            try await server.publishPort(in: folder)
+        } catch {
+            writeStderr("Failed to write DevToolsActivePort: \(error)")
+        }
+    }
+
     private func startAutomationServerIfNeeded() {
         guard let port = launchOptions.remoteDebuggingPort, automationServer == nil else { return }
         let adapter = BrowserAutomationAdapter(browser: self) {
@@ -326,6 +343,7 @@ final class Browser: NSObject, NSApplicationDelegate {
         automationStartupTask = Task { [weak self] in
             do {
                 _ = try await server.start()
+                if let location = self?.profile.location { await Self.publishPort(of: server, in: location) }
                 if let devtoolsURL = await server.webSocketDebuggerURL {
                     Self.writeStderr("DevTools listening on \(devtoolsURL)")
                 }
@@ -516,6 +534,17 @@ final class Browser: NSObject, NSApplicationDelegate {
             return
         }
         front.showSettings()
+    }
+
+    /// Reports once all changes of this turn are done, so a tab that moves to another window does not
+    /// look closed.
+    func tabsChanged() {
+        guard onTabsChanged != nil, !reportsTabChange else { return }
+        reportsTabChange = true
+        Task {
+            reportsTabChange = false
+            onTabsChanged?()
+        }
     }
 
     func didClose(_ window: BrowserWindow) {

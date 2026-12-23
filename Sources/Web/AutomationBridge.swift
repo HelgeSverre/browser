@@ -1001,6 +1001,15 @@ extension Page {
         }
     }
 
+    /// Whether the `load` event has fired, or no script could see it.
+    package var automationHasLoaded: Bool { scripts.map { $0.readyState == .complete } ?? true }
+
+    /// Fails the scripts that wait for a promise here or in a frame, because the page is about to go.
+    package func automationEndWaits() {
+        scripts?.endAutomationWaits()
+        for frame in inlineFrames.values { frame.page.automationEndWaits() }
+    }
+
     private func finalizeEvalValue(
         _ value: JSValue,
         using bridge: ScriptBridge,
@@ -1024,14 +1033,24 @@ extension Page {
 
             let deadlineLimit = timeout.map { ContinuousClock.now + $0 }
             let (signals, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-            defer { wake.finish() }
+            let waitID = UUID()
+            bridge.automationWaits[waitID] = wake
+            defer {
+                bridge.automationWaits[waitID] = nil
+                wake.finish()
+            }
+            func ended() -> any Error {
+                Task.isCancelled
+                    ? CancellationError()
+                    : WebAutomationError.evaluationFailed("Execution context was destroyed.")
+            }
             var ranObserverPaint = false
             try await withTaskCancellationHandler(
                 operation: {
                     var iterator = signals.makeAsyncIterator()
                     while settlement.result == nil {
                         try Task.checkCancellation()
-                        guard !bridge.isClosed, scripts === bridge else { throw CancellationError() }
+                        guard !bridge.isClosed, scripts === bridge else { throw ended() }
                         if (!ranObserverPaint || bridge.needsLayout)
                             && (bridge.intersectionObservers.hasTargets
                                 || bridge.resizeObservers.hasTargets)
@@ -1073,7 +1092,7 @@ extension Page {
                             }
                         }
                         defer { alarm?.cancel() }
-                        guard await iterator.next() != nil else { throw CancellationError() }
+                        guard await iterator.next() != nil else { throw ended() }
                     }
                 },
                 onCancel: { wake.finish() },

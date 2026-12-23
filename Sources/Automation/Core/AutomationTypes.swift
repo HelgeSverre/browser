@@ -706,6 +706,11 @@ public struct AutomationConsoleMessage: Sendable, Equatable {
 }
 
 public struct AutomationNetworkRecord: Sendable, Equatable {
+    /// The number of a request in the log of its page. Request IDs are `<target>.<number>`.
+    package static func number(_ requestId: String) -> UInt64? {
+        requestId.split(separator: ".").last.flatMap { UInt64($0) }
+    }
+
     public let requestId: String
     public let frameId: String
     public let url: String

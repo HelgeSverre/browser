@@ -260,6 +260,114 @@ struct AutomationEndToEndTests {
 
     // MARK: - 2. WebDriver BiDi Full-Stack Flow
 
+    /// The exchange that every client starts with, checked down to the pixels of the picture.
+    @Test(arguments: [1, 3])
+    func opensLoadsReadsPicturesAndClosesPages(pages: Int) async throws {
+        let colors = [(255, 0, 0), (0, 128, 0), (0, 0, 255)]
+        let fixture = LoopbackFixtureServer(
+            routes: Dictionary(
+                uniqueKeysWithValues: colors.enumerated().map { index, color in
+                    let style = "margin:0;background:rgb(\(color.0),\(color.1),\(color.2))"
+                    return ("/\(index)", .html("<title>Page \(index)</title><body style='\(style)'>"))
+                }
+            )
+        )
+        let fixturePort = try await fixture.start()
+        let backend = HeadlessBrowserHost()
+        let server = AutomationServer.makeDefault(backend: backend, port: 0)
+        let port = try await server.start()
+        defer {
+            Task {
+                await backend.closeBrowser()
+                await server.stop()
+                await fixture.stop()
+            }
+        }
+        let versionURL = try #require(URL(string: "http://127.0.0.1:\(port)/json/version"))
+        let version = try JSONValue.decode(try await URLSession.shared.data(from: versionURL).0)
+        let address = try #require(version["webSocketDebuggerUrl"]?.stringValue)
+        let cdp = try await CDPWebSocketClient.connect(to: try #require(URL(string: address)))
+        defer { cdp.close() }
+
+        func visit(_ index: Int) async throws {
+            let (width, height) = (120 + index * 10, 80)
+            let created = try await cdp.send("Target.createTarget", params: ["url": "about:blank"])
+            let targetId = try #require(created["targetId"]?.stringValue)
+            let params: [String: JSONValue] = ["targetId": .string(targetId), "flatten": true]
+            let attached = try await cdp.send("Target.attachToTarget", params: params)
+            let session = try #require(attached["sessionId"]?.stringValue)
+            for domain in ["Page", "Runtime"] {
+                _ = try await cdp.send("\(domain).enable", sessionId: session)
+            }
+            _ = try await cdp.send(
+                "Emulation.setDeviceMetricsOverride",
+                params: [
+                    "width": .int(width), "height": .int(height), "deviceScaleFactor": 1, "mobile": false,
+                ],
+                sessionId: session
+            )
+            let url = "http://127.0.0.1:\(fixturePort)/\(index)"
+            let navigated = try await cdp.send(
+                "Page.navigate",
+                params: ["url": .string(url)],
+                sessionId: session
+            )
+            #expect(navigated["frameId"]?.stringValue == targetId && navigated["errorText"] == nil)
+            _ = try await cdp.waitForEvent("Page.loadEventFired", sessionId: session)
+            let title = try await cdp.send(
+                "Runtime.evaluate",
+                params: ["expression": "document.title + innerWidth", "returnByValue": true],
+                sessionId: session
+            )
+            #expect(title["result"]?["value"]?.stringValue == "Page \(index)\(width)")
+            let picture = try await cdp.send(
+                "Page.captureScreenshot",
+                params: ["format": "png"],
+                sessionId: session
+            )
+            let data = try #require(picture["data"]?.stringValue.flatMap { Data(base64Encoded: $0) })
+            let color = colors[index]
+            #expect(try pixels(of: data, width: width, height: height) == [[color.0, color.1, color.2, 255]])
+
+            _ = try await cdp.send("Target.detachFromTarget", params: ["sessionId": .string(session)])
+            await #expect(throws: (any Error).self) {
+                try await cdp.send("Runtime.evaluate", params: ["expression": "1"], sessionId: session)
+            }
+            _ = try await cdp.send("Target.closeTarget", params: ["targetId": .string(targetId)])
+            let left = try await cdp.send("Target.getTargets")
+            let ids = left["targetInfos"]?.arrayValue?.compactMap { $0["targetId"]?.stringValue } ?? []
+            #expect(!ids.contains(targetId))
+        }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for index in 0..<pages { group.addTask { try await visit(index) } }
+            try await group.waitForAll()
+        }
+    }
+
+    /// The distinct colors of a PNG, which must have this size.
+    private func pixels(of png: Data, width: Int, height: Int) throws -> Set<[Int]> {
+        let source = try #require(CGImageSourceCreateWithData(png as CFData, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        try #require(image.width == width && image.height == height)
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        try bytes.withUnsafeMutableBytes { buffer in
+            let context = try #require(
+                CGContext(
+                    data: buffer.baseAddress,
+                    width: width,
+                    height: height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: width * 4,
+                    space: space,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                )
+            )
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        return Set(stride(from: 0, to: bytes.count, by: 4).map { bytes[$0..<$0 + 4].map(Int.init) })
+    }
+
     @Test func bidiBrowseFullFlow() async throws {
         let fixture = LoopbackFixtureServer(routes: [
             "/form": .html(Self.interactiveFormHTML)

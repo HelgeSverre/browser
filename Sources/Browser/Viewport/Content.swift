@@ -241,7 +241,9 @@ actor Content {
         initial.clipboard = clipboard
         initial.updateProviders(mediaCapture: mediaCapture, permissions: permissions)
         initial.updateVisibility(hidden: visibility.hidden)
-        return install(initial)
+        let navigation = install(initial)
+        automationDocumentArrived()
+        return navigation
     }
 
     func navigate(
@@ -321,7 +323,9 @@ actor Content {
             isolation: self,
             progress: progress
         )
-        return install(loaded)
+        let navigation = install(loaded)
+        automationDocumentArrived()
+        return navigation
     }
 
     private func install(_ loaded: Page) -> Navigation {
@@ -429,6 +433,7 @@ actor Content {
                 selectionChange = .finish(nil)
             }
         }
+        defer { automationReportLoad() }
         guard var update = try await current.runDueTask(session: session, input: input) else { return nil }
         guard page === current, !Task.isCancelled else {
             update.download?.transfer.cancel()
@@ -507,10 +512,14 @@ actor Content {
         try Task.checkCancellation()
         guard let page else { return nil }
         let previousDeadline = page.nextTaskDeadline
-        if let screen = request.screen { page.updateScreen(screen) }
-        if let windowMetrics = request.windowMetrics { page.updateWindowMetrics(windowMetrics) }
-        let size = request.cssSize
-        let scale = request.rasterScale
+        // A size that a remote control client chose holds until the client clears it or leaves.
+        let override = automationViewport
+        if override == nil, let screen = request.screen { page.updateScreen(screen) }
+        if override == nil, let windowMetrics = request.windowMetrics {
+            page.updateWindowMetrics(windowMetrics)
+        }
+        let size = override?.size ?? request.cssSize
+        let scale = override?.scale ?? request.rasterScale
         let effectivePreferences = automationState?.emulatedPreferences ?? request.preferences
         if page.viewportDidResize(to: size, scale: scale, preferences: effectivePreferences) {
             layout = nil

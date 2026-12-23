@@ -113,12 +113,18 @@ extension CDPRouter {
         case "addScriptToEvaluateOnNewDocument":
             let targetId = try await resolveTargetId(for: context)
             let source = try params.requireString("source")
-            let identifier = try await backend.addPreloadScript(targetId: targetId, source: source)
+            let world = try params.optionalString("worldName").flatMap { $0.isEmpty ? nil : $0 }
+            let identifier = try await overrideClients.addScript(
+                source,
+                to: targetId,
+                world: world,
+                for: context.owner
+            )
             return .object(["identifier": .string(identifier)])
 
         case "removeScriptToEvaluateOnNewDocument":
             let identifier = try params.requireString("identifier")
-            try await backend.removePreloadScript(identifier: identifier)
+            try await overrideClients.removeScript(identifier)
             return .object([:])
 
         case "handleJavaScriptDialog":
@@ -147,7 +153,7 @@ extension CDPRouter {
             let frameId = try params.requireString("frameId")
             let worldName = try params.optionalString("worldName") ?? ""
             let contextId = allocateContextId()
-            contextFrames[contextId] = frameId
+            contextFrames[targetId, default: [:]][contextId] = frameId
             if isDomainEnabled(.runtime, for: context) {
                 let origin = (try? await backend.frameTree(targetId: targetId).securityOrigin) ?? "null"
                 let contextJSON = CDPSerializer.executionContextDescription(
@@ -201,24 +207,30 @@ extension CDPRouter {
             let deviceScaleFactor = try params.requireDouble("deviceScaleFactor")
             let mobile = try params.requireBool("mobile")
             if width == 0 && height == 0 {
-                try await backend.setViewport(targetId: targetId, override: nil)
+                try await overrideClients.set(.viewport, on: targetId, for: context.owner) { [backend] in
+                    try await backend.setViewport(targetId: targetId, override: nil)
+                }
             } else {
                 let effectiveScale = deviceScaleFactor > 0 ? deviceScaleFactor : 1
-                try await backend.setViewport(
-                    targetId: targetId,
-                    override: AutomationViewportOverride(
-                        width: width,
-                        height: height,
-                        deviceScaleFactor: effectiveScale,
-                        mobile: mobile
+                try await overrideClients.set(.viewport, on: targetId, for: context.owner) { [backend] in
+                    try await backend.setViewport(
+                        targetId: targetId,
+                        override: AutomationViewportOverride(
+                            width: width,
+                            height: height,
+                            deviceScaleFactor: effectiveScale,
+                            mobile: mobile
+                        )
                     )
-                )
+                }
             }
             return .object([:])
 
         case "clearDeviceMetricsOverride":
             let targetId = try await resolveTargetId(for: context)
-            try await backend.setViewport(targetId: targetId, override: nil)
+            try await overrideClients.set(.viewport, on: targetId, for: context.owner) { [backend] in
+                try await backend.setViewport(targetId: targetId, override: nil)
+            }
             return .object([:])
 
         case "setEmulatedMedia":
@@ -236,10 +248,12 @@ extension CDPRouter {
                     features[name] = value
                 }
             }
-            try await backend.setEmulatedMedia(
-                targetId: targetId,
-                media: AutomationEmulatedMedia(media: media, features: features)
-            )
+            try await overrideClients.set(.media, on: targetId, for: context.owner) { [backend, features] in
+                try await backend.setEmulatedMedia(
+                    targetId: targetId,
+                    media: AutomationEmulatedMedia(media: media, features: features)
+                )
+            }
             return .object([:])
 
         case "setUserAgentOverride":
@@ -247,18 +261,22 @@ extension CDPRouter {
             let userAgent = try params.requireString("userAgent")
             let acceptLanguage = try params.optionalString("acceptLanguage")
             let platform = try params.optionalString("platform")
-            try await backend.setUserAgent(
-                targetId: targetId,
-                userAgent: userAgent,
-                acceptLanguage: acceptLanguage,
-                platform: platform
-            )
+            try await overrideClients.set(.userAgent, on: targetId, for: context.owner) { [backend] in
+                try await backend.setUserAgent(
+                    targetId: targetId,
+                    userAgent: userAgent,
+                    acceptLanguage: acceptLanguage,
+                    platform: platform
+                )
+            }
             return .object([:])
 
         case "setTouchEmulationEnabled":
             let targetId = try await resolveTargetId(for: context)
             let enabled = try params.requireBool("enabled")
-            try await backend.setTouchEnabled(targetId: targetId, enabled: enabled)
+            try await overrideClients.set(.touch, on: targetId, for: context.owner) { [backend] in
+                try await backend.setTouchEnabled(targetId: targetId, enabled: enabled)
+            }
             return .object([:])
 
         case "setGeolocationOverride":
@@ -267,22 +285,28 @@ extension CDPRouter {
             let longitude = try params.optionalDouble("longitude")
             let accuracy = try params.optionalDouble("accuracy")
             if let latitude, let longitude {
-                try await backend.setGeolocation(
-                    targetId: targetId,
-                    geolocation: AutomationGeolocation(
-                        latitude: latitude,
-                        longitude: longitude,
-                        accuracy: accuracy ?? 1
+                try await overrideClients.set(.geolocation, on: targetId, for: context.owner) { [backend] in
+                    try await backend.setGeolocation(
+                        targetId: targetId,
+                        geolocation: AutomationGeolocation(
+                            latitude: latitude,
+                            longitude: longitude,
+                            accuracy: accuracy ?? 1
+                        )
                     )
-                )
+                }
             } else {
-                try await backend.setGeolocation(targetId: targetId, geolocation: nil)
+                try await overrideClients.set(.geolocation, on: targetId, for: context.owner) { [backend] in
+                    try await backend.setGeolocation(targetId: targetId, geolocation: nil)
+                }
             }
             return .object([:])
 
         case "clearGeolocationOverride":
             let targetId = try await resolveTargetId(for: context)
-            try await backend.setGeolocation(targetId: targetId, geolocation: nil)
+            try await overrideClients.set(.geolocation, on: targetId, for: context.owner) { [backend] in
+                try await backend.setGeolocation(targetId: targetId, geolocation: nil)
+            }
             return .object([:])
 
         case "setLocaleOverride":
