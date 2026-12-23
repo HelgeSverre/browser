@@ -811,6 +811,28 @@ extension ViewportTests {
         #expect(!outline(of: page).contains { $0.contains("setting-login") })
     }
 
+    @Test func theKeyboardBringsAControlBelowTheWindowIntoView() throws {
+        let credentials = UserProfile().credentials
+        for index in 0..<20 {
+            credentials.update {
+                $0.save(ServerLogin(user: "name", password: "secret"), for: "ftp://\(index).test")
+            }
+        }
+        let (page, window) = try hostedPage(
+            .privacy,
+            settings: UserProfile().settings,
+            credentials: credentials
+        )
+        let last = try #require(page.controls.last)
+        #expect(!last.visibleRect.intersects(last.bounds))
+        #expect(window.makeFirstResponder(last))
+        #expect(last.visibleRect.contains(last.bounds))
+        let first = try #require(page.controls.first)
+        #expect(!first.visibleRect.intersects(first.bounds))
+        #expect(window.makeFirstResponder(first))
+        #expect(first.visibleRect.contains(first.bounds))
+    }
+
     // MARK: Search
 
     /// The kit field of the search address, found as automation finds its text field: the system

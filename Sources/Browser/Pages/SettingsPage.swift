@@ -46,6 +46,7 @@ final class SettingsPage: NSView {
     private var historyObservation: Profile.Observation?
     private var permissionsObservation: Profile.Observation?
     private var credentialsObservation: Profile.Observation?
+    private var responderWatch: NSKeyValueObservation?
 
     /// - Parameter show: Shows another internal page in the tab, as choosing a section does.
     init(
@@ -131,6 +132,21 @@ final class SettingsPage: NSView {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         needsDisplay = true
+    }
+
+    /// Tab can reach a control below the edge of the window, so the page follows the keyboard.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        nonisolated(unsafe) weak let target = self
+        responderWatch = window?.observe(\.firstResponder, options: [.new]) { window, _ in
+            MainActor.assumeIsolated { target?.reveal(window.firstResponder as? NSView) }
+        }
+    }
+
+    private func reveal(_ focused: NSView?) {
+        guard let focused, let control = controls.first(where: focused.isDescendant(of:)) else { return }
+        let row = sequence(first: control, next: \.superview).first { $0 is SettingsRow } ?? control
+        row.scrollToVisible(row.bounds)
     }
 
     // MARK: Settings
