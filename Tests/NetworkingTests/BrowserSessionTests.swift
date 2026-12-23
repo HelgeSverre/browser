@@ -1559,6 +1559,57 @@ final class BrowserSessionTests: XCTestCase {
         XCTAssertEqual(sites.withLock { $0 }, ["same-origin", "same-site", "cross-site", "cross-site"])
     }
 
+    func testRequestHeadersDescribeTheDestination() async throws {
+        let page = URL(string: "https://app.example.test/page")!
+        let other = URL(string: "https://other.example.org/file")!
+        let session = BrowserSession(configuration: configuration())
+        let sent = Mutex<[URLRequest]>([])
+        StubURLProtocol.handler = { request in
+            sent.withLock { $0.append(request) }
+            return response(request.url!, 200, [:])
+        }
+        func headers(_ names: [String]) -> [String?] {
+            let request = sent.withLock { $0.removeLast() }
+            return names.map { request.value(forHTTPHeaderField: $0) }
+        }
+        let html = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+        let names = [
+            "Accept", "Sec-Fetch-Dest", "Sec-Fetch-Mode", "Sec-Fetch-Site", "Sec-Fetch-User",
+            "Upgrade-Insecure-Requests",
+        ]
+        for (source, site, user) in [
+            (NavigationSource.direct, "none", "?1" as String?), (.initiatedBy(other), "cross-site", nil),
+            (.initiatedBy(page), "same-origin", nil),
+        ] {
+            _ = try await session.navigate(to: page, source: source)
+            XCTAssertEqual(headers(names), [html, "document", "navigate", site, user, "1"])
+        }
+        for (destination, accept, mode, upgrade) in [
+            (RequestDestination.iframe, html, "navigate", "1" as String?),
+            (.image, "image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5", "no-cors", nil),
+            (.style, "text/css,*/*;q=0.1", "no-cors", nil), (.script, "*/*", "no-cors", nil),
+        ] {
+            _ = try await session.fetch(other, topLevel: page, referrer: page, destination: destination)
+            XCTAssertEqual(
+                headers(names),
+                [accept, destination.rawValue, mode, "cross-site", nil, upgrade]
+            )
+        }
+        let plain = URL(string: "http://plain.example.test/")!
+        _ = try await session.navigate(to: plain)
+        XCTAssertEqual(headers(names), [html, nil, nil, nil, nil, "1"])
+    }
+
+    func testAcceptLanguageListsEachLanguageAfterItsLastRegionalForm() {
+        for (tags, expected) in [
+            (["en-NO", "nb-NO"], "en-NO,en;q=0.9,nb-NO;q=0.8,nb;q=0.7"),
+            (["en-GB", "en-US", "en"], "en-GB,en-US;q=0.9,en;q=0.8"),
+            (["fr"], "fr"),
+        ] {
+            XCTAssertEqual(PreferredLanguages.header(for: PreferredLanguages.expanded(tags)), expected)
+        }
+    }
+
     func testScriptFetchMetadataRequiresATrustworthyDestination() async throws {
         let loopback = URL(string: "http://127.0.0.1/data")!
         let plain = URL(string: "http://plain.example.test/data")!

@@ -198,6 +198,24 @@ struct DeclarationTests {
         #expect(style["background-clip"] == "border-box")
     }
 
+    @Test(
+        "Backgrounds clip to text in the longhand, its prefixed spelling and the shorthand",
+        arguments: [
+            ("background-clip: text", "text", ""),
+            ("-webkit-background-clip: text, border-box", "text, border-box", ""),
+            ("background: none text", "text", "padding-box"),
+            ("background: none text content-box", "text", "content-box"),
+            ("background: none text content-box border-box", "", ""),
+            ("mask: none text", "", ""),
+        ]
+    )
+    func textBackgroundClip(declaration: String, clip: String, origin: String) {
+        let node = Node(tag: "p")
+        let style = StyleSheet("p { \(declaration) }", viewportWidth: 800).style(for: node)
+        #expect(style["background-clip"] ?? "" == clip)
+        #expect(style["background-origin"] ?? "" == origin)
+    }
+
     @Test("Radius axes expand independently and cascade as physical corners")
     func cornerRadiusExpansion() {
         let sheet = StyleSheet(

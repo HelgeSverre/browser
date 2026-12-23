@@ -665,10 +665,11 @@ public final class Page {
             }
             return observers.update
         }
-        layout.didPresent = { [weak self] layout, viewport in
+        layout.didPresent = { [weak self] layout, viewport, result in
             self?.location.history.scroll = viewport.scroll
             self?.clientGeometry?.didPresent(layout, viewport: viewport)
             self?.scripts?.canvases.didPresentFrame()
+            self?.scripts?.performance.didPresent(result)
         }
         if clientGeometry != nil, !inlineFrames.isEmpty {
             layout.didLayoutEmbeddedViewports = { [weak self] viewports in
@@ -1128,6 +1129,7 @@ public final class Page {
         page.permissions = environment.permissions
         if let windowMetrics = environment.windowMetrics { page.updateWindowMetrics(windowMetrics) }
         if let charset = content.charset { page.document.documentCharset = charset }
+        page.document.documentLastModified = response.lastModified?.timeIntervalSince1970
         var provisional = options.history
         provisional.commit(response.url, replacing: options.replacing, restoring: options.restoring)
         page.location.history = provisional
@@ -1762,6 +1764,7 @@ public final class Page {
         }
         requestedHidden = visibility.hidden
         bridge.documentHidden = requestedHidden
+        bridge.performance.recordVisibility(hidden: requestedHidden, at: 0)
         bridge.pointerCapture = interaction.pointerCapture
         bridge.frames = FrameAccess(page: self, session: session)
         installVideoControls(bridge)
@@ -1908,6 +1911,7 @@ public final class Page {
             scripts.timers.queueTask(for: document) { [weak scripts] _ in
                 guard let scripts else { return }
                 scripts.documentHidden = hidden
+                scripts.performance.recordVisibility(hidden: hidden)
                 try scripts.document.dispatchEvent(DOMEvent(type: "visibilitychange", bubbles: true))
             }
         } else {
@@ -2660,7 +2664,7 @@ public final class Page {
             policy: policy
         )
         let sources = Set(elements).union(cssImages.map { ImageResource($0) })
-        async let imageFiles = resources.fetchImages(sources)
+        async let imageFiles = resources.fetchImages(sources, referrerPolicy: policy.referrerPolicy)
         guard let fonts = documentFonts else { throw CancellationError() }
         fonts.policy = policy
         let target = viewport ?? LayoutViewport(size: .zero)

@@ -44,6 +44,60 @@ public struct DisplayList: Sendable {
         package let videoFrames: [CGImage]
     }
 
+    /// What a list shows, in the terms of W3C Paint Timing.
+    package struct PaintedContent {
+        package fileprivate(set) var isEmpty = true
+        /// Visible text and images. Fills and gradients are paint, but not content.
+        package fileprivate(set) var contentCount = 0
+    }
+
+    package var paintedContent: PaintedContent {
+        var result = PaintedContent()
+        func visit(_ commands: some Sequence<DrawCommand>) {
+            for command in commands {
+                switch command {
+                case .fill(let rect, let color, _), .stroke(let rect, let color, _, _):
+                    if color.w > 0, !rect.isEmpty { result.isEmpty = false }
+                case .shadow, .gradient:
+                    result.isEmpty = false
+                case .text(let text, _, let color, _, _):
+                    guard color.w > 0, text.contains(where: { !$0.isWhitespace }) else { continue }
+                    result.isEmpty = false
+                    result.contentCount += 1
+                case .image(_, let rect, _), .tile(_, let rect, _):
+                    guard !rect.isEmpty else { continue }
+                    result.isEmpty = false
+                    result.contentCount += 1
+                case .clip, .clipOut, .restore:
+                    continue
+                case .group(_, let effects, let children):
+                    // An animated opacity can rise later without another paint.
+                    guard effects.opacity > 0 || effects.opacityEffect != nil else { continue }
+                    if let mask = effects.mask {
+                        guard !mask.commands.isEmpty else { continue }
+                        // A background clipped to text shows the text.
+                        visit(
+                            mask.commands.filter {
+                                if case .text = $0 { return true }
+                                return false
+                            }
+                        )
+                    }
+                    visit(children)
+                }
+            }
+        }
+        // The white canvas under every page is not paint of the document.
+        if case .fill(let rect, let color, _)? = commands.first, color == Color(repeating: 1),
+            rect == CGRect(origin: .zero, size: size)
+        {
+            visit(commands.dropFirst())
+        } else {
+            visit(commands)
+        }
+        return result
+    }
+
     private struct Clips {
         let viewport: CGRect
         var stack: [CGRect] = []
@@ -333,7 +387,7 @@ public struct GroupEffects: Sendable {
     package var opacityEffect: OpacityEffect?
     package var opacityRelease: ContinuousClock.Instant?
     package var filters: [FilterOperation]
-    package var mask: ImageMask?
+    package var mask: GroupMask?
     /// Maps the group's page coordinates into its parent's.
     package var transform = Transform3D.identity
     package var transformEffect: TransformEffect?
@@ -620,12 +674,13 @@ public struct GroupEffects: Sendable {
         return Self.isFiniteRect(required) ? required : output
     }
 
-    package func offset(_ point: CGPoint) -> Self {
+    package func offset(_ point: CGPoint, snappingFillYTo scale: Double? = nil) -> Self {
         guard needsRasterization || localBounds != nil else { return self }
         var moved = self
         if let mask {
             moved.mask?.bounds = mask.bounds.offsetBy(dx: point.x, dy: point.y)
             moved.mask?.clip = mask.clip.offsetBy(dx: point.x, dy: point.y)
+            moved.mask?.commands = mask.commands.map { $0.offset(point, snappingFillYTo: scale) }
         }
         if let localBounds {
             moved.localBounds = localBounds.offsetBy(dx: point.x, dy: point.y)
@@ -659,24 +714,22 @@ public struct GroupEffects: Sendable {
     }
 }
 
-/// Alpha coverage of a single image layer, in the group's local CSS coordinates.
-package struct ImageMask: Sendable {
-    package let image: CGImage
+/// Alpha coverage painted by commands in the group's local CSS coordinates.
+package struct GroupMask: Sendable {
+    package var commands: [DrawCommand]
     package var bounds: CGRect
     package var clip: CGRect
-    package let pattern: TilePattern?
+    /// The inline fragment whose text supplies the commands once its lines are complete.
+    package var fragment: Int?
 
-    package init(image: CGImage, bounds: CGRect, clip: CGRect, pattern: TilePattern?) {
-        self.image = image
+    package init(commands: [DrawCommand], bounds: CGRect, clip: CGRect, fragment: Int? = nil) {
+        self.commands = commands
         self.bounds = bounds
         self.clip = clip
-        self.pattern = pattern
+        self.fragment = fragment
     }
 
-    package var command: DrawCommand {
-        if let pattern { return .tile(image, bounds, pattern: pattern) }
-        return .image(image, bounds)
-    }
+    package var clippedCommands: [DrawCommand] { [.clip(clip, radii: .zero)] + commands + [.restore] }
 }
 
 /// Only the compositor samples the media clock. No DOM or script state crosses threads.
@@ -824,7 +877,7 @@ extension DrawCommand {
         case .group(let bounds, let effects, let commands):
             return .group(
                 bounds: move(bounds),
-                effects: effects.offset(point),
+                effects: effects.offset(point, snappingFillYTo: scale),
                 commands: commands.map { $0.offset(point, snappingFillYTo: scale) }
             )
         case .restore: return .restore

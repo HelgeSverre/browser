@@ -35,8 +35,7 @@ enum Navigator: String {
         permissions gate: ScriptPermissionGate? = nil,
         identity: UserAgentIdentity = .current
     ) -> Installed {
-        let preferred = Locale.preferredLanguages
-        let languages = preferred.isEmpty ? [Locale.current.identifier(.bcp47)] : preferred
+        let languages = PreferredLanguages.current
         // Use the realm's intrinsic before any script can replace Object.freeze.
         let frozen = Result {
             let freeze = try context.objectFreeze().get()

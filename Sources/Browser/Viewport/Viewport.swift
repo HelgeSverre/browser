@@ -662,7 +662,7 @@ final class Viewport: NSView, NSMenuItemValidation {
     }
 
     private func updateWebExposedScreenArea() {
-        webExposedScreenArea = NSScreen.screens.map(\.frame).reduce(CGRect.null) { $0.union($1) }
+        webExposedScreenArea = NSScreen.webExposedArea
     }
 
     override func viewDidChangeBackingProperties() {
@@ -1712,12 +1712,19 @@ final class Viewport: NSView, NSMenuItemValidation {
 }
 
 extension NSScreen {
+    /// The displays together, in AppKit's global coordinates.
+    fileprivate static var webExposedArea: CGRect {
+        screens.map(\.frame).reduce(CGRect.null) { $0.union($1) }
+    }
+
     fileprivate var webMetrics: ScreenMetrics {
+        let area = Self.webExposedArea
         let display = deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
         let bits = depth.bitsPerSample
         return ScreenMetrics(
             size: frame.size,
             availableSize: visibleFrame.size,
+            availableOrigin: CGPoint(x: visibleFrame.minX - area.minX, y: area.maxY - visibleFrame.maxY),
             colorDepth: 3 * (bits > 0 ? bits : UInt8.bitWidth),
             // Core Graphics reports the physical rotation clockwise.
             angle: -Int(display.map(CGDisplayRotation) ?? 0)

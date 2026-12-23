@@ -68,6 +68,7 @@ private struct BackgroundLayer {
         guard !source.isEmpty, !source.hasSuffix("/"), (1...2).contains(sections.count) else { return nil }
         var sawImage = false
         var sawAttachment = false
+        var clipsToText = false
         var repeatParts: [String] = []
         var boxes: [String] = []
         var positionParts: [String] = []
@@ -92,6 +93,9 @@ private struct BackgroundLayer {
                 case "border-box", "padding-box", "content-box":
                     guard boxes.count < 2 else { return nil }
                     boxes.append(lower)
+                case "text":
+                    guard !mask, !clipsToText else { return nil }
+                    clipsToText = true
                 case _ where normalizedBackgroundImage(token) != nil:
                     guard !sawImage else { return nil }
                     image = token
@@ -122,6 +126,10 @@ private struct BackgroundLayer {
         if let first = boxes.first {
             origin = first
             clip = boxes.count == 2 ? boxes[1] : first
+        }
+        if clipsToText {
+            guard boxes.count < 2 else { return nil }
+            clip = "text"
         }
     }
 }

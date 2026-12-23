@@ -25,6 +25,22 @@ describe("Date", () => {
     });
 });
 
+describe("Date.parse", () => {
+    test("numeric dates are local time with the month before the day", () => {
+        const at = (...fields) => new Date(...fields).getTime();
+        expect(Date.parse("01/02/2024 03:04:05")).toBe(at(2024, 0, 2, 3, 4, 5));
+        expect(Date.parse("2024/1/31")).toBe(at(2024, 0, 31));
+        expect(Date.parse("1/2/49")).toBe(at(2049, 0, 2));
+        expect(Date.parse("1/2/50")).toBe(at(1950, 0, 2));
+        expect(Date.parse("12/31/1999 11:05 PM")).toBe(at(1999, 11, 31, 23, 5));
+        expect(Date.parse("12/31/1999 12:05 AM")).toBe(at(1999, 11, 31, 0, 5));
+        expect(Date.parse("1/2/2024 3:04:05 GMT")).toBe(Date.UTC(2024, 0, 2, 3, 4, 5));
+        for (const text of ["13/01/2024", "1/2/2024 25:00", "1/2/2024 13:00 PM", "1//2024", "1/2/3/4"]) {
+            expect(Date.parse(text)).toBe(NaN);
+        }
+    });
+});
+
 describe("Intl.DateTimeFormat", () => {
     test("constructs formats with a selected zone and reports independent effective options", () => {
         const options = { timeZone: "UTC" };

@@ -94,6 +94,7 @@ struct WorkerRequest: Sendable {
                 credentials: options.credentials,
                 referrer: RequestReferrer(owner, policy: policy.referrerPolicy),
                 requestPolicy: boundary,
+                destination: .worker,
                 inspector: network?.source(.script, from: owner, policy: "Worker policy"),
                 clientHints: network?.clientHints
             )
@@ -329,6 +330,7 @@ struct WorkerScript: Sendable {
                 referrer: RequestReferrer(parent, policy: referrerPolicy),
                 requestPolicy: policy.externalScriptRequestPolicy(for: kind),
                 opaqueImport: credentials == nil,
+                destination: .script,
                 inspector: policy.network?.source(.script, from: parent, policy: "Script policy"),
                 clientHints: policy.network?.clientHints
             )

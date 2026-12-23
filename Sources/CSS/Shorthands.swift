@@ -331,7 +331,8 @@ extension CSSParser {
                 )
             )
         case "-webkit-mask-image", "-webkit-mask-position", "-webkit-mask-size", "-webkit-mask-repeat",
-            "-webkit-mask-origin", "-webkit-mask-clip":
+            "-webkit-mask-origin", "-webkit-mask-clip",
+            "-webkit-background-clip", "-webkit-background-origin", "-webkit-background-size":
             output.append(declaration(String(name.dropFirst("-webkit-".count)), value))
         case "mask", "-webkit-mask":
             if expandPendingOrWide("mask", longhands: maskLonghands) { return }

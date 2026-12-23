@@ -140,6 +140,102 @@ final class RendererTests: XCTestCase {
         check(try MetalRenderer().render(result.displayList))
     }
 
+    /// A one-color background clipped to transparent text looks like text of that color.
+    /// Padding keeps overhanging glyph edges inside the border box, which clips them.
+    func testBackgroundsClippedToTextShowOnlyThroughGlyphsAndDecorations() throws {
+        let viewport = CGSize(width: 120, height: 120)
+        func render(_ markup: String, _ css: String) throws -> [[UInt8]] {
+            let list = LayoutEngine.render(
+                HTMLParser.parse(markup),
+                css: """
+                    body { margin: 4px; font: 20px/24px Helvetica }
+                    u { text-decoration: underline }
+                    span { padding: 0 4px; box-decoration-break: clone }
+                    \(css)
+                    """,
+                viewport: viewport
+            ).displayList
+            return try [SoftwareRenderer.render(list), MetalRenderer().render(list)].map(rgbaBytes)
+        }
+        try requireMetal()
+        let clipped = "background: red; background-clip: text; color: transparent"
+        for (markup, target) in [
+            ("<div>Plain <b>bold</b> <u>under</u></div>", "div"),
+            ("<div style='display:flow-root'><p>Nested</p><p style='float:left'>float</p></div>", "div"),
+            ("<div>ab <span>wrapped inline <u>text</u> run</span></div>", "span"),
+            ("<div><span>a <i style='display:inline-block'>box</i></span></div>", "span"),
+            ("<div><em style='opacity:.5'>x <span>faded</span></em></div>", "span"),
+            ("<table><tr height=60><td><u>cell</u></table>", "td"),
+        ] {
+            let expected = try render(markup, "\(target) { color: red }")
+            let actual = try render(markup, "\(target) { \(clipped) }")
+            let blank = try render("", "")
+            for renderer in expected.indices {
+                XCTAssertNotEqual(expected[renderer], blank[renderer], markup)
+                let difference =
+                    zip(expected[renderer], actual[renderer])
+                    .map { abs(Int($0) - Int($1)) }.max() ?? 0
+                XCTAssertLessThanOrEqual(difference, 24, "\(markup), renderer \(renderer)")
+            }
+        }
+        // Selecting other text moves the background and its mask together.
+        let engine = LayoutEngine(
+            HTMLParser.parse("<div>ab <span>cd</span></div>"),
+            css: "body { margin: 9px } span { \(clipped) }",
+            viewport: viewport,
+            images: [:],
+            fonts: [:],
+            scale: 1
+        )
+        let selection = TextSelection(anchor: 0, focus: 1)
+        let selected = engine.paint(scroll: 0, selection: selection, palette: .fallback).displayList
+        let plain = engine.paint(scroll: 0).displayList
+        let ends = try [selected, plain].map { try SoftwareRenderer.render($0) }
+        XCTAssertNotEqual(rgbaBytes(ends[0]), rgbaBytes(ends[1]))
+        let tail = CGRect(x: 26, y: 0, width: 94, height: 120)
+        let tails = try ends.map { try rgbaBytes(XCTUnwrap($0.cropping(to: tail))) }
+        XCTAssertEqual(tails[0], tails[1])
+        XCTAssertTrue(tails[0].contains { $0 < 128 })
+        // Text keeps its own ink above the clipped background, and other layers keep their boxes.
+        let covered = try render(
+            "<div>Ink</div>",
+            "div { background: red; background-clip: text; color: blue }"
+        )
+        XCTAssertEqual(covered[0][3], 255)
+        let layered = try render(
+            "<div>Ink</div>",
+            """
+            div { color: transparent; background-image: linear-gradient(red, red), linear-gradient(blue, blue);
+                  background-clip: text, border-box }
+            """
+        )
+        let base = try render("<div>Ink</div>", "div { color: red; background: blue }")
+        for renderer in base.indices {
+            let difference = zip(base[renderer], layered[renderer]).map { abs(Int($0) - Int($1)) }.max() ?? 0
+            XCTAssertLessThanOrEqual(difference, 24)
+        }
+    }
+
+    func testTextFillColorOverridesColorForGlyphs() throws {
+        let viewport = CGSize(width: 80, height: 40)
+        func render(_ css: String) throws -> [UInt8] {
+            let list = LayoutEngine.render(
+                HTMLParser.parse("<div>Ab <b>cd</b></div>"),
+                css: "div { font: 20px Helvetica } \(css)",
+                viewport: viewport
+            ).displayList
+            return try rgbaBytes(SoftwareRenderer.render(list))
+        }
+        XCTAssertEqual(
+            try render("div { color: red; -webkit-text-fill-color: blue }"),
+            try render("div { color: blue }")
+        )
+        XCTAssertEqual(
+            try render("div { -webkit-text-fill-color: currentcolor } b { color: red }"),
+            try render("b { color: red }")
+        )
+    }
+
     func testImageRenderingInheritsAndKeepsIntegralEnlargementsSharp() throws {
         let colors: [UInt8] = [255, 0, 0, 255, 0, 0, 255, 255]
         let source = try rgbaImage(width: 2, height: 1, pixels: colors)
