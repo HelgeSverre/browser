@@ -38,6 +38,45 @@ struct FunctionBodyTests {
         )
     }
 
+    @Test("Closures find their names in records of every size and depth", arguments: [false, true])
+    func capturedNames(traced: Bool) throws {
+        let context = JSContext()
+        if traced { context.enableSourceTracking() }
+        let result = try context.evaluate(
+            """
+            var g = 'outer';
+            (function () {
+              const out = [];
+              function early(a = g) { function g() {} return typeof a + typeof (() => g)(); }
+              out.push(early(), early());
+              function one() { var a = 1; return () => a; }
+              function many() { var a = 1, b = 2, c = 3, d = 4, e = 5, f = 6, h = 7, i = 8, j = 9; return () => a + b + c + d + e + f + h + i + j; }
+              let total = 0;
+              for (var n = 0; n < 6; n++) { total += one()() + many()(); (function () { var z = n; (function () { total += z; })(); })(); }
+              out.push(total);
+              function shadow() { var v = 'f'; { let v = 'b'; { let v = 'c'; var c = () => v; } var b = () => v; } var f = () => v; return c() + b() + f(); }
+              out.push(shadow(), shadow());
+              function blocks(k) { var fs = []; { function dup() { return 1; } function dup() { return 2; } fs.push(() => dup()); }
+                switch (k) { case 1: let s = 's' + k; fs.push(() => s); break; default: function inSwitch() { return 'd'; } fs.push(() => inSwitch()); }
+                for (let i = 0; i < 2; i++) { let q = i * 2; fs.push(() => i + ':' + q); i += 0; }
+                try { throw k; } catch (err) { fs.push(() => err); }
+                return fs.map(f => f()).join(''); }
+              out.push(blocks(1), blocks(2));
+              function late() { var r = []; var read = () => { try { return v; } catch (e) { return e.name; } }; r.push(read()); let v = 1; r.push(read()); return r.join(''); }
+              out.push(late(), late());
+              function counter() { var n = 0; function up() { return ++n; } return up; }
+              const x = counter(), y = counter(); x(); x(); y();
+              out.push(x() + ':' + y());
+              return out.join();
+            })()
+            """
+        )
+        #expect(
+            result.description
+                == "stringfunction,stringfunction,291,cbf,cbf,2s10:01:21,2d0:01:22,ReferenceError1,ReferenceError1,3:2"
+        )
+    }
+
     @Test("Labels, finally, switch and evaluation order", arguments: [false, true])
     func control(traced: Bool) throws {
         let context = JSContext()

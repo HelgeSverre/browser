@@ -1,9 +1,13 @@
 /// A name in an environment record, resolved from the frame's current record.
 ///
 /// The distance and slot are cached against the layout of the starting record, as
-/// `JSIdentifier` does for evaluated code. The slot's key is checked on every use.
+/// `JSIdentifier` does for evaluated code. A record that compiled code created keeps each
+/// name in one bucket, which is read directly. In any other record the slot's key is
+/// checked on every use.
 final class JSEnvironmentName {
     private struct Cache {
+        /// The starting layout from which the name is in a record with fixed buckets.
+        var fixedStart: UnsafeMutableRawPointer?
         var startLayout: UnsafeMutableRawPointer?
         var targetLayout: UnsafeMutableRawPointer?
         var distance = 0
@@ -34,6 +38,24 @@ final class JSEnvironmentName {
     func binding(_ interpreter: JSInterpreter, _ frame: JSFramePointer) -> UnsafeMutablePointer<
         JSScope.Binding
     >? {
+        if let fixedStart = cache.pointee.fixedStart,
+            let binding = JSScope.fixedBinding(
+                from: frame.pointee.scope,
+                startLayout: fixedStart,
+                distance: cache.pointee.distance,
+                targetLayout: cache.pointee.targetLayout.unsafelyUnwrapped,
+                slot: cache.pointee.slot
+            ), binding.pointee.initialized
+        {
+            return binding
+        }
+        return checkedBinding(interpreter, frame)
+    }
+
+    /// The binding of a record whose buckets are not fixed, or that has to be resolved.
+    private func checkedBinding(_ interpreter: JSInterpreter, _ frame: JSFramePointer)
+        -> UnsafeMutablePointer<JSScope.Binding>?
+    {
         var current = Unmanaged<JSScope>.fromOpaque(frame.pointee.scope)
         guard let startLayout = cache.pointee.startLayout, cache.pointee.epoch == interpreter.bindingEpoch,
             current._withUnsafeGuaranteedRef({ $0.layoutID }) == startLayout
@@ -85,6 +107,7 @@ final class JSEnvironmentName {
         JSScope.Binding
     >? {
         cache.pointee.startLayout = nil
+        cache.pointee.fixedStart = nil
         guard let packed = identifier.packed else { return nil }
         let start = frame.pointee.environment
         guard let layout = start.layoutID, !start.hasDynamicLayout, !start.hasWith else { return nil }
@@ -109,6 +132,8 @@ final class JSEnvironmentName {
                 cache.pointee.distance = steps
                 cache.pointee.slot = index
                 cache.pointee.epoch = interpreter.bindingEpoch
+                // No record below one with fixed buckets can gain or lose a name.
+                if current.hasFixedLayout(target) { cache.pointee.fixedStart = layout }
                 return binding
             }
             guard let parent = current.parent else { return nil }

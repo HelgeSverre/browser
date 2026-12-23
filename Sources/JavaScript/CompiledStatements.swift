@@ -230,9 +230,8 @@ final class JSLabeledStatement: JSCompiledStatement {
 
 /// The bindings of a block that closures can reach.
 struct JSBlockEnvironment {
-    let lexicals: [JSLexicalName]
+    let names: JSEnvironmentLayout
     let layout: JSLayoutToken
-    let functionCount: Int
 }
 
 extension JSInterpreter {
@@ -240,8 +239,7 @@ extension JSInterpreter {
     func makeScope(_ environment: JSBlockEnvironment, parent: JSScope) -> JSScope {
         let scope = makeScope(parent: parent)
         setStaticLayout(scope, environment.layout)
-        scope.reserveBindings(environment.lexicals.count + environment.functionCount)
-        declareUninitialized(environment.lexicals, in: scope)
+        scope.install(environment.names, token: Unmanaged.passUnretained(environment.layout).toOpaque())
         return scope
     }
 

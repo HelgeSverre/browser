@@ -1512,6 +1512,8 @@ final class JSScope {
     /// `JSInterpreter.ExecutionState`. No access to it runs script or outlives the access.
     private struct Header {
         var parentRaw: UnsafeMutableRawPointer?
+        /// The header of the parent, so a walk up the chain loads one pointer per record.
+        var parentHeader: UnsafeMutablePointer<Header>?
         var layoutID: UnsafeMutableRawPointer?
         var objectRaw: UnsafeMutableRawPointer?
         var varScopeRaw: UnsafeMutableRawPointer?
@@ -1526,13 +1528,13 @@ final class JSScope {
     /// Raw, non-owning pointer mirroring `parentStorage` so scope walks do not retain/release.
     var parentRaw: UnsafeMutableRawPointer? {
         @inline(__always) get { header.pointee.parentRaw }
-        @inline(__always) set { header.pointee.parentRaw = newValue }
     }
     var parent: JSScope? {
         @inline(__always) get { parentRaw.map { Unmanaged<JSScope>.fromOpaque($0).takeUnretainedValue() } }
         @inline(__always) set {
             parentStorage = newValue
-            parentRaw = newValue.map { Unmanaged.passUnretained($0).toOpaque() }
+            header.pointee.parentRaw = newValue.map { Unmanaged.passUnretained($0).toOpaque() }
+            header.pointee.parentHeader = newValue?.header
         }
     }
     var bindings: FastStringMap<JSString, Binding> {
@@ -1740,6 +1742,49 @@ final class JSScope {
         bindings.removeAll(keepingCapacity: keepingCapacity)
     }
 
+    /// Declares the bindings of `layout` in this record, which holds none yet.
+    @inline(__always)
+    func install(_ layout: JSEnvironmentLayout, token: UnsafeMutableRawPointer) {
+        if layout.isFixed {
+            header.pointee.bindings.install(layout.names, capacity: layout.capacity, layout: token)
+        } else {
+            installSlowly(layout)
+        }
+    }
+
+    @inline(never)
+    private func installSlowly(_ layout: JSEnvironmentLayout) {
+        reserveBindings(layout.names.count + layout.reserved)
+        for name in layout.names { setBinding(named: name.identifier, name.initial) }
+    }
+
+    /// Whether the bindings are those of `layout`, each in the bucket the layout gives it.
+    func hasFixedLayout(_ layout: UnsafeMutableRawPointer) -> Bool {
+        header.pointee.bindings.hasFixedLayout(layout)
+    }
+
+    /// The binding in bucket `slot` of the record `distance` links above `start`.
+    ///
+    /// `start` has to be a record of `startLayout`, which fixes the layout of each record
+    /// above it. Nil when a record on the way is another one, or when the bindings of the
+    /// target have changed since they were declared.
+    @inline(__always)
+    static func fixedBinding(
+        from start: UnsafeMutableRawPointer,
+        startLayout: UnsafeMutableRawPointer,
+        distance: Int,
+        targetLayout: UnsafeMutableRawPointer,
+        slot: Int
+    ) -> UnsafeMutablePointer<Binding>? {
+        var header = Unmanaged<JSScope>.fromOpaque(start)._withUnsafeGuaranteedRef { $0.header }
+        guard header.pointee.layoutID == startLayout else { return nil }
+        for _ in 0..<distance {
+            guard let parent = header.pointee.parentHeader else { return nil }
+            header = parent
+        }
+        return header.pointee.bindings.fixedBinding(slot: slot, layout: targetLayout)
+    }
+
     func releaseReferences() {
         bindings = FastStringMap()
         resources = []
@@ -1831,7 +1876,8 @@ extension JSScope {
                     || scope.function != nil || scope.newTarget != nil
             else { return nil }
             swap(&parent, &scope.parentStorage)
-            scope.parentRaw = nil
+            scope.header.pointee.parentRaw = nil
+            scope.header.pointee.parentHeader = nil
             swap(&bindings, &scope.bindings)
             swap(&resources, &scope.resources)
             swap(&object, &scope.objectStorage)

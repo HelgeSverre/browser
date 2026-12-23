@@ -60,16 +60,77 @@ enum JSCompiledEnvironment {
     /// No name or `this` value has to outlive the frame.
     case none
     /// Only the names that closures can reach.
-    case captured(JSCapturedNames)
+    case captured(JSEnvironmentLayout)
     /// `arguments`, or parameter expressions that create closures, use the full record.
     case full
 }
 
-struct JSCapturedNames {
-    /// Parameters and variables, which start as `undefined`.
-    var variables: [JSIdentifier] = []
-    var lexicals: [JSLexicalName] = []
-    var functionCount = 0
+/// The bindings that a compiled environment record starts with.
+///
+/// Every record of one layout declares the same names in the same order in a table of the same
+/// size, which gives each name one bucket. A reference that has found the bucket in one record
+/// reads it in every other without comparing the name again.
+final class JSEnvironmentLayout {
+    struct Name {
+        let identifier: JSIdentifier
+        let packed: PackedASCII
+        /// The binding before any code of the scope has run.
+        let initial: JSScope.Binding
+    }
+
+    let names: [Name]
+    /// Functions that the scope declares after other code of it can have run. The table only
+    /// reserves room for them, so that a use before the declaration finds an outer binding.
+    let reserved: Int
+    let capacity: Int
+    /// Whether every record has its names in the same buckets.
+    let isFixed: Bool
+
+    /// `variables` and `functions` start as `undefined`, `lexicals` without a value.
+    init(
+        variables: [JSIdentifier] = [],
+        lexicals: [JSLexicalName] = [],
+        functions: [String] = [],
+        declaresFunctionsLater: Bool = false
+    ) {
+        var seen = Set<String>()
+        var names: [Name] = []
+        var isFixed = true
+        func add(_ identifier: JSIdentifier, _ initial: JSScope.Binding) {
+            guard seen.insert(identifier.name).inserted else { return }
+            if identifier.packed == nil { isFixed = false }
+            names.append(
+                Name(identifier: identifier, packed: identifier.packed ?? PackedASCII(), initial: initial)
+            )
+        }
+        for identifier in variables { add(identifier, JSScope.Binding(value: .undefined)) }
+        for lexical in lexicals {
+            add(
+                JSIdentifier(lexical.name),
+                JSScope.Binding(
+                    value: .undefined,
+                    initialized: false,
+                    mutable: !lexical.isConstant,
+                    lexical: true
+                )
+            )
+        }
+        var reserved = 0
+        for name in functions where !seen.contains(name) {
+            if declaresFunctionsLater {
+                seen.insert(name)
+                reserved += 1
+            } else {
+                add(JSIdentifier(name), JSScope.Binding(value: .undefined))
+            }
+        }
+        self.names = names
+        self.reserved = reserved
+        self.isFixed = isFixed && reserved == 0
+        capacity = FastStringMap<JSString, JSScope.Binding>.capacity(forNames: names.count)
+    }
+
+    var isEmpty: Bool { names.isEmpty && reserved == 0 }
 }
 
 /// The state of one running compiled function. Every field is plain memory, so entering and
@@ -374,7 +435,7 @@ extension JSInterpreter {
         arguments: UnsafePointer<[JSValue]>?,
         newTarget: JSObject?
     ) throws -> JSValue {
-        guard case .captured(let names) = code.environment else {
+        guard case .captured(let layout) = code.environment else {
             guard let function else { preconditionFailure("a full environment needs its function") }
             let environments = try prepareUser(
                 node,
@@ -394,21 +455,17 @@ extension JSInterpreter {
             return try withExtendedLifetime(environments) { try runBody(code, frame) }
         }
         let scope = makeScope(parent: closure)
-        scope.reserveBindings(names.variables.count + names.lexicals.count + names.functionCount)
         if node.usesDynamicImport { scope.dynamicImportReferrer = node.dynamicImportReferrer }
         scope.isVarScope = true
         scope.varScopeRaw = Unmanaged.passUnretained(scope).toOpaque()
-        setStaticLayout(scope, raw: Unmanaged.passUnretained(code).toOpaque())
+        let token = Unmanaged.passUnretained(code).toOpaque()
+        setStaticLayout(scope, raw: token)
         if !code.isArrow {
             if node.usesFunctionObject || node.isMethod { scope.function = function }
             if node.usesFunctionObject { scope.newTarget = newTarget }
             if code.needsReceiver { scope.thisValue = this }
         }
-        for identifier in names.variables {
-            var value = JSValue.undefined
-            scope.bindValue(named: identifier, &value)
-        }
-        declareUninitialized(names.lexicals, in: scope)
+        if !layout.isEmpty { scope.install(layout, token: token) }
         frame.pointee.scope = Unmanaged.passUnretained(scope).toOpaque()
         defer { recycleScopeIfUnregistered(scope) }
         return try withExtendedLifetime(scope) { try runBody(code, frame) }
@@ -421,20 +478,6 @@ extension JSInterpreter {
         case .object: return this
         case .undefined, .null: return .object(globalObject)
         default: return .object(try toObject(this))
-        }
-    }
-
-    func declareUninitialized(_ names: [JSLexicalName], in scope: JSScope) {
-        for lexical in names {
-            scope.setBinding(
-                named: lexical.name,
-                JSScope.Binding(
-                    value: .undefined,
-                    initialized: false,
-                    mutable: !lexical.isConstant,
-                    lexical: true
-                )
-            )
         }
     }
 
