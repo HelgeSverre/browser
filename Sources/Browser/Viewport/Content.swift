@@ -431,9 +431,12 @@ actor Content {
         }
         guard var update = try await current.runDueTask(session: session, input: input) else { return nil }
         guard page === current, !Task.isCancelled else {
-            update.download?.cancel()
+            update.download?.transfer.cancel()
             try Task.checkCancellation()
             return nil
+        }
+        if let frame = update.download?.frame {
+            update.download?.automationID = automationState?.childFrameIDs[frame]
         }
         applyDocumentChanges(to: &update)
         if let selectionChange {

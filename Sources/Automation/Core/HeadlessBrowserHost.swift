@@ -266,7 +266,7 @@ public actor HeadlessBrowserHost: AutomationBackend {
     ) async throws -> AutomationTargetInfo {
         let contextId = userContextId ?? "default"
         guard let session = userContexts[contextId] else {
-            throw AutomationError.invalidParams("Unknown user context: \(contextId)")
+            throw AutomationError.userContextNotFound(contextId)
         }
         let targetId = "target-\(nextTargetID)"
         nextTargetID += 1
@@ -341,9 +341,10 @@ public actor HeadlessBrowserHost: AutomationBackend {
             throw AutomationError.invalidParams("Cannot remove default user context")
         }
         guard userContexts.removeValue(forKey: id) != nil else {
-            throw AutomationError.invalidParams("Unknown user context: \(id)")
+            throw AutomationError.userContextNotFound(id)
         }
         userContextOrder.removeAll { $0 == id }
+        try await downloads.setBehavior(nil, for: id)
         let ownedTargets = targetOrder.filter { targets[$0]?.userContextId == id }
         for targetId in ownedTargets {
             try? await closeTarget(targetId)
@@ -367,8 +368,14 @@ public actor HeadlessBrowserHost: AutomationBackend {
 
     // MARK: - Downloads
 
-    public func setDownloadBehavior(_ behavior: AutomationDownloadBehavior) async throws {
-        try await downloads.setBehavior(behavior)
+    public func setDownloadBehavior(
+        _ behavior: AutomationDownloadBehavior?,
+        userContextId: String?
+    ) async throws {
+        if let userContextId, behavior != nil, userContexts[userContextId] == nil {
+            throw AutomationError.userContextNotFound(userContextId)
+        }
+        try await downloads.setBehavior(behavior, for: userContextId)
     }
 
     public func cancelDownload(_ id: String) async throws { try await downloads.cancel(id) }
@@ -1138,7 +1145,7 @@ private actor HeadlessTarget {
             }
         let layoutViewport = LayoutViewport(size: viewport, scale: scale)
 
-        let downloadFolder = await downloads.folder
+        let downloadFolder = await downloads.folder(in: userContextId)
         func load(_ url: URL) async throws -> Page {
             try await Page.loadAutomationPage(
                 url,
@@ -1159,7 +1166,12 @@ private actor HeadlessTarget {
         do {
             loadedPage = try await load(url)
         } catch let transfer as Page.DownloadStarted {
-            await downloads.add(transfer.download, from: targetId)
+            await downloads.add(
+                transfer.download,
+                from: targetId,
+                in: userContextId,
+                navigationId: loaderId
+            )
             // A new target has no document to keep.
             if page == nil, let blank = URL(string: "about:blank") {
                 commitLoadedPage(try await load(blank), loaderId: loaderId, historyMode: .push)
@@ -1380,6 +1392,8 @@ private actor HeadlessTarget {
                     }
                     endDocumentTask()
                     wake.yield()
+                    // The transfer has started, so track it even if a new document replaced this one.
+                    if let download = update?.download { await track([download]) }
                     guard let update, page === current, generation == documentTaskPumpGeneration else {
                         continue
                     }
@@ -1603,6 +1617,32 @@ private actor HeadlessTarget {
 
     // MARK: - Runtime & Preload Scripts
 
+    /// Runs a script and tracks the files that began to arrive while it waited for a promise.
+    private func trackingDownloads<Value>(
+        of page: Page,
+        _ run: () async throws -> Value
+    ) async throws -> Value {
+        do {
+            let value = try await run()
+            await track(page.takeUntrackedDownloads())
+            return value
+        } catch {
+            await track(page.takeUntrackedDownloads())
+            throw error
+        }
+    }
+
+    private func track(_ files: [Page.FrameDownload]) async {
+        for file in files {
+            await downloads.add(
+                file.transfer,
+                from: targetId,
+                in: userContextId,
+                frameId: childFrameIDs[file.frame]
+            )
+        }
+    }
+
     func evaluate(
         frameId: String?,
         expression: String,
@@ -1617,13 +1657,15 @@ private actor HeadlessTarget {
             signalDocumentTaskPump()
         }
         do {
-            let result = try await targetPage.automationEvaluate(
-                expression: expression,
-                awaitPromise: awaitPromise,
-                returnByValue: returnByValue,
-                objectGroup: objectGroup,
-                session: session
-            )
+            let result = try await trackingDownloads(of: targetPage) {
+                try await targetPage.automationEvaluate(
+                    expression: expression,
+                    awaitPromise: awaitPromise,
+                    returnByValue: returnByValue,
+                    objectGroup: objectGroup,
+                    session: session
+                )
+            }
             return Self.mapEvalResult(result)
         } catch let error as WebAutomationError {
             throw Self.mapWebError(error)
@@ -1647,15 +1689,17 @@ private actor HeadlessTarget {
         }
         let webArgs = arguments.map(Self.mapCallArgument)
         do {
-            let result = try await targetPage.automationCallFunctionOn(
-                functionDeclaration: functionDeclaration,
-                objectId: objectId,
-                arguments: webArgs,
-                awaitPromise: awaitPromise,
-                returnByValue: returnByValue,
-                objectGroup: objectGroup,
-                session: session
-            )
+            let result = try await trackingDownloads(of: targetPage) {
+                try await targetPage.automationCallFunctionOn(
+                    functionDeclaration: functionDeclaration,
+                    objectId: objectId,
+                    arguments: webArgs,
+                    awaitPromise: awaitPromise,
+                    returnByValue: returnByValue,
+                    objectGroup: objectGroup,
+                    session: session
+                )
+            }
             return Self.mapEvalResult(result)
         } catch let error as WebAutomationError {
             throw Self.mapWebError(error)
@@ -2167,6 +2211,7 @@ private actor HeadlessTarget {
                     viewport: viewport,
                     scroll: scrollOffset,
                     scale: scale,
+                    downloadFolder: await downloads.folder(in: userContextId),
                     session: session
                 )
             }
@@ -2200,6 +2245,7 @@ private actor HeadlessTarget {
                 windowsVirtualKeyCode: event.windowsVirtualKeyCode,
                 modifiers: Self.domModifiers(from: event.modifiers),
                 isRepeat: event.isRepeat,
+                downloadFolder: await downloads.folder(in: userContextId),
                 session: session
             )
         } catch {

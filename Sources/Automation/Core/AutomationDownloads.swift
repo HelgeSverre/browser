@@ -48,6 +48,56 @@ public enum AutomationDownloadBehavior: Sendable, Equatable {
     }
 }
 
+/// The behavior of each browser context, and under `nil` the one of all others.
+package struct AutomationDownloadBehaviors: Sendable {
+    private var chosen: [String?: AutomationDownloadBehavior] = [:]
+
+    package init() {}
+
+    package subscript(context: String) -> AutomationDownloadBehavior {
+        chosen[context] ?? chosen[nil] ?? .standard
+    }
+
+    /// Without a `behavior` the choice of an earlier call ends.
+    package mutating func set(_ behavior: AutomationDownloadBehavior?, for context: String?) throws {
+        try behavior?.createFolder()
+        chosen[context] = behavior
+    }
+}
+
+/// Ends the download behaviors that a client chose when it disconnects.
+actor AutomationDownloadClients {
+    private let backend: any AutomationBackend
+    private var owners: [String?: UUID] = [:]
+
+    init(_ backend: any AutomationBackend) { self.backend = backend }
+
+    func set(_ behavior: AutomationDownloadBehavior?, for contexts: [String?], by client: UUID) async throws {
+        for context in contexts {
+            let previous = owners[context]
+            owners[context] = client
+            do {
+                try await backend.setDownloadBehavior(behavior, userContextId: context)
+            } catch {
+                if owners[context] == client { owners[context] = previous }
+                throw error
+            }
+            // The command of a client that disconnects can finish after `release`.
+            if behavior == nil || Task.isCancelled, owners[context] == client { owners[context] = nil }
+            if behavior != nil, owners[context] == nil {
+                try await backend.setDownloadBehavior(nil, userContextId: context)
+            }
+        }
+    }
+
+    /// `client` disconnected or ended its session.
+    func release(_ client: UUID) async {
+        let contexts = owners.filter { $0.value == client }.map(\.key)
+        for context in contexts { owners[context] = nil }
+        for context in contexts { try? await backend.setDownloadBehavior(nil, userContextId: context) }
+    }
+}
+
 public struct AutomationDownload: Sendable, Equatable {
     public enum State: String, Sendable {
         case inProgress
@@ -97,7 +147,7 @@ public struct AutomationDownload: Sendable, Equatable {
 actor HeadlessDownloads {
     private let standardFolder: URL
     private let eventBus: AutomationEventBus
-    private var behavior = AutomationDownloadBehavior.standard
+    private var behaviors = AutomationDownloadBehaviors()
     private var known: Set<UUID> = []
     private var active: [UUID: (download: Download, updates: Task<Void, Never>)] = [:]
 
@@ -106,27 +156,34 @@ actor HeadlessDownloads {
         self.eventBus = eventBus
     }
 
-    var folder: URL { behavior.folder(standard: standardFolder) }
+    func folder(in context: String) -> URL { behaviors[context].folder(standard: standardFolder) }
 
-    func setBehavior(_ new: AutomationDownloadBehavior) throws {
-        try new.createFolder()
-        behavior = new
+    func setBehavior(_ new: AutomationDownloadBehavior?, for context: String?) throws {
+        try behaviors.set(new, for: context)
     }
 
-    func add(_ download: Download, from targetId: String) {
+    func add(
+        _ download: Download,
+        from targetId: String,
+        in context: String,
+        frameId: String? = nil,
+        navigationId: String? = nil
+    ) {
         let id = UUID()
-        let behavior = behavior
+        let behavior = behaviors[context]
         known.insert(id)
         eventBus.emit(
             .downloadStarted(
                 targetId: targetId,
+                frameId: frameId ?? targetId,
+                navigationId: navigationId,
                 id: id.uuidString,
                 url: download.url?.absoluteString ?? "",
                 filename: download.filename
             )
         )
         let updates = Task {
-            var progress = AutomationDownload(id: id.uuidString)
+            var progress = AutomationDownload(id: id.uuidString, total: download.total)
             var nextUpdate = ContinuousClock.now
             for await state in download.updates {
                 progress.update(behavior.applied(to: state, of: id))

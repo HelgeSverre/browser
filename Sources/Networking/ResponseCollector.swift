@@ -202,7 +202,12 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
             // No file is opened and no writer is installed until the session accepts.
             let updates = AsyncStream<Download.State>.makeStream(bufferingPolicy: .bufferingNewest(1))
             let writer = DownloadWriter(folder: downloadFolder, response: http, updates: updates.continuation)
-            let download = Download(filename: writer.filename, updates: updates.stream, task: dataTask)
+            let download = Download(
+                filename: writer.filename,
+                total: writer.total,
+                updates: updates.stream,
+                task: dataTask
+            )
             pending = PendingDownload(download: download, writer: writer)
         } else if dataTask.originalRequest?.httpMethod != "HEAD",
             response.expectedContentLength > Int64(limit)

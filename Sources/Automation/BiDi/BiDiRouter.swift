@@ -44,6 +44,7 @@ public actor BiDiRouter: AutomationProtocolRouter {
 
     let backend: any AutomationBackend
     let permissionClients: AutomationPermissionClients
+    let downloadClients: AutomationDownloadClients
     let webSocketURL: String?
 
     var clients: [UUID: any WebSocketClient] = [:]
@@ -57,6 +58,8 @@ public actor BiDiRouter: AutomationProtocolRouter {
     var networkRequestTargets: [String: String] = [:]
     var networkRecords: [String: AutomationNetworkRecord] = [:]
     var navigationByFrame: [String: String] = [:]
+    /// What both events of a download that still arrives say about it.
+    private var downloads: [String: (targetId: String, frameId: String, info: [String: JSONValue])] = [:]
 
     var pointerPositions: [String: (x: Double, y: Double)] = [:]
     var heldModifiers: [String: AutomationModifiers] = [:]
@@ -66,6 +69,7 @@ public actor BiDiRouter: AutomationProtocolRouter {
     public init(backend: any AutomationBackend, webSocketURL: String? = nil) {
         self.backend = backend
         permissionClients = AutomationPermissionClients(backend)
+        downloadClients = AutomationDownloadClients(backend)
         self.webSocketURL = webSocketURL
     }
 
@@ -90,6 +94,7 @@ public actor BiDiRouter: AutomationProtocolRouter {
             eventTask = nil
         }
         await permissionClients.release(clientID)
+        await downloadClients.release(clientID)
     }
 
     public func client(_ client: any WebSocketClient, didReceiveText text: String) async {
@@ -196,6 +201,8 @@ public actor BiDiRouter: AutomationProtocolRouter {
             return try await handleBrowserCreateUserContext()
         case "browser.removeUserContext":
             return try await handleBrowserRemoveUserContext(params: params)
+        case "browser.setDownloadBehavior":
+            return try await handleBrowserSetDownloadBehavior(params: params, client: client)
 
         // browsingContext
         case "browsingContext.getTree":
@@ -578,9 +585,37 @@ public actor BiDiRouter: AutomationProtocolRouter {
                 contexts: [targetId]
             )
 
-        case .downloadStarted, .downloadChanged:
-            break
+        case .downloadStarted(let targetId, let frameId, let navigationId, let id, let url, let filename):
+            let info: [String: JSONValue] = [
+                "download": .string(id),
+                "context": .string(frameId),
+                "navigation": navigationId.map(JSONValue.string) ?? .null,
+                "url": .string(url),
+            ]
+            downloads[id] = (targetId, frameId, info)
+            await broadcastDownload(
+                "browsingContext.downloadWillBegin",
+                id: id,
+                adding: ["suggestedFilename": .string(filename)]
+            )
+
+        case .downloadChanged(let download):
+            guard download.state != .inProgress else { return }
+            var result: [String: JSONValue] = ["status": "canceled"]
+            if download.state == .completed {
+                result = ["status": "complete", "filepath": download.path.map(JSONValue.string) ?? .null]
+            }
+            await broadcastDownload("browsingContext.downloadEnd", id: download.id, adding: result)
+            downloads[download.id] = nil
         }
+    }
+
+    private func broadcastDownload(_ method: String, id: String, adding: [String: JSONValue]) async {
+        // It began before the first client connected.
+        guard let (targetId, frameId, info) = downloads[id] else { return }
+        var params = info.merging(adding) { $1 }
+        params["timestamp"] = .int(Self.currentTimestampMilliseconds())
+        await broadcastEvent(method: method, params: .object(params), contexts: [targetId, frameId])
     }
 
     private func broadcastEvent(

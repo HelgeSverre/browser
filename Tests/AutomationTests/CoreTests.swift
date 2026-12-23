@@ -30,3 +30,9 @@ struct AutomationCoreTests {
         #expect(registry.node(for: id2) === second)
     }
 }
+
+/// What a client asked a mock backend to do with downloads.
+struct ChosenDownloadBehavior: Equatable {
+    let behavior: AutomationDownloadBehavior?
+    let context: String?
+}

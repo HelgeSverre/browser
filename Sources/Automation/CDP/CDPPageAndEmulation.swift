@@ -168,8 +168,12 @@ extension CDPRouter {
             return .object(["executionContextId": .int(contextId)])
 
         case "setDownloadBehavior":
-            // The older form of the Browser command, without names or events.
-            try await setDownloadBehavior(params, allowsNaming: false, for: context)
+            // The older form of the Browser command, without events. It means the page's context.
+            let targetId = try await resolveTargetId(for: context)
+            guard let target = await backend.listTargets().first(where: { $0.id == targetId }) else {
+                throw AutomationError.targetNotFound(targetId)
+            }
+            try await setDownloadBehavior(params, in: target.browserContextId, for: context)
             return .object([:])
 
         case "setInterceptFileChooserDialog", "setBypassCSP", "setAdBlockingEnabled",

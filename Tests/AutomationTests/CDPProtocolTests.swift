@@ -93,7 +93,7 @@ private actor MockAutomationBackend: AutomationBackend {
     var lastTouchEnabled: Bool?
     var lastGeolocation: AutomationGeolocation?
     var permissions: [String] = []
-    var downloadBehaviors: [AutomationDownloadBehavior] = []
+    var downloadBehaviors: [ChosenDownloadBehavior] = []
     var cancelledDownloads: [String] = []
     var navigationBecomesDownload = false
     var lastMouseEvent: (targetId: String, event: AutomationMouseEvent)?
@@ -253,8 +253,8 @@ private actor MockAutomationBackend: AutomationBackend {
 
     func turnNavigationIntoDownload() { navigationBecomesDownload = true }
 
-    func setDownloadBehavior(_ behavior: AutomationDownloadBehavior) async throws {
-        downloadBehaviors.append(behavior)
+    func setDownloadBehavior(_ behavior: AutomationDownloadBehavior?, userContextId: String?) async throws {
+        downloadBehaviors.append(ChosenDownloadBehavior(behavior: behavior, context: userContextId))
     }
 
     func cancelDownload(_ id: String) async throws { cancelledDownloads.append(id) }
@@ -775,23 +775,22 @@ struct CDPProtocolTests {
         let accepted: [(MockWebSocketClient, String, [String: JSONValue])] = [
             (first, "Browser", ["behavior": "deny", "browserContextId": "default"]),
             (first, "Browser", ["behavior": "allowAndName", "downloadPath": "/files"]),
-            (second, "Page", ["behavior": "allow", "downloadPath": "/files"]),
+            (second, "Page", ["behavior": "allowAndName", "downloadPath": "/files"]),
         ]
         for (id, (client, domain, params)) in accepted.enumerated() {
             let method = "\(domain).setDownloadBehavior"
             let reply = try await sendCommand(router, client: client, id: id, method: method, params: params)
             #expect(reply["error"] == nil)
         }
-        let chosen: [AutomationDownloadBehavior] = [
-            .deny, .allow(folder: "/files", namedByID: true), .allow(folder: "/files", namedByID: false),
-        ]
+        let named = AutomationDownloadBehavior.allow(folder: "/files", namedByID: true)
+        let chosen = [.deny, named, named].map { ChosenDownloadBehavior(behavior: $0, context: "default") }
         #expect(await backend.downloadBehaviors == chosen)
 
         let refused: [(String, [String: JSONValue])] = [
             ("Browser", [:]), ("Browser", ["behavior": "sometimes"]), ("Browser", ["behavior": "allow"]),
             ("Browser", ["behavior": "allow", "downloadPath": "files"]),
             ("Browser", ["behavior": "deny", "browserContextId": "missing"]),
-            ("Page", ["behavior": "allowAndName", "downloadPath": "/files"]),
+            ("Page", ["behavior": "allowAndName"]),
         ]
         for (index, (domain, params)) in refused.enumerated() {
             let method = "\(domain).setDownloadBehavior"
@@ -809,7 +808,10 @@ struct CDPProtocolTests {
         await router.clientDisconnected(first.id)
         #expect(await backend.downloadBehaviors == chosen)
         await router.clientDisconnected(second.id)
-        #expect(await backend.downloadBehaviors == chosen + [.standard])
+        #expect(
+            await backend.downloadBehaviors
+                == chosen + [ChosenDownloadBehavior(behavior: nil, context: "default")]
+        )
     }
 
     @Test func downloadEventsReachOnlyTheClientsThatAskedForThem() async throws {
@@ -835,7 +837,14 @@ struct CDPProtocolTests {
             sessionId: session
         )
         await backend.emit(
-            .downloadStarted(targetId: "page-1", id: "a", url: "https://example.test/f", filename: "f.bin")
+            .downloadStarted(
+                targetId: "page-1",
+                frameId: "frame-1",
+                navigationId: nil,
+                id: "a",
+                url: "https://example.test/f",
+                filename: "f.bin"
+            )
         )
         await backend.emit(
             .downloadChanged(AutomationDownload(id: "a", received: 1, total: nil, state: .inProgress))
@@ -856,7 +865,7 @@ struct CDPProtocolTests {
         #expect(
             await watcher.events(named: "Browser.downloadWillBegin").map { $0["params"] } == [
                 [
-                    "frameId": "page-1", "guid": "a", "url": "https://example.test/f",
+                    "frameId": "frame-1", "guid": "a", "url": "https://example.test/f",
                     "suggestedFilename": "f.bin",
                 ]
             ]

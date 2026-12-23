@@ -313,7 +313,7 @@ actor BrowserAutomationAdapter: AutomationBackend {
         userContextId: String?
     ) async throws -> AutomationTargetInfo {
         if let userContextId, userContextId != "default" {
-            throw AutomationError.invalidParams("Unknown user context: \(userContextId)")
+            throw AutomationError.userContextNotFound(userContextId)
         }
         guard let browser else {
             throw AutomationError.internalError("Browser is no longer running")
@@ -464,7 +464,9 @@ actor BrowserAutomationAdapter: AutomationBackend {
                 eventBus.emit(.targetInfoChanged(updatedInfo))
                 return result
             case .download(let download, let result):
-                await MainActor.run { snapshot.tab.finishAutomationNavigation(as: download) }
+                await MainActor.run {
+                    snapshot.tab.finishAutomationNavigation(as: download, id: result.loaderId)
+                }
                 return result
             }
         } catch {
@@ -1107,9 +1109,13 @@ actor BrowserAutomationAdapter: AutomationBackend {
 
     // MARK: - Downloads
 
-    func setDownloadBehavior(_ behavior: AutomationDownloadBehavior) async throws {
-        try behavior.createFolder()
-        await MainActor.run { [browser] in browser?.downloads.behavior = behavior }
+    func setDownloadBehavior(_ behavior: AutomationDownloadBehavior?, userContextId: String?) async throws {
+        if let userContextId, userContextId != "default" {
+            throw AutomationError.userContextNotFound(userContextId)
+        }
+        try await MainActor.run { [browser] in
+            try browser?.downloads.behaviors.set(behavior, for: userContextId)
+        }
     }
 
     func cancelDownload(_ id: String) async throws {
@@ -1127,6 +1133,8 @@ actor BrowserAutomationAdapter: AutomationBackend {
         case .added(let entry):
             return .downloadStarted(
                 targetId: entry.tab.raw.uuidString,
+                frameId: entry.frameID ?? entry.tab.raw.uuidString,
+                navigationId: entry.navigationID,
                 id: entry.id.uuidString,
                 url: entry.url?.absoluteString ?? "",
                 filename: entry.filename
@@ -1939,6 +1947,28 @@ extension Content {
 
     // MARK: Runtime & Preload Scripts
 
+    /// Runs a script and tracks the files that began to arrive while it waited for a promise.
+    private func trackingDownloads<Value>(
+        of page: Page,
+        in tab: BrowserTab,
+        _ run: () async throws -> Value
+    ) async throws -> Value {
+        func track() async {
+            for var download in page.takeUntrackedDownloads() {
+                download.automationID = automation.childFrameIDs[download.frame]
+                await MainActor.run { [download] in tab.viewport.onDownload(download) }
+            }
+        }
+        do {
+            let value = try await run()
+            await track()
+            return value
+        } catch {
+            await track()
+            throw error
+        }
+    }
+
     fileprivate func automationEvaluate(
         snapshot: LiveViewportSnapshot,
         frameId: String?,
@@ -1952,14 +1982,16 @@ extension Content {
         defer { endTask() }
         let targetPage = try await resolveFramePage(frameId, snapshot: snapshot)
         do {
-            let result = try await targetPage.automationEvaluate(
-                expression: expression,
-                awaitPromise: awaitPromise,
-                returnByValue: returnByValue,
-                objectGroup: objectGroup,
-                session: session,
-                timeout: timeout
-            )
+            let result = try await trackingDownloads(of: targetPage, in: snapshot.tab) {
+                try await targetPage.automationEvaluate(
+                    expression: expression,
+                    awaitPromise: awaitPromise,
+                    returnByValue: returnByValue,
+                    objectGroup: objectGroup,
+                    session: session,
+                    timeout: timeout
+                )
+            }
             invalidateLayout()
             return (Self.mapEvalResult(result), page?.title)
         } catch let error as WebAutomationError {
@@ -1982,15 +2014,17 @@ extension Content {
         let targetPage = try await resolveFramePage(frameId, snapshot: snapshot)
         let webArgs = arguments.map(Self.mapCallArgument)
         do {
-            let result = try await targetPage.automationCallFunctionOn(
-                functionDeclaration: functionDeclaration,
-                objectId: objectId,
-                arguments: webArgs,
-                awaitPromise: awaitPromise,
-                returnByValue: returnByValue,
-                objectGroup: objectGroup,
-                session: session
-            )
+            let result = try await trackingDownloads(of: targetPage, in: snapshot.tab) {
+                try await targetPage.automationCallFunctionOn(
+                    functionDeclaration: functionDeclaration,
+                    objectId: objectId,
+                    arguments: webArgs,
+                    awaitPromise: awaitPromise,
+                    returnByValue: returnByValue,
+                    objectGroup: objectGroup,
+                    session: session
+                )
+            }
             invalidateLayout()
             return (Self.mapEvalResult(result), page?.title)
         } catch let error as WebAutomationError {
@@ -2635,6 +2669,7 @@ extension Content {
                 viewport: size,
                 scroll: snapshot.scrollOffset,
                 scale: scale,
+                downloadFolder: snapshot.downloadFolder,
                 session: session
             )
             invalidateLayout()
@@ -2665,6 +2700,7 @@ extension Content {
             windowsVirtualKeyCode: event.windowsVirtualKeyCode,
             modifiers: Self.domModifiers(from: event.modifiers),
             isRepeat: event.isRepeat,
+            downloadFolder: snapshot.downloadFolder,
             session: session
         )
         invalidateLayout()

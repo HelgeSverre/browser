@@ -49,14 +49,13 @@ public actor CDPRouter: AutomationProtocolRouter {
 
     let backend: any AutomationBackend
     let permissionClients: AutomationPermissionClients
+    let downloadClients: AutomationDownloadClients
 
     var connections: [UUID: ClientConnection] = [:]
     var defaultContextIds: [String: Int] = [:]
     var contextFrames: [Int: String] = [:]
     var targetWindowIds: [String: Int] = [:]
     var windowTargets: [Int: String] = [:]
-    /// The client that last chose what happens to downloads. The choice ends with its connection.
-    var downloadClient: UUID?
 
     private var nextSessionNumber: Int = 0
     private var nextContextId: Int = 1
@@ -71,6 +70,7 @@ public actor CDPRouter: AutomationProtocolRouter {
     public init(backend: any AutomationBackend) {
         self.backend = backend
         permissionClients = AutomationPermissionClients(backend)
+        downloadClients = AutomationDownloadClients(backend)
     }
 
     deinit {
@@ -95,7 +95,7 @@ public actor CDPRouter: AutomationProtocolRouter {
     public func clientDisconnected(_ clientID: UUID) async {
         connections.removeValue(forKey: clientID)
         await permissionClients.release(clientID)
-        if downloadClient == clientID { await resetDownloadBehavior() }
+        await downloadClients.release(clientID)
     }
 
     public func client(_ client: any WebSocketClient, didReceiveText text: String) async {
@@ -871,11 +871,11 @@ public actor CDPRouter: AutomationProtocolRouter {
                 ])
             )
 
-        case .downloadStarted(let targetId, let id, let url, let filename):
+        case .downloadStarted(_, let frameId, _, let id, let url, let filename):
             await fanOutDownloadEvent(
                 "Browser.downloadWillBegin",
                 params: .object([
-                    "frameId": .string(targetId),
+                    "frameId": .string(frameId),
                     "guid": .string(id),
                     "url": .string(url),
                     "suggestedFilename": .string(filename),

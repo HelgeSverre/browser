@@ -7,6 +7,7 @@ import Foundation
 public enum AutomationError: Error, Sendable, Equatable {
     case targetNotFound(String)
     case frameNotFound(String)
+    case userContextNotFound(String)
     case nodeNotFound(Int)
     case objectNotFound(String)
     case invalidParams(String)
@@ -19,7 +20,7 @@ public enum AutomationError: Error, Sendable, Equatable {
     /// JSON-RPC / CDP error code.
     public var cdpCode: Int {
         switch self {
-        case .invalidParams: -32602
+        case .invalidParams, .userContextNotFound: -32602
         case .unsupported: -32601
         case .targetNotFound, .frameNotFound, .nodeNotFound, .objectNotFound, .dialogNotOpen: -32000
         case .evaluationFailed, .navigationFailed, .internalError: -32000
@@ -30,6 +31,7 @@ public enum AutomationError: Error, Sendable, Equatable {
     public var bidiError: String {
         switch self {
         case .targetNotFound, .frameNotFound: "no such frame"
+        case .userContextNotFound: "no such user context"
         case .nodeNotFound: "no such node"
         case .objectNotFound: "no such handle"
         case .invalidParams: "invalid argument"
@@ -45,6 +47,7 @@ public enum AutomationError: Error, Sendable, Equatable {
         switch self {
         case .targetNotFound(let id): "Target not found: \(id)"
         case .frameNotFound(let id): "Frame not found: \(id)"
+        case .userContextNotFound(let id): "Failed to find browser context for id \(id)"
         case .nodeNotFound(let id): "Node not found: \(id)"
         case .objectNotFound(let id): "Remote object not found: \(id)"
         case .invalidParams(let msg): msg
@@ -801,6 +804,14 @@ public enum AutomationEvent: Sendable, Equatable {
     case networkLoadingFailed(targetId: String, requestId: String, timestamp: Double, errorText: String)
     case dialogOpening(targetId: String, dialog: AutomationDialog)
     case dialogClosed(targetId: String, accepted: Bool, userInput: String?)
-    case downloadStarted(targetId: String, id: String, url: String, filename: String)
+    /// `navigationId` names the navigation that led to the file, if a client can know it.
+    case downloadStarted(
+        targetId: String,
+        frameId: String,
+        navigationId: String?,
+        id: String,
+        url: String,
+        filename: String
+    )
     case downloadChanged(AutomationDownload)
 }

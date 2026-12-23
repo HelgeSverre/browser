@@ -108,9 +108,11 @@ try {
 
 A navigation or a clicked link that leads to a file no tab can show starts a download. `Page.navigate` then answers with `errorText: "net::ERR_ABORTED"` and `isDownload: true`, and the tab keeps its page.
 
-- `Browser.setDownloadBehavior` takes `allow` or `allowAndName` with an absolute `downloadPath`, `deny`, or `default` (the folder in Settings). The choice holds for the whole browser, also when `browserContextId` is given, and ends when the client that made it disconnects.
+- `Browser.setDownloadBehavior` takes `allow` or `allowAndName` with an absolute `downloadPath`, `deny`, or `default` (the folder in Settings). It holds for one browser context, the default one without `browserContextId`. `Page.setDownloadBehavior` means the context of the page.
 - `eventsEnabled` turns on `Browser.downloadWillBegin` and `Browser.downloadProgress` for that connection or session. `Browser.cancelDownload` takes the `guid` from these events.
-- WebDriver BiDi has no download events yet. A link to a file inside a frame still shows the file in the frame.
+- WebDriver BiDi: `browser.setDownloadBehavior` takes `allowed` with an absolute `destinationFolder`, `denied`, or `null` to end an earlier choice. Without `userContexts` it holds for every context that has no choice of its own. `browsingContext.downloadWillBegin` and `browsingContext.downloadEnd` carry the navigation ID that `browsingContext.navigate` returned.
+- A choice ends when the client that made it disconnects.
+- A clicked link to a file inside a frame downloads it, and the events name the frame. A script that sends a frame to a file still shows the file in the frame.
 
 ## Architecture
 

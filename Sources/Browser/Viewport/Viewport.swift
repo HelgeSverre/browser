@@ -47,7 +47,7 @@ final class Viewport: NSView, NSMenuItemValidation {
     var onLink: (URL, LinkDisposition, URL?) -> Void = { _, _, _ in }
     /// Where a file linked from a frame is saved, read when the link is followed.
     var downloadFolder: () -> URL? = { nil }
-    var onDownload: (Download) -> Void = { $0.cancel() }
+    var onDownload: (Page.FrameDownload) -> Void = { $0.transfer.cancel() }
     var onDocumentUpdate: (Page.TaskUpdate) -> Void = { _ in }
     var onFullscreenChange: (Bool) -> Void = { _ in }
     var changingFullscreen = false {

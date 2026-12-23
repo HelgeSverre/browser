@@ -410,7 +410,11 @@ private actor MockAutomationBackend: AutomationBackend {
 
     func resetPermissions() async throws { permissions.append("reset") }
 
-    func setDownloadBehavior(_ behavior: AutomationDownloadBehavior) async throws {}
+    var downloadBehaviors: [ChosenDownloadBehavior] = []
+
+    func setDownloadBehavior(_ behavior: AutomationDownloadBehavior?, userContextId: String?) async throws {
+        downloadBehaviors.append(ChosenDownloadBehavior(behavior: behavior, context: userContextId))
+    }
 
     func cancelDownload(_ id: String) async throws {}
 
@@ -1010,6 +1014,117 @@ struct BiDiProtocolTests {
             params: ["userAgent": "CustomAgent/1.0"]
         )
         #expect(await backend.userAgentByTarget["ctx-1"] == "CustomAgent/1.0")
+    }
+
+    @Test func downloadBehaviorIsCheckedAndEndsWithTheClientThatChoseIt() async throws {
+        let backend = MockAutomationBackend()
+        let router = BiDiRouter(backend: backend)
+        let client = MockWebSocketClient(path: "/session")
+        await router.clientConnected(client)
+        let allowed: JSONValue = ["type": "allowed", "destinationFolder": "/files"]
+        func set(_ id: Int, _ params: [String: JSONValue]) async throws -> JSONValue {
+            try await sendCommand(
+                router,
+                client: client,
+                id: id,
+                method: "browser.setDownloadBehavior",
+                params: .object(params)
+            )
+        }
+        let accepted: [[String: JSONValue]] = [
+            ["downloadBehavior": ["type": "denied"]],
+            ["downloadBehavior": allowed, "userContexts": ["default"]],
+            ["downloadBehavior": .null],
+        ]
+        for (id, params) in accepted.enumerated() {
+            #expect(try await set(id, params)["result"] == [:])
+        }
+        let chosen = [
+            ChosenDownloadBehavior(behavior: .deny, context: nil),
+            ChosenDownloadBehavior(behavior: .allow(folder: "/files", namedByID: false), context: "default"),
+            ChosenDownloadBehavior(behavior: nil, context: nil),
+        ]
+        #expect(await backend.downloadBehaviors == chosen)
+
+        let refused: [([String: JSONValue], String)] = [
+            ([:], "invalid argument"),
+            (["downloadBehavior": ["type": "sometimes"]], "invalid argument"),
+            (["downloadBehavior": ["type": "allowed"]], "invalid argument"),
+            (["downloadBehavior": allowed, "userContexts": []], "invalid argument"),
+            (["downloadBehavior": allowed, "userContexts": ["default", "missing"]], "no such user context"),
+        ]
+        for (index, (params, error)) in refused.enumerated() {
+            #expect(try await set(10 + index, params)["error"]?.stringValue == error)
+        }
+        #expect(await backend.downloadBehaviors == chosen)
+
+        await router.clientDisconnected(client.id)
+        #expect(
+            await backend.downloadBehaviors
+                == chosen + [ChosenDownloadBehavior(behavior: nil, context: "default")]
+        )
+    }
+
+    @Test func aDownloadIsAnnouncedAndEndsOnce() async throws {
+        let backend = MockAutomationBackend()
+        let router = BiDiRouter(backend: backend)
+        let client = MockWebSocketClient(path: "/session")
+        await router.clientConnected(client)
+        _ = try await sendCommand(
+            router,
+            client: client,
+            id: 1,
+            method: "session.subscribe",
+            params: ["events": ["browsingContext.downloadWillBegin", "browsingContext.downloadEnd"]]
+        )
+        await client.clearMessages()
+        for id in ["a", "b"] {
+            await backend.emit(
+                .downloadStarted(
+                    targetId: "ctx-1",
+                    frameId: id == "a" ? "ctx-1" : "frame-1",
+                    navigationId: id == "a" ? "nav-a" : nil,
+                    id: id,
+                    url: "https://example.org/f",
+                    filename: "f.bin"
+                )
+            )
+        }
+        await backend.emit(.downloadChanged(AutomationDownload(id: "a", received: 1, total: 4)))
+        await backend.emit(
+            .downloadChanged(
+                AutomationDownload(id: "a", received: 4, total: 4, state: .completed, path: "/files/f.bin")
+            )
+        )
+        await backend.emit(.downloadChanged(AutomationDownload(id: "b", state: .canceled)))
+        for _ in 0..<50 where await client.sentMessages().count < 4 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let events = await client.sentMessages()
+        try #require(events.count == 4)
+        #expect(events.allSatisfy { $0["params"]?["timestamp"]?.intValue != nil })
+        func described(_ event: JSONValue) -> JSONValue {
+            guard case .object(var params)? = event["params"] else { return .null }
+            params["timestamp"] = nil
+            return .array([event["method"] ?? .null, .object(params)])
+        }
+        let first: [String: JSONValue] = [
+            "download": "a", "context": "ctx-1", "navigation": "nav-a", "url": "https://example.org/f",
+        ]
+        let second: [String: JSONValue] = [
+            "download": "b", "context": "frame-1", "navigation": .null, "url": "https://example.org/f",
+        ]
+        func event(_ name: String, _ info: [String: JSONValue], _ more: [String: JSONValue]) -> JSONValue {
+            .array([.string("browsingContext." + name), .object(info.merging(more) { $1 })])
+        }
+        #expect(
+            events.map(described) == [
+                event("downloadWillBegin", first, ["suggestedFilename": "f.bin"]),
+                event("downloadWillBegin", second, ["suggestedFilename": "f.bin"]),
+                event("downloadEnd", first, ["status": "complete", "filepath": "/files/f.bin"]),
+                event("downloadEnd", second, ["status": "canceled"]),
+            ]
+        )
     }
 
     @Test func eventSubscriptionsFilteringAndFanout() async throws {

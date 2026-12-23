@@ -39,7 +39,9 @@ public protocol AutomationBackend: Sendable {
     func frameTree(targetId: String) async throws -> AutomationFrameInfo
 
     // MARK: Downloads
-    func setDownloadBehavior(_ behavior: AutomationDownloadBehavior) async throws
+    /// Without a context the behavior holds for every context that has none of its own. Without a
+    /// `behavior` an earlier choice ends.
+    func setDownloadBehavior(_ behavior: AutomationDownloadBehavior?, userContextId: String?) async throws
     func cancelDownload(_ id: String) async throws
 
     // MARK: Layout, Screenshots & Window Bounds

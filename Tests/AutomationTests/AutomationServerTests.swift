@@ -450,7 +450,7 @@ private actor MockAutomationBackend: AutomationBackend {
         self.targets = initialTargets
     }
 
-    func setDownloadBehavior(_ behavior: AutomationDownloadBehavior) async throws {}
+    func setDownloadBehavior(_ behavior: AutomationDownloadBehavior?, userContextId: String?) async throws {}
 
     func cancelDownload(_ id: String) async throws {}
 

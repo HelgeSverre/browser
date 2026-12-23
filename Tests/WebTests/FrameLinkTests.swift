@@ -322,7 +322,7 @@ struct FrameLinkTests {
         while isLoading(page) {
             try #require(ContinuousClock.now < end)
             if let update = try await page.runDueTask(session: session) {
-                download = update.download ?? download
+                download = update.download?.transfer ?? download
             } else {
                 try await Task.sleep(for: .milliseconds(2))
             }
