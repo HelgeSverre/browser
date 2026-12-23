@@ -472,6 +472,10 @@ final class ScriptMediaSource {
         return buffer
     }
 
+    static func supports(_ type: String, kind: String) -> Bool {
+        supportedStream(type) == (kind == "audio" ? .audio : .video)
+    }
+
     /// This backend decodes one elementary stream per fragmented MP4 buffer.
     private static func supportedStream(_ raw: String) -> SegmentPlayback.Stream? {
         guard let type = MediaType.extract(from: [raw]) else { return nil }

@@ -633,6 +633,7 @@ import Web
                   const internals = document.createElement("x-sample").attachInternals();
                   const svg = name => document.createElementNS("http://www.w3.org/2000/svg", name);
                   const [root, group] = [svg("svg"), svg("g")];
+                  const audio = new OfflineAudioContext(1, 128, 48000);
                   const samples = {
                     setFormValue: internals, clear: internals.states, attachInternals: document.body,
                     popoverTargetAction: document.createElement("input"),
@@ -661,6 +662,12 @@ import Web
                     value: root.createSVGNumber(), valueAsString: root.createSVGAngle(),
                     matrix: root.createSVGTransform(), align: root.preserveAspectRatio.baseVal,
                     numberOfItems: svg("polygon").points,
+                    reduction: audio.createDynamicsCompressor(), detune: audio.createBiquadFilter(),
+                    getFrequencyResponse: audio.createIIRFilter([1], [1]), fftSize: audio.createAnalyser(),
+                    curve: audio.createWaveShaper(), delayTime: audio.createDelay(),
+                    pan: audio.createStereoPanner(), panningModel: audio.createPanner(),
+                    normalize: audio.createConvolver(), forwardX: audio.listener,
+                    setPositionState: navigator.mediaSession, artwork: new MediaMetadata(),
                   };
                   const failures = [];
                   for (const [member, object] of Object.entries(samples)) {
