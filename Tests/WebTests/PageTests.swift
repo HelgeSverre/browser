@@ -90,10 +90,7 @@ import Web
         )
         try await page.prepare(session: BrowserSession())
         #expect(page.diagnostics.isEmpty)
-        let preferred = Locale.preferredLanguages
-        let expected =
-            preferred.isEmpty ? Locale.current.identifier(.bcp47) : preferred.joined(separator: ",")
-        #expect(page.title == expected)
+        #expect(page.title == PreferredLanguages.current.joined(separator: ","))
     }
 
     @Test func mutationObserversBatchFilteredRecordsAtTheMicrotaskCheckpoint() async throws {
