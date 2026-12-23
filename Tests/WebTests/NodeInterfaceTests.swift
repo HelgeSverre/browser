@@ -638,7 +638,10 @@ import Web
                     getPropertyValue: getComputedStyle(p), matches: matchMedia("all"),
                     oldValue: observer.takeRecords()[0], terminate: worker, toggle: p.classList,
                     currentNode: document.createTreeWalker(p), referenceNode: document.createNodeIterator(p),
-                    onloading: document.fonts,
+                    onloading: document.fonts, toBlob: document.createElement("canvas"),
+                    transferFromImageBitmap: document.createElement("canvas").getContext("bitmaprenderer"),
+                    shadowBlur: document.createElement("canvas").getContext("2d"),
+                    letterSpacing: new OffscreenCanvas(1, 1).getContext("2d"),
                   };
                   const failures = [];
                   for (const [member, object] of Object.entries(samples)) {

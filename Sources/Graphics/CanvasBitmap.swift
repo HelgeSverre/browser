@@ -35,6 +35,8 @@ package struct CanvasGradientPaint {
     package enum Shape {
         case linear(start: CGPoint, end: CGPoint)
         case radial(start: CGPoint, startRadius: CGFloat, end: CGPoint, endRadius: CGFloat)
+        /// Sweeps clockwise from `angle`, in radians from the positive x-axis.
+        case conic(center: CGPoint, angle: CGFloat)
     }
 
     private let shape: Shape
@@ -87,6 +89,8 @@ package struct CanvasGradientPaint {
                 endRadius: endRadius,
                 options: extend
             )
+        case .conic(let center, let angle):
+            CGContextDrawConicGradient(context, gradient, center, angle)
         }
     }
 }
@@ -95,6 +99,20 @@ package enum CanvasPaint {
     case color(SIMD4<Float>)
     case pattern(CanvasPatternFill)
     case gradient(CanvasGradientPaint)
+}
+
+/// The filter list and shadow of a drawing operation. Lengths are in canvas pixels,
+/// because neither follows the current transform.
+package struct CanvasEffects {
+    package var filters: [FilterOperation]
+    package var shadow: CastShadow?
+
+    package init(filters: [FilterOperation] = [], shadow: CastShadow? = nil) {
+        self.filters = filters
+        self.shadow = shadow
+    }
+
+    fileprivate var isEmpty: Bool { filters.isEmpty && shadow == nil }
 }
 
 /// Stroke geometry shared by canvas drawing and path hit testing.
@@ -325,6 +343,49 @@ package final class CanvasBitmap {
         }
     }
 
+    /// Operators for which a transparent source still changes the backdrop.
+    private static let unboundedModes: Set<CGBlendMode> = [
+        .copy, .sourceIn, .sourceOut, .destinationIn, .destinationAtop,
+    ]
+
+    /// Draws directly, or through the canvas shadow and filter steps when there are effects.
+    /// `ink` is the area that `body` can draw to, in canvas pixels.
+    private func paint(
+        clips: [CanvasClipPath],
+        alpha: Double,
+        blendMode: CGBlendMode,
+        effects: CanvasEffects,
+        ink: @autoclosure () -> CGRect,
+        _ body: @escaping (CGContext) -> Void
+    ) -> Bool {
+        guard !effects.isEmpty else {
+            return withCanvasContext(clips: clips, alpha: alpha, blendMode: blendMode, body)
+        }
+        let ink = ink()
+        guard ink.isNull || [ink.minX, ink.minY, ink.maxX, ink.maxY].allSatisfy(\.isFinite) else {
+            return false
+        }
+        var area = CGRect(x: 0, y: 0, width: width, height: height)
+        for clip in clips { area = area.intersection(clip.path.boundingBoxOfPath) }
+        area = area.isNull ? .zero : area.integral
+        guard !area.isEmpty else { return false }
+        let renderer = FilterRenderer(filters: effects.filters, ink: ink, drawing: body)
+        var layers = [renderer.surface(in: area)]
+        if let shadow = effects.shadow { layers.insert(renderer.shadow(shadow, in: area), at: 0) }
+        return withCanvasContext(clips: clips, alpha: alpha, blendMode: blendMode) { context in
+            context.interpolationQuality = .none
+            for layer in layers {
+                let layer = Self.unboundedModes.contains(blendMode) ? layer.cropped(to: area) : layer
+                guard let image = layer.makeImage() else { continue }
+                context.saveGState()
+                context.translateBy(x: 0, y: layer.bounds.minY + layer.bounds.maxY)
+                context.scaleBy(x: 1, y: -1)
+                context.draw(image, in: layer.bounds)
+                context.restoreGState()
+            }
+        }
+    }
+
     package func clearRect(
         _ rect: CGRect,
         transform: CGAffineTransform,
@@ -402,9 +463,16 @@ package final class CanvasBitmap {
         transform: CGAffineTransform = .identity,
         alpha: Double,
         blendMode: CGBlendMode,
-        clips: [CanvasClipPath]
+        clips: [CanvasClipPath],
+        effects: CanvasEffects = CanvasEffects()
     ) -> Bool {
-        withCanvasContext(clips: clips, alpha: alpha, blendMode: blendMode) { context in
+        self.paint(
+            clips: clips,
+            alpha: alpha,
+            blendMode: blendMode,
+            effects: effects,
+            ink: path.boundingBoxOfPath
+        ) { [self] context in
             switch paint {
             case .color(let color):
                 context.setFillColor(
@@ -434,9 +502,16 @@ package final class CanvasBitmap {
         stroke: CanvasStroke,
         alpha: Double,
         blendMode: CGBlendMode,
-        clips: [CanvasClipPath]
+        clips: [CanvasClipPath],
+        effects: CanvasEffects = CanvasEffects()
     ) -> Bool {
-        withCanvasContext(clips: clips, alpha: alpha, blendMode: blendMode) { context in
+        self.paint(
+            clips: clips,
+            alpha: alpha,
+            blendMode: blendMode,
+            effects: effects,
+            ink: stroke.outline(of: path, transform: transform).boundingBoxOfPath
+        ) { [self] context in
             stroke.apply(to: context)
             let determinant = transform.a * transform.d - transform.b * transform.c
             let addPath: () -> Void = {
@@ -483,10 +558,17 @@ package final class CanvasBitmap {
         clips: [CanvasClipPath] = [],
         alpha: Double = 1,
         blendMode: CGBlendMode = .normal,
-        smoothing: Bool = true
+        interpolation: CGInterpolationQuality = .default,
+        effects: CanvasEffects = CanvasEffects()
     ) -> Bool {
-        withCanvasContext(clips: clips, alpha: alpha, blendMode: blendMode) { context in
-            context.interpolationQuality = smoothing ? .default : .none
+        paint(
+            clips: clips,
+            alpha: alpha,
+            blendMode: blendMode,
+            effects: effects,
+            ink: clip.applying(transform)
+        ) { context in
+            context.interpolationQuality = interpolation
             context.concatenate(transform)
             context.clip(to: clip)
             // Core Graphics draws images upright in local user space; unflip around destination.
@@ -494,11 +576,6 @@ package final class CanvasBitmap {
             context.scaleBy(x: 1, y: -1)
             context.draw(image, in: destination)
         }
-    }
-
-    package func encoded(mimeType: String, quality: Double?) -> (mimeType: String, data: Data)? {
-        guard let cgImage = makeImage(includingBlank: true) else { return nil }
-        return Self.encode(cgImage, mimeType: mimeType, quality: quality)
     }
 
     package static func encode(
@@ -542,14 +619,13 @@ package final class CanvasBitmap {
     package var image: CGImage? {
         if let snapshot { return snapshot }
         guard !pixels.isEmpty else { return nil }
-        snapshot = makeImage(includingBlank: false)
+        snapshot = makeImage()
         return snapshot
     }
 
-    private func makeImage(includingBlank: Bool) -> CGImage? {
-        let data = pixels.isEmpty && includingBlank ? Data(count: width * height * 4) : pixels
-        guard !data.isEmpty, let space = CGColorSpace(name: CGColorSpace.sRGB),
-            let provider = CGDataProvider(data: data as CFData)
+    private func makeImage() -> CGImage? {
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+            let provider = CGDataProvider(data: pixels as CFData)
         else { return nil }
         return CGImage(
             width: width,
