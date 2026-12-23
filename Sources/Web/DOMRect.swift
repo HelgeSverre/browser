@@ -238,7 +238,7 @@ extension ScriptBridge {
         case client, offset, scroll
     }
 
-    private func geometryOwner(for node: Node) -> (document: Node, geometry: ClientGeometry?) {
+    func geometryOwner(for node: Node) -> (document: Node, geometry: ClientGeometry?) {
         if let page = frames?.owner(of: node) { return (page.document, page.clientGeometry) }
         return (document, clientGeometry)
     }
