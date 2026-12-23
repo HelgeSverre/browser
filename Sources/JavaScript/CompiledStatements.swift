@@ -247,7 +247,7 @@ extension JSInterpreter {
     @inline(__always)
     func with<T>(_ scope: JSScope, _ frame: JSFramePointer, _ body: () throws -> T) rethrows -> T {
         let enclosing = frame.pointee.scope
-        frame.pointee.scope = Unmanaged.passUnretained(scope).toOpaque()
+        frame.pointee.scope = scope.reference
         defer { frame.pointee.scope = enclosing }
         return try withExtendedLifetime(scope) { try body() }
     }
@@ -352,12 +352,12 @@ final class JSForStatement: JSCompiledStatement {
             frame.pointee.scope = enclosing
             interpreter.recycleScopeIfUnregistered(scope)
         }
-        frame.pointee.scope = Unmanaged.passUnretained(scope).toOpaque()
+        frame.pointee.scope = scope.reference
         func advance() {
             let copy = interpreter.copyBindings(of: scope)
             interpreter.recycleScopeIfUnregistered(scope)
             scope = copy
-            frame.pointee.scope = Unmanaged.passUnretained(copy).toOpaque()
+            frame.pointee.scope = copy.reference
         }
         _ = try initializer?.run(interpreter, frame)
         advance()

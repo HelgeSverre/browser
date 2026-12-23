@@ -144,7 +144,8 @@ final class JSEnvironmentLayout {
 /// leaving a function counts no references for the frame itself.
 struct JSFrame {
     let registers: UnsafeMutablePointer<JSValue>
-    /// The innermost environment record. A block that creates one holds it while this points to it.
+    /// The header of the innermost environment record, from `JSScope.reference`. A block that
+    /// creates a record holds it while this points to it.
     var scope: UnsafeMutableRawPointer
     /// The source site being evaluated, for traces.
     var site: Unmanaged<JSSourceSite>?
@@ -160,9 +161,7 @@ struct JSFrame {
     /// The number of evaluated functions below this one.
     let sourceDepth: Int
 
-    @inline(__always) var environment: JSScope {
-        Unmanaged<JSScope>.fromOpaque(scope).takeUnretainedValue()
-    }
+    @inline(__always) var environment: JSScope { JSScope.record(of: scope) }
 }
 
 typealias JSFramePointer = UnsafeMutablePointer<JSFrame>
@@ -372,7 +371,7 @@ extension JSInterpreter {
         let state = executionState
         var frame = JSFrame(
             registers: registers,
-            scope: Unmanaged.passUnretained(closure).toOpaque(),
+            scope: closure.reference,
             arguments: arguments,
             result: registers + code.resultRegister,
             function: Unmanaged.passUnretained(code),
@@ -492,7 +491,7 @@ extension JSInterpreter {
                     recycleScopeIfUnregistered(environments.function)
                 }
             }
-            frame.pointee.scope = Unmanaged.passUnretained(environments.body).toOpaque()
+            frame.pointee.scope = environments.body.reference
             return try withExtendedLifetime(environments) { try runBody(code, frame) }
         }
         let scope = makeScope(parent: closure)
@@ -507,7 +506,7 @@ extension JSInterpreter {
             if code.needsReceiver { scope.thisValue = this }
         }
         if !layout.isEmpty { scope.install(layout, token: token) }
-        frame.pointee.scope = Unmanaged.passUnretained(scope).toOpaque()
+        frame.pointee.scope = scope.reference
         defer { recycleScopeIfUnregistered(scope) }
         return try withExtendedLifetime(scope) { try runBody(code, frame) }
     }

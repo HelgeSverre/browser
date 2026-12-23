@@ -815,20 +815,11 @@ extension FastStringMap where Key == JSString, Value == JSScope.Binding {
         structureVersion &+= 1
     }
 
-    /// The binding in bucket `slot` of a table that holds the names of `layout`, or nil when
-    /// the table has changed since or holds another layout.
-    @inline(__always)
-    func fixedBinding(slot: Int, layout: UnsafeMutableRawPointer) -> UnsafeMutablePointer<JSScope.Binding>? {
-        guard let table = table.map(Unmanaged.passUnretained) else { return nil }
-        return table._withUnsafeGuaranteedRef { table in
-            guard table.fixedLayout == layout else { return nil }
-            assert(slot >= 0 && slot < table.capacity && table.slots[slot].state == 1)
-            return table.values + slot
-        }
+    /// The layout whose names the table holds in fixed buckets, with the values of the table.
+    var fixedStorage: (layout: UnsafeMutableRawPointer?, values: UnsafeMutablePointer<JSScope.Binding>?) {
+        guard let table, let layout = table.fixedLayout else { return (nil, nil) }
+        return (layout, table.values)
     }
-
-    /// Whether the table holds the names of `layout` in their buckets.
-    func hasFixedLayout(_ layout: UnsafeMutableRawPointer) -> Bool { table?.fixedLayout == layout }
 
     /// The initialized binding at a resolved slot, or nil when the slot holds something else.
     /// Writing through the pointer requires a table that no other map shares.

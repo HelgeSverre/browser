@@ -47,16 +47,30 @@ final class JSEnvironmentName {
                 slot: cache.pointee.slot
             ), binding.pointee.initialized
         {
+            assert(isInFixedBucket(binding, frame))
             return binding
         }
         return checkedBinding(interpreter, frame)
+    }
+
+    /// Whether the cached bucket of the cached record holds this name at `binding`.
+    private func isInFixedBucket(_ binding: UnsafeMutablePointer<JSScope.Binding>, _ frame: JSFramePointer)
+        -> Bool
+    {
+        var record = frame.pointee.environment
+        for _ in 0..<cache.pointee.distance {
+            guard let parent = record.parent else { return false }
+            record = parent
+        }
+        return record.bindings.slotIndex(for: packed) == cache.pointee.slot
+            && record.bindings.bindingPointer(slot: cache.pointee.slot, expecting: packed) == binding
     }
 
     /// The binding of a record whose buckets are not fixed, or that has to be resolved.
     private func checkedBinding(_ interpreter: JSInterpreter, _ frame: JSFramePointer)
         -> UnsafeMutablePointer<JSScope.Binding>?
     {
-        var current = Unmanaged<JSScope>.fromOpaque(frame.pointee.scope)
+        var current = Unmanaged.passUnretained(frame.pointee.environment)
         guard let startLayout = cache.pointee.startLayout, cache.pointee.epoch == interpreter.bindingEpoch,
             current._withUnsafeGuaranteedRef({ $0.layoutID }) == startLayout
         else {
@@ -88,8 +102,7 @@ final class JSEnvironmentName {
     func globalValue(_ interpreter: JSInterpreter, _ frame: JSFramePointer) -> JSValue? {
         guard cache.pointee.globalSlot >= 0, let generalLayout = cache.pointee.generalLayout,
             cache.pointee.generalEpoch == interpreter.bindingEpoch,
-            Unmanaged<JSScope>.fromOpaque(frame.pointee.scope)
-                ._withUnsafeGuaranteedRef({ $0.layoutID }) == generalLayout
+            JSScope.layoutID(of: frame.pointee.scope) == generalLayout
         else { return nil }
         if let value = interpreter.globalObject.storage.dataValue(
             slot: cache.pointee.globalSlot,
