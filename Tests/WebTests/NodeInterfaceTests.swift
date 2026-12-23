@@ -647,6 +647,10 @@ import Web
                     pressed: navigator.getGamepads()[0].buttons[0],
                     gamepad: new GamepadEvent("a", { gamepad: navigator.getGamepads()[0] }),
                     newState: new ToggleEvent("toggle"), command: new CommandEvent("command"),
+                    toBlob: document.createElement("canvas"),
+                    transferFromImageBitmap: document.createElement("canvas").getContext("bitmaprenderer"),
+                    shadowBlur: document.createElement("canvas").getContext("2d"),
+                    letterSpacing: new OffscreenCanvas(1, 1).getContext("2d"),
                   };
                   const failures = [];
                   for (const [member, object] of Object.entries(samples)) {

@@ -49,7 +49,7 @@ enum CanvasImageSource {
                 originClean: bitmap.originClean
             )
         case .offscreen(let canvas):
-            return try Self.canvas(canvas.snapshot(), size: canvas.dimensions)
+            return try Self.canvas(canvas.snapshot(), size: canvas.bitmapDimensions)
         case .element(let node, let bridge) where node.tag == "canvas":
             return try Self.canvas(
                 bridge.canvases.snapshot(for: node),

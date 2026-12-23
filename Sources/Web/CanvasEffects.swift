@@ -1,0 +1,175 @@
+import CSS
+import CoreGraphics
+import DOM
+import Foundation
+import Graphics
+import JavaScript
+import Layout
+
+/// The element that relative lengths and `currentcolor` refer to. The defaults apply to a
+/// canvas without an element, whose font size is that of the `font` attribute's default.
+struct CanvasFontStyleSource {
+    private(set) var fontSize = 10.0
+    private(set) var color = SIMD4<Float>(0, 0, 0, 1)
+    private var rootFontSize = 16.0
+    private var viewport = CGSize.zero
+
+    init() {}
+
+    init(_ element: Node, in bridge: ScriptBridge) {
+        func pixels(_ style: [String: String]) -> Double? {
+            style["font-size"].flatMap { cssNumber($0.replacingOccurrences(of: "px", with: "")) }
+        }
+        let style = bridge.computedStyle(element, nil)
+        fontSize = pixels(style) ?? fontSize
+        color = style["color"].flatMap(parseColor) ?? color
+        if let root = bridge.document.firstElementChild {
+            rootFontSize = pixels(bridge.computedStyle(root, nil)) ?? rootFontSize
+        }
+        viewport = bridge.clientGeometry?.viewport?.size ?? .zero
+    }
+
+    func lengths(fontSize: Double) -> CSSLength {
+        CSSLength(fontSize: fontSize, viewport: viewport, rootFontSize: rootFontSize)
+    }
+}
+
+/// The value of the `filter` attribute. Setting it keeps the text as it was given.
+struct CanvasFilter {
+    static let none = CanvasFilter(text: "none", operations: [])
+
+    let text: String
+    /// Nil for a value that depends on the canvas element's style when drawing.
+    private let operations: [FilterOperation]?
+
+    private init(text: String, operations: [FilterOperation]?) {
+        self.text = text
+        self.operations = operations
+    }
+
+    init?(_ text: String) {
+        guard let functions = CSSColorFilter.parse(text) else { return nil }
+        self.text = text
+        operations = functions.contains(where: \.isContextual) ? nil : filterOperations(text)
+    }
+
+    func resolved(relativeTo source: () -> CanvasFontStyleSource) -> [FilterOperation] {
+        if let operations { return operations }
+        let source = source()
+        return filterOperations(
+            text,
+            lengths: source.lengths(fontSize: source.fontSize),
+            currentColor: source.color
+        ) ?? []
+    }
+}
+
+extension CanvasDrawingState {
+    static let smoothingQualities: [String: CGInterpolationQuality] = [
+        "low": .low, "medium": .medium, "high": .high,
+    ]
+
+    var interpolationQuality: CGInterpolationQuality {
+        imageSmoothingEnabled ? Self.smoothingQualities[imageSmoothingQuality] ?? .low : .none
+    }
+
+    /// A shadow needs a visible color, and an offset or a blur. Its deviation is half the blur.
+    fileprivate var shadow: CastShadow? {
+        guard shadowColor.w > 0, shadowBlur != 0 || shadowOffsetX != 0 || shadowOffsetY != 0 else {
+            return nil
+        }
+        return CastShadow(
+            offset: CGSize(width: shadowOffsetX, height: shadowOffsetY),
+            blur: shadowBlur / 2,
+            color: shadowColor
+        )
+    }
+}
+
+extension CanvasContext {
+    var effects: CanvasEffects {
+        CanvasEffects(
+            filters: state.filter.resolved { surface.fontStyleSource },
+            shadow: state.shadow
+        )
+    }
+}
+
+extension CanvasRealm {
+    static func installEffectProperties<Context: CanvasContext>(
+        for _: Context.Type,
+        on context: JSHostInterface,
+        realm: CanvasRealm
+    ) {
+        let numbers: [(String, WritableKeyPath<CanvasDrawingState, Double>, ClosedRange<Double>)] = [
+            ("shadowOffsetX", \.shadowOffsetX, -.greatestFiniteMagnitude ... .greatestFiniteMagnitude),
+            ("shadowOffsetY", \.shadowOffsetY, -.greatestFiniteMagnitude ... .greatestFiniteMagnitude),
+            ("shadowBlur", \.shadowBlur, 0 ... .greatestFiniteMagnitude),
+        ]
+        for (name, property, range) in numbers {
+            context.accessor(
+                name,
+                get: { .number(try Context.from($0).state[keyPath: property]) },
+                set: { [weak realm] receiver, value in
+                    guard let realm else { return }
+                    let target = try Context.from(receiver)
+                    let number = try realm.context.number(value)
+                    if range.contains(number) { target.state[keyPath: property] = number }
+                }
+            )
+        }
+        context.accessor(
+            "shadowColor",
+            get: { .string(CanvasDrawingState.serializeColor(try Context.from($0).state.shadowColor)) },
+            set: { [weak realm] receiver, value in
+                guard let realm else { return }
+                let target = try Context.from(receiver)
+                let text = try realm.context.string(value)
+                if let color = parseColor(text) {
+                    target.state.shadowColor = color
+                } else if text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "currentcolor"
+                {
+                    target.state.shadowColor = target.surface.fontStyleSource.color
+                }
+            }
+        )
+        context.accessor(
+            "filter",
+            get: { .string(try Context.from($0).state.filter.text) },
+            set: { [weak realm] receiver, value in
+                guard let realm else { return }
+                let target = try Context.from(receiver)
+                if let filter = CanvasFilter(try realm.context.string(value)) { target.state.filter = filter }
+            }
+        )
+        installKeyword(
+            "imageSmoothingQuality",
+            \.imageSmoothingQuality,
+            allowing: Set(CanvasDrawingState.smoothingQualities.keys),
+            for: Context.self,
+            on: context,
+            realm: realm
+        )
+    }
+
+    /// An attribute with a Web IDL enumeration type ignores any other string.
+    static func installKeyword<Context: CanvasContext>(
+        _ name: String,
+        _ property: WritableKeyPath<CanvasDrawingState, String>,
+        allowing keywords: Set<String>,
+        for _: Context.Type,
+        on context: JSHostInterface,
+        realm: CanvasRealm
+    ) {
+        context.accessor(
+            name,
+            get: { .string(try Context.from($0).state[keyPath: property]) },
+            set: { [weak realm] receiver, value in
+                guard let realm else { return }
+                let target = try Context.from(receiver)
+                let keyword = try realm.context.string(value)
+                if keywords.contains(keyword) { target.state[keyPath: property] = keyword }
+            }
+        )
+    }
+}

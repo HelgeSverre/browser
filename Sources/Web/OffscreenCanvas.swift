@@ -22,6 +22,9 @@ final class OffscreenCanvas: ScriptEventTarget, JSHostTransferable {
         context?.hostState as? any CanvasBackingContext
     }
 
+    /// The size of the pixels, which a transferred bitmap can determine.
+    var bitmapDimensions: CanvasDimensions { backing?.bitmapSize ?? dimensions }
+
     private init(
         dimensions: CanvasDimensions,
         textDirection: String? = nil,
@@ -80,7 +83,7 @@ final class OffscreenCanvas: ScriptEventTarget, JSHostTransferable {
         frames?.send(
             .init(
                 image: backing?.snapshotImage(),
-                size: dimensions,
+                size: bitmapDimensions,
                 originClean: backing?.originClean ?? true
             )
         )
@@ -88,7 +91,7 @@ final class OffscreenCanvas: ScriptEventTarget, JSHostTransferable {
     }
 
     func snapshot() -> (image: CGImage, originClean: Bool)? {
-        canvasSnapshot(backing, size: dimensions)
+        canvasSnapshot(backing, size: bitmapDimensions)
     }
 
     private func resize(to size: CanvasDimensions) {
@@ -145,7 +148,7 @@ final class OffscreenCanvas: ScriptEventTarget, JSHostTransferable {
         guard backing?.originClean ?? true else {
             throw JSHostException("SecurityError", "Canvas bitmap is not origin-clean")
         }
-        guard !dimensions.isEmpty else {
+        guard !bitmapDimensions.isEmpty else {
             throw JSHostException("IndexSizeError", "The OffscreenCanvas has no pixels")
         }
         guard let image = snapshot()?.image,
@@ -351,7 +354,7 @@ final class PlaceholderCanvas: CanvasBackingContext {
         frame = .init(image: nil, size: size, originClean: true)
     }
 
-    var size: CanvasDimensions { frame.size }
+    var bitmapSize: CanvasDimensions? { frame.size }
     var originClean: Bool { frame.originClean }
 
     func takeFrame() {
@@ -388,6 +391,10 @@ final class ElementSurface: CanvasSurface, DOMMutationObserver {
     }
     var object: JSValue { bridge?.wrap(node) ?? .null }
     var textDirection: String { node.flatMap { bridge?.textDirection(of: $0) } ?? "ltr" }
+    var fontStyleSource: CanvasFontStyleSource {
+        guard let node, let bridge else { return CanvasFontStyleSource() }
+        return CanvasFontStyleSource(node, in: bridge)
+    }
 
     func didPaint() { bridge?.needsLayout = true }
 
@@ -414,6 +421,7 @@ final class OffscreenSurface: CanvasSurface {
     var dimensions: CanvasDimensions { state?.dimensions ?? CanvasDimensions(width: 0, height: 0) }
     var object: JSValue { .object(canvas) }
     var textDirection: String { state?.textDirection ?? "ltr" }
+    var fontStyleSource: CanvasFontStyleSource { CanvasFontStyleSource() }
     func didPaint() { state?.didPaint() }
     func close() {}
 }
