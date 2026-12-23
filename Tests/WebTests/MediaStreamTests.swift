@@ -2,6 +2,7 @@ import AVFAudio
 import CoreVideo
 import Foundation
 import Networking
+import Synchronization
 import Testing
 import WebRTC
 
@@ -46,7 +47,9 @@ struct MediaStreamTests {
     private final class TestCaptureProvider: @unchecked Sendable, ScriptMediaCaptureProvider {
         private var granted: Bool
         private(set) var permissionRequests = 0
-        private(set) var requesters: [ScriptMediaRequester] = []
+        /// Frames ask from their own threads.
+        private let recordedRequesters = Mutex<[ScriptMediaRequester]>([])
+        var requesters: [ScriptMediaRequester] { recordedRequesters.withLock { $0 } }
         let source = TestCaptureSource()
         private(set) var selectedDeviceIDs: [ScriptMediaCaptureKind: String] = [:]
         private let completesOnBackgroundQueue: Bool
@@ -63,7 +66,7 @@ struct MediaStreamTests {
         func devices(for kinds: Set<ScriptMediaCaptureKind>, requester: ScriptMediaRequester) throws
             -> [ScriptMediaDevice]
         {
-            requesters.append(requester)
+            recordedRequesters.withLock { $0.append(requester) }
             return kinds.flatMap { kind in
                 ["first", "second"].map { id in
                     var modes = [ScriptVideoMode(width: 640, height: 480, frameRates: 15...30)]
