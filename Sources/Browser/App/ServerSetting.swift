@@ -5,20 +5,19 @@ import Profile
 enum ServerSetting {
     @MainActor
     static func follow(_ profile: UserProfile, for session: BrowserSession) -> [Profile.Observation] {
-        let credentials = profile.credentials
-        let settings = profile.settings
-        func applyCredentials() {
-            session.credentials.withLock { [value = credentials.value] in $0 = value }
+        func apply(_ credentials: Credentials) {
+            session.credentials.withLock { $0 = credentials }
         }
-        func applyProxy() {
-            let proxy = settings.value.geminiProxy.flatMap(GeminiProxy.init)
+        func apply(_ settings: Settings) {
+            let proxy = settings.geminiProxy.flatMap(GeminiProxy.init)
             session.geminiProxy.withLock { $0 = proxy }
         }
-        applyCredentials()
-        applyProxy()
+        apply(profile.credentials.value)
+        apply(profile.settings.value)
+        // The handlers hold no store, or it would keep itself and the profile's lock.
         return [
-            credentials.observe { _, _ in applyCredentials() },
-            settings.observe { _, _ in applyProxy() },
+            profile.credentials.observe { _, new in apply(new) },
+            profile.settings.observe { _, new in apply(new) },
         ]
     }
 }

@@ -487,6 +487,8 @@ extension ViewportTests {
                     "  Group settings-group-gemini 'Gemini'",
                     "    Group setting-gemini-proxy-row 'Gemini proxy'",
                     "      TextField setting-gemini-proxy 'Gemini proxy' = ",
+                    // The section is taller than the window.
+                    "  ScrollBar settings-scroll-bar 'Vertical scroll bar' = 0",
                 ]
             case .history:
                 [

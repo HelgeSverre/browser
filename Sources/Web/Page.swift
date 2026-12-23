@@ -2672,7 +2672,7 @@ public final class Page {
         )
         let initiators = elements + cssImages.sorted().map { (ImageResource($0), "css") }
         let sources = Set(initiators.map(\.source))
-        async let imageFiles = resources.fetchImages(sources, referrerPolicy: policy.referrerPolicy)
+        async let imageFiles = resources.fetchImages(sources, policy: policy)
         guard let fonts = documentFonts else { throw CancellationError() }
         fonts.policy = policy
         let target = viewport ?? LayoutViewport(size: .zero)

@@ -67,7 +67,7 @@ struct Resources: Sendable {
 
     func fetchImages(
         _ references: Set<ImageResource<String>>,
-        referrerPolicy: ReferrerPolicy
+        policy: ScriptPolicy
     ) async throws -> [ImageResource<String>: Response] {
         try await fetch(
             references,
@@ -75,14 +75,7 @@ struct Resources: Sendable {
                 Self.resolve(source.address, relativeTo: base).map(source.resolved)
             },
             using: { [self] target in
-                try await load(
-                    target.address,
-                    as: .image,
-                    inspector: network?.source(.image, from: base),
-                    collectTiming: true,
-                    referrer: (base, referrerPolicy),
-                    imageWidth: target.width
-                )
+                try await image(target.address, policy: policy, imageWidth: target.width)
             }
         )
     }

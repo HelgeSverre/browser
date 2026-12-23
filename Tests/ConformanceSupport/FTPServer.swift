@@ -14,9 +14,12 @@ package func withFTPServer(
     files: [String: Data],
     login: ServerLogin? = nil,
     isModern: Bool = true,
+    isolation: isolated (any Actor)? = #isolation,
     run: (URL) async throws -> Void
 ) async throws {
-    let identity = scheme == "ftp" ? nil : try ClientIdentity(named: "loopback.test").securityIdentity
+    // The identity never changes, but its type predates Sendable.
+    nonisolated(unsafe) let identity =
+        scheme == "ftp" ? nil : try ClientIdentity(named: "loopback.test").securityIdentity
     @Sendable func parameters() -> NWParameters {
         guard let identity else { return .tcp }
         let tls = NWProtocolTLS.Options()
@@ -188,10 +191,8 @@ private final class FTPServerSession: @unchecked Sendable {
             isComplete: true,
             completion: .contentProcessed { [self] _ in
                 reply("226 Done")
-                // The client closes its end once it has read everything.
-                connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, _, _ in
-                    connection.cancel()
-                }
+                // TLS marks the end when the connection closes, not with the final message.
+                connection.cancel()
             }
         )
     }

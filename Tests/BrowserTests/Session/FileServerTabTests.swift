@@ -13,7 +13,7 @@ extension ViewportTests {
         try await withFTPServer(files: ["docs/notes.txt": Data("Hello".utf8)], login: login) { server in
             for isSaved in [false, true] {
                 // The second browser starts without what the first one only remembered.
-                let browser = makeBrowser(serving: [], profile: profile)
+                let browser = makeBrowser(profile: profile, serving: [])
                 defer { for tab in browser.tabs { tab.close() } }
                 let (window, tab) = try openWindow(browser)
                 var questions: [LoginRequired] = []
@@ -31,7 +31,7 @@ extension ViewportTests {
                 #expect(tab.current == server)
                 #expect(profile.credentials.value.logins.map(\.password) == (isSaved ? ["secret"] : []))
             }
-            let browser = makeBrowser(serving: [], profile: profile)
+            let browser = makeBrowser(profile: profile, serving: [])
             defer { for tab in browser.tabs { tab.close() } }
             let (window, tab) = try openWindow(browser)
             window.serverPrompts.logIn = { _, _, _ in Issue.record("The saved login should be used") }
@@ -47,7 +47,7 @@ extension ViewportTests {
         try await withFTPServer(files: ["docs/notes.txt": Data("Hello".utf8)], login: login) { server in
             let address = try #require(FileServerAddress(server))
             profile.credentials.update { $0.save(login, for: address.server) }
-            let browser = makeBrowser(serving: [], profile: profile)
+            let browser = makeBrowser(profile: profile, serving: [])
             defer { for tab in browser.tabs { tab.close() } }
             browser.application(NSApplication.shared, open: [server])
             browser.openInitialWindows(address: nil)
@@ -55,10 +55,11 @@ extension ViewportTests {
             await settle(try #require(window.selectedTab))
             #expect(browser.tabs.map(\.current) == [server])
 
-            let directory = server.appending(path: "docs/")
+            let directory = server.appending(path: "docs", directoryHint: .isDirectory)
             browser.application(NSApplication.shared, open: [directory])
             await settle(try #require(window.selectedTab))
-            #expect(browser.tabs.map(\.current) == [server, directory])
+            #expect(window.selectedTab?.current == directory)
+            #expect(Set(browser.tabs.map(\.current)) == [server, directory])
         }
     }
 }

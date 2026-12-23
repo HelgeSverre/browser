@@ -73,6 +73,7 @@ final class SettingsPage: NSView {
 
         scroll.drawsBackground = false
         scroll.contentView.drawsBackground = false
+        scroll.verticalScroller = SettingsScroller()
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
@@ -609,4 +610,21 @@ final class FieldColumn: NSView {
         field.setAccessibilityIdentifier(identifier)
     }
     override func accessibilityIdentifier() -> String { field.accessibilityIdentifier() }
+}
+
+/// A named scroll bar, which appears once a section is taller than the window.
+private final class SettingsScroller: NSScroller {
+    init() {
+        let width = Self.scrollerWidth(for: .regular, scrollerStyle: .overlay)
+        super.init(frame: CGRect(x: 0, y: 0, width: width, height: width * 2))
+        setAccessibilityLabel("Vertical scroll bar")
+        setAccessibilityIdentifier("settings-scroll-bar")
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override class var isCompatibleWithOverlayScrollers: Bool { true }
+
+    // One adjustable element. AppKit adds unnamed buttons for arrows that are not drawn.
+    override func accessibilityChildren() -> [Any]? { [] }
 }
