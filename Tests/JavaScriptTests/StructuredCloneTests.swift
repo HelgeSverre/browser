@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 
 @testable import JavaScript
@@ -75,6 +76,39 @@ struct StructuredCloneTests {
             ).description == "true"
         )
         #expect(try sender.evaluate("bytes[2]").description == "99")
+    }
+
+    @Test("cloning keeps a buffer resizable and a view tracking its length")
+    func clonesResizableBuffers() throws {
+        let sender = JSContext()
+        let receiver = JSContext()
+        let source = try sender.evaluate(
+            """
+            const buffer = new ArrayBuffer(3, {maxByteLength: 6});
+            const fixed = new Uint8Array(buffer, 1, 2);
+            [new Uint8Array(buffer, 1).fill(5), fixed]
+            """
+        )
+        let clone = try sender.serializeStructuredClone(source)
+        let decoded = try JSONDecoder().decode(
+            JSStructuredClone.self,
+            from: JSONEncoder().encode(clone)
+        )
+        #expect(decoded == clone)
+        receiver.setGlobal("copy", value: try receiver.reconstructStructuredClone(decoded))
+        #expect(
+            try receiver.evaluate(
+                """
+                const [tracking, part] = copy;
+                tracking.buffer.resize(5);
+                [tracking.join("-"), part.length, tracking.buffer.maxByteLength].join()
+                """
+            ).description == "5-5-0-0,2,6"
+        )
+        try sender.evaluate("buffer.resize(1)")
+        #expect(throws: JSStructuredCloneError.unsupportedValue) {
+            try sender.serializeStructuredClone(source)
+        }
     }
 
     @Test("transfer detaches all source views and preserves offsets in the receiving realm")
@@ -240,6 +274,8 @@ struct StructuredCloneTests {
             JSStructuredCloneNode.view(.typedArray(.uint8), buffer: 1, byteOffset: 0, byteLength: 0),
             .view(.typedArray(.uint32), buffer: 0, byteOffset: 0, byteLength: 1),
             .view(.dataView, buffer: 0, byteOffset: 1, byteLength: Int.max),
+            .view(.typedArray(.uint8), buffer: 0, byteOffset: 0, byteLength: nil),
+            .resizableArrayBuffer([1, 2], maximumLength: 1),
             .date(.infinity),
             .regExp(source: "(", flags: ""),
             .regExp(source: "", flags: "gg"),

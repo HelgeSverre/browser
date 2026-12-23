@@ -315,6 +315,8 @@ public final class JSObject: CustomStringConvertible {
         case weakRef(JSWeakRef)
         case finalizationRegistry(JSFinalizationRegistry)
         case promise(JSPromise)
+        case iteratorHelper(JSIteratorHelper)
+        case wrappedIterator(JSIteratorRecord)
     }
 
     private(set) var builtinSlots: BuiltinSlots? {
@@ -345,6 +347,21 @@ public final class JSObject: CustomStringConvertible {
             return nil
         }
         set { builtinSlots = newValue.map(BuiltinSlots.regExpIteration) }
+    }
+    var iteratorHelper: JSIteratorHelper? {
+        get {
+            if case .iteratorHelper(let record) = builtinSlots { return record }
+            return nil
+        }
+        set { builtinSlots = newValue.map(BuiltinSlots.iteratorHelper) }
+    }
+    /// The iterator behind an object that `Iterator.from` created.
+    var wrappedIterator: JSIteratorRecord? {
+        get {
+            if case .wrappedIterator(let record) = builtinSlots { return record }
+            return nil
+        }
+        set { builtinSlots = newValue.map(BuiltinSlots.wrappedIterator) }
     }
     /// Owned bytes and detachment state for an ArrayBuffer object.
     var arrayBuffer: JSArrayBuffer? {
@@ -1217,7 +1234,7 @@ public final class JSObject: CustomStringConvertible {
             return property
         case .typedArray:
             guard case .index(let index)? = JSObject.integerIndexedKey(key), let view = typedArray,
-                !view.isDetached, index < view.length, let value = try? view.element(at: index)
+                !view.isOutOfBounds, index < view.length, let value = try? view.element(at: index)
             else { break }
             return JSProperty(slot: .data(value))
         default: break
@@ -1468,7 +1485,7 @@ public final class JSObject: CustomStringConvertible {
         if kind == .string, case .string(let text) = primitive {
             result.append(contentsOf: (0..<text.length).map { JSString(String($0)) })
         }
-        if kind == .typedArray, let view = typedArray, !view.isDetached {
+        if kind == .typedArray, let view = typedArray, !view.isOutOfBounds {
             result.append(contentsOf: (0..<view.length).map { JSString(String($0)) })
         }
         result.append(contentsOf: (0..<elements.count).map { JSString(String($0)) })

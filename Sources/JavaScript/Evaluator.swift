@@ -1292,7 +1292,7 @@ extension JSInterpreter {
                         return baseObject.elements[index]
                     }
                     if baseObject.kind == .typedArray, let view = baseObject.typedArray,
-                        !view.isDetached, index < view.length
+                        !view.isOutOfBounds, index < view.length
                     {
                         return try? view.elementKind.read(
                             from: view.buffer,
@@ -1844,7 +1844,7 @@ extension JSInterpreter {
                             return value
                         }
                         if baseObject.kind == .typedArray, let view = baseObject.typedArray,
-                            !view.isDetached, !view.elementKind.isBigInt, index < view.length,
+                            !view.isOutOfBounds, !view.elementKind.isBigInt, index < view.length,
                             case .number = value
                         {
                             guard

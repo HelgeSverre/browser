@@ -212,6 +212,7 @@ extension JSInterpreter {
         installMath()
         installSymbol()
         installIteration()
+        installIterator()
         installReflect()
         installJSON()
         installKeyedCollections()
@@ -221,6 +222,9 @@ extension JSInterpreter {
         installURIFunctions()
         installPromise()
         installRegExp()
+        installRegExpLegacyStatics()
+        installUint8ArrayEncoding()
+        installLegacyStringMethods()
         installProxy()
         installGrouping()
     }
@@ -828,16 +832,10 @@ extension JSInterpreter {
             guard case .object(let object) = arguments.at(0) else { return .boolean(false) }
             return .boolean(object.kind == .error)
         }
+        installCaptureStackTrace(on: base)
         method(errorPrototype, "toString", 0) { interpreter, this, _, _ in
             let object = try interpreter.requireObject(this, "Error.prototype.toString")
-            let nameValue = try interpreter.get(object, "name")
-            let messageValue = try interpreter.get(object, "message")
-            var name = "Error"
-            if case .undefined = nameValue {} else { name = try interpreter.toString(nameValue) }
-            var message = ""
-            if case .undefined = messageValue {} else { message = try interpreter.toString(messageValue) }
-            if name.isEmpty { return .string(message) }
-            return .string(message.isEmpty ? name : "\(name): \(message)")
+            return .string(try interpreter.errorText(object))
         }
         for name in ["TypeError", "ReferenceError", "SyntaxError", "RangeError", "EvalError", "URIError"] {
             let prototype = makeObject(prototype: errorPrototype)
@@ -897,6 +895,18 @@ extension JSInterpreter {
         suppressed.prototype = base
         suppressedPrototype.defineOwn("name", .hidden(.string("SuppressedError")))
         suppressedPrototype.defineOwn("message", .hidden(.string("")))
+    }
+
+    /// The result of `Error.prototype.toString`.
+    func errorText(_ object: JSObject) throws -> String {
+        let nameValue = try get(object, "name")
+        let messageValue = try get(object, "message")
+        var name = "Error"
+        if case .undefined = nameValue {} else { name = try toString(nameValue) }
+        var message = ""
+        if case .undefined = messageValue {} else { message = try toString(messageValue) }
+        if name.isEmpty { return message }
+        return message.isEmpty ? name : "\(name): \(message)"
     }
 
     @discardableResult

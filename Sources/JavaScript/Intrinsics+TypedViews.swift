@@ -117,25 +117,52 @@ final class JSTypedArray {
     let bufferObject: JSObject
     let buffer: JSArrayBuffer
     let byteOffset: Int
-    let length: Int
     let elementKind: JSTypedElementKind
+    /// The view was created without a length on a resizable buffer and spans what remains of it.
+    let tracksLength: Bool
+    let isResizable: Bool
+    private let fixedLength: Int
 
     init(
         bufferObject: JSObject,
         buffer: JSArrayBuffer,
         byteOffset: Int,
-        length: Int,
+        length: Int?,
         elementKind: JSTypedElementKind
     ) {
         self.bufferObject = bufferObject
         self.buffer = buffer
         self.byteOffset = byteOffset
-        self.length = length
         self.elementKind = elementKind
+        tracksLength = length == nil
+        isResizable = buffer.isResizable
+        fixedLength = length ?? 0
+    }
+
+    /// `TypedArrayLength`. A resize can change it unless the buffer has a fixed length.
+    @inline(__always)
+    var length: Int { isResizable ? currentLength : fixedLength }
+
+    private var currentLength: Int {
+        if isOutOfBounds { return 0 }
+        return tracksLength ? (buffer.byteLength - byteOffset) / elementKind.byteWidth : fixedLength
     }
 
     var byteLength: Int { length * elementKind.byteWidth }
     var isDetached: Bool { buffer.isDetached }
+
+    /// `IsTypedArrayOutOfBounds`: the buffer is detached or shorter than the range of the view.
+    @inline(__always)
+    var isOutOfBounds: Bool { buffer.isDetached || (isResizable && exceedsBuffer) }
+
+    private var exceedsBuffer: Bool {
+        byteOffset + fixedLength * elementKind.byteWidth > buffer.byteLength
+    }
+
+    func requireInBounds() throws {
+        guard isOutOfBounds else { return }
+        throw JSError.type(isDetached ? "ArrayBuffer is detached" : "typed array is out of bounds")
+    }
 
     @inline(__always)
     private static func fastToUint32(_ value: Double) -> UInt32 {
@@ -199,8 +226,9 @@ final class JSTypedArray {
     }
 
     func fill(_ value: JSValue, from start: Int, to end: Int) throws {
-        // Converting any of the three arguments can detach the view, even for an empty range.
-        guard !isDetached else { throw JSError.type("ArrayBuffer is detached") }
+        // Converting any of the three arguments can detach or shrink the view, even for an empty range.
+        try requireInBounds()
+        let end = min(end, length)
         guard start < end else { return }
         try setElement(at: start, to: value)
         guard end - start > 1 else { return }
@@ -283,16 +311,26 @@ final class JSDataView {
     let bufferObject: JSObject
     let buffer: JSArrayBuffer
     let byteOffset: Int
-    let byteLength: Int
+    /// Nil when the view spans what remains of a resizable buffer.
+    private let fixedLength: Int?
 
-    init(bufferObject: JSObject, buffer: JSArrayBuffer, byteOffset: Int, byteLength: Int) {
+    init(bufferObject: JSObject, buffer: JSArrayBuffer, byteOffset: Int, byteLength: Int?) {
         self.bufferObject = bufferObject
         self.buffer = buffer
         self.byteOffset = byteOffset
-        self.byteLength = byteLength
+        fixedLength = byteLength
     }
 
-    var isDetached: Bool { buffer.isDetached }
+    var tracksLength: Bool { fixedLength == nil }
+    var byteLength: Int { isOutOfBounds ? 0 : fixedLength ?? buffer.byteLength - byteOffset }
+    var isOutOfBounds: Bool {
+        buffer.isDetached || byteOffset + (fixedLength ?? 0) > buffer.byteLength
+    }
+
+    func requireInBounds() throws {
+        guard isOutOfBounds else { return }
+        throw JSError.type(buffer.isDetached ? "ArrayBuffer is detached" : "DataView is out of bounds")
+    }
 }
 
 /// A checked view of an ArrayBuffer suitable for host APIs such as text codecs.
@@ -319,8 +357,14 @@ struct JSBufferSource {
 extension JSInterpreter {
     /// Resolve the brand and range before any argument conversion that might detach the
     /// buffer. JSBufferSource checks attachment when the bytes are actually read or written.
+    /// Web IDL rejects resizable buffers for arguments without `[AllowResizable]`, which no
+    /// caller has, so the range cannot change in between.
     func bufferSource(of value: JSValue, operation: String) throws -> JSBufferSource {
         let object = try requireObject(value, operation)
+        let storage = object.arrayBuffer ?? object.typedArray?.buffer ?? object.dataView?.buffer
+        if storage?.isResizable == true {
+            throw JSError.type("\(operation) requires a buffer with a fixed length")
+        }
         if let buffer = object.arrayBuffer {
             return JSBufferSource(
                 bufferObject: object,
@@ -373,14 +417,15 @@ extension JSInterpreter {
         _ kind: JSTypedElementKind,
         bufferObject: JSObject,
         byteOffset: Int,
-        length: Int,
+        length: Int?,
         prototype: JSObject? = nil
     ) throws -> JSObject {
         let buffer = try attachedArrayBuffer(of: .object(bufferObject), operation: kind.rawValue)
+        assert(length != nil || buffer.isResizable, "a fixed-length buffer needs a view length")
         try checkedViewRange(
             buffer,
             byteOffset: byteOffset,
-            byteLength: kind.byteLength(for: length),
+            byteLength: kind.byteLength(for: length ?? 0),
             operation: kind.rawValue
         )
         let object = makeObject(
@@ -456,7 +501,7 @@ extension JSInterpreter {
         offset: Int = 0,
         snapshot: Bool = false
     ) throws {
-        guard !source.isDetached else { throw JSError.type("ArrayBuffer is detached") }
+        try source.requireInBounds()
         guard source.elementKind.isBigInt == target.elementKind.isBigInt else {
             throw JSError.type("cannot mix BigInt and Number typed arrays")
         }
@@ -498,11 +543,12 @@ extension JSInterpreter {
 
     private func setTypedArray(_ target: JSTypedArray, source: JSValue, offset: Double) throws {
         guard offset >= 0 else { throw JSError.range("negative typed array offset") }
-        guard !target.isDetached else { throw JSError.type("ArrayBuffer is detached") }
+        try target.requireInBounds()
+        let targetLength = target.length
         let object = try toObject(source)
         if let view = object.typedArray {
-            guard !view.isDetached else { throw JSError.type("ArrayBuffer is detached") }
-            guard offset <= Double(target.length - view.length) else {
+            try view.requireInBounds()
+            guard offset <= Double(targetLength - view.length) else {
                 throw JSError.range("typed array source is too large")
             }
             try copyElements(
@@ -515,7 +561,7 @@ extension JSInterpreter {
             return
         }
         let length = Int(try lengthOfArrayLike(object))
-        guard offset <= Double(target.length - length) else {
+        guard offset <= Double(targetLength - length) else {
             throw JSError.range("typed array source is too large")
         }
         for index in 0..<length {
@@ -552,7 +598,7 @@ extension JSInterpreter {
         let mapped = try arrayFromMapper(arguments, operation: "TypedArray.from")
         let (length, element) = try typedArrayElements(arguments.at(0))
         let target = try constructObject(constructor, [.number(Double(length))])
-        guard let view = target.typedArray, !view.isDetached, view.length >= length else {
+        guard let view = target.typedArray, !view.isOutOfBounds, view.length >= length else {
             throw JSError.type("TypedArray.from requires a typed array of sufficient length")
         }
         for index in 0..<length {
@@ -583,13 +629,15 @@ extension JSInterpreter {
         if let buffer = object.arrayBuffer {
             let offset = try viewIndex(arguments.at(1), operation: kind.rawValue)
             guard offset.isMultiple(of: kind.byteWidth) else { throw JSError.range("misaligned byte offset") }
-            let length: Int
+            let length: Int?
             if case .undefined = arguments.at(2) {
                 guard !buffer.isDetached else { throw JSError.type("ArrayBuffer is detached") }
-                guard buffer.byteLength.isMultiple(of: kind.byteWidth), offset <= buffer.byteLength else {
+                guard offset <= buffer.byteLength,
+                    buffer.isResizable || buffer.byteLength.isMultiple(of: kind.byteWidth)
+                else {
                     throw JSError.range("invalid typed array buffer length")
                 }
-                length = (buffer.byteLength - offset) / kind.byteWidth
+                length = buffer.isResizable ? nil : (buffer.byteLength - offset) / kind.byteWidth
             } else {
                 length = try viewIndex(arguments.at(2), operation: kind.rawValue)
             }
@@ -602,7 +650,7 @@ extension JSInterpreter {
             )
         }
         if let source = object.typedArray {
-            guard !source.isDetached else { throw JSError.type("ArrayBuffer is detached") }
+            try source.requireInBounds()
             let result = try allocateTypedArray(kind, length: source.length, prototype: instancePrototype)
             let target = try typedArray(of: .object(result), operation: kind.rawValue)
             try copyElements(from: source, range: 0..<source.length, to: target)
@@ -620,8 +668,8 @@ extension JSInterpreter {
     private func typedArrayRange(_ this: JSValue, _ arguments: [JSValue], copy: Bool) throws -> JSValue {
         let object = try requireObject(this, "TypedArray")
         let source = try typedArray(of: this, operation: "TypedArray")
-        if copy && source.isDetached { throw JSError.type("ArrayBuffer is detached") }
-        let length = source.isDetached ? 0 : Double(source.length)
+        if copy && source.isOutOfBounds { throw JSError.type("ArrayBuffer is detached") }
+        let length = source.isOutOfBounds ? 0 : Double(source.length)
         let first = Int(try relativeIndex(arguments.at(0), length: length, fallback: 0))
         let end = Int(try relativeIndex(arguments.at(1), length: length, fallback: length))
         let count = max(end - first, 0)
@@ -631,15 +679,23 @@ extension JSInterpreter {
         let species = try speciesConstructor(object, default: defaultConstructor)
         let offset = source.byteOffset + first * source.elementKind.byteWidth
         let size = JSValue.number(Double(count))
-        let args: [JSValue] = copy ? [size] : [.object(source.bufferObject), .number(Double(offset)), size]
+        var args: [JSValue] = copy ? [size] : [.object(source.bufferObject), .number(Double(offset))]
+        if case .undefined = arguments.at(1), !copy, source.tracksLength {
+            // The subarray keeps tracking the length of the buffer.
+        } else if !copy {
+            args.append(size)
+        }
         let result = try constructObject(species, args)
-        guard let target = result.typedArray, !target.isDetached, !copy || target.length >= count,
+        guard let target = result.typedArray, !target.isOutOfBounds, !copy || target.length >= count,
             target.elementKind.isBigInt == source.elementKind.isBigInt
         else {
             throw JSError.type("invalid typed array species result")
         }
         if copy && count > 0 {
-            try copyElements(from: source, range: first..<end, to: target)
+            // Species construction can shrink the source. Copy the part that remains.
+            try source.requireInBounds()
+            let remaining = min(end, source.length)
+            if first < remaining { try copyElements(from: source, range: first..<remaining, to: target) }
         }
         return .object(result)
     }
@@ -676,11 +732,17 @@ extension JSInterpreter {
     func makeDataView(
         bufferObject: JSObject,
         byteOffset: Int,
-        byteLength: Int,
+        byteLength: Int?,
         prototype: JSObject? = nil
     ) throws -> JSObject {
         let buffer = try attachedArrayBuffer(of: .object(bufferObject), operation: "DataView")
-        try checkedViewRange(buffer, byteOffset: byteOffset, byteLength: byteLength, operation: "DataView")
+        assert(byteLength != nil || buffer.isResizable, "a fixed-length buffer needs a view length")
+        try checkedViewRange(
+            buffer,
+            byteOffset: byteOffset,
+            byteLength: byteLength ?? 0,
+            operation: "DataView"
+        )
         let object = makeObject(prototype: prototype ?? dataViewPrototype, kind: .dataView)
         object.dataView = JSDataView(
             bufferObject: bufferObject,
@@ -703,7 +765,7 @@ extension JSInterpreter {
                     // Both conversions can run user code, including detaching the backing store.
                     let value = write ? try scalar.convert(arguments.at(1), in: interpreter) : nil
                     let littleEndian = JSInterpreter.toBoolean(arguments.at(write ? 2 : 1))
-                    guard !view.isDetached else { throw JSError.type("ArrayBuffer is detached") }
+                    try view.requireInBounds()
                     guard relative <= view.byteLength, scalar.byteWidth <= view.byteLength - relative else {
                         throw JSError.range("\(operation) is outside the view")
                     }
@@ -767,7 +829,7 @@ extension JSInterpreter {
             let getter = getter(typedArrayPrototype, name) { interpreter, this, _, _ in
                 let view = try interpreter.typedArray(of: this, operation: "TypedArray.prototype.\(name)")
                 if value == 0 { return .object(view.bufferObject) }
-                guard !view.isDetached else { return .number(0) }
+                guard !view.isOutOfBounds else { return .number(0) }
                 switch value {
                 case 1: return .number(Double(view.byteOffset))
                 case 2: return .number(Double(view.byteLength))
@@ -781,7 +843,7 @@ extension JSInterpreter {
         }
         method(typedArrayPrototype, "fill", 1) { interpreter, this, arguments, _ in
             let view = try interpreter.typedArray(of: this, operation: "TypedArray.prototype.fill")
-            guard !view.isDetached else { throw JSError.type("ArrayBuffer is detached") }
+            try view.requireInBounds()
             let length = Double(view.length)
             let value = try view.elementKind.convert(arguments.at(0), in: interpreter)
             let start = try interpreter.relativeIndex(arguments.at(1), length: length, fallback: 0)
@@ -822,11 +884,17 @@ extension JSInterpreter {
             guard byteOffset <= buffer.byteLength else {
                 throw JSError.range("DataView byteOffset is out of range")
             }
-            let byteLength: Int
+            let byteLength: Int?
             if case .undefined = arguments.at(2) {
-                byteLength = buffer.byteLength - byteOffset
+                byteLength = buffer.isResizable ? nil : buffer.byteLength - byteOffset
             } else {
-                byteLength = try interpreter.viewIndex(arguments.at(2), operation: "DataView byteLength")
+                let bufferLength = buffer.byteLength
+                let length = try interpreter.viewIndex(arguments.at(2), operation: "DataView byteLength")
+                // Check before the prototype lookup, which can resize the buffer again.
+                guard length <= bufferLength - byteOffset else {
+                    throw JSError.range("DataView is outside the backing buffer")
+                }
+                byteLength = length
             }
             return .object(
                 try interpreter.makeDataView(
@@ -841,7 +909,7 @@ extension JSInterpreter {
             let getter = getter(dataViewPrototype, name) { interpreter, this, _, _ in
                 let view = try interpreter.dataView(of: this, operation: "DataView.prototype.\(name)")
                 if value == 0 { return .object(view.bufferObject) }
-                guard !view.isDetached else { throw JSError.type("ArrayBuffer is detached") }
+                try view.requireInBounds()
                 return .number(Double(value == 1 ? view.byteOffset : view.byteLength))
             }
             dataViewPrototype.defineOwn(

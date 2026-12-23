@@ -817,6 +817,26 @@ struct LanguageSemanticsTests {
         )
         #expect(result.description == "true,true,true,true,true,custom,0")
 
+        let captured = try context.evaluate(
+            """
+            function Problem(text) {
+                this.name = "Problem";
+                this.message = text;
+                Error.captureStackTrace(this, Problem);
+            }
+            function report() { return new Problem("low"); }
+            const plain = {};
+            Error.captureStackTrace(plain);
+            const stack = report().stack;
+            let rejected = false;
+            try { Error.captureStackTrace(Object.freeze({})); } catch (e) { rejected = e instanceof TypeError; }
+            [stack.startsWith("Problem: low\\n    at report (capture.js:6:"), plain.stack.startsWith("Error\\n"),
+             Object.keys(plain).length, rejected].join();
+            """,
+            sourceName: "capture.js"
+        )
+        #expect(captured.description == "true,true,0,true")
+
         let muted = try context.evaluate(
             "function hiddenCall() { return Error('quiet').stack; } hiddenCall()",
             sourceName: "private.js",
