@@ -544,6 +544,12 @@ final class JSStructuredCloneSerializer {
         return .error(name: name, message: message, stack: stack)
     }
 
+    private static func node(for buffer: JSArrayBuffer) throws -> JSStructuredCloneNode {
+        let bytes = try buffer.copiedBytes()
+        guard let maximumLength = buffer.maximumLength else { return .arrayBuffer(bytes) }
+        return .resizableArrayBuffer(bytes, maximumLength: maximumLength)
+    }
+
     private func register(_ record: Record) throws -> Int {
         // A view may have just registered its backing buffer.
         guard records.count < limits.maximumNodes else {
