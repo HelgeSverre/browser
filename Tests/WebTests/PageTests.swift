@@ -90,10 +90,7 @@ import Web
         )
         try await page.prepare(session: BrowserSession())
         #expect(page.diagnostics.isEmpty)
-        let preferred = Locale.preferredLanguages
-        let expected =
-            preferred.isEmpty ? Locale.current.identifier(.bcp47) : preferred.joined(separator: ",")
-        #expect(page.title == expected)
+        #expect(page.title == PreferredLanguages.current.joined(separator: ","))
     }
 
     @Test func mutationObserversBatchFilteredRecordsAtTheMicrotaskCheckpoint() async throws {
@@ -1246,6 +1243,7 @@ import Web
                   if (rejected && display instanceof Screen && rotation instanceof ScreenOrientation &&
                       rotation instanceof EventTarget && screen === display && rotation === screen.orientation) {
                     document.title = [display.width, display.height, display.availWidth, display.availHeight,
+                      display.availLeft, display.availTop,
                       display.colorDepth, display.pixelDepth, rotation.type, rotation.angle].join('/');
                   }
                   onresize = () => document.title += '/' + innerWidth + ':' + display.width + ':' + devicePixelRatio;
@@ -1265,11 +1263,12 @@ import Web
             screen: ScreenMetrics(
                 size: CGSize(width: 800, height: 600),
                 availableSize: CGSize(width: 800, height: 575),
+                availableOrigin: CGPoint(x: 0, y: 25),
                 colorDepth: 30
             )
         )
         #expect(page.diagnostics.isEmpty)
-        let initial = "800/600/800/575/30/30/landscape-primary/0"
+        let initial = "800/600/800/575/0/25/30/30/landscape-primary/0"
         #expect(page.title == initial)
         _ = page.layout(viewport: CGSize(width: 300, height: 160), scale: 2)
         let resized = initial + "/300:800:2"
@@ -3170,7 +3169,7 @@ import Web
         let image = try #require(page.document.descendants.first { $0.tag == "img" })
         #expect(result.frames[ObjectIdentifier(image)]?.size == CGSize(width: 12, height: 6))
         let layer = try #require(
-            result.displayList.commands.compactMap { command -> ImageMask? in
+            result.displayList.commands.compactMap { command -> GroupMask? in
                 guard case .group(_, let effects, _) = command else { return nil }
                 return effects.mask
             }.first
@@ -3178,7 +3177,11 @@ import Web
         // A viewBox supplies the aspect ratio. Auto sizing fits the 9px height.
         #expect(layer.bounds.size == CGSize(width: 12, height: 9))
         let context = try imageContext(width: 1, height: 1)
-        context.draw(layer.image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        guard case .image(let coverage, _, _)? = layer.commands.first else {
+            Issue.record("The mask paints its image once")
+            return
+        }
+        context.draw(coverage, in: CGRect(x: 0, y: 0, width: 1, height: 1))
         let pixel = try #require(context.data).assumingMemoryBound(to: UInt8.self)
         #expect(pixel[2] == 255 && pixel[3] == 255)
         #expect(page.diagnostics.isEmpty)

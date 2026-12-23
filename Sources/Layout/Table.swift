@@ -526,6 +526,7 @@ extension Engine {
         for child in cell.children { child.frame.origin.y += offset }
         let shift = CGPoint(x: 0, y: offset)
         cell.lines = cell.lines.map { $0.offset(shift) }
+        cell.textStrokes = cell.textStrokes.map { $0.offset(shift) }
         if let lines = cell.ellipsized?.lines { cell.ellipsized?.lines = lines.map { $0.offset(shift) } }
         for index in cell.textSources.indices { cell.textSources[index].offset(shift) }
         cell.interactionFragments = cell.interactionFragments.map { ($0.0.offsetBy(dx: 0, dy: offset), $0.1) }

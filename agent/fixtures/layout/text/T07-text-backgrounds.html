@@ -1,0 +1,10 @@
+<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="../common.css"><title>Backgrounds clipped to text</title>
+<style>
+section > div { font:24px/32px Ahem }
+i { font-style:normal; background:linear-gradient(90deg,#2f5fd0,#b4530a); background-clip:text; color:transparent }
+</style>
+<section title="Block with nested blocks"><div><i style="display:block">AB<i style="display:block;margin-left:24px;background:none">CD EF</i></i></div></section>
+<section title="Wrapped inline"><div style="width:168px">A <i>BCD EF GHI J</i> K</div></section>
+<section title="Underline and inline block"><div><i style="font:24px/32px Menlo">ab <span style="text-decoration:underline">cd</span> <span style="display:inline-block;margin-left:8px">ef</span></i></div></section>
+<section title="Text over a box layer"><div><span style="color:transparent;background:linear-gradient(#0f7480,#0f7480),linear-gradient(#e8c9b0,#e8c9b0);background-clip:text,border-box">AB C</span> <span style="background:#2f5fd0;padding:4px">AB C</span></div></section>
+<section title="Text fill color"><div style="color:#b93a7a;-webkit-text-fill-color:#1f7a46">AB <span style="-webkit-text-fill-color:currentcolor">CD</span> <span style="color:#2f5fd0">EF</span></div></section>

@@ -57,6 +57,8 @@ public struct LayoutResult {
     package var listBoxes: [ListBoxSnapshot] = []
     package var ancestorClips = ObservationClips()
     package var programmaticFocusTargets: [FocusTarget] = []
+    /// The painted embedded documents. Their content is also part of `displayList`.
+    package var embeddedDisplayLists: [DisplayList] = []
 }
 
 /// Native popup controls reserve different space for overlay and classic scrollbars.
@@ -82,7 +84,7 @@ public final class LayoutEngine {
     package typealias PaintObserver = (CGSize, LayoutResult) -> Void
     /// Look up the observer at paint time so registration never invalidates layout.
     package var paintObserver: (() -> PaintObserver?)?
-    package var didPresent: ((LayoutEngine, LayoutViewport) -> Void)?
+    package var didPresent: ((LayoutEngine, LayoutViewport, LayoutResult) -> Void)?
 
     package func clientBoxes(scroll: Double) -> [ObjectIdentifier: ClientBox] {
         root.clientBoxes(
@@ -365,7 +367,8 @@ public final class LayoutEngine {
                     scroll: scroll,
                     scale: engine.scale,
                     scrollbarStyle: engine.scrollbarStyle
-                )
+                ),
+                result
             )
         }
         observer?(engine.viewport, result)
@@ -835,6 +838,8 @@ final class Box {
     var preparedState: (width: Double, scale: Double, generation: UInt64)?
     var lines: [DrawCommand] = []
     var ellipsized: EllipsizedContent?
+    /// Opaque underlines and strikethroughs, which `lines` holds among other fills.
+    var textStrokes: [DrawCommand] = []
     var textSources: [TextSource] = []
     var interactionFragments: [(CGRect, Node)] = []
     var decoratedInlines = Set<ObjectIdentifier>()
@@ -1489,6 +1494,7 @@ final class Engine {
         box.frame = .zero
         box.ellipsized = nil
         box.lines.removeAll(keepingCapacity: true)
+        box.textStrokes.removeAll(keepingCapacity: true)
         box.textSources.removeAll(keepingCapacity: true)
         box.interactionFragments.removeAll(keepingCapacity: true)
         box.decoratedInlines.removeAll(keepingCapacity: true)
@@ -2038,7 +2044,7 @@ final class Engine {
         "word-spacing", "line-height", "white-space-collapse", "text-wrap-mode", "text-wrap-style",
         "text-transform", "text-decoration", "text-decoration-line", "text-decoration-color",
         "text-decoration-thickness", "text-underline-offset", "text-underline-position", "text-shadow",
-        "overflow-wrap", "word-break",
+        "-webkit-text-fill-color", "overflow-wrap", "word-break",
         "cursor", "pointer-events", "visibility",
     ]
 
@@ -2344,6 +2350,7 @@ final class Engine {
         box.overflowExtent = .zero
         box.ellipsized = nil
         box.lines.removeAll(keepingCapacity: true)
+        box.textStrokes.removeAll(keepingCapacity: true)
         box.textSources.removeAll(keepingCapacity: true)
         box.interactionFragments.removeAll(keepingCapacity: true)
         box.decoratedInlines.removeAll(keepingCapacity: true)

@@ -1183,6 +1183,58 @@ struct FramePolicyTests {
         #expect(colors["new"] == Color(0, 0, 1, 1))
     }
 
+    @Test func elementsNameTheDestinationOfTheirRequests() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <link rel="stylesheet" href="/parent.css">
+                <script src="/script.js"></script>
+                <img src="/pixel.png">
+                <iframe src="/note.txt"></iframe>
+                <object data="/vector.svg"></object>
+                <script>fetch("/data.xml")</script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        let expected = [
+            "/parent.css": "style", "/script.js": "script", "/pixel.png": "image", "/note.txt": "iframe",
+            "/vector.svg": "object", "/data.xml": "empty",
+        ]
+        try await waitUntil { FramePolicyProtocol.destinations.withLock { $0.count == expected.count } }
+        #expect(FramePolicyProtocol.destinations.withLock { $0 } == expected)
+        let referrers = FramePolicyProtocol.headers.withLock { $0 }
+        for path in expected.keys { #expect(referrers[path] == embedder.absoluteString, "\(path)") }
+    }
+
+    @Test func lastModifiedIsTheResponseTimeInLocalTime() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <iframe src="/data.xml"></iframe>
+                <script>
+                document.querySelector('iframe').onload = event => {
+                  const text = event.target.contentDocument.lastModified;
+                  const format = /^\\d{2}\\/\\d{2}\\/\\d{4} \\d{2}:\\d{2}:\\d{2}$/;
+                  document.title = [
+                    new Date(text).getTime() === Date.UTC(2024, 0, 2, 3, 4, 5),
+                    format.test(text), format.test(document.lastModified),
+                    Math.abs(new Date(document.lastModified) - Date.now()) < 5000
+                  ].join();
+                };
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await waitUntil { !page.title.isEmpty }
+        #expect(page.title == "true,true,true,true")
+    }
+
     @Test func embeddedDocumentsAndImageFallback() async throws {
         FramePolicyProtocol.reset()
         let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
@@ -1723,6 +1775,7 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
     static let referrers = Mutex<[String?]>([])
     static let cookies = Mutex<[String?]>([])
     static let headers = Mutex<[String: String]>([:])
+    static let destinations = Mutex<[String: String]>([:])
     static let cancelled = Mutex(false)
     static let paused = Mutex<(@Sendable () -> Void)?>(nil)
 
@@ -1742,6 +1795,7 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
         referrers.withLock { $0.removeAll() }
         cookies.withLock { $0.removeAll() }
         headers.withLock { $0.removeAll() }
+        destinations.withLock { $0.removeAll() }
         cancelled.withLock { $0 = false }
     }
 
@@ -1762,6 +1816,9 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
         Self.referrers.withLock { $0.append(request.value(forHTTPHeaderField: "Referer")) }
         Self.cookies.withLock { $0.append(request.value(forHTTPHeaderField: "Cookie")) }
         Self.headers.withLock { $0[url.path] = request.value(forHTTPHeaderField: "Referer") ?? "" }
+        Self.destinations.withLock {
+            $0[url.path] = request.value(forHTTPHeaderField: "Sec-Fetch-Dest")
+        }
         guard url.path != "/held" else { return }
         let response: HTTPURLResponse
         switch (url.host, url.path) {
@@ -1800,7 +1857,11 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
         case ("embedder.example.test", "/vector.svg"):
             response = makeResponse(url, 200, ["Content-Type": "image/svg+xml"])
         case ("embedder.example.test", "/data.xml"), ("embedder.example.test", "/broken.xml"):
-            response = makeResponse(url, 200, ["Content-Type": "application/xml"])
+            response = makeResponse(
+                url,
+                200,
+                ["Content-Type": "application/xml", "Last-Modified": "Tue, 02 Jan 2024 03:04:05 GMT"]
+            )
         case ("embedder.example.test", "/custom.xml"):
             response = makeResponse(url, 200, ["Content-Type": "text/vnd.example+xml"])
         case (_, "/child.css"), (_, "/parent.css"):

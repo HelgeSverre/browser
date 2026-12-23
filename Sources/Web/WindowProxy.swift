@@ -103,9 +103,10 @@ private final class WindowProxy {
         document.window.navigate(to: url, from: bridge, replace: replace)
     }
 
-    private func locationObject(for document: WindowDocument, in context: JSContext) -> JSObject {
+    private func locationObject(for document: WindowDocument, in bridge: ScriptBridge) -> JSObject {
         if locationDocument === document, let location { return location }
-        let object = JSObject()
+        let context = bridge.context
+        let object = context.makeHostObject(prototype: bridge.locationPrototype)
         let current: () throws -> LocationComponents = { [weak self, weak document] in
             guard let self, let document, accessibleDocument === document,
                 let url = document.currentURL
@@ -232,7 +233,7 @@ private final class WindowProxy {
                         throw JSHostException("SecurityError", "Cross-origin window access")
                     }
                     switch key {
-                    case "location": return .object(self.locationObject(for: document, in: bridge.context))
+                    case "location": return .object(self.locationObject(for: document, in: bridge))
                     case "document":
                         guard let page = bridge.frames?.resolve(document) else { return nil }
                         return bridge.wrapFrameDocument(page)
