@@ -549,14 +549,23 @@ private struct AttributeArgument {
 }
 
 extension ScriptBridge {
-    func changeAttribute(_ name: QualifiedName, on node: Node, to value: DOMString?) {
+    /// `settle` completes state that belongs to the new value before custom
+    /// element reactions can observe it.
+    func changeAttribute(
+        _ name: QualifiedName,
+        on node: Node,
+        to value: DOMString?,
+        settle: () -> Void = {}
+    ) {
         let previous = node.attributeList[dom: name]
         guard node.updateAttribute(name, value: value) else { return }
+        settle()
         if name.namespace == nil {
-            attributeDidChange(name.localName, on: node)
+            attributeDidChange(name.localName, on: node, updatesFormOwners: false)
         } else {
             needsLayout = true
         }
         customElements.attributeChanged(name, on: node, from: previous, to: value)
+        if name.namespace == nil { customElements.updateFormOwners(afterChanging: name.localName) }
     }
 }

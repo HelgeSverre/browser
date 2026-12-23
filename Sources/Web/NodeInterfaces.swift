@@ -144,8 +144,14 @@ final class NodeInterfaces {
                 bridge.installAssignedSlot(on: interface)
                 bridge.installFullscreen(on: interface)
                 attributes.install(onElement: interface, in: bridge)
+                bridge.installAria(on: interface)
+                bridge.installTokenList("part", attribute: "part", on: interface) {
+                    [weak bridge] receiver in try bridge?.wrappedElement(from: receiver)
+                }
             }
         )
+        let validityPrototype = bridge.installValidityState()
+        let internals = bridge.installElementInternals(validityPrototype: validityPrototype)
         html = context.installHostInterface(
             "HTMLElement",
             inheriting: element,
@@ -161,6 +167,8 @@ final class NodeInterfaces {
                 bridge.installClick(on: $0)
                 bridge.installHTMLElementReflection(on: $0)
                 bridge.installElementPresentation(on: $0, namespace: .html)
+                bridge.installAttachInternals(on: $0, prototype: internals)
+                bridge.installPopover(on: $0)
             }
         )
         svg = SVGInterfaces(bridge, inheriting: element)
@@ -177,7 +185,6 @@ final class NodeInterfaces {
             }
             return prototype
         }
-        let validityPrototype = bridge.installValidityState()
         for (kind, parent) in Self.htmlHierarchy {
             let inherited = installedPrototype(parent)
             if kind == .webHTMLCanvasElement {
@@ -220,11 +227,17 @@ final class NodeInterfaces {
                 case .webHTMLImageElement: bridge.installImagePrototype(interface)
                 case .webHTMLMediaElement: bridge.installMediaPrototype(interface)
                 case .webHTMLVideoElement: bridge.installVideoPrototype(interface)
-                case .webHTMLButtonElement: bridge.installButtonPrototype(interface)
+                case .webHTMLButtonElement:
+                    bridge.installButtonPrototype(interface)
+                    bridge.installPopoverTarget(on: interface, kind: kind)
+                    bridge.installCommandButton(interface)
                 case .webHTMLDetailsElement: bridge.installDetailsPrototype(interface)
                 case .webHTMLDialogElement: bridge.installDialogPrototype(interface)
                 case .webHTMLInputElement, .webHTMLTextAreaElement:
                     bridge.installInputPrototype(interface, kind: kind)
+                    if kind == .webHTMLInputElement {
+                        bridge.installPopoverTarget(on: interface, kind: kind)
+                    }
                 case .webHTMLLabelElement: bridge.installLabelPrototype(interface)
                 case .webHTMLMetaElement: bridge.installMetaPrototype(interface)
                 case .webHTMLLinkElement:

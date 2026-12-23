@@ -629,7 +629,12 @@ import Web
                   const p = document.querySelector("p");
                   observer.observe(p, { attributes: true });
                   p.title = "changed";
+                  customElements.define("x-sample", class extends HTMLElement {});
+                  const internals = document.createElement("x-sample").attachInternals();
                   const samples = {
+                    setFormValue: internals, clear: internals.states, attachInternals: document.body,
+                    popoverTargetAction: document.createElement("input"),
+                    commandForElement: document.createElement("button"),
                     readyState: document, parsed: document.implementation.createHTMLDocument(""),
                     srcdoc: document.querySelector("iframe"), sheet: document.querySelector("style"),
                     insertRule: sheet, constructed: new CSSStyleSheet(), length: sheet.cssRules,
@@ -639,11 +644,14 @@ import Web
                     oldValue: observer.takeRecords()[0], terminate: worker, toggle: p.classList,
                     currentNode: document.createTreeWalker(p), referenceNode: document.createNodeIterator(p),
                     onloading: document.fonts,
+                    newState: new ToggleEvent("toggle"), command: new CommandEvent("command"),
                   };
                   const failures = [];
                   for (const [member, object] of Object.entries(samples)) {
                     const own = Object.getOwnPropertyNames(object).filter(name => !/^\\d+$/.test(name));
-                    if (own.join() !== (object instanceof Document ? "location" : ""))
+                    const unforgeable =
+                      object instanceof Document ? "location" : object instanceof Event ? "isTrusted" : "";
+                    if (own.join() !== unforgeable)
                       failures.push(member + " owns " + own.slice(0, 5));
                     let holder = object;
                     while (holder && !Object.hasOwn(holder, member)) holder = Object.getPrototypeOf(holder);

@@ -31,7 +31,14 @@ extension Node {
         if isOpen { enforceExclusiveDetailsGroup() }
         nodeDocument?.selectorRevision &+= 1
         nodeDocument?.selectorStateDidChange?(true)
-        nodeDocument?.queueDetailsToggle?(self)
+        nodeDocument?.queueToggleEvent?(
+            self,
+            .details,
+            ToggleEventDetails(
+                oldState: wasOpen ? "open" : "closed",
+                newState: isOpen ? "open" : "closed"
+            )
+        )
     }
 
     /// HTML §4.11.2. Activating a `<details>` element's first `<summary>` child

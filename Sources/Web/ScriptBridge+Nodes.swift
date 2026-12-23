@@ -388,8 +388,7 @@ extension ScriptBridge {
                 set: { [weak self] receiver, value in
                     guard let self else { return }
                     let node = try wrappedElement(from: receiver)
-                    node.updateAttribute(name, value: try context.domString(value))
-                    invalidateLayout(rendering: node)
+                    changeAttribute(name, on: node, to: try context.domString(value))
                 }
             )
         }

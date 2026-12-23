@@ -103,7 +103,7 @@ extension Node {
     package var topLayerElements: [Node] {
         topLayerNodes.compactMap { entry in
             guard let node = entry.node, node.root(composed: true) === self,
-                node.isModalDialog || node.isFullscreenElement
+                node.isModalDialog || node.isFullscreenElement || node.isPopoverOpen
             else { return nil }
             return node
         }
@@ -212,6 +212,7 @@ extension Node {
             }
         }
         reconcileFullscreenElement()
+        if !topLayerNodes.isEmpty { reconcilePopovers() }
     }
 
     /// HTML §4.11.4. A document's topmost modal dialog makes all nodes outside its
