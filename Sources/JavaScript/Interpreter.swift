@@ -595,6 +595,17 @@ final class JSInterpreter {
         executionState.pointee.stepsRemaining = remaining &- 1
     }
 
+    /// Two steps with nothing between them.
+    @inline(__always) func stepTwice() throws {
+        let remaining = executionState.pointee.stepsRemaining
+        // Each step alone ends the budget and polls at its interval.
+        guard remaining > 1, remaining & 63 > 1 else {
+            try step()
+            return try step()
+        }
+        executionState.pointee.stepsRemaining = remaining &- 2
+    }
+
     @inline(never) private func checkPeriodicGuards(_ remaining: Int) throws {
         try checkStack()
         if remaining & 255 == 0, interruptionRequested?() == true {

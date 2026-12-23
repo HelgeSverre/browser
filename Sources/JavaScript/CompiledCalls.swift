@@ -129,9 +129,12 @@ final class JSCompiledArguments {
     /// The elements of the last operand when it is an array literal without holes or spread
     /// elements. A call that only passes the elements on needs no array for them.
     let lastElements: JSNodeList<JSCompiledExpression>?
+    /// What each operand is, for evaluating it in place.
+    private let kinds: [JSOperand]
 
     init(_ operands: [JSCompiledExpression], spreads: [Bool]?, pattern: JSExpression?) {
         self.operands = JSNodeList(operands)
+        kinds = operands.map { JSOperand($0) }
         self.spreads = spreads
         self.pattern = pattern
         lastElements = spreads == nil ? (operands.last as? JSArrayLiteral)?.operands : nil
@@ -139,7 +142,7 @@ final class JSCompiledArguments {
 
     @inline(__always)
     func value(_ index: Int, _ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
-        try operands.value(index, interpreter, frame)
+        try kinds[index].value(interpreter, frame)
     }
 
     func values(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> [JSValue] {
@@ -207,11 +210,12 @@ final class JSFunctionCall: JSCompiledExpression {
     override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
         let caller = frame.pointee.site
         if let site { frame.pointee.site = Unmanaged.passUnretained(site) }
-        try interpreter.step()
         if let object = target.storage(interpreter, frame)?.unretainedObject {
             // The call holds the function while its arguments and its body run.
             let function = object.takeUnretainedValue()
-            try interpreter.step()
+            // Reading the variable ran no code, so the step before it and the one after it
+            // are taken together.
+            try interpreter.stepTwice()
             let result = try interpreter.call(
                 object: function,
                 .undefined,
@@ -222,6 +226,7 @@ final class JSFunctionCall: JSCompiledExpression {
             frame.pointee.site = caller
             return result
         }
+        try interpreter.step()
         let function = try function.value(interpreter, frame)
         try interpreter.step()
         let result = try interpreter.call(function, .undefined, arguments, frame, describedBy: callee)

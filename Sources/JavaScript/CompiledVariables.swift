@@ -751,6 +751,20 @@ enum JSOperand {
         }
     }
 
+    /// As `JSCompiledExpression.value`.
+    @inline(__always)
+    func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
+        switch self {
+        case .register(let index): return frame.pointee.registers[index]
+        case .environment(let read):
+            return try read._withUnsafeGuaranteedRef { try $0.value(interpreter, frame) }
+        case .update(let update):
+            return try update._withUnsafeGuaranteedRef { try $0.value(interpreter, frame) }
+        case .constant(let number): return .number(number)
+        case .other(let node): return try node._withUnsafeGuaranteedRef { try $0.value(interpreter, frame) }
+        }
+    }
+
     /// As `JSCompiledExpression.storage`.
     @inline(__always)
     func storage(_ interpreter: JSInterpreter, _ frame: JSFramePointer) -> UnsafeMutablePointer<JSValue>? {
