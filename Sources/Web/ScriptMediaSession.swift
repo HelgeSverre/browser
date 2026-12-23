@@ -217,7 +217,7 @@ final class ScriptMediaSession: ScriptMediaRequestQueue, JSReferenceHolder {
         }
         let urls = images.sorted { rank($0) < rank($1) }.map(\.url)
         let resources = Resources(
-            base: bridge.documentBaseURL,
+            base: bridge.location.url,
             session: session,
             network: bridge.policy.network
         )
@@ -374,7 +374,7 @@ final class ScriptMediaSession: ScriptMediaRequestQueue, JSReferenceHolder {
     }
 
     private func setArtwork(_ value: JSValue?, of metadata: Metadata, in context: JSContext) throws {
-        guard let base = bridge?.documentBaseURL, let freeze else {
+        guard let bridge, let freeze else {
             throw JSError.host("MediaMetadata realm closed")
         }
         var images: [Metadata.Image] = []
@@ -385,7 +385,9 @@ final class ScriptMediaSession: ScriptMediaRequestQueue, JSReferenceHolder {
                 throw JSError.type("An artwork image requires a src")
             }
             let type = try options.member("type").map(context.string) ?? ""
-            guard let href = URLRecord.parse(source, base: base)?.href, let url = URL(string: href) else {
+            guard let href = URLRecord.parse(source, base: bridge.documentBaseURL)?.href,
+                let url = URL(string: href)
+            else {
                 throw JSError.type("'\(source)' is not a valid URL")
             }
             images.append(.init(url: url, sizes: sizes, type: type))
