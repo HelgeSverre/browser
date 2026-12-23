@@ -29,7 +29,7 @@ Gemtext becomes DOM nodes, never markup, and every line stays its own block. HTM
 
 The known certificates live in the profile's `servers.json`. The list reveals visited hosts, so a damaged file is not archived. Clearing the history leaves it, because forgetting certificates would remove the protection.
 
-An identity is a self-signed P-256 certificate without an expiry, with the name the user typed. The identities, their keys and where each is used live in the profile's `identities.json`, which only the user can read. The keys are not encrypted and not in the keychain. A damaged file is archived, because a lost key is a lost account. Keys stay out of the network log: a request carries only a name for its connection.
+An identity is a self-signed P-256 certificate without an expiry, with the name the user typed. The identities, their keys and where each is used live in the profile's `credentials.json`, which only the user can read. The keys are not encrypted and not in the keychain. A damaged file is archived, because a lost key is a lost account. Keys stay out of the network log: a request carries only a name for its connection.
 
 ## Left out
 

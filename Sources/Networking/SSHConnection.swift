@@ -352,7 +352,7 @@ final class SSHConnection {
 
 /// AES-GCM as RFC 5647 §7 uses it. The packet's length is authenticated but not encrypted, and the last eight
 /// bytes of the nonce count the packets.
-private struct SSHCipher {
+struct SSHCipher {
     static let tagSize = 16
 
     private let key: SymmetricKey

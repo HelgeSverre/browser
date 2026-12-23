@@ -748,6 +748,19 @@ extension ViewportTests {
         #expect(!outline(of: page).contains { $0.contains("setting-identity-1") })
     }
 
+    @Test func aSavedPasswordIsListedUntilItIsDeleted() throws {
+        let credentials = UserProfile().credentials
+        for server in ["ftp://one.test", "sftp://two.test"] {
+            credentials.update { $0.save(ServerLogin(user: "name", password: "secret"), for: server) }
+        }
+        let (page, _) = try hostedPage(.privacy, settings: UserProfile().settings, credentials: credentials)
+        try press("setting-login-0", in: page)
+        #expect(credentials.value.logins.map(\.server) == ["sftp://two.test"])
+        try press("setting-login-0", in: page)
+        #expect(credentials.value.logins.isEmpty)
+        #expect(!outline(of: page).contains { $0.contains("setting-login") })
+    }
+
     // MARK: Search
 
     /// The kit field of the search address, found as automation finds its text field: the system
