@@ -207,6 +207,13 @@ final class JSInterpreter {
     var promiseConstructor: JSObject?
     /// `%ArrayIteratorPrototype%`. Its prototype is `%IteratorPrototype%`.
     var arrayIteratorPrototypeObject = JSObject(prototype: nil)
+    /// `%Iterator.prototype%`, and the prototypes of iterator helpers and of `Iterator.from` wrappers.
+    var iteratorPrototype = JSObject(prototype: nil)
+    var iteratorHelperPrototype = JSObject(prototype: nil)
+    var wrappedIteratorPrototype = JSObject(prototype: nil)
+    var iteratorConstructor: JSObject?
+    var regExpConstructor: JSObject?
+    var legacyMatch = JSRegExpLegacyMatch()
     var makeHostException: ((JSInterpreter, JSHostException) -> JSObject)?
     var hostFunctions: [JSString: ([JSValue]) throws -> JSValue] = [:]
     var dynamicImportHandler: JSDynamicImportHandler?
@@ -435,6 +442,9 @@ final class JSInterpreter {
         codeUnits.removeAll()
         argumentLists = []
         promiseConstructor = nil
+        iteratorConstructor = nil
+        regExpConstructor = nil
+        legacyMatch = JSRegExpLegacyMatch()
     }
 
     // MARK: Entry points
@@ -976,7 +986,7 @@ final class JSInterpreter {
             if object.proxy != nil { return nil }
             if object.kind == .array, index < object.elements.count { return object.elements[index] }
             if object.kind == .typedArray, let view = object.typedArray {
-                guard !view.isDetached, index < view.length else { return .undefined }
+                guard !view.isOutOfBounds, index < view.length else { return .undefined }
                 return try view.elementKind.read(
                     from: view.buffer,
                     at: view.byteOffset + index * view.elementKind.byteWidth
@@ -1003,7 +1013,8 @@ final class JSInterpreter {
             object.elements[index] = value
             return true
         }
-        if object.kind == .typedArray, let view = object.typedArray, !view.isDetached, index < view.length {
+        if object.kind == .typedArray, let view = object.typedArray, !view.isOutOfBounds, index < view.length
+        {
             if !view.elementKind.isBigInt, case .number = value {
                 try view.elementKind.write(
                     value,
@@ -1069,7 +1080,7 @@ final class JSInterpreter {
         if let integerIndex = integerIndexedProperty(object, key) {
             guard case .index(let index) = integerIndex else { return false }
             guard let view = object.typedArray else { return false }
-            return !view.isDetached && index < view.length
+            return !view.isOutOfBounds && index < view.length
         }
         var current: JSObject? = object
         while let holder = current {
@@ -1172,7 +1183,7 @@ final class JSInterpreter {
                 if case .index(let index) = integerIndex { try view.setElement(at: index, to: converted) }
                 return true
             }
-            guard case .index(let index) = integerIndex, !view.isDetached, index < view.length else {
+            guard case .index(let index) = integerIndex, !view.isOutOfBounds, index < view.length else {
                 return true
             }
         }
@@ -1186,6 +1197,14 @@ final class JSInterpreter {
         var current: JSObject? = object
         search: while let holder = current {
             if let proxy = holder.proxy { return try set(proxy: proxy, key, value, receiver: receiver) }
+            // An inherited typed array absorbs writes to numeric names outside its elements.
+            if holder !== object, let view = holder.typedArray,
+                let integerIndex = integerIndexedProperty(holder, key)
+            {
+                guard case .index(let index) = integerIndex, !view.isOutOfBounds, index < view.length else {
+                    return true
+                }
+            }
             if let property = holder.ownProperty(key) {
                 switch property.slot {
                 case .accessor(_, let setter):
@@ -1233,7 +1252,7 @@ final class JSInterpreter {
     func deleteProperty(_ object: JSObject, _ key: JSPropertyKey) throws -> Bool {
         if let integerIndex = integerIndexedProperty(object, key), let view = object.typedArray {
             guard case .index(let index) = integerIndex else { return true }
-            return view.isDetached || index >= view.length
+            return view.isOutOfBounds || index >= view.length
         }
         if let proxy = object.proxy { return try deleteProperty(proxy: proxy, key) }
         guard let property = object.ownProperty(key) else { return true }
@@ -1366,7 +1385,7 @@ final class JSInterpreter {
         if let proxy = object.proxy { return try defineOwnProperty(proxy: proxy, key, descriptor) }
         if let integerIndex = integerIndexedProperty(object, key), let view = object.typedArray {
             guard case .index(let index) = integerIndex else { return false }
-            guard !view.isDetached, index < view.length else { return false }
+            guard !view.isOutOfBounds, index < view.length else { return false }
             guard !descriptor.isAccessor, descriptor.configurable != false, descriptor.enumerable != false,
                 descriptor.writable != false
             else { return false }
@@ -1620,8 +1639,8 @@ final class JSInterpreter {
             }
             return nil
         case .typedArray:
-            if let view = object.typedArray { return try view.element(at: index) ?? .undefined }
-            return nil
+            // A shrunk buffer leaves its views with absent elements.
+            return try object.typedArray?.element(at: index)
         default:
             return nil
         }
@@ -2090,7 +2109,7 @@ final class JSInterpreter {
             return capability.promise
         }
         callDepth += 1
-        sourceStack?.push(node.name ?? node.inferredName)
+        sourceStack?.push(node.name ?? node.inferredName, ObjectIdentifier(node))
         let savedStrict = strict
         defer {
             sourceStack?.pop()
@@ -2197,7 +2216,7 @@ final class JSInterpreter {
         executionState.pointee.callDepth = savedDepth + 1
         executionState.pointee.strict = node.strict
         executionState.pointee.currentNodeRaw = Unmanaged.passUnretained(node).toOpaque()
-        if hasStack { sourceStack?.push(node.name ?? node.inferredName) }
+        if hasStack { sourceStack?.push(node.name ?? node.inferredName, ObjectIdentifier(node)) }
         defer {
             if hasStack { sourceStack?.pop() }
             executionState.pointee.callDepth = savedDepth
@@ -2381,7 +2400,7 @@ final class JSInterpreter {
         executionState.pointee.callDepth = savedDepth + 1
         executionState.pointee.strict = node.strict
         executionState.pointee.currentNodeRaw = Unmanaged.passUnretained(node).toOpaque()
-        if hasStack { sourceStack?.push(node.name ?? node.inferredName) }
+        if hasStack { sourceStack?.push(node.name ?? node.inferredName, ObjectIdentifier(node)) }
         defer {
             if hasStack { sourceStack?.pop() }
             executionState.pointee.callDepth = savedDepth

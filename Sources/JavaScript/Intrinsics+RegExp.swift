@@ -6,10 +6,13 @@ final class JSRegExpState {
     let source: JSString
     let program: JSRegExpProgram
     let flagText: JSString
+    /// A match updates `RegExp.$1` and its siblings, unless a subclass created the object.
+    let recordsLegacyMatch: Bool
 
-    init(source: JSString, program: JSRegExpProgram) {
+    init(source: JSString, program: JSRegExpProgram, recordsLegacyMatch: Bool = true) {
         self.source = source
         self.program = program
+        self.recordsLegacyMatch = recordsLegacyMatch
         self.flagText = JSString(program.flags.text)
     }
 }
@@ -93,14 +96,23 @@ extension JSInterpreter {
     }
 
     /// `RegExpInitialize`.
-    private func initializeRegExp(_ object: JSObject, _ pattern: JSValue, _ flags: JSValue) throws {
+    private func initializeRegExp(
+        _ object: JSObject,
+        _ pattern: JSValue,
+        _ flags: JSValue,
+        recordsLegacyMatch: Bool = true
+    ) throws {
         var source: JSString = ""
         if case .undefined = pattern {} else { source = try toJSString(pattern) }
         var flagText = ""
         if case .undefined = flags {} else { flagText = try toString(flags) }
         do {
             let program = try JSInterpreter.compileRegExp(source, flagText, limits: limits)
-            object.regExp = JSRegExpState(source: source, program: program)
+            object.regExp = JSRegExpState(
+                source: source,
+                program: program,
+                recordsLegacyMatch: recordsLegacyMatch
+            )
         } catch let failure as JSSyntaxFailure {
             throw JSError.syntax(failure.message)
         }
@@ -222,6 +234,14 @@ extension JSInterpreter {
         }
         if let object, isGlobal || isSticky {
             try setOrThrow(object, "lastIndex", .number(Double(captures[1])))
+        }
+        if object == nil || object?.realm === realm {
+            legacyMatch = JSRegExpLegacyMatch(
+                input: text,
+                text: text,
+                captures: captures,
+                isAvailable: object?.regExp?.recordsLegacyMatch ?? true
+            )
         }
 
         func range(_ group: Int) -> Range<Int>? {
@@ -394,7 +414,12 @@ extension JSInterpreter {
             let object = interpreter.allocateRegExp(
                 prototype: try interpreter.prototype(forNew: target, default: prototype)
             )
-            try interpreter.initializeRegExp(object, source, flagValue)
+            try interpreter.initializeRegExp(
+                object,
+                source,
+                flagValue,
+                recordsLegacyMatch: target === box.object
+            )
             return .object(object)
         }
         box.object = constructor
@@ -455,7 +480,7 @@ extension JSInterpreter {
             return .string("/" + source + "/" + flags)
         }
         method(prototype, "compile", 2) { interpreter, this, arguments, _ in
-            guard case .object(let object) = this, object.regExp != nil else {
+            guard case .object(let object) = this, let current = object.regExp else {
                 throw JSError.type("RegExp.prototype.compile requires a regular expression")
             }
             var source = arguments.at(0)
@@ -467,7 +492,12 @@ extension JSInterpreter {
                 source = .string(state.source)
                 flags = .string(state.flagText)
             }
-            try interpreter.initializeRegExp(object, source, flags)
+            try interpreter.initializeRegExp(
+                object,
+                source,
+                flags,
+                recordsLegacyMatch: current.recordsLegacyMatch
+            )
             return this
         }
 

@@ -44,6 +44,7 @@ public final class Page {
     package var permissions: (any ScriptPermissionProvider)?
     /// How the document arrived, for one from a Gemini server.
     package private(set) var gemini: GeminiVisit?
+    package var gamepads = GamepadDevices.system
     private var requestedHidden = false
     public let document: Node
     let location: DocumentLocation
@@ -1757,6 +1758,7 @@ public final class Page {
         )
         bridge.mediaCapture = mediaCapture
         bridge.permissions = permissions
+        bridge.gamepads.devices = gamepads
         bridge.dialogHandler = { [weak self] request in
             self?.automationOptions.dialogHandler?(request) ?? PageDialogResponse(accept: false)
         }

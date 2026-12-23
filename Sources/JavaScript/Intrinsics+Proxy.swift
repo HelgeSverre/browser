@@ -97,6 +97,8 @@ extension JSInterpreter {
     func preventExtensions(_ object: JSObject) throws -> Bool {
         guard let proxy = object.proxy else {
             guard object.hostOperations == nil else { return false }
+            // `IsTypedArrayFixedLength`: a later resize could add elements.
+            if object.typedArray?.isResizable == true { return false }
             object.extensible = false
             return true
         }

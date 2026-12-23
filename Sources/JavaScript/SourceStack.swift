@@ -29,7 +29,8 @@ extension JSFrame {
     var sourceFrame: JSSourceFrame {
         JSSourceFrame(
             functionName: function.takeUnretainedValue().name,
-            position: site?.takeUnretainedValue().position
+            position: site?.takeUnretainedValue().position,
+            function: ObjectIdentifier(function.takeUnretainedValue())
         )
     }
 }
@@ -44,6 +45,8 @@ final class JSSourceSite {
 package struct JSSourceFrame: Sendable {
     package var functionName: String?
     package var position: JSSourcePosition?
+    /// The syntax or compiled code of the function while it is on the stack.
+    var function: ObjectIdentifier?
 }
 
 package struct JSExceptionDetails: Sendable {
@@ -76,7 +79,7 @@ final class JSSourceStack {
 
     var current: JSSourceFrame { compiled.map(\.pointee.sourceFrame) ?? evaluated }
 
-    func push(_ name: String?) {
+    func push(_ name: String?, _ function: ObjectIdentifier?) {
         let depth = state.pointee.sourceDepth
         if depth < callers.count {
             swap(&evaluated, &callers[depth])
@@ -86,6 +89,7 @@ final class JSSourceStack {
         }
         state.pointee.sourceDepth = depth + 1
         evaluated.functionName = name
+        evaluated.function = function
         evaluated.position = nil
     }
 
@@ -215,18 +219,60 @@ extension JSInterpreter {
             text += ": " + message
         }
         if let sourceStack {
-            let frames = unwinding ? sourceStack.unwinding ?? sourceStack.frames : sourceStack.frames
-            for frame in frames {
-                guard let position = frame.position, !position.redactErrors else { continue }
-                let location = "\(position.address):\(position.line):\(position.column)"
-                if let function = frame.functionName, !function.isEmpty {
-                    text += "\n    at \(function) (\(location))"
-                } else {
-                    text += "\n    at " + location
-                }
-            }
+            text += Self.traceText(
+                unwinding ? sourceStack.unwinding ?? sourceStack.frames : sourceStack.frames
+            )
         }
         error.defineOwn("stack", .hidden(.string(text)))
+    }
+
+    /// `Error.captureStackTrace`. A function argument hides its topmost call and every call
+    /// above it, so an error factory can leave itself out of the trace.
+    func installCaptureStackTrace(on constructor: JSObject) {
+        method(constructor, "captureStackTrace", 2) { interpreter, _, arguments, _ in
+            let target = try interpreter.requireObject(arguments.at(0), "Error.captureStackTrace")
+            var text = try interpreter.errorText(target)
+            if let sourceStack = interpreter.sourceStack {
+                var frames = sourceStack.frames[...]
+                if case .object(let function) = arguments.at(1), let callable = function.callable {
+                    var identities: [ObjectIdentifier] = []
+                    if case .user(let node, _) = callable {
+                        identities.append(ObjectIdentifier(node))
+                        if let compiled = node.compiled { identities.append(ObjectIdentifier(compiled)) }
+                    }
+                    let call = frames.firstIndex { $0.function.map(identities.contains) == true }
+                    frames = call.map { frames[($0 + 1)...] } ?? []
+                }
+                text += Self.traceText(frames)
+            }
+            guard
+                try interpreter.defineOwnProperty(
+                    target,
+                    "stack",
+                    JSPropertyDescriptor(
+                        value: .string(text),
+                        writable: true,
+                        enumerable: false,
+                        configurable: true
+                    )
+                )
+            else { throw JSError.type("cannot define property 'stack'") }
+            return .undefined
+        }
+    }
+
+    private static func traceText(_ frames: some Sequence<JSSourceFrame>) -> String {
+        var text = ""
+        for frame in frames {
+            guard let position = frame.position, !position.redactErrors else { continue }
+            let location = "\(position.address):\(position.line):\(position.column)"
+            if let function = frame.functionName, !function.isEmpty {
+                text += "\n    at \(function) (\(location))"
+            } else {
+                text += "\n    at " + location
+            }
+        }
+        return text
     }
 
     /// Records the frames of an error before a compiled function handles it or returns.

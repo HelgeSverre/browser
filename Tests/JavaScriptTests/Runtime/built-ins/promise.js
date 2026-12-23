@@ -150,3 +150,15 @@ test("AggregateError resolves prototype before message, cause, and errors iterat
     expect(() => new AggregateError(errors, message, abrupt)).toThrow(RangeError);
     expect(order).toEqual(["prototype", "message", "cause", "errors", "message"]);
 });
+
+test("static Promise methods use the constructor they are called on", async () => {
+    class Task extends Promise {}
+    const pending = Promise.resolve(1);
+    expect(Promise.try(() => pending)).toBe(pending);
+    expect(Task.try(() => 1) instanceof Task).toBe(true);
+    expect(Task.resolve(pending) instanceof Task).toBe(true);
+    expect(await Promise.try((a, b) => a + b, 2, 3)).toBe(5);
+    const reason = await Task.try(() => { throw new RangeError("no"); }).catch(error => error);
+    expect(reason instanceof RangeError).toBe(true);
+    expect(() => Promise.try.call(undefined, () => 1)).toThrow(TypeError);
+});

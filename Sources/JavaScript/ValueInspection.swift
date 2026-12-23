@@ -187,7 +187,7 @@ extension JSObject {
                 result.append(("length", .number(Double(result.count))))
             }
         }
-        if let view = typedArray, !view.isDetached {
+        if let view = typedArray, !view.isOutOfBounds {
             for index in 0..<min(view.length, count) {
                 if let value = try? view.element(at: index) { result.append((String(index), value)) }
             }

@@ -617,7 +617,8 @@ struct JavaScriptTests {
             [sortErr, cwThrow, cwEmpty, withErr, idxDetached, incDetached].join('|')
             """
         )
-        #expect(midDetach.description == "TypeError|TypeError|ok|RangeError|-1|true")
+        // ECMA-262 §23.2.3.29 ignores the sorted values when the comparator detached the buffer.
+        #expect(midDetach.description == "ok|TypeError|ok|RangeError|-1|true")
     }
 
     @Test("host buffer-source bridges preserve view ranges and reject detached storage")
@@ -796,7 +797,8 @@ struct JavaScriptTests {
             "HostError",
             attributes: [("name", { .string($0.name) }), ("message", { .string($0.message) })]
         ) { _, _ in (JSHostException("LimitError", "too long"), [:]) }
-        guard case .error("LimitError", "too long") = try context.evaluate("new HostError()").inspection else {
+        guard case .error("LimitError", "too long") = try context.evaluate("new HostError()").inspection
+        else {
             Issue.record("Expected the exception's own name and message")
             return
         }
