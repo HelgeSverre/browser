@@ -44,6 +44,8 @@ package struct SVGPathMeasure {
                 simd_length(points.1 - points.0) + simd_length(points.2 - points.1)
                 + simd_length(points.3 - points.2)
             func refine(_ from: Double, _ to: Double, _ whole: Double) -> Double {
+                // Coordinates beyond the numeric range have no length that halving could refine.
+                guard whole.isFinite else { return whole }
                 let middle = (from + to) / 2
                 let left = estimate(from, middle)
                 let right = estimate(middle, to)
@@ -61,13 +63,16 @@ package struct SVGPathMeasure {
             var low = 0.0
             var high = 1.0
             var t = distance / length
+            var steps = 0
             while high - low > 1e-12 {
                 let error = self.distance(to: t) - distance
                 if abs(error) <= length * 1e-9 { return t }
                 if error > 0 { high = t } else { low = t }
                 let speed = simd_length(velocity(t))
                 let next = t - error / speed
-                t = speed > 0 && next > low && next < high ? next : (low + high) / 2
+                // Newton steps converge fast on smooth curves. Near a cusp only halving is reliable.
+                t = steps < 8 && speed > 0 && next > low && next < high ? next : (low + high) / 2
+                steps += 1
             }
             return t
         }

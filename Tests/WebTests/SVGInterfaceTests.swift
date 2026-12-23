@@ -80,6 +80,10 @@ struct SVGInterfaceTests {
             near("rounded start", xy(rounded.getPointAtLength(0)), [10, 5]);
             near("polygon", shape("polygon", { points: "0,0 3,0 3,4" }).getTotalLength(), 12);
 
+            const cusp = shape("path", { d: "M0 0C100 100 0 100 100 0" });
+            near("cusp", xy(cusp.getPointAtLength(cusp.getTotalLength() / 2)), [50, 75]);
+            shape("path", { d: "M0 0C1e300 1e300 -1e300 1e300 1 1" }).getTotalLength();
+
             const empty = make("path");
             same("empty", empty.getTotalLength(), 0);
             throws("empty point", "InvalidStateError", () => empty.getPointAtLength(0));
@@ -302,6 +306,9 @@ struct SVGInterfaceTests {
             same("integers", [kernel.orderX.baseVal, kernel.divisor.baseVal, kernel.preserveAlpha.animVal,
               kernel.getAttribute("preserveAlpha")], "3,1,true,true");
             const pattern = make("pattern");
+            kernel.setAttribute("order", "1e300 5");
+            kernel.orderY.baseVal = 4;
+            same("integer range", kernel.getAttribute("order"), "3 4");
             same("keyword", [pattern.patternUnits.baseVal, pattern.patternContentUnits.baseVal], "2,1");
             pattern.patternUnits.baseVal = 1;
             same("keyword written", pattern.getAttribute("patternUnits"), "userSpaceOnUse");

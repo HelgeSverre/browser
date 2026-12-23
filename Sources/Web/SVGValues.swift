@@ -766,6 +766,12 @@ final class SVGValues {
         return numbers.isEmpty || numbers.count > 2 ? [initial, initial] : [numbers[0], numbers.last ?? 0]
     }
 
+    private func integers(_ value: SVGAnimatedValue, _ initial: Int) -> [Double] {
+        let numbers = pair(value, Double(initial))
+        return numbers.allSatisfy { Int32(exactly: $0) != nil }
+            ? numbers : [Double(initial), Double(initial)]
+    }
+
     private func primitive(_ value: SVGAnimatedValue) -> JSValue {
         let text = value.owner[value.reflection.attribute]?
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -783,8 +789,7 @@ final class SVGValues {
         case .integer(let initial): return .number(Double(text.flatMap { Int32($0) } ?? Int32(initial)))
         case .numberPair(let index, let initial): return .number(svgFloat(pair(value, initial)[index]))
         case .integerPair(let index, let initial):
-            let numbers = pair(value, Double(initial))
-            guard numbers.allSatisfy({ Int32(exactly: $0) != nil }) else { return .number(Double(initial)) }
+            let numbers = integers(value, initial)
             return .number(numbers[index])
         case .boolean: return .boolean(text == "true")
         case .enumeration(let keywords, let initial):
@@ -817,7 +822,7 @@ final class SVGValues {
             write(svgText(numbers), to: attribute, on: node)
         case .integerPair(let index, let initial):
             let number = Double(try context.int32(input))
-            var numbers = pair(value, Double(initial))
+            var numbers = integers(value, initial)
             numbers[index] = number
             write(numbers.map { String(Int($0)) }.joined(separator: " "), to: attribute, on: node)
         case .boolean: write(input.isTruthy ? "true" : "false", to: attribute, on: node)
