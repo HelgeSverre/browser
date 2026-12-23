@@ -14,12 +14,14 @@ package func canonicalCSSProperty(_ property: String) -> String {
 /// CSSNestedDeclarations object, keeping the original cascade order intact.
 package struct CSSRule: Sendable {
     package enum Kind: Sendable {
-        case style, media, container, fontFace, page, keyframes, keyframe, supports, nestedDeclarations, other
+        case style, `import`, media, container, fontFace, page, keyframes, keyframe, supports,
+            nestedDeclarations, other
 
         /// Modern at-rules and nested declarations have no legacy CSSRule.type.
         package var type: Int {
             switch self {
             case .style: 1
+            case .import: 3
             case .media: 4
             case .fontFace: 5
             case .page: 6
@@ -39,6 +41,7 @@ package struct CSSRule: Sendable {
     package var containerName: String = ""
     package var containerQuery: String = ""
     package var keyframesRule: CSSKeyframesRule? = nil
+    package private(set) var importRule: StyleSheetImport? = nil
 
     package var mediaText: String { mediaQueries.joined(separator: ", ") }
     package var conditionText: String {
@@ -78,6 +81,7 @@ package struct CSSRule: Sendable {
     }
 
     package var cssText: String {
+        if let importRule { return importRule.cssText(media: mediaText) }
         if kind == .keyframes, let keyframesRule { return keyframesRule.cssText }
         if kind == .keyframe {
             let text = style?.cssText ?? ""
@@ -100,6 +104,26 @@ package struct CSSRule: Sendable {
         parts.append(contentsOf: children.lazy.map(\.cssText).filter { !$0.isEmpty })
         let body = parts.joined(separator: "\n").replacingOccurrences(of: "\n", with: "\n  ")
         return prelude + " {\n  " + body + "\n}"
+    }
+
+    private var isLayerStatement: Bool { kind == .other && selectorText.hasSuffix(";") }
+
+    /// CSS Cascade 5 §2. Only `@layer` statements can precede the imports of a sheet, and nothing
+    /// can stand between them.
+    package static func canContainImports(_ rules: [CSSRule]) -> Bool {
+        guard let first = rules.firstIndex(where: { $0.kind == .import }),
+            let last = rules.lastIndex(where: { $0.kind == .import })
+        else { return true }
+        return rules[..<first].allSatisfy(\.isLayerStatement)
+            && rules[first...last].allSatisfy { $0.kind == .import }
+    }
+}
+
+extension CSSRule {
+    init(_ rule: StyleSheetImport) {
+        self.init(kind: .import, selectorText: "", style: nil)
+        mediaQueries = Self.parseMediaQueries(rule.media)
+        importRule = rule
     }
 }
 

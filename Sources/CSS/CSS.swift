@@ -364,15 +364,25 @@ public struct StyleSheet: Sendable {
     /// from cascade output because CSSOM exposes author input before matching,
     /// inheritance, shorthand expansion, and value resolution.
     package static func cssRules(in source: String, viewportWidth: Double) -> [CSSRule] {
-        CSSParser(source, viewportWidth: viewportWidth, purpose: .cssOM).parse().styleRules
+        var rules = CSSParser(source, viewportWidth: viewportWidth, purpose: .cssOM).parse().styleRules
+        let prelude = ImportPrelude(css: source)
+        if !prelude.imports.isEmpty {
+            rules.insert(contentsOf: prelude.imports.map(CSSRule.init), at: prelude.leadingLayerCount)
+        }
+        return rules
     }
 
     /// Unlike parsing a sheet, insertRule requires exactly one complete rule.
     package static func cssRule(_ text: String, viewportWidth: Double, nestingDepth: Int = 0) -> CSSRule? {
         let source = CSSComponentScanner.strippingComments(text).trimmingASCIIWhitespace()
-        guard let open = CSSComponentScanner.ruleBoundary(in: source, from: source.startIndex) else {
-            return nil
+        let boundary = CSSComponentScanner.ruleBoundary(in: source, from: source.startIndex)
+        let statement = source[..<(boundary ?? source.endIndex)]
+        if statement.prefix(7).lowercased() == "@import" {
+            // The end of the text also completes the statement.
+            if let boundary, source[boundary...] != ";" { return nil }
+            return StyleSheetImport(String(statement.dropFirst(7))).map(CSSRule.init)
         }
+        guard let open = boundary else { return nil }
         let end = source[open] == "{" ? matchingBrace(in: source, from: open) : open
         if let end, source.index(after: end) != source.endIndex { return nil }
         if nestingDepth > 0 {
