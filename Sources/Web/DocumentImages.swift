@@ -163,13 +163,13 @@ final class DocumentImages {
         base: URLRecord?,
         resources: Resources,
         policy: ScriptPolicy
-    ) -> [ImageResource<String>] {
+    ) -> [(source: ImageResource<String>, initiator: String)] {
         environment = Environment(viewport, policy)
         revision = document.selectorRevision
         let measured = autoWidths(elements, using: geometry)
         return elements.compactMap { node in
             guard node.tag == "img", node.namespace == .html else {
-                return node.imageSource.map { ImageResource($0) }
+                return node.imageSource.map { (ImageResource($0), node.tag) }
             }
             let id = ObjectIdentifier(node)
             // Script assignments, including ones made during parsing, use the
@@ -188,7 +188,7 @@ final class DocumentImages {
             if pendingDecodes[id]?.selection == nil {
                 pendingDecodes[id]?.selection = selection
             }
-            return selection.source.address.isEmpty ? nil : selection.source
+            return selection.source.address.isEmpty ? nil : (selection.source, node.tag)
         }
     }
 

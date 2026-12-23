@@ -106,7 +106,7 @@ public final class Page {
     private var parsedAuthorSheets: [ObjectIdentifier: ParsedAuthorSheetVariants] = [:]
     private var linkedSheetPreparation: LinkedSheetPreparation?
     /// A scriptless document may get its first realm from a parent frame or the console.
-    private var pendingSheetTimings: [PerformanceTimeline.ResourceTiming] = []
+    private var pendingResourceTimings: [PerformanceTimeline.ResourceTiming] = []
     private(set) var displayPreferences: ClientHintPreferences?
     private var mediaPreferences: MediaPreferences {
         (displayPreferences?.mediaPreferences ?? .init()).withFullscreen(fullscreenDisplayMode)
@@ -639,7 +639,7 @@ public final class Page {
         windowDocument.window.detach(windowDocument)
         windowRealm?.close()
         windowRealm = nil
-        pendingSheetTimings.removeAll()
+        pendingResourceTimings.removeAll()
         timeline.close()
         clientGeometry = nil
         closeInlineFrames()
@@ -1440,7 +1440,7 @@ public final class Page {
                     || MediaQuery(media, preferences: mediaPreferences)
                         .matches(viewportWidth: viewportWidth, viewportHeight: viewportHeight))
             for transfer in transfers where reportedSheets.insert(transfer.key).inserted {
-                recordStyleSheetTiming(
+                recordElementTiming(
                     transfer.response,
                     initiator: transfer.isImport ? "css" : "link",
                     renderBlocking: blocking
@@ -1676,10 +1676,10 @@ public final class Page {
         prepared = true
     }
 
-    private func recordStyleSheetTiming(
+    private func recordElementTiming(
         _ response: Response,
-        initiator: String = "link",
-        renderBlocking: Bool
+        initiator: String,
+        renderBlocking: Bool = false
     ) {
         guard permitsScripting,
             let timing = PerformanceTimeline.ResourceTiming(
@@ -1694,7 +1694,7 @@ public final class Page {
         if let scripts {
             scripts.performance.recordResource(timing)
         } else {
-            pendingSheetTimings.append(timing)
+            pendingResourceTimings.append(timing)
         }
     }
 
@@ -1777,8 +1777,8 @@ public final class Page {
         bridge.reportHandlerDiagnostic = { [weak self] in self?.record($0) }
         bridge.reportFailure = { [weak self] in self?.recordRuntimeFailure($0, details: $1, origin: $2) }
         windowRealm = bridge
-        for timing in pendingSheetTimings { bridge.performance.recordResource(timing) }
-        pendingSheetTimings.removeAll()
+        for timing in pendingResourceTimings { bridge.performance.recordResource(timing) }
+        pendingResourceTimings.removeAll()
         return bridge
     }
 
@@ -2665,7 +2665,8 @@ public final class Page {
             resources: resources,
             policy: policy
         )
-        let sources = Set(elements).union(cssImages.map { ImageResource($0) })
+        let initiators = elements + cssImages.sorted().map { (ImageResource($0), "css") }
+        let sources = Set(initiators.map(\.source))
         async let imageFiles = resources.fetchImages(sources, referrerPolicy: policy.referrerPolicy)
         guard let fonts = documentFonts else { throw CancellationError() }
         fonts.policy = policy
@@ -2709,7 +2710,16 @@ public final class Page {
         if files.count != sources.count { record(.resourceLoadFailure) }
         // Preserve crop detail for replaced elements even when a background
         // references the same resolved image first.
-        let candidates = Set(elements.compactMap { files[$0]?.url })
+        let candidates = Set(elements.compactMap { files[$0.source]?.url })
+        // References that share one request also share one timing entry,
+        // attributed to the first element that asked for it.
+        var reported: Set<ImageResource<URL>> = []
+        for (source, initiator) in initiators {
+            guard let file = files[source], let request = file.timingRequestURL,
+                reported.insert(ImageResource(request, width: source.width)).inserted
+            else { continue }
+            recordElementTiming(file, initiator: initiator)
+        }
         for source in sources.sorted() {
             try Task.checkCancellation()
             guard let file = files[source] else { continue }
@@ -2892,7 +2902,9 @@ public final class Page {
         result: Result<Response, Error>,
         needsLayout: inout Bool
     ) -> ObjectIdentifier? {
-        guard let file = try? result.get(), let image = decodedImage(file, width: nil, crop: false) else {
+        let file = try? result.get()
+        if let file { recordElementTiming(file, initiator: "css") }
+        guard let file, let image = decodedImage(file, width: nil, crop: false) else {
             record(.resourceLoadFailure)
             return nil
         }
@@ -2909,6 +2921,7 @@ public final class Page {
         -> ObjectIdentifier?
     {
         var loaded = false
+        if case .success(let file) = result { recordElementTiming(file, initiator: node.tag) }
         // A pending replacement can have a different width from the visible image.
         let width = loader.images.requestedWidth(for: node)
         lazy var image: DecodedImage? = {
@@ -2939,7 +2952,7 @@ public final class Page {
     ) throws {
         guard scripts === bridge, authorSheets.hasCurrentRequest(for: node) else { return }
         if case .success(let response) = result, response.isStyleSheet {
-            recordStyleSheetTiming(response, renderBlocking: false)
+            recordElementTiming(response, initiator: "link")
             let external = ExternalStyleSheet(response, client: (url, sandboxedOrigin))
             activateStyleSheet(node, externalSheet: .init(node: node, external: external))
             bridge.needsLayout = true

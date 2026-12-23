@@ -138,6 +138,62 @@ import Testing
         )
     }
 
+    @Test func imageRequestsJoinTheTimelineBeforeTheirEvents() async throws {
+        let session = makeSession()
+        let page = Page(
+            html: """
+                <style>
+                  body { background: url(/sheet.png) }
+                  .late { background: url(/late.png) }
+                </style>
+                <body>
+                <img src="/shared.png"><img src="/shared.png">
+                <img srcset="/small.png 1x, /large.png 2x">
+                <img src="/damaged.png">
+                <script>
+                  const observed = [];
+                  new PerformanceObserver(list => observed.push(...list.getEntries()))
+                    .observe({ type: "resource", buffered: true });
+                  const list = () => performance.getEntriesByType("resource");
+                  const label = e => e.initiatorType + ":" + new URL(e.name).pathname.slice(1, -4);
+                  const load = (image, source) => new Promise(resolve => {
+                    image.onload = image.onerror = event =>
+                      resolve(event.type + performance.getEntriesByName(image.src, "resource").length);
+                    image.src = source;
+                  });
+                  window.onload = async () => {
+                    const initial = list().map(label).sort().join();
+                    const events = [
+                      await load(new Image(), "/detached.png"),
+                      await load(new Image(), "/broken.png"),
+                      await load(new Image(), "/shared.png"),
+                      await load(new Image(), "https://other.example/remote.png")
+                    ].join();
+                    const [own] = performance.getEntriesByName(location.origin + "/detached.png");
+                    const [remote] = performance.getEntriesByName("https://other.example/remote.png");
+                    document.body.className = "late";
+                    setTimeout(function wait() {
+                      if (!observed.some(e => label(e) === "css:late")) return setTimeout(wait, 5);
+                      document.title = [initial, events,
+                        own.responseStatus, own.decodedBodySize > 0,
+                        own.startTime <= own.responseEnd,
+                        remote.responseStatus, remote.decodedBodySize,
+                        observed.length === list().length].join("|");
+                    }, 5);
+                  };
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(
+            page.title
+                == "css:sheet,img:damaged,img:shared,img:small|load1,error1,load1,load1|200|true|true|0|0|true"
+        )
+    }
+
     @Test func recordsFetchAndXHRResourceTimings() async throws {
         let session = makeSession()
         let page = Page(
@@ -442,6 +498,12 @@ private final class ResourceAndReportingProtocol: URLProtocol, @unchecked Sendab
         case "js":
             headers["Content-Type"] = "text/javascript"
             body = Data("window.runs = (window.runs || 0) + 1".utf8)
+        case "png":
+            headers["Content-Type"] = "image/png"
+            let pixel =
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+            let damaged = url.path == "/damaged.png" || url.path == "/broken.png"
+            body = damaged ? Data("hello".utf8) : Data(base64Encoded: pixel)!
         case "html":
             headers["Content-Type"] = "text/html"
             body = Data("<script src='/inside.js'></script>".utf8)
