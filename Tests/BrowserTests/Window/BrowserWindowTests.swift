@@ -335,7 +335,7 @@ extension ViewportTests {
 
         // The page has nothing to focus, so keyboard focus leaves it.
         behind.viewport.moveFocus(.forward)
-        behind.addressText = "ftp://example.test/file"
+        behind.addressText = "telnet://example.test/"
         behind.go()
         await settle(behind)
         #expect(behind.focus == .address)
@@ -344,7 +344,7 @@ extension ViewportTests {
         #expect(window.window?.firstResponder === front.viewport)
         #expect(front.viewport.focusedTargetID == control)
 
-        front.addressText = "ftp://example.test/file"
+        front.addressText = "telnet://example.test/"
         front.go()
         #expect(rejections == 1)
         front.viewport.moveFocus(.forward)

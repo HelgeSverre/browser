@@ -35,6 +35,11 @@ enum NavigatedDocument {
         {
             return document
         }
+        if let address = FileServerAddress(response.url),
+            let document = FileServerDocument.content(for: response, at: address)
+        {
+            return document
+        }
         guard let type = response.mimeType?.trimmingCharacters(in: .whitespaces).lowercased()
         else { return nil }
         if let xml = xmlContentType(type) {
@@ -140,9 +145,9 @@ enum NavigatedDocument {
     }
 
     static func imageDocument(_ response: Response) -> Node {
-        // Gopher and Gemini documents may not request the image again. Use the bytes that arrived.
+        // Only a document from the web may request the image again. Use the bytes that arrived.
         let source =
-            response.url.isGopherAddress || response.url.isGeminiAddress
+            response.url.isGopherAddress || response.url.isGeminiAddress || response.url.isFileServerAddress
             ? "data:\(response.mimeType ?? "");base64,\(response.data.base64EncodedString())"
             : response.url.absoluteString
         let document = HTMLParser.parse(

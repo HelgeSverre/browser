@@ -14,8 +14,8 @@ enum AddressInput {
 
     /// Resolves trimmed `text`:
     /// - `about:` addresses of internal pages open the page; any other `about:` address is invalid.
-    /// - An address with an `http`, `https`, `gopher` or `gemini` scheme opens as typed; every other
-    ///   scheme is invalid.
+    /// - An address with an `http`, `https`, `gopher`, `gemini`, `ftp`, `ftpes`, `ftps` or `sftp` scheme
+    ///   opens as typed; every other scheme is invalid.
     /// - A bare host, with an optional port, path, query or fragment, opens over `https`. It counts as an
     ///   address when it has no spaces and no user name, and its host contains a dot, is `localhost` or
     ///   is an IPv6 literal.

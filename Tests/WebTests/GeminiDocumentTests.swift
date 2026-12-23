@@ -36,7 +36,7 @@ struct GeminiDocumentTests {
         } run: { url in
             let session = BrowserSession()
             if throughProxy {
-                session.geminiSettings.withLock { $0.proxy = GeminiProxy("127.0.0.1:\(url.port ?? 0)") }
+                session.geminiProxy.withLock { $0 = GeminiProxy("127.0.0.1:\(url.port ?? 0)") }
             }
             let response = try await session.navigate(to: url)
             result.withLock { $0 = response }

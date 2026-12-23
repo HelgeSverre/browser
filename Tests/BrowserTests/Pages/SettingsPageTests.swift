@@ -15,7 +15,7 @@ extension ViewportTests {
         _ section: InternalPage.SettingsSection,
         settings store: Store<Settings>,
         permissions: Store<SitePermissions> = UserProfile().permissions,
-        identities: Store<ClientIdentities> = UserProfile().identities,
+        credentials: any CredentialStoreBackend = UserProfile().credentials,
         width: CGFloat = 1280,
         show: @escaping @MainActor (InternalPage) -> Void = { _ in }
     ) throws -> (page: SettingsPage, window: NSWindow) {
@@ -34,7 +34,7 @@ extension ViewportTests {
             .settings(section),
             settings: store,
             permissions: permissions,
-            identities: identities,
+            credentials: credentials,
             history: history,
             show: show
         )
@@ -54,7 +54,7 @@ extension ViewportTests {
             page,
             settings: store,
             permissions: UserProfile().permissions,
-            identities: UserProfile().identities,
+            credentials: UserProfile().credentials,
             history: window.history
         ) { [weak tab] in
             tab?.show($0)
@@ -734,16 +734,16 @@ extension ViewportTests {
     }
 
     @Test func anIdentityIsDeletedAfterConfirmation() throws {
-        let identities = UserProfile().identities
+        let credentials = UserProfile().credentials
         for name in ["First", "Second"] {
             let identity = try ClientIdentity(named: name)
-            identities.update { $0.add(identity) }
+            credentials.update { $0.identities.add(identity) }
         }
-        let (page, _) = try hostedPage(.privacy, settings: UserProfile().settings, identities: identities)
+        let (page, _) = try hostedPage(.privacy, settings: UserProfile().settings, credentials: credentials)
         for (confirms, left) in [(false, ["First", "Second"]), (true, ["Second"])] {
             page.confirmDeletion = { _, _, answer in answer(confirms) }
             try press("setting-identity-0", in: page)
-            #expect(identities.value.identities.map(\.name) == left)
+            #expect(credentials.value.identities.identities.map(\.name) == left)
         }
         #expect(!outline(of: page).contains { $0.contains("setting-identity-1") })
     }

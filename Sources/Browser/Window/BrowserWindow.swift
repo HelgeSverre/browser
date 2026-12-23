@@ -325,7 +325,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
                 page,
                 settings: profile.settings,
                 permissions: profile.permissions,
-                identities: profile.identities,
+                credentials: profile.credentials,
                 history: history
             ) {
                 [weak tab] in tab?.show($0)

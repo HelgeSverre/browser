@@ -27,7 +27,7 @@ final class SettingsPage: NSView {
     let navigation: SettingsNavigation
     let store: Store<Settings>
     let permissions: Store<SitePermissions>
-    let identities: Store<ClientIdentities>
+    let credentials: any CredentialStoreBackend
     /// How the user confirms that an identity is deleted.
     var confirmDeletion = SettingsPage.askToDelete
     private let history: HistoryController
@@ -40,21 +40,21 @@ final class SettingsPage: NSView {
     private var observation: Profile.Observation?
     private var historyObservation: Profile.Observation?
     private var permissionsObservation: Profile.Observation?
-    private var identitiesObservation: Profile.Observation?
+    private var credentialsObservation: Profile.Observation?
 
     /// - Parameter show: Shows another internal page in the tab, as choosing a section does.
     init(
         section: InternalPage.SettingsSection,
         settings: Store<Settings>,
         permissions: Store<SitePermissions>,
-        identities: Store<ClientIdentities>,
+        credentials: any CredentialStoreBackend,
         history: HistoryController,
         show: @escaping @MainActor (InternalPage) -> Void
     ) {
         self.section = section
         store = settings
         self.permissions = permissions
-        self.identities = identities
+        self.credentials = credentials
         self.history = history
         navigation = SettingsNavigation(selected: section)
         column = SettingsColumn(title: section.title)
@@ -80,7 +80,7 @@ final class SettingsPage: NSView {
         build()
         observation = settings.observe { [weak self] _, new in self?.update(from: new) }
         if section == .privacy {
-            identitiesObservation = identities.observe { [weak self] _, _ in
+            credentialsObservation = credentials.observe { [weak self] _, _ in
                 self?.build()
                 self?.needsLayout = true
             }
@@ -219,7 +219,7 @@ final class SettingsPage: NSView {
         case .search:
             [("Search engine", searchRows())]
         case .privacy:
-            privacyGroups() + [("Identity", userAgentRows()), ("Gemini", geminiRows())]
+            privacyGroups() + [("Identity", userAgentRows()), ("Gemini", geminiRows())] + savedLogins()
         case .history:
             [("Saved visits", [historyRow(history)])]
         }

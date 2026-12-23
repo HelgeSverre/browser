@@ -73,6 +73,24 @@ package struct FileServerAddress: Equatable, Sendable {
         URL(string: server + Self.encode(path, service))
     }
 
+    /// The path as a person reads it. An FTP path starts in the login directory.
+    package var directory: Data { path.first == UInt8(ascii: "/") ? path : Data("/".utf8) + path }
+
+    /// The directory above this one. Nil at the root, and in the login directory of an FTP server, which
+    /// does not say where that is.
+    package var parent: URL? {
+        let slash = UInt8(ascii: "/")
+        let name = path.last == slash ? path.dropLast() : path
+        guard !name.isEmpty else { return nil }
+        return url(of: Data(name.lastIndex(of: slash).map { name[...$0] } ?? Data()))
+    }
+
+    /// The address of an entry of this directory.
+    package func url(of entry: FileListing.Entry) -> URL? {
+        let path = path.isEmpty ? path : path.asDirectory
+        return url(of: path + (entry.kind == .directory ? entry.name.asDirectory : entry.name))
+    }
+
     func url(with login: ServerLogin) -> URL? {
         let (user, password) = (Self.encode(login.user), Self.encode(login.password))
         let address = server.replacingOccurrences(of: "://", with: "://\(user):\(password)@")

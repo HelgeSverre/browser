@@ -31,7 +31,7 @@ final class Browser: NSObject, NSApplicationDelegate {
     private var addressesBeforeLaunch: [URL]? = []
     private var themeObservation: Profile.Observation?
     private var userAgentObservation: Profile.Observation?
-    private var geminiObservations: [Profile.Observation] = []
+    private var serverObservations: [Profile.Observation] = []
     private var reportedProfileProblems: Set<StoreFailure> = []
     /// How the user learns that the profile is not saving normally. Called once per kind of problem.
     var onProfileProblem: @MainActor (StoreFailure, NSWindow) -> Void = {
@@ -79,7 +79,7 @@ final class Browser: NSObject, NSApplicationDelegate {
             self?.windows.compactMap(\.window) ?? []
         }
         userAgentObservation = UserAgentSetting.follow(profile.settings)
-        geminiObservations = GeminiSetting.follow(profile, for: self.session)
+        serverObservations = ServerSetting.follow(profile, for: self.session)
     }
 
     deinit { auxiliaryCommands.continuation.finish() }

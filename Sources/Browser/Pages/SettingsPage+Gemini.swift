@@ -6,9 +6,10 @@ import Profile
 extension SettingsPage {
     /// The proxy, and the identities with the places that know each.
     func geminiRows() -> [SettingsRow] {
-        [proxyRow()]
-            + identities.value.identities.enumerated().map { index, identity in
-                let places = identities.value.uses.filter { $0.identity == identity.id }
+        let identities = credentials.value.identities
+        return [proxyRow()]
+            + identities.identities.enumerated().map { index, identity in
+                let places = identities.uses.filter { $0.identity == identity.id }
                     .map {
                         ($0.server.hasSuffix(":1965") ? String($0.server.dropLast(5)) : $0.server) + $0.path
                     }
@@ -16,8 +17,8 @@ extension SettingsPage {
                 button.keyboardFocus = .always
                 button.onPress = { [weak self, weak button] in
                     guard let self, let window = button?.window else { return }
-                    confirmDeletion(identity, window) { [identities] confirmed in
-                        if confirmed { identities.update { $0.remove(identity.id) } }
+                    confirmDeletion(identity, window) { [credentials] confirmed in
+                        if confirmed { credentials.update { $0.identities.remove(identity.id) } }
                     }
                 }
                 return row(
