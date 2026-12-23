@@ -73,7 +73,13 @@ final class AudioSpectrum {
     }
 
     func byte(forLevel level: Float) -> UInt8 {
-        let scaled = 255 / (maxDecibels - minDecibels) * (Double(level) - minDecibels)
+        let level = Double(level)
+        guard level > minDecibels else { return 0 }
+        guard level < maxDecibels else { return 255 }
+        // Script can choose finite limits whose distance exceeds the largest number.
+        let unit = (maxDecibels - minDecibels).isFinite ? 1 : 0.5
+        let range = maxDecibels * unit - minDecibels * unit
+        let scaled = 255 / range * (level * unit - minDecibels * unit)
         return UInt8(min(max(scaled.rounded(.down), 0), 255))
     }
 

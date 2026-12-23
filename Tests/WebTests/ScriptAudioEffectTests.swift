@@ -159,21 +159,28 @@ extension ScriptWebAudioTests {
             const context = new OfflineAudioContext(1, 128, rate);
             const fresh = new AnalyserNode(context, { fftSize: 64, minDecibels: -20, maxDecibels: -10 });
             fresh.getFloatFrequencyData(levels);
+            const widest = (node, bin) => {
+              // The distance between these limits is not a finite number.
+              Object.assign(node, { minDecibels: -1.7e308, maxDecibels: 1.7e308 }).getByteFrequencyData(bytes);
+              return bytes[bin];
+            };
             document.title = [...smoothed, bytes[64], bytes[512], round(samples[8]), samples[2048], wave[8],
               wave[24], fresh.frequencyBinCount, levels[0], round(levels[64], 2),
               failure(() => { node.fftSize = 48; }), failure(() => { node.maxDecibels = -100; }),
               failure(() => { node.smoothingTimeConstant = 1.5; }),
               failure(() => node.getByteFrequencyData(levels)),
-              failure(() => new AnalyserNode(context, { minDecibels: 0 }))].join('|');
+              failure(() => new AnalyserNode(context, { minDecibels: 0 })),
+              widest(fresh, 8), widest(node, 64)].join('|');
             """
         )
         // The window averages 0.42 and a sine splits evenly between two bins. The
-        // smoothing lets a fifth through. A period lasts 32 frames.
+        // smoothing lets a fifth through. A period lasts 32 frames. The signal lies
+        // halfway between the widest limits and silence below them.
         let level = 20 * log10(0.42 / 2 / 5)
         #expect(
             title == String(format: "%.2f|%.2f", level, level) + "|255|0|1.0000|7|255|0|32|-Infinity|"
                 + String(format: "%.2f", level)
-                + "|IndexSizeError|IndexSizeError|IndexSizeError|TypeError|IndexSizeError"
+                + "|IndexSizeError|IndexSizeError|IndexSizeError|TypeError|IndexSizeError|0|127"
         )
     }
 
@@ -279,17 +286,25 @@ extension ScriptWebAudioTests {
             const cone = { positionZ: -1, coneInnerAngle: 60, coneOuterAngle: 120, coneOuterGain: 0.25 };
             const context = new OfflineAudioContext(1, 128, rate);
             const node = context.createPanner();
+            const models = [{ panningModel: 'HRTF' }, { panningModel: 'equalpower' }]
+              .map(options => new PannerNode(context, options).panningModel);
+            const headRelated = context.createPanner();
+            headRelated.panningModel = 'HRTF';
+            headRelated.panningModel = 'other';
             document.title = [
               await pan(1, 0), await pan(1, 1), await pan(2, -1), moved.map(c => round(c[127])),
               moved.map(c => round(c[128])),
               await place({ positionX: 2 }), await place({ positionX: -2, distanceModel: 'exponential' }),
               await place({ positionX: 2 }, listener => listener.setOrientation(1, 0, 0, 0, 1, 0)),
+              await place({ positionX: 2, panningModel: 'HRTF' }),
               await place({ positionX: 5 }, listener => { listener.positionX.value = 7; }),
               await place({ positionX: 4, distanceModel: 'linear', maxDistance: 7 }),
               await place({ ...cone, orientationX: 0, orientationZ: 1 }),
               await place({ ...cone, orientationX: 0, orientationZ: -1 }),
               await place({ ...cone, orientationX: 1, orientationZ: 1 }),
               [node.orientationX.value, node.panningModel, node.distanceModel, node.maxDistance],
+              [...models, headRelated.panningModel,
+               failure(() => new PannerNode(context, { panningModel: 'other' }))],
               [context.listener === context.listener, context.listener.forwardZ.value],
               [failure(() => { node.refDistance = -1; }), failure(() => { node.coneOuterGain = 2; }),
                failure(() => { node.maxDistance = 0; }), failure(() => { node.channelCount = 4; })],
@@ -299,10 +314,12 @@ extension ScriptWebAudioTests {
         let expected = [
             "0.7071,0.7071", "0.0000,1.0000", "2.0000,0.0000", "0.7071,0.7071", "0.0000,1.0000",
             // Two units away, a source sounds half as loud under both models.
-            "0.0000,0.5000", "0.5000,0.0000", "0.3536,0.3536", "0.5000,0.0000", "0.0000,0.5000",
+            "0.0000,0.5000", "0.5000,0.0000", "0.3536,0.3536",
+            // Head-related panning falls back to equal power.
+            "0.0000,0.5000", "0.5000,0.0000", "0.0000,0.5000",
             // Towards the listener, away from it, and halfway between both cones.
             "0.7071,0.7071", "0.1768,0.1768", "0.4419,0.4419",
-            "1,equalpower,inverse,10000", "true,-1",
+            "1,equalpower,inverse,10000", "HRTF,equalpower,HRTF,TypeError", "true,-1",
             "RangeError,InvalidStateError,RangeError,NotSupportedError",
         ]
         #expect(title == expected.joined(separator: "|"))
