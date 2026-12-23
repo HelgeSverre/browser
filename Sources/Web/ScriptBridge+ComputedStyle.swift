@@ -29,8 +29,34 @@ extension ScriptBridge {
         }
     }
 
-    private func computedStyleDeclaration(for node: Node?, pseudo: String? = nil) -> JSObject {
-        let declaration = context.makeHostObject(prototype: styleDeclarationPrototype)
+    /// The computed values for typed access. Unlike the resolved value, a transform stays a list.
+    func computedValues(of node: Node) -> ComputedStyleReader {
+        let reader = computedStyleReader(for: node, pseudo: nil)
+        return ComputedStyleReader(
+            names: reader.names,
+            value: { [weak self, weak node] property in
+                if property == "transform", let self, let node {
+                    return computedStyle(node, nil)[property] ?? reader.value(property)
+                }
+                return reader.value(property)
+            },
+            pixels: { [weak self, weak node] value, unit in
+                guard let self, let node, !unit.hasPrefix("cq") else { return nil }
+                func fontSize(_ element: Node?) -> Double {
+                    let size = element.flatMap { computedStyle($0, nil)["font-size"] }
+                    return size.flatMap(CSSTypedNumber.init(parsing:))?.converted(to: "px") ?? 16
+                }
+                let lengths = CSSLength(
+                    fontSize: fontSize(node),
+                    viewport: clientGeometry?.viewport?.size ?? .zero,
+                    rootFontSize: fontSize(node.flatTreeElementAncestors.last)
+                )
+                return lengths.resolve(CSSTypedNumber.unit(value, unit).cssText, basis: 0)
+            }
+        )
+    }
+
+    private func computedStyleReader(for node: Node?, pseudo: String?) -> ComputedStyleReader {
         let read = { [weak self, weak node] (property: String) -> String in
             guard let self, let node else { return "" }
             var style = computedStyle(node, pseudo)
@@ -65,9 +91,14 @@ extension ScriptBridge {
             let others = computedStyle(node, pseudo).keys.filter { !Self.commonComputedNames.contains($0) }
             return Self.sortedCommonNames + others.sorted()
         }
-        declaration.hostState = StyleDeclarationState(
-            .computed(ComputedStyleReader(names: names, value: read))
-        )
+        return ComputedStyleReader(names: names, value: read)
+    }
+
+    private func computedStyleDeclaration(for node: Node?, pseudo: String? = nil) -> JSObject {
+        let declaration = context.makeHostObject(prototype: styleDeclarationPrototype)
+        let reader = computedStyleReader(for: node, pseudo: pseudo)
+        let names = reader.names
+        declaration.hostState = StyleDeclarationState(.computed(reader))
         declaration.defineLiveProperties(
             indexed: true,
             keys: { names().indices.map(String.init) },

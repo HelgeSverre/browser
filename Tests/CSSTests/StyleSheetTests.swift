@@ -1377,9 +1377,17 @@ struct StyleSheetTests {
             @container card (min-width: 400px) {
                 .body { padding-top: 12px; }
             }
+            @layer high, low;
+            @layer low { .body { color: blue; } }
+            @supports (color: red) { @layer high { .body { color: red; } } }
+            @supports (unknown: 1) { .body { color: green; } }
             """
         let rules = StyleSheet.cssRules(in: source, viewportWidth: 800)
-        #expect(rules.count == 3)
+        #expect(
+            rules.map(\.kind) == [
+                .style, .style, .container, .layerStatement, .layerBlock, .supports, .supports,
+            ]
+        )
         #expect(rules[0].selectorText == "::slotted(:is([closed], [closed=\"true\"]))")
         #expect(rules[1].selectorText == "x-widget::part(action primary):hover")
         #expect(rules[2].kind == .container)
@@ -1395,6 +1403,7 @@ struct StyleSheetTests {
         let narrowCard = [ContainerSnapshot(names: ["card"], width: 300, height: nil)]
         #expect(reparsed.style(for: body, containers: wideCard)["padding-top"] == "12px")
         #expect(reparsed.style(for: body, containers: narrowCard)["padding-top"] == nil)
+        #expect(reparsed.style(for: body)["color"] == "blue")
     }
 
     @Test("@container queries evaluate named, range, axis-specific, and nested rules")

@@ -337,13 +337,24 @@ public final class Page {
                 }
             }
         } else {
+            var rootFontSize: String?
             for ancestor in node.flatTreeElementAncestors.reversed() {
                 parentStyle = inherited
                 // Reuse the base cascade of connected ancestors already read
                 // under these inputs. Animation overlays belong to the target.
-                inherited =
-                    computedStyles[.init(ancestor, pseudo: nil)]
-                    ?? sheet.style(for: ancestor, inheriting: inherited)
+                if let cached = computedStyles[.init(ancestor, pseudo: nil)] {
+                    inherited = cached
+                } else {
+                    let parentFontSize = inherited["font-size"]
+                    inherited = sheet.style(for: ancestor, inheriting: inherited)
+                    absolutizeInheritedLengths(
+                        in: &inherited,
+                        parentFontSize: parentFontSize,
+                        rootFontSize: rootFontSize,
+                        viewport: clientGeometry?.viewport?.size ?? .zero
+                    )
+                }
+                rootFontSize = rootFontSize ?? inherited["font-size"] ?? "16px"
                 if hiddenRoot == nil, inherited["display"] == "none" {
                     hiddenRoot = ancestor
                 }

@@ -62,6 +62,7 @@ final class FontCascade {
 
         let source: Source
         let ranges: RangeSet<UInt32>?
+        var metrics = FontMetricOverrides()
 
         var font: CTFont? {
             guard case .loaded(let font, _) = source else { return nil }
@@ -91,6 +92,7 @@ final class FontCascade {
         return CTFontGetAdvancesForGlyphs(primary, .horizontal, &glyph, nil, 1)
     }()
     let primary: CTFont
+    private let primaryMetrics: FontMetricOverrides
     let spaceKerning = SpaceKerning()
     private let faces: [Face]
     private let fallback: CTFont
@@ -100,7 +102,9 @@ final class FontCascade {
         hasPendingFaces = faces.contains { $0.font == nil }
         self.faces = faces
         self.fallback = fallback
-        primary = faces.first { $0.font != nil && $0.covers(" ") }?.font ?? fallback
+        let first = faces.first { $0.font != nil && $0.covers(" ") }
+        primary = first?.font ?? fallback
+        primaryMetrics = first?.metrics ?? FontMetricOverrides()
         // Skip per-cluster lookups for the common case of one full ASCII face.
         if let first = faces.first, (32...126).allSatisfy({ first.covers(Unicode.Scalar($0)) }) {
             ascii = first.font
@@ -111,7 +115,7 @@ final class FontCascade {
 
     func metrics(scale: Double) -> FontMetrics {
         if let cachedMetrics, cachedMetrics.scale == scale { return cachedMetrics.metrics }
-        let result = FontMetrics(primary, scale: scale)
+        let result = FontMetrics(primary, overrides: primaryMetrics, scale: scale)
         cachedMetrics = (scale, result)
         return result
     }

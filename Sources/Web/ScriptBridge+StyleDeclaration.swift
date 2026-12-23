@@ -44,6 +44,8 @@ struct StyleDeclarationBinding {
 struct ComputedStyleReader {
     let names: () -> [String]
     let value: (String) -> String
+    /// The size of a length in a relative unit, if it does not need layout.
+    var pixels: (Double, String) -> Double? = { _, _ in nil }
 }
 
 /// CSSOM §6.6: a declaration block is either specified or computed. Computed blocks are read-only.
@@ -193,6 +195,46 @@ extension ScriptBridge {
         }
     }
 
+    private static let fontFaceDescriptors: [(idl: JSString, css: String)] = [
+        "src", "font-family", "font-style", "font-weight", "font-stretch", "font-width", "unicode-range",
+        "font-feature-settings", "font-variation-settings", "font-named-instance", "font-display",
+        "ascent-override", "descent-override", "line-gap-override", "size-adjust",
+    ].flatMap { name in cssOMPropertyNames(name).map { (JSString($0), name) } }
+
+    private static let fontFaceSchema = JSLazyPropertySchema(fontFaceDescriptors.map(\.idl))
+
+    /// The names that prototypes of a font face's declarations define.
+    private static let fontFacePrototypeNames =
+        cssOMPrototypeNames
+        .union(fontFaceDescriptors.map(\.idl.text))
+
+    /// CSS Fonts 4 §14.1. The declarations of an `@font-face` rule.
+    func installFontFaceDescriptors() -> JSObject {
+        func binding(_ receiver: JSValue) throws -> StyleDeclarationBinding {
+            guard case .specified(let binding) = try StyleDeclarationState.from(receiver).source,
+                binding.kind == .fontFace
+            else { throw JSError.type("Expected a CSSFontFaceDescriptors") }
+            return binding
+        }
+        return context.installHostInterface(
+            "CSSFontFaceDescriptors",
+            inheriting: styleDeclarationPrototype
+        ) { interface in
+            interface.lazyAccessors(
+                schema: Self.fontFaceSchema,
+                get: { index, receiver in
+                    .string(try binding(receiver).read().value(for: Self.fontFaceDescriptors[index].css))
+                },
+                set: { [weak context] index, receiver, value in
+                    let binding = try binding(receiver)
+                    guard let context else { return }
+                    let text = if case .null = value { "" } else { try context.string(value) }
+                    binding.set(property: Self.fontFaceDescriptors[index].css, value: text, priority: "")
+                }
+            )
+        }
+    }
+
     func installElementPresentation(on prototype: JSHostInterface, namespace: NodeNamespace) {
         installElementFocus(on: prototype, namespace: namespace)
         let cache = JSHostSlot("style")
@@ -220,9 +262,13 @@ extension ScriptBridge {
                 elementStyle(for: node).replace(with: text)
             }
         )
+        installStylePropertyMap("attributeStyleMap", on: prototype) { [weak self] receiver in
+            guard let self else { throw JSError.host("Context closed") }
+            return elementStyle(for: try element(self, receiver))
+        }
     }
 
-    private func elementStyle(for node: Node) -> StyleDeclarationBinding {
+    func elementStyle(for node: Node) -> StyleDeclarationBinding {
         var cached: (text: String, value: CSSStyleDeclaration)?
         return StyleDeclarationBinding(
             read: { [weak node] in
@@ -270,39 +316,24 @@ extension ScriptBridge {
     }
 
     private func makeStyleDeclaration(_ binding: StyleDeclarationBinding) -> JSObject {
-        let object = context.makeHostObject(prototype: styleDeclarationPrototype)
+        let isFontFace = binding.kind == .fontFace
+        let object = context.makeHostObject(
+            prototype: isFontFace ? ruleInterfaces.fontFaceDescriptors : styleDeclarationPrototype
+        )
+        let inherited = isFontFace ? Self.fontFacePrototypeNames : Self.cssOMPrototypeNames
         object.hostState = StyleDeclarationState(.specified(binding))
-        if binding.kind == .fontFace {
-            for name in ["src", "font-display", "unicode-range"] {
-                for property in cssOMPropertyNames(name) {
-                    object.defineAccessor(
-                        property,
-                        getter: { .string(binding.read().value(for: name)) },
-                        setter: { [weak context] value in
-                            let text: String
-                            if case .null = value {
-                                text = ""
-                            } else {
-                                text = (try? context?.string(value)) ?? value.description
-                            }
-                            binding.set(property: name, value: text, priority: "")
-                        }
-                    )
-                }
-            }
-        }
         object.defineLiveProperties(
             keys: {
                 let names = binding.read().propertyNames
                 return names.indices.map(String.init)
-                    + names.filter { !Self.cssOMPrototypeNames.contains($0) }
+                    + names.filter { !inherited.contains($0) }
             },
             value: { key in
                 let names = binding.read().propertyNames
                 if let index = Int(key), index >= 0, String(index) == key, names.indices.contains(index) {
                     return .string(names[index])
                 }
-                guard !Self.cssOMPrototypeNames.contains(key), names.contains(key) else { return nil }
+                guard !inherited.contains(key), names.contains(key) else { return nil }
                 return .string(binding.read().value(for: key))
             }
         )

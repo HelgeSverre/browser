@@ -210,6 +210,8 @@ final class ScriptBridge {
     lazy var ruleInterfaces = RuleInterfaces(self)
     lazy var styleDeclarationPrototype = installStyleDeclarationPrototype()
     lazy var sheetPrototype = installStyleSheets()
+    lazy var typedOM = TypedOMInterfaces(self)
+    lazy var stylePropertyMaps = installStylePropertyMaps()
     lazy var tokenListPrototype = installTokenListPrototype()
     lazy var locationPrototype = context.installHostInterface("Location")
     let textEncoding: TextEncodingInstaller
@@ -424,6 +426,7 @@ final class ScriptBridge {
         _ = styleDeclarationPrototype
         _ = ruleInterfaces
         _ = sheetPrototype
+        _ = stylePropertyMaps
         _ = tokenListPrototype
         window.hostState = windowTarget
         for type in Self.globalEventHandlerTypes {

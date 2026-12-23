@@ -620,7 +620,9 @@ import Web
         let page = Page(
             html: """
                 <style>@media all { p { color: red } } @keyframes k { from { top: 0 } }
-                @font-face { font-family: f; src: local(f) }</style>
+                @font-face { font-family: f; src: local(f) }
+                @layer a; @layer a { } @supports (top: 0) { } @page { margin: 0 }
+                @property --p { syntax: "*"; inherits: false }</style>
                 <iframe></iframe><p class="a b"></p><script>
                   const sheet = document.styleSheets[0];
                   const media = sheet.cssRules[0];
@@ -638,7 +640,15 @@ import Web
                     getPropertyValue: getComputedStyle(p), matches: matchMedia("all"),
                     oldValue: observer.takeRecords()[0], terminate: worker, toggle: p.classList,
                     currentNode: document.createTreeWalker(p), referenceNode: document.createNodeIterator(p),
-                    onloading: document.fonts,
+                    onloading: document.fonts, disabled: document.querySelector("style"),
+                    sizeAdjust: sheet.cssRules[2].style, nameList: sheet.cssRules[3], ascentOverride:
+                    new FontFace("f", "local(f)"), conditionText: sheet.cssRules[5], inherits: sheet.cssRules[7],
+                    getAll: p.computedStyleMap(), append: p.attributeStyleMap, unit: CSS.px(1),
+                    values: new CSSMathSum(1), lower: new CSSMathClamp(1, 2, 3), value: new CSSMathNegate(1),
+                    operator: new CSSMathInvert(1), toString: new CSSKeywordValue("auto"),
+                    fallback: new CSSVariableReferenceValue("--a"), toMatrix: new CSSScale(1, 1),
+                    is2D: new CSSTransformValue([new CSSScale(1, 1)]), angle: new CSSRotate(CSS.deg(1)),
+                    matrix: new CSSMatrixComponent(new DOMMatrix()), ax: new CSSSkewX(CSS.deg(1)),
                   };
                   const failures = [];
                   for (const [member, object] of Object.entries(samples)) {

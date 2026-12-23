@@ -153,7 +153,12 @@ final class FontBook {
                         }
                         let font = pageFont(
                             descriptors,
-                            size: pointSize,
+                            size: CGFloat(
+                                max(
+                                    Self.minimumPointSize,
+                                    Double(pointSize) * (entry.rule?.sizeAdjust ?? 100) / 100
+                                )
+                            ),
                             weight: entry.rule?.weight.map { min($0.upperBound, max($0.lowerBound, weight)) }
                                 ?? weight,
                             width: entry.rule?.width == nil ? width : matched,
@@ -162,7 +167,8 @@ final class FontBook {
                         faces.append(
                             .init(
                                 source: .loaded(font, CTFontCopyCharacterSet(font) as CharacterSet),
-                                ranges: entry.rule?.unicodeRange
+                                ranges: entry.rule?.unicodeRange,
+                                metrics: entry.rule?.metrics ?? FontMetricOverrides()
                             )
                         )
                     }
@@ -430,20 +436,24 @@ struct FontMetrics {
 
     private let scale: Double
 
-    init(_ font: CTFont, scale: Double) {
+    init(_ font: CTFont, overrides: FontMetricOverrides = .init(), scale: Double) {
         self.scale = scale
-        var above = (CTFontGetAscent(font) * scale).rounded()
-        let below = (CTFontGetDescent(font) * scale).rounded()
+        func metric(_ override: Double?, _ own: CGFloat) -> Double {
+            ((override.map { $0 * CTFontGetSize(font) / 100 } ?? own) * scale).rounded()
+        }
+        var above = metric(overrides.ascent, CTFontGetAscent(font))
+        let below = metric(overrides.descent, CTFontGetDescent(font))
         // The original Mac core fonts have a shorter ascent than their web
         // equivalents. Follow the macOS compatibility rule in agent/research/font-metrics.md.
         switch CTFontCopyFamilyName(font) as String {
+        case _ where overrides.ascent != nil: break
         case "Times", "Helvetica", "Courier":
             above += ((above + below) * 0.15).rounded()
         default: break
         }
         ascent = above / scale
         descent = below / scale
-        normalHeight = (above + below + (CTFontGetLeading(font) * scale).rounded()) / scale
+        normalHeight = (above + below + metric(overrides.lineGap, CTFontGetLeading(font))) / scale
     }
 
     func baseline(lineHeight: Double) -> Double {

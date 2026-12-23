@@ -159,6 +159,8 @@ final class DocumentStyleSheets {
     private var styleImports:
         [ObjectIdentifier: (source: String, sheets: ImportedStyleSheets, graph: StyleSheetGraph?)] = [:]
     private var edits: [ObjectIdentifier: (source: String, text: String, imports: ImportedStyleSheets?)] = [:]
+    /// The text of each sheet that a script disabled. A sheet for another text starts out enabled.
+    private var disabled: [ObjectIdentifier: String] = [:]
     private var cached: Snapshot? = Snapshot()
     private(set) var revision: UInt64 = 0
 
@@ -174,6 +176,7 @@ final class DocumentStyleSheets {
         linked.removeAll()
         styleImports.removeAll()
         edits.removeAll()
+        disabled.removeAll()
         pending = Set(elements.lazy.filter(\.isStyleSheetOwner).map(ObjectIdentifier.init))
         invalidate()
     }
@@ -204,6 +207,7 @@ final class DocumentStyleSheets {
         func forget(_ id: ObjectIdentifier) {
             linked[id] = nil
             edits[id] = nil
+            disabled[id] = nil
             cancel(id)
         }
         for (node, link) in links {
@@ -226,6 +230,17 @@ final class DocumentStyleSheets {
 
     func resetRules(in node: Node) {
         edits.removeValue(forKey: ObjectIdentifier(node))
+        disabled.removeValue(forKey: ObjectIdentifier(node))
+        invalidate()
+    }
+
+    func isDisabled(_ node: Node, source: String) -> Bool {
+        disabled[ObjectIdentifier(node)] == source
+    }
+
+    /// A disabled sheet stays in the list of sheets but does not apply.
+    func setDisabled(_ value: Bool, node: Node, source: String) {
+        disabled[ObjectIdentifier(node)] = value ? source : nil
         invalidate()
     }
 
@@ -308,6 +323,7 @@ final class DocumentStyleSheets {
                 sheet = external
             }
             result.sheets.append(sheet)
+            if isDisabled(node, source: sheet.source) { continue }
 
             var applied = sheet
             var css = sheet.source

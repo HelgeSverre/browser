@@ -15,6 +15,11 @@ struct RuleInterfaces {
     private let keyframe: JSObject
     private let fontFace: JSObject
     private let page: JSObject
+    private let supports: JSObject
+    private let layerBlock: JSObject
+    private let layerStatement: JSObject
+    private let property: JSObject
+    let fontFaceDescriptors: JSObject
     let ruleList: JSObject
     let styleSheetList: JSObject
     private let mediaSlot = JSHostSlot("media")
@@ -63,20 +68,48 @@ struct RuleInterfaces {
                 }
             )
             bridge.installStyle(on: interface) { try RuleBinding.from($0, kind: .style).declarations }
+            bridge.installStylePropertyMap("styleMap", on: interface) {
+                try RuleBinding.from($0, kind: .style).declarations
+            }
         }
         declarations = declarationRule("CSSNestedDeclarations", kind: .nestedDeclarations)
+        fontFaceDescriptors = bridge.installFontFaceDescriptors()
         fontFace = declarationRule("CSSFontFaceRule", kind: .fontFace)
-        page = declarationRule("CSSPageRule", kind: .page)
+        page = context.installHostInterface("CSSPageRule", inheriting: rule) { interface in
+            interface.accessor(
+                "selectorText",
+                get: { .string(try RuleBinding.from($0, kind: .page).rule.selectorText) },
+                set: { [weak context] receiver, value in
+                    let binding = try RuleBinding.from(receiver, kind: .page)
+                    guard let source = try context?.string(value),
+                        let text = CSSRule.parsePageSelectors(source)
+                    else { return }
+                    binding.rule.selectorText = text
+                }
+            )
+            bridge.installStyle(on: interface) { try RuleBinding.from($0, kind: .page).declarations }
+        }
+        layerBlock = context.installHostInterface("CSSLayerBlockRule", inheriting: group) { interface in
+            interface.getter("name") {
+                .string(try RuleBinding.from($0, kind: .layerBlock).rule.selectorText)
+            }
+        }
+        layerStatement = Self.installLayerStatementRule(in: context, rule: rule)
+        property = Self.installPropertyRule(in: context, rule: rule)
         mediaList = Self.installMediaList(in: context)
         let condition = context.installHostInterface("CSSConditionRule", inheriting: group) { interface in
             interface.getter("conditionText") { receiver in
-                guard case .object(let object) = receiver else {
-                    throw JSError.type("Expected a CSSConditionRule")
+                let binding = try RuleBinding.from(receiver)
+                switch binding.kind {
+                case .media, .container, .supports: return .string(binding.rule.conditionText)
+                default: throw JSError.type("Expected a CSSConditionRule")
                 }
-                if let binding = object.hostState as? RuleBinding {
-                    return .string(binding.rule.conditionText)
-                }
-                return .string("")
+            }
+        }
+        supports = context.installHostInterface("CSSSupportsRule", inheriting: condition) { interface in
+            interface.getter("matches") {
+                let condition = try RuleBinding.from($0, kind: .supports).rule.conditionText
+                return .boolean(StyleSheet.supportsCondition(condition) == true)
             }
         }
         media = Self.installMediaRule(in: context, condition: condition, slot: mediaSlot)
@@ -86,6 +119,43 @@ struct RuleInterfaces {
         keyframes = Self.installKeyframesRule(in: context, rule: rule)
         ruleList = Self.installList("CSSRuleList", in: context)
         styleSheetList = Self.installList("StyleSheetList", in: context)
+    }
+
+    /// CSS Cascade 5 §7.2.
+    private static func installLayerStatementRule(in context: JSContext, rule: JSObject) -> JSObject {
+        let names = JSHostSlot("nameList")
+        let freeze = context.objectFreeze()
+        return context.installHostInterface("CSSLayerStatementRule", inheriting: rule) { interface in
+            interface.getter("nameList") { [weak context] receiver in
+                let binding = try RuleBinding.from(receiver, kind: .layerStatement)
+                guard let context, case .object(let object) = receiver else { return .undefined }
+                if let list = names[object] { return list }
+                let list = try context.invoke(
+                    freeze.get(),
+                    arguments: [context.makeArray(binding.rule.layerNames.map(JSValue.string))]
+                )
+                names[object] = list
+                return list
+            }
+        }
+    }
+
+    /// CSS Properties and Values 1 §6.1.
+    private static func installPropertyRule(in context: JSContext, rule: JSObject) -> JSObject {
+        func definition(_ receiver: JSValue) throws -> CSSPropertyRuleValue {
+            guard let value = try RuleBinding.from(receiver, kind: .property).rule.propertyRule else {
+                throw JSError.type("Expected a CSSPropertyRule")
+            }
+            return value
+        }
+        return context.installHostInterface("CSSPropertyRule", inheriting: rule) { interface in
+            interface.getter("name") { .string(try definition($0).name) }
+            interface.getter("syntax") { .string(try definition($0).syntax) }
+            interface.getter("inherits") { .boolean(try definition($0).inherits) }
+            interface.getter("initialValue") {
+                try definition($0).initialValue.map(JSValue.string) ?? .null
+            }
+        }
     }
 
     private static func installList(_ name: String, in context: JSContext) -> JSObject {
@@ -306,7 +376,10 @@ struct RuleInterfaces {
         case .nestedDeclarations: declarations
         case .fontFace: fontFace
         case .page: page
-        default: rule
+        case .supports: supports
+        case .layerBlock: layerBlock
+        case .layerStatement: layerStatement
+        case .property: property
         }
     }
 }
@@ -531,6 +604,8 @@ private final class SheetUse {
     /// The current text, for the owner's own sheet too.
     private(set) var css: String
     private var isCopy = false
+    /// The imports to restore when a disabled sheet is enabled again.
+    private var disabledTargets: [Int?]?
     /// The addresses of this sheet and of those that import it.
     private let enclosing: Set<Int>
 
@@ -562,10 +637,32 @@ private final class SheetUse {
     }
 
     func update(css: String?, imports: [SheetUse?]) {
+        copy()
+        if let css { self.css = css }
+        let targets = imports.map { $0?.number }
+        if disabledTargets != nil {
+            disabledTargets = targets
+        } else {
+            owner.graph.update(number, css: css, targets: targets)
+        }
+    }
+
+    private func copy() {
         if !isCopy { number = owner.graph.duplicate(number) }
         isCopy = true
-        owner.graph.update(number, css: css, targets: imports.map { $0?.number })
-        if let css { self.css = css }
+    }
+
+    /// A disabled sheet keeps its place in the graph but adds nothing to the cascade.
+    func setDisabled(_ disabled: Bool) {
+        guard disabled != (disabledTargets != nil) else { return }
+        copy()
+        if let targets = disabledTargets {
+            disabledTargets = nil
+            owner.graph.update(number, css: css, targets: targets)
+        } else {
+            disabledTargets = owner.graph.targets(of: number)
+            owner.graph.update(number, css: "", targets: [])
+        }
     }
 
     /// Nil also when the task is cancelled, which ends the document.
@@ -627,6 +724,9 @@ private final class SheetBinding {
     weak var ownerNode: Node?
     /// The import that loaded the sheet.
     private weak var ownerRule: JSObject?
+    /// The disabled flag, and what makes a change of it reach the cascade.
+    var disabled = false
+    var applyDisabled: ((Bool) -> Void)?
     private weak var importing: RuleBinding?
 
     init(
@@ -637,6 +737,12 @@ private final class SheetBinding {
         self.constructed = constructed
         self.list = list
         self.href = href
+    }
+
+    func setDisabled(_ value: Bool) {
+        guard disabled != value else { return }
+        disabled = value
+        applyDisabled?(value)
     }
 
     func setOwner(_ rule: JSObject, binding: RuleBinding) {
@@ -681,6 +787,7 @@ extension ScriptBridge {
                 return .string(serializedCSSIdentifier(identifier))
             }
         )
+        typedOM.installFactories(on: css)
 
         let base = context.installHostInterface("StyleSheet") { interface in
             interface.getter("type") { receiver in
@@ -700,12 +807,9 @@ extension ScriptBridge {
             }
             interface.accessor(
                 "disabled",
-                get: { .boolean(try SheetBinding.from($0).constructed?.disabled ?? false) },
-                set: { [weak self] receiver, value in
-                    // Only constructed sheets can be disabled so far.
-                    guard let sheet = try SheetBinding.from(receiver).constructed else { return }
-                    sheet.disabled = value.isTruthy
-                    self?.needsLayout = true
+                get: { .boolean(try SheetBinding.from($0).disabled) },
+                set: { receiver, value in
+                    try SheetBinding.from(receiver).setDisabled(value.isTruthy)
                 }
             )
         }
@@ -770,7 +874,13 @@ extension ScriptBridge {
             }
             self?.needsLayout = true
         }
-        object.hostState = SheetBinding(constructed: sheet, list: list)
+        let binding = SheetBinding(constructed: sheet, list: list)
+        binding.disabled = sheet.disabled
+        binding.applyDisabled = { [weak self] in
+            sheet.disabled = $0
+            self?.needsLayout = true
+        }
+        object.hostState = binding
     }
 
     private func replacement(_ receiver: JSValue, _ arguments: [JSValue]) throws -> (RuleListBinding, String)
@@ -869,6 +979,31 @@ extension ScriptBridge {
         }
     }
 
+    /// HTML §4.2.6. The attribute passes through to the element's sheet and does nothing without one.
+    func installStyleElement(on interface: JSHostInterface) {
+        installOwnedStyleSheet(on: interface)
+        func sheet(_ bridge: ScriptBridge, _ receiver: JSValue) throws -> JSValue? {
+            let node = try bridge.wrappedElement(from: receiver)
+            guard node.tag == "style", node.namespace == .html else {
+                throw JSError.type("Expected a style element")
+            }
+            let sheet = bridge.styleSheet(for: node)
+            if case .null = sheet { return nil }
+            return sheet
+        }
+        interface.accessor(
+            "disabled",
+            get: { [weak self] receiver in
+                guard let self, let sheet = try sheet(self, receiver) else { return .boolean(false) }
+                return .boolean(try SheetBinding.from(sheet).disabled)
+            },
+            set: { [weak self] receiver, value in
+                guard let self, let sheet = try sheet(self, receiver) else { return }
+                try SheetBinding.from(sheet).setDisabled(value.isTruthy)
+            }
+        )
+    }
+
     private func styleSheet(for node: Node) -> JSValue {
         let identifier = ObjectIdentifier(node)
         let root = node.root(composed: false)
@@ -898,6 +1033,13 @@ extension ScriptBridge {
             invalidateLayout(rendering: node)
         }
         binding.ownerNode = node
+        binding.disabled = authorSheets(for: node).isDisabled(node, source: source)
+        binding.applyDisabled = { [weak self, weak node, weak object] disabled in
+            guard let self, let node, let object, styleSheetObjects[identifier]?.object === object
+            else { return }
+            authorSheets(for: node).setDisabled(disabled, node: node, source: source)
+            invalidateLayout(rendering: node)
+        }
         return .object(object)
     }
 
@@ -923,10 +1065,17 @@ extension ScriptBridge {
     private func makeImportedSheet(_ use: SheetUse, binding: RuleBinding, rule: JSObject) -> JSObject? {
         guard let sheet = use.sheet else { return nil }
         let object = context.makeHostObject(prototype: sheetPrototype)
-        install(use, on: object, href: sheet.href.absoluteString, originClean: sheet.originClean) {
-            [weak binding] in binding?.list?.importChanged()
+        let imported = install(
+            use,
+            on: object,
+            href: sheet.href.absoluteString,
+            originClean: sheet.originClean
+        ) { [weak binding] in binding?.list?.importChanged() }
+        imported.setOwner(rule, binding: binding)
+        imported.applyDisabled = { [weak binding] in
+            use.setDisabled($0)
+            binding?.list?.importChanged()
         }
-        .setOwner(rule, binding: binding)
         return object
     }
 
@@ -1033,7 +1182,7 @@ extension ScriptBridge {
         let binding = RuleBinding(rule, list: list, imported: imported)
         let object = context.makeHostObject(prototype: ruleInterfaces.prototype(for: rule.kind))
         object.hostState = binding
-        if rule.kind == .style || rule.kind == .media || rule.kind == .container {
+        if rule.kind == .style || rule.kind.isGroup {
             installRules(rule.children, on: object, parent: binding) {
                 binding.rule.children = $0
             }
@@ -1123,7 +1272,7 @@ private let ruleListSlot = JSHostSlot("cssRules")
 
 /// CSSOM §2.1: serialize a CSS identifier. Work on UTF-16 code units so
 /// surrogate pairs and lone surrogates survive unchanged.
-private func serializedCSSIdentifier(_ value: JSString) -> JSString {
+func serializedCSSIdentifier(_ value: JSString) -> JSString {
     let units = value.utf16
     var output: [UInt16] = []
     output.reserveCapacity(units.count)
