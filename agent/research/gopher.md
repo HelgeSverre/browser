@@ -58,7 +58,9 @@ Sources disagree on `p`: the Gopher-II draft uses it for markup such as TeX, Wik
 
 **Downloads.** [`Download` and `DownloadTransfers`](../../Sources/Networking/Download.swift) hold a `URLSessionTask`. They need a cancellation that also covers a Gopher connection. Without a length the total stays unknown, and a truncated transfer cannot be told from a complete one.
 
-**Shell.** `URL.isWebAddress` is used in nearly 40 places, including fetch, forms, beacons and content policy. Leave it alone and add a separate check for addresses a tab may open. Use it for the address field, links, script navigation, history, session restore, bookmark import and addresses from other apps. Two `Profile` files repeat the `http`/`https` check instead of calling it: `BrowsingHistory` and `BookmarkTree`. Offering to be the system's Gopher app needs `gopher` in `CFBundleURLSchemes` in `Tools/Bundle.swift`.
+**Shell.** `URL.isWebAddress` is used in nearly 40 places, including fetch, forms, beacons and content policy. Leave it alone and add a separate check for addresses a tab may open. Use it for the address field, links, script navigation, history, session restore, bookmark import and addresses from other apps. Two `Profile` files repeat the `http`/`https` check instead of calling it: `BrowsingHistory` and `BookmarkTree`.
+
+**System default.** The browser offers to open `gopher` addresses from other apps. Declare the scheme in `CFBundleURLTypes` in `Tools/Bundle.swift` and request it in [`Browser+DefaultBrowser`](../../Sources/Browser/App/Browser+DefaultBrowser.swift). That menu item turns itself off once the browser handles `http` and `https`, so someone who already made it their default needs another way to claim `gopher`. Another app handling Gopher must not make the browser look like it is not the default for the web.
 
 **Search.** An HTML form would send `?name=value`. A Gopher search needs `%09words`, with spaces as `%20`. The menu document's form needs its own submission step.
 
@@ -71,11 +73,10 @@ A selector is text the author of a link chooses, sent to a host and port the aut
 1. Reject a selector or search that contains CR, LF, tab or NUL after decoding. Only Gopher+ forms need line breaks.
 2. Reject the ports in Fetch's [bad port list](https://fetch.spec.whatwg.org/#port-blocking). `HTTPOrigin` holds that list but accepts only `http` and `https`, so share the list. Other ports stay open; RFC 1436's own example uses 9120.
 3. Load Gopher for top-level documents only. No frames, images, scripts, `fetch` or redirects from HTTP.
-4. When a document or another app starts the navigation, reject loopback, link-local and private targets, unless the document came from the same host and port. Check the resolved address before sending the selector. An address the user types stays allowed.
-5. Give every Gopher document an opaque origin, and no cookies, storage, permissions or referrer. Run no scripts.
-6. Reject addresses with a user name or password, and show Gopher pages as not secure.
+4. Give every Gopher document an opaque origin, and no cookies, storage, permissions or referrer. Run no scripts.
+5. Reject addresses with a user name or password, and show Gopher pages as not secure.
 
-Rule 4 is stricter than any specification. The bad port list omits many local services, for example databases that read plain text lines.
+Web pages may link to loopback and private addresses, as they can with HTTP. Helge chose this on 2026-12-23 over a block that no specification asks for. The remaining risk is that a followed link, or a script that navigates the tab, sends one chosen line to a local service. The bad port list omits many of those, for example databases that read plain text lines. Rule 1 keeps it to a single line.
 
 ## Outside the first version
 
