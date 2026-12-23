@@ -35,6 +35,7 @@ extension CDPRouter {
             if let errorText = result.errorText {
                 response["errorText"] = .string(errorText)
             }
+            if result.isDownload { response["isDownload"] = .bool(true) }
             return .object(response)
 
         case "reload":
@@ -166,8 +167,13 @@ extension CDPRouter {
             }
             return .object(["executionContextId": .int(contextId)])
 
+        case "setDownloadBehavior":
+            // The older form of the Browser command, without names or events.
+            try await setDownloadBehavior(params, allowsNaming: false, for: context)
+            return .object([:])
+
         case "setInterceptFileChooserDialog", "setBypassCSP", "setAdBlockingEnabled",
-            "setFontFamilies", "setFontSizes", "setDownloadBehavior",
+            "setFontFamilies", "setFontSizes",
             "setWebLifecycleState", "stopScreencast", "produceCompilationCache":
             return .object([:])
 

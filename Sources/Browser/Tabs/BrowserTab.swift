@@ -188,8 +188,8 @@ final class BrowserTab: Hashable {
         viewport.onLink = { [weak self] url, disposition, source in
             self?.follow(url, disposition: disposition, from: source)
         }
-        viewport.downloadFolder = { [weak self] in self?.profile.settings.value.downloadDirectory }
-        viewport.onDownload = { [downloads] in downloads.add($0) }
+        viewport.downloadFolder = { [weak self] in self?.downloadFolder }
+        viewport.onDownload = { [downloads, id] in downloads.add($0, from: id) }
         permissions.onChange = { [weak self] in
             guard let self else { return }
             host?.tab(self, changed: .permissions)
@@ -539,6 +539,21 @@ final class BrowserTab: Hashable {
         if let current { addressText = shownAddress(for: current) }
     }
 
+    func finishAutomationNavigation(as download: Download) {
+        finishNavigation(as: download)
+        revertAddress()
+    }
+
+    var downloadFolder: URL { downloads.folder(for: profile) }
+
+    /// The response was a file, so the page shown before it stays.
+    private func finishNavigation(as download: Download) {
+        dismissPreview()
+        downloads.add(download, from: id)
+        load = .idle
+        if page == nil { viewport.resumePageTasks() }
+    }
+
     /// Cancel the navigation that is loading and keep the page shown before it.
     func stopLoading() {
         let pending = loading
@@ -593,7 +608,7 @@ final class BrowserTab: Hashable {
         permissions.navigationBegan()
         progress = .requesting
         load = .loading
-        let folder = profile.settings.value.downloadDirectory
+        let folder = downloadFolder
         if let pendingAddress { addressText = pendingAddress }
         let startingAddressInteraction = addressInteraction
         let initialViewport = viewport.initialLayoutViewport
@@ -634,11 +649,8 @@ final class BrowserTab: Hashable {
                     transfer.download.cancel()
                     return
                 }
-                dismissPreview()
-                downloads.add(transfer.download)
-                load = .idle
+                finishNavigation(as: transfer.download)
                 if addressText == pendingAddress { revertAddress() }
-                if page == nil { viewport.resumePageTasks() }
             } catch {
                 guard let self, !Task.isCancelled else { return }
                 dismissPreview()

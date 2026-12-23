@@ -38,6 +38,10 @@ public protocol AutomationBackend: Sendable {
     func traverseHistory(targetId: String, delta: Int) async throws
     func frameTree(targetId: String) async throws -> AutomationFrameInfo
 
+    // MARK: Downloads
+    func setDownloadBehavior(_ behavior: AutomationDownloadBehavior) async throws
+    func cancelDownload(_ id: String) async throws
+
     // MARK: Layout, Screenshots & Window Bounds
     func layoutMetrics(targetId: String) async throws -> AutomationLayoutMetrics
     func captureScreenshot(targetId: String, options: AutomationScreenshotOptions) async throws -> Data

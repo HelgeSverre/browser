@@ -93,6 +93,9 @@ private actor MockAutomationBackend: AutomationBackend {
     var lastTouchEnabled: Bool?
     var lastGeolocation: AutomationGeolocation?
     var permissions: [String] = []
+    var downloadBehaviors: [AutomationDownloadBehavior] = []
+    var cancelledDownloads: [String] = []
+    var navigationBecomesDownload = false
     var lastMouseEvent: (targetId: String, event: AutomationMouseEvent)?
     var lastKeyEvent: (targetId: String, event: AutomationKeyEvent)?
     var lastInsertedText: (targetId: String, text: String)?
@@ -232,12 +235,29 @@ private actor MockAutomationBackend: AutomationBackend {
         waitUntil: AutomationWaitUntil
     ) async throws -> AutomationNavigateResult {
         navigatedTargets.append((targetId, url, frameId))
+        if navigationBecomesDownload {
+            return AutomationNavigateResult(
+                frameId: targetId,
+                loaderId: "loader-2",
+                url: url,
+                errorText: "net::ERR_ABORTED",
+                isDownload: true
+            )
+        }
         return AutomationNavigateResult(
             frameId: frameId ?? "frame-\(targetId)",
             loaderId: "loader-1",
             url: url
         )
     }
+
+    func turnNavigationIntoDownload() { navigationBecomesDownload = true }
+
+    func setDownloadBehavior(_ behavior: AutomationDownloadBehavior) async throws {
+        downloadBehaviors.append(behavior)
+    }
+
+    func cancelDownload(_ id: String) async throws { cancelledDownloads.append(id) }
 
     func reload(targetId: String, ignoreCache: Bool) async throws {}
     func stopLoading(targetId: String) async throws {}
@@ -744,6 +764,129 @@ struct CDPProtocolTests {
         #expect(await backend.permissions == ["geolocation=granted@*"])
         await router.clientDisconnected(setter.id)
         #expect(await backend.permissions == ["geolocation=granted@*", "reset"])
+    }
+
+    @Test func downloadBehaviorIsCheckedAndEndsWithTheClientThatChoseIt() async throws {
+        let backend = MockAutomationBackend()
+        let router = CDPRouter(backend: backend)
+        let first = MockWebSocketClient(path: "/devtools/browser/default")
+        let second = MockWebSocketClient(path: "/devtools/page/page-1")
+        for client in [first, second] { await router.clientConnected(client) }
+        let accepted: [(MockWebSocketClient, String, [String: JSONValue])] = [
+            (first, "Browser", ["behavior": "deny", "browserContextId": "default"]),
+            (first, "Browser", ["behavior": "allowAndName", "downloadPath": "/files"]),
+            (second, "Page", ["behavior": "allow", "downloadPath": "/files"]),
+        ]
+        for (id, (client, domain, params)) in accepted.enumerated() {
+            let method = "\(domain).setDownloadBehavior"
+            let reply = try await sendCommand(router, client: client, id: id, method: method, params: params)
+            #expect(reply["error"] == nil)
+        }
+        let chosen: [AutomationDownloadBehavior] = [
+            .deny, .allow(folder: "/files", namedByID: true), .allow(folder: "/files", namedByID: false),
+        ]
+        #expect(await backend.downloadBehaviors == chosen)
+
+        let refused: [(String, [String: JSONValue])] = [
+            ("Browser", [:]), ("Browser", ["behavior": "sometimes"]), ("Browser", ["behavior": "allow"]),
+            ("Browser", ["behavior": "allow", "downloadPath": "files"]),
+            ("Browser", ["behavior": "deny", "browserContextId": "missing"]),
+            ("Page", ["behavior": "allowAndName", "downloadPath": "/files"]),
+        ]
+        for (index, (domain, params)) in refused.enumerated() {
+            let method = "\(domain).setDownloadBehavior"
+            let reply = try await sendCommand(
+                router,
+                client: first,
+                id: 10 + index,
+                method: method,
+                params: params
+            )
+            #expect(reply["error"]?["code"]?.intValue == -32602)
+        }
+        #expect(await backend.downloadBehaviors == chosen)
+
+        await router.clientDisconnected(first.id)
+        #expect(await backend.downloadBehaviors == chosen)
+        await router.clientDisconnected(second.id)
+        #expect(await backend.downloadBehaviors == chosen + [.standard])
+    }
+
+    @Test func downloadEventsReachOnlyTheClientsThatAskedForThem() async throws {
+        let backend = MockAutomationBackend()
+        let router = CDPRouter(backend: backend)
+        let watcher = MockWebSocketClient(path: "/devtools/browser/default")
+        let bystander = MockWebSocketClient(path: "/devtools/browser/default")
+        for client in [watcher, bystander] { await router.clientConnected(client) }
+        let attached = try await sendCommand(
+            router,
+            client: watcher,
+            id: 1,
+            method: "Target.attachToTarget",
+            params: ["targetId": "page-1", "flatten": true]
+        )
+        let session = try #require(attached["result"]?["sessionId"]?.stringValue)
+        _ = try await sendCommand(
+            router,
+            client: watcher,
+            id: 2,
+            method: "Browser.setDownloadBehavior",
+            params: ["behavior": "default", "eventsEnabled": true],
+            sessionId: session
+        )
+        await backend.emit(
+            .downloadStarted(targetId: "page-1", id: "a", url: "https://example.test/f", filename: "f.bin")
+        )
+        await backend.emit(
+            .downloadChanged(AutomationDownload(id: "a", received: 1, total: nil, state: .inProgress))
+        )
+        await backend.emit(
+            .downloadChanged(
+                AutomationDownload(id: "a", received: 4, total: 4, state: .completed, path: "/files/f.bin")
+            )
+        )
+        let last = await watcher.waitForMessage { $0["params"]?["state"]?.stringValue == "completed" }
+        #expect(last["sessionId"]?.stringValue == session)
+        #expect(
+            last["params"] == [
+                "guid": "a", "receivedBytes": 4, "totalBytes": 4, "state": "completed",
+                "filePath": "/files/f.bin",
+            ]
+        )
+        #expect(
+            await watcher.events(named: "Browser.downloadWillBegin").map { $0["params"] } == [
+                [
+                    "frameId": "page-1", "guid": "a", "url": "https://example.test/f",
+                    "suggestedFilename": "f.bin",
+                ]
+            ]
+        )
+        let progress = await watcher.events(named: "Browser.downloadProgress")
+        #expect(progress.first?["params"]?["totalBytes"] == 0)
+        #expect(await bystander.events(named: "Browser.downloadWillBegin").isEmpty)
+
+        _ = try await sendCommand(
+            router,
+            client: watcher,
+            id: 3,
+            method: "Browser.cancelDownload",
+            params: ["guid": "a"]
+        )
+        #expect(await backend.cancelledDownloads == ["a"])
+        await backend.turnNavigationIntoDownload()
+        let navigated = try await sendCommand(
+            router,
+            client: watcher,
+            id: 4,
+            method: "Page.navigate",
+            params: ["url": "https://example.test/f"]
+        )
+        #expect(
+            navigated["result"] == [
+                "frameId": "page-1", "loaderId": "loader-2", "errorText": "net::ERR_ABORTED",
+                "isDownload": true,
+            ]
+        )
     }
 
     @Test func browserVersionTargetAttachAndSessionScopedPageCommands() async throws {
@@ -1349,7 +1492,6 @@ struct CDPProtocolTests {
             "Security.setIgnoreCertificateErrors",
             "Audits.enable",
             "Audits.disable",
-            "Browser.setDownloadBehavior",
             "Page.setInterceptFileChooserDialog",
             "Page.setBypassCSP",
             "Emulation.setScriptExecutionDisabled",

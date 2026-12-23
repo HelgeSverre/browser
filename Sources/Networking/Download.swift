@@ -56,6 +56,16 @@ public struct Download: Sendable {
     public let updates: AsyncStream<State>
     let task: URLSessionDataTask
 
+    /// The address of the file, without a login.
+    public var url: URL? {
+        guard let url = task.currentRequest?.url,
+            var components = URLComponents(url: url, resolvingAgainstBaseURL: true)
+        else { return nil }
+        components.user = nil
+        components.password = nil
+        return components.url
+    }
+
     public func cancel() {
         task.cancel()
     }

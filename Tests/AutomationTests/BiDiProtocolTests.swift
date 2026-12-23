@@ -410,6 +410,10 @@ private actor MockAutomationBackend: AutomationBackend {
 
     func resetPermissions() async throws { permissions.append("reset") }
 
+    func setDownloadBehavior(_ behavior: AutomationDownloadBehavior) async throws {}
+
+    func cancelDownload(_ id: String) async throws {}
+
     func setOffline(targetId: String, offline: Bool) async throws {
         offlineByTarget[targetId] = offline
     }

@@ -142,12 +142,32 @@ public struct AutomationNavigateResult: Sendable, Equatable {
     public let loaderId: String
     public let url: String
     public let errorText: String?
+    /// The response became a download, so the frame kept its document.
+    public let isDownload: Bool
 
-    public init(frameId: String, loaderId: String, url: String, errorText: String? = nil) {
+    public init(
+        frameId: String,
+        loaderId: String,
+        url: String,
+        errorText: String? = nil,
+        isDownload: Bool = false
+    ) {
         self.frameId = frameId
         self.loaderId = loaderId
         self.url = url
         self.errorText = errorText
+        self.isDownload = isDownload
+    }
+
+    /// Chrome reports the navigation as aborted, because the frame keeps its document.
+    package static func download(frameId: String, loaderId: String, url: URL) -> Self {
+        Self(
+            frameId: frameId,
+            loaderId: loaderId,
+            url: url.absoluteString,
+            errorText: "net::ERR_ABORTED",
+            isDownload: true
+        )
     }
 }
 
@@ -781,4 +801,6 @@ public enum AutomationEvent: Sendable, Equatable {
     case networkLoadingFailed(targetId: String, requestId: String, timestamp: Double, errorText: String)
     case dialogOpening(targetId: String, dialog: AutomationDialog)
     case dialogClosed(targetId: String, accepted: Bool, userInput: String?)
+    case downloadStarted(targetId: String, id: String, url: String, filename: String)
+    case downloadChanged(AutomationDownload)
 }
