@@ -564,11 +564,17 @@ final class JSElement: JSCompiledExpression {
     }
 
     override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
-        // An object in a variable stays alive while a plain key is read.
-        if let base = object.storage(interpreter, frame)?.unretainedObject,
-            let number = key.plainNumber(interpreter, frame)
-        {
-            return try base._withUnsafeGuaranteedRef { try interpreter.readElement(of: $0, number) }
+        if let base = object.storage(interpreter, frame)?.unretainedObject {
+            // An object in a variable stays alive while a plain key is read.
+            if let number = key.plainNumber(interpreter, frame) {
+                return try base._withUnsafeGuaranteedRef { try interpreter.readElement(of: $0, number) }
+            }
+            // Any other key can run code that replaces the variable.
+            let target = base.takeUnretainedValue()
+            guard let number = try key.number(interpreter, frame) else {
+                return try interpreter.readElement(.object(target), interpreter.takeOperand())
+            }
+            return try interpreter.readElement(of: target, number)
         }
         let base = try object.value(interpreter, frame)
         let key = try key.value(interpreter, frame)
@@ -576,19 +582,29 @@ final class JSElement: JSCompiledExpression {
     }
 
     override func number(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> Double? {
-        if let base = object.storage(interpreter, frame)?.unretainedObject,
-            let number = key.plainNumber(interpreter, frame)
-        {
-            return try base._withUnsafeGuaranteedRef { object in
-                if object.kind == .array, let index = Int(exactly: number), index >= 0,
-                    index < object.elements.count, case .number(let element) = object.elements[index]
-                {
-                    return element
-                }
-                return interpreter.operand(try interpreter.readElement(of: object, number))
+        if let base = object.storage(interpreter, frame)?.unretainedObject {
+            if let number = key.plainNumber(interpreter, frame) {
+                return try base._withUnsafeGuaranteedRef { try self.number(of: $0, number, interpreter) }
             }
+            let target = base.takeUnretainedValue()
+            guard let number = try key.number(interpreter, frame) else {
+                let key = interpreter.takeOperand()
+                return interpreter.operand(try interpreter.readElement(.object(target), key))
+            }
+            return try self.number(of: target, number, interpreter)
         }
         return interpreter.operand(try value(interpreter, frame))
+    }
+
+    @inline(__always)
+    private func number(of object: JSObject, _ number: Double, _ interpreter: JSInterpreter) throws -> Double?
+    {
+        if object.kind == .array, let index = Int(exactly: number), index >= 0,
+            index < object.elements.count, case .number(let element) = object.elements[index]
+        {
+            return element
+        }
+        return interpreter.operand(try interpreter.readElement(of: object, number))
     }
 }
 
@@ -655,19 +671,30 @@ final class JSElementAssignment: JSCompiledExpression {
     }
 
     override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
-        // An object in a variable stays alive while a plain key and a variable are read.
-        if let base = object.storage(interpreter, frame)?.unretainedObject,
-            let number = key.plainNumber(interpreter, frame)
-        {
-            if let source = operand.storage(interpreter, frame) {
-                let value = source.pointee
-                try base._withUnsafeGuaranteedRef { try interpreter.writeElement(of: $0, number, value) }
+        if let base = object.storage(interpreter, frame)?.unretainedObject {
+            // An object in a variable stays alive while a plain key and a variable are read.
+            if let number = key.plainNumber(interpreter, frame) {
+                if let source = operand.storage(interpreter, frame) {
+                    let value = source.pointee
+                    try base._withUnsafeGuaranteedRef { try interpreter.writeElement(of: $0, number, value) }
+                    return value
+                }
+                // The key has been evaluated, and the value can run code that replaces the variable.
+                let target = base.takeUnretainedValue()
+                let value = try operand.value(interpreter, frame)
+                try interpreter.writeElement(of: target, number, value)
                 return value
             }
-            // The key has been evaluated, and the value can run code that replaces the variable.
+            // Any other key can run such code as well.
             let target = base.takeUnretainedValue()
+            if let number = try key.number(interpreter, frame) {
+                let value = try operand.value(interpreter, frame)
+                try interpreter.writeElement(of: target, number, value)
+                return value
+            }
+            let key = interpreter.takeOperand()
             let value = try operand.value(interpreter, frame)
-            try interpreter.writeElement(of: target, number, value)
+            try interpreter.writeElement(.object(target), key, value)
             return value
         }
         let base = try object.value(interpreter, frame)

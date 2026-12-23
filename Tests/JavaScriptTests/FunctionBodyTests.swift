@@ -312,6 +312,56 @@ struct FunctionBodyTests {
         )
     }
 
+    @Test(
+        "Integer keys of objects and keys that run code follow the order of the language",
+        arguments: [false, true]
+    )
+    func integerKeys(traced: Bool) throws {
+        let context = JSContext()
+        if traced { context.enableSourceTracking() }
+        let result = try context.evaluate(
+            """
+            (function () {
+              const out = [];
+              // Integer keys of ordinary objects: own, inherited, accessors, frozen objects and key order.
+              var o = {}; o[2] = 'b'; o[0] = 'a'; o.x = 1; o[10] = 'c'; o[1.5] = 'h'; o[-1] = 'n'; o['01'] = 'z';
+              out.push(Object.keys(o).join('|'), o[2], o[0], o[10], o[3], o[1.5], o[-1], o[1], o['2'], JSON.stringify(o));
+              var proto = { 5: 'p', get 6() { return 'g' + (this === child); }, set 7(v) { log.push('set' + v); } }, log = [];
+              var child = Object.create(proto); child[4] = 'own';
+              out.push(child[4], child[5], child[6], child[8]); child[7] = 1; child[5] = 'shadow'; out.push(log.join(), child[5], proto[5], Object.keys(child).join('|'));
+              var frozen = Object.freeze({ 1: 'f' }); frozen[1] = 'x'; frozen[2] = 'y'; out.push(frozen[1], frozen[2]);
+              (function () { 'use strict'; try { frozen[1] = 'x'; } catch (e) { out.push(e.name); } try { frozen[3] = 'x'; } catch (e) { out.push(e.name); } })();
+              var ro = {}; Object.defineProperty(ro, 1, { value: 'r', writable: false, enumerable: false }); ro[1] = 'w'; out.push(ro[1], Object.keys(ro).length);
+              var guarded = Object.create(Object.defineProperty({}, 3, { value: 'locked', writable: false })); guarded[3] = 'no'; out.push(guarded[3], Object.keys(guarded).length);
+              var counted = Object.create(null); for (var i = 0; i < 20; i++) counted[i * 7] = i; var t = 0; for (var k in counted) t = t * 3 + counted[k]; out.push(t % 100003, counted[133], counted[134]);
+              delete o[2]; out.push(o[2], 2 in o, Object.keys(o).join('|'));
+              var big = {}; big[4294967294] = 'm'; big[4294967295] = 'M'; big[1e21] = 'e'; out.push(big[4294967294], big[4294967295], big[1e21], Object.keys(big).join('|'));
+              // Keys that run code: evaluated once, in order, with the object that the variable held.
+              var a = [10, 20, 30, 40], b = [3, 2, 1, 0], pc = 0, order = [];
+              function f(v) { order.push('f' + v); return v; }
+              out.push(a[b[1]], a[pc++ & 3], a[pc++ & 3], a[f(3)], a[b[b[0]]], pc);
+              a[b[2]] = 'w'; a[pc++ & 3] = f('v'); a[f(0)] = f('u'); out.push(a.join(), order.join(''), pc);
+              var holder = [1, 2, 3], swapped = holder[(holder = [7, 8, 9], 1)]; out.push(swapped, holder[1]);
+              var target = [0, 0, 0], kept = target; target[(target = [5, 5, 5], 2)] = 'k'; out.push(kept.join(''), target.join(''));
+              var keyed = { toString() { order.push('k'); return '1'; } }; var m = [4, 5, 6]; out.push(m[keyed], order.join('')); m[keyed] = (order.push('v'), 9); out.push(m.join(''), order.join(''));
+              var total = 0; for (var i = 0; i < 4; i++) total += a.length + b[b[i]] * 2 + [1, 2, 3, 4][b[i]]; out.push(total);
+              // Dispatch through an object with integer keys.
+              var table = {}; table[1] = function () { return 'one'; }; table[2] = function () { return this === table; }; out.push(table[1](), table[2](), typeof table[3]);
+              try { table[3](); } catch (e) { out.push(e.name); }
+              return out.join();
+            })()
+            """
+        )
+        #expect(
+            result.description
+                == "0|2|10|x|1.5|-1|01,b,a,c,,h,n,,b,{\"0\":\"a\",\"2\":\"b\",\"10\":\"c\",\"x\":1,\"1.5\":\"h\",\"-1\":\"n\","
+                + "\"01\":\"z\"},own,p,gtrue,,set1,shadow,p,4|5,f,,TypeError,TypeError,r,0,locked,0,69942,1"
+                + "9,,,false,0|10|x|1.5|-1|01,m,M,e,4294967294|4294967295|1e+21,30,10,20,40,10,2,u,w,v,"
+                + "40,f3fvf0fu,3,2,8,00k,555,5,f3fvf0fuk,496,f3fvf0fukvk,38,one,true,undefined,TypeErro"
+                + "r"
+        )
+    }
+
     @Test("Array access follows integrity levels and prototype changes", arguments: [false, true])
     func arrays(traced: Bool) throws {
         let context = JSContext()

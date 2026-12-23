@@ -971,6 +971,10 @@ final class JSInterpreter {
                     at: view.byteOffset + index * view.elementKind.byteWidth
                 )
             }
+            // An ordinary object keeps an integer key under its decimal spelling.
+            if object.supportsPackedLookup, let packed = PackedASCII.integer(index) {
+                return object.fastOwnDataValue(packed: packed)
+            }
             return nil
         case .string(let text):
             guard let character = text.character(at: index, cache: &codeUnits) else { return nil }
@@ -998,6 +1002,12 @@ final class JSInterpreter {
                 return true
             }
             _ = try typedArraySet(object, index: index, value: value)
+            return true
+        }
+        // An ordinary object keeps an integer key under its decimal spelling.
+        if object.supportsPackedLookup, let packed = PackedASCII.integer(index),
+            assignOrdinaryData(object, JSString.unpackPackedASCII(packed), packed: packed, value)
+        {
             return true
         }
         return nil
