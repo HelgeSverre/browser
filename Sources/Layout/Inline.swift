@@ -15,7 +15,7 @@ private func startsTextFragment(_ left: InlineText?, _ right: InlineText?) -> Bo
         left.baselineRoot === right.baselineRoot, left.box.spacing == right.box.spacing,
         left.box.spacing.letter == 0,
         left.box.fontCascade.spaceKerning === right.box.fontCascade.spaceKerning,
-        left.box.color == right.box.color
+        left.box.textInk == right.box.textInk
     else { return true }
     return false
 }
@@ -851,6 +851,10 @@ private struct InlineLineAccumulator {
     /// The measured advance of `items`. Keeping this incrementally avoids
     /// rescanning and reshaping every preceding run when adding a word.
     var used = 0.0
+    /// The text each fragment clips its background to, and the current fragment of each inline.
+    private var fragmentText: [[DrawCommand]] = []
+    private var textFragments: [ObjectIdentifier: Int] = [:]
+    private var clipsBackgroundsToText: Bool { !fragmentText.isEmpty }
 
     init(engine: Engine, container: Box, y: Double, width: Double, floats: Engine.FloatContext?) {
         self.engine = engine
@@ -1133,7 +1137,15 @@ private struct InlineLineAccumulator {
             }
             if reason != .end { updateSpan() }
         }
-        if reason == .end { transition(to: []) }
+        if reason == .end {
+            transition(to: [])
+            if clipsBackgroundsToText {
+                container.lines = container.lines.map { $0.fillingTextMasks(from: fragmentText) }
+                if let lines = container.ellipsized?.lines {
+                    container.ellipsized?.lines = lines.map { $0.fillingTextMasks(from: fragmentText) }
+                }
+            }
+        }
     }
 
     private mutating func paintPending() {
@@ -1464,7 +1476,7 @@ private struct InlineLineAccumulator {
                     let command = DrawCommand.text(
                         run,
                         font,
-                        box.visitedInk ?? box.color,
+                        box.textInk,
                         origin: origin,
                         spacing: spacing
                     )
@@ -1503,6 +1515,17 @@ private struct InlineLineAccumulator {
                     baseline: baseline,
                     width: itemWidth
                 )
+                if visibleGroup {
+                    let ink = container.lines[shadowStart...].map(\.opaqueSilhouette)
+                    for stroke in ink {
+                        if case .fill = stroke { container.textStrokes.append(stroke) }
+                    }
+                    var ancestor = clipsBackgroundsToText ? context : nil
+                    while let inline = ancestor {
+                        if let id = textFragments[ObjectIdentifier(inline.box)] { fragmentText[id] += ink }
+                        ancestor = inline.parent
+                    }
+                }
                 if let shadows = box.textShadows {
                     // CSS Text Decoration §4: shadows lie beneath the text and
                     // its decorations. Glyph shapes cast them at full strength,
@@ -1531,6 +1554,14 @@ private struct InlineLineAccumulator {
                 let itemWidth = measure(item)
                 let outerTop = position.group.offset + position.top
                 box.frame.origin = CGPoint(x: x + box.margin.left, y: outerTop + box.margin.top)
+                var ancestor = clipsBackgroundsToText ? item.contextBefore : nil
+                while let inline = ancestor {
+                    if let id = textFragments[ObjectIdentifier(inline.box)] {
+                        let local = box.positionedFrame(at: .zero, parentSize: container.frame.size)
+                        fragmentText[id] += box.textSilhouettes(at: box.scrolledContent(in: local).origin)
+                    }
+                    ancestor = inline.parent
+                }
                 if let owner = cachedInteractionOwner(for: box.node) {
                     container.interactionFragments.append((box.frame, owner))
                 }
@@ -1582,12 +1613,19 @@ private struct InlineLineAccumulator {
         let space = PaintSpace(scale: engine.scale)
         let painted = rect.offsetBy(dx: shift, dy: 0)
         let radii = box.cornerRadii(in: painted.size, slice: slice)
+        // The text of this fragment follows its background.
+        let fragment = fragmentText.count
+        if box["background-clip"].lowercased().contains("text") {
+            fragmentText.append([])
+            textFragments[ObjectIdentifier(box)] = fragment
+        }
         engine.paintBackground(
             box,
             rect: painted,
             in: space,
             radii: radii,
             slice: slice,
+            textMask: { GroupMask(commands: [], bounds: $0, clip: $0, fragment: fragment) },
             commands: &container.lines
         )
         let bounds = space.snapped(painted)
@@ -1684,7 +1722,7 @@ private struct InlineLineAccumulator {
             .text(
                 "…",
                 markerFont,
-                container.color,
+                container.textInk,
                 origin: CGPoint(x: x, y: baseline),
                 spacing: container.spacing
             )
@@ -2025,9 +2063,31 @@ extension Box {
     }
 }
 
+extension Box {
+    /// Compatibility §5.3.2: glyphs use the fill color, which follows `color` initially.
+    var textInk: Color {
+        let value = self["-webkit-text-fill-color"]
+        if !value.isEmpty, value.lowercased() != "currentcolor", let fill = parseColor(value) { return fill }
+        return visitedInk ?? color
+    }
+}
+
 extension DrawCommand {
+    fileprivate func fillingTextMasks(from text: [[DrawCommand]]) -> DrawCommand {
+        guard case .group(let bounds, var effects, let commands) = self else { return self }
+        if let id = effects.mask?.fragment {
+            effects.mask?.commands = text[id]
+            effects.mask?.fragment = nil
+        }
+        return .group(
+            bounds: bounds,
+            effects: effects,
+            commands: commands.map { $0.fillingTextMasks(from: text) }
+        )
+    }
+
     /// The command with opaque ink, so its shape casts a full-strength shadow.
-    fileprivate var opaqueSilhouette: DrawCommand {
+    var opaqueSilhouette: DrawCommand {
         switch self {
         case .text(let text, let font, var color, let origin, let spacing):
             color.w = 1

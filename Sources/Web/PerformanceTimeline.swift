@@ -1,12 +1,19 @@
 import DOM
 import Foundation
 import JavaScript
+import Layout
 import Networking
 
 /// The buffer is in insertion order. Named measures resolve the last mark
 /// recorded, even when explicit start times would put a different mark last.
 final class PerformanceTimeline {
-    private enum Kind: String, CaseIterable { case mark, measure, navigation, resource }
+    /// In the alphabetical order of `supportedEntryTypes`.
+    private enum Kind: String, CaseIterable {
+        case mark, measure, navigation, paint, resource
+        case visibilityState = "visibility-state"
+
+        var isWindowOnly: Bool { [.navigation, .paint, .visibilityState].contains(self) }
+    }
     private typealias Record = (value: Entry, object: JSObject)
 
     /// Timing snapshot for a completed resource fetch.
@@ -334,6 +341,10 @@ final class PerformanceTimeline {
     private let measurePrototype: JSObject
     private var resourcePrototype: JSObject?
     private var navigationPrototype: JSObject?
+    private var paintPrototype: JSObject?
+    private var visibilityPrototype: JSObject?
+    private var awaitsFirstPaint = true
+    private var awaitsContentfulPaint = true
     private let observerCallback = JSHostSlot("callback")
     // Registration keeps the JS observer alive and establishes delivery order.
     private var observers: [(object: JSObject, state: Observer)] = []
@@ -348,7 +359,7 @@ final class PerformanceTimeline {
     ) {
         self.context = context
         self.timers = timers
-        supportedTypes = Kind.allCases.filter { isWindow || $0 != .navigation }
+        supportedTypes = Kind.allCases.filter { isWindow || !$0.isWindowOnly }
         self.events = events
         self.clock = clock
         self.isWindow = isWindow
@@ -361,7 +372,7 @@ final class PerformanceTimeline {
                 let entry = try Entry.read(receiver)
                 guard let context, case .object(let object) = receiver else { return .undefined }
                 let result = try entry.json(in: context)
-                if entry.navigation == nil && entry.resource == nil { result["detail"] = detail[object] }
+                if entry.kind == .mark || entry.kind == .measure { result["detail"] = detail[object] }
                 return .object(result)
             }
         }
@@ -384,6 +395,10 @@ final class PerformanceTimeline {
                 fields: NavigationTiming.navigationFields,
                 isNavigation: true
             )
+            paintPrototype =
+                context.installHostInterface("PerformancePaintTiming", inheriting: entryPrototype) { _ in }
+            visibilityPrototype =
+                context.installHostInterface("VisibilityStateEntry", inheriting: entryPrototype) { _ in }
         }
         installPerformance(inheriting: events.targetPrototype)
         installPerformanceObserver()
@@ -663,6 +678,41 @@ final class PerformanceTimeline {
     func queueNavigationEntry() {
         guard let record = entries.first, record.value.kind == .navigation else { return }
         notifyObservers(of: record.value, object: record.object)
+    }
+
+    /// W3C Paint Timing: the first frame that shows anything, and the first
+    /// that shows text or an image of this document. Embedded documents
+    /// report their own content.
+    func didPresent(_ result: LayoutResult) {
+        guard awaitsContentfulPaint, let paintPrototype else { return }
+        let painted = result.displayList.paintedContent
+        guard !painted.isEmpty else { return }
+        let time = clock.currentTime
+        if awaitsFirstPaint {
+            awaitsFirstPaint = false
+            record(Entry(.paint, name: "first-paint", start: time), prototype: paintPrototype)
+        }
+        let embedded = result.embeddedDisplayLists.reduce(0) { $0 + $1.paintedContent.contentCount }
+        guard painted.contentCount > embedded else { return }
+        awaitsContentfulPaint = false
+        record(Entry(.paint, name: "first-contentful-paint", start: time), prototype: paintPrototype)
+    }
+
+    /// HTML records the initial state at the time origin, then every change.
+    func recordVisibility(hidden: Bool, at time: Double? = nil) {
+        guard let visibilityPrototype else { return }
+        let state = hidden ? "hidden" : "visible"
+        record(
+            Entry(.visibilityState, name: state, start: time ?? clock.currentTime),
+            prototype: visibilityPrototype
+        )
+    }
+
+    private func record(_ entry: Entry, prototype: JSObject) {
+        let object = context.makeHostObject(prototype: prototype)
+        object.hostState = entry
+        entries.append((entry, object))
+        notifyObservers(of: entry, object: object)
     }
 
     private static func installDetail(_ interface: JSHostInterface, kind: Kind, detail: JSHostSlot) {

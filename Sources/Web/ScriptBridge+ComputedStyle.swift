@@ -107,6 +107,9 @@ extension ScriptBridge {
         if property == "-webkit-box-decoration-break" {
             return cssOMValue("box-decoration-break", in: style)
         }
+        if property.hasPrefix("-webkit-background-") {
+            return cssOMValue(String(property.dropFirst("-webkit-".count)), in: style)
+        }
         let value = style[canonicalCSSProperty(property)] ?? cssOMInitialValues[property] ?? ""
         // Simplify math whose result is already absolute without forcing layout.
         // Expressions with percentages or other context-dependent units still
@@ -135,6 +138,7 @@ extension ScriptBridge {
 /// Initial values from each property's definition table. The pinned Webref
 /// snapshot carries syntax only, so properties scripts commonly test are listed here.
 private let cssOMInitialValues = [
+    "-webkit-text-fill-color": "currentcolor",
     "animation-name": "none",
     "animation-duration": "0s",
     "animation-delay": "0s",
@@ -145,6 +149,7 @@ private let cssOMInitialValues = [
     "animation-timing-function": "ease",
     "backdrop-filter": "none",
     "backface-visibility": "visible",
+    "background-clip": "border-box",
     "background-image": "none",
     "box-decoration-break": "slice",
     "box-shadow": "none",

@@ -646,7 +646,7 @@ import Testing
 
         let outer = StyleSheet(
             """
-            h2.item { color: navy; border-top-width: 2px !important; }
+            h2.item { color: navy; border-top-width: 2px !important; padding-top: revert-rule; }
             """,
             viewportWidth: 800
         )
@@ -662,6 +662,7 @@ import Testing
         let scoped = outer.withShadowSheets([ObjectIdentifier(shadow): inner])
 
         // Normal outer declaration overrides inner ::slotted(); inner !important overrides outer !important.
+        // An outer revert-rule continues with the inner rules.
         let headingStyle = scoped.style(for: heading)
         #expect(headingStyle["color"] == "navy")
         #expect(headingStyle["padding-left"] == "8px")
@@ -713,7 +714,8 @@ import Testing
             x-card::part(action primary) { color: green; margin-top: 10px !important; }
             x-card::part(action):hover { opacity: 0.7; }
             x-card::part(action):focus-visible { outline-width: 3px; }
-            x-card::part(outer-badge) { color: purple; }
+            x-card::part(outer-badge) { color: purple; padding-top: 5px; }
+            x-card::part(outer-badge) { color: revert-rule; padding-top: revert-layer; }
             x-card::part(missing) { color: orange; }
             """,
             viewportWidth: 800
@@ -722,7 +724,7 @@ import Testing
             "button { color: blue; margin-top: 2px !important; }",
             viewportWidth: 800
         )
-        let innerShadowSheet = StyleSheet("span { color: gray; }", viewportWidth: 800)
+        let innerShadowSheet = StyleSheet("span { color: gray; padding-top: 1px; }", viewportWidth: 800)
         let scoped = docSheet.withShadowSheets([
             ObjectIdentifier(outerShadow): outerShadowSheet,
             ObjectIdentifier(innerShadow): innerShadowSheet,
@@ -733,7 +735,9 @@ import Testing
         #expect(buttonStyle["color"] == "green")
         #expect(buttonStyle["margin-top"] == "2px")
         #expect(buttonStyle["opacity"] == nil)
+        // revert-rule stays with the other ::part() rule; revert-layer leaves the outer context.
         #expect(scoped.style(for: badge)["color"] == "purple")
+        #expect(scoped.style(for: badge)["padding-top"] == "1px")
 
         var actions = scoped.userActionMatcher(in: document)
         actionButton.userActionState = [.hover, .focusVisible]

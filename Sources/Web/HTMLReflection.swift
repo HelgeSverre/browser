@@ -81,11 +81,62 @@ extension ScriptBridge {
         )
     }
 
+    /// A boolean property over an enumerated attribute whose missing value depends on the element.
+    private func reflectState(
+        _ name: String,
+        on: String,
+        off: String,
+        kind: WebInterface,
+        prototype: JSHostInterface,
+        state: @escaping (Node) -> Bool
+    ) {
+        prototype.accessor(
+            name,
+            get: { [weak self] receiver in
+                guard let self else { return .undefined }
+                return .boolean(state(try wrappedElement(receiver, as: kind)))
+            },
+            set: { [weak self] receiver, value in
+                guard let self else { return }
+                let node = try wrappedElement(receiver, as: kind)
+                node.setAttribute(name, value: value.isTruthy ? on : off)
+                attributeDidChange(name, on: node)
+            }
+        )
+    }
+
     func installGlobalAttributes(_ prototype: JSHostInterface) {
         let kind = WebInterface.webHTMLElement
         for name in ["title", "lang", "accessKey"] { reflectString(name, on: prototype, kind: kind) }
         for name in ["inert", "autofocus"] { reflectBoolean(name, on: prototype, kind: kind) }
         reflectKeywords("dir", ["ltr", "rtl", "auto"], on: prototype, kind: kind)
+        reflectState("translate", on: "yes", off: "no", kind: kind, prototype: prototype) { node in
+            for ancestor in sequence(first: node, next: \.parent) {
+                switch ancestor["translate"]?.asciiLowercased {
+                case "", "yes": return true
+                case "no": return false
+                default: continue
+                }
+            }
+            return true
+        }
+        reflectState("spellcheck", on: "true", off: "false", kind: kind, prototype: prototype) { node in
+            for ancestor in sequence(first: node, next: \.parent) {
+                switch ancestor["spellcheck"]?.asciiLowercased {
+                case "", "true": return true
+                case "false": return false
+                default: continue
+                }
+            }
+            return true
+        }
+        reflectState("draggable", on: "true", off: "false", kind: kind, prototype: prototype) { node in
+            switch node["draggable"]?.asciiLowercased {
+            case "true": true
+            case "false": false
+            default: node.tag == "img" || (node.tag == "a" && node["href"] != nil)
+            }
+        }
         reflectKeywords(
             "inputMode",
             ["none", "text", "tel", "url", "email", "numeric", "decimal", "search"],

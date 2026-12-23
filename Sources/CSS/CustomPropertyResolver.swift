@@ -18,6 +18,8 @@ struct CustomPropertyResolver {
     private let values: [String: String]
     private let inherited: [String: String]
     private let registrations: [String: PropertyRegistration]
+    /// Finds the declaration below the current one when a substitution produces a keyword such as `revert`.
+    private let rollBack: (String, CSSWideKeyword) -> Declaration?
     private var states: [String: State] = [:]
     private var pending: [String] = []
 
@@ -25,12 +27,14 @@ struct CustomPropertyResolver {
         values: [String: String],
         inherited: [String: String] = [:],
         registrations: [String: PropertyRegistration] = [:],
-        environment: CSSLength.Environment = .init()
+        environment: CSSLength.Environment = .init(),
+        rollBack: @escaping (String, CSSWideKeyword) -> Declaration? = { _, _ in nil }
     ) {
         self.environment = environment
         self.values = values
         self.inherited = inherited
         self.registrations = registrations
+        self.rollBack = rollBack
     }
 
     mutating func resolve(_ name: String) -> String? {
@@ -62,6 +66,22 @@ struct CustomPropertyResolver {
 
         var root: Int?
         var replacement = substitute(value, cycleStart: &root)
+        var keyword = replacement.flatMap(CSSWideKeyword.init(substituted:))
+        while let current = keyword, root == nil {
+            keyword = nil
+            switch current {
+            case .inherit: replacement = inherited[name]
+            case .initial: replacement = registrations[name]?.initialValue
+            case .unset: replacement = unsetValue(of: name)
+            case .revert, .revertLayer, .revertRule:
+                guard let next = rollBack(name, current) else {
+                    replacement = unsetValue(of: name)
+                    break
+                }
+                replacement = substitute(next.value, cycleStart: &root)
+                keyword = replacement.flatMap(CSSWideKeyword.init(substituted:))
+            }
+        }
         if let root, root < index {
             cycleStart = min(cycleStart ?? root, root)
             return nil
@@ -94,6 +114,11 @@ struct CustomPropertyResolver {
         }
         pending.removeSubrange(index...)
         return replacement
+    }
+
+    private func unsetValue(of name: String) -> String? {
+        let registration = registrations[name]
+        return (registration?.inherits == false ? nil : inherited[name]) ?? registration?.initialValue
     }
 
     private mutating func substitute(_ value: String, cycleStart: inout Int?) -> String? {

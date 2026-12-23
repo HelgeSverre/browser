@@ -357,7 +357,7 @@ final class TextControlGeometry {
             let top = origin.y + line.top
             guard top < bounds.maxY, top + height > bounds.minY else { continue }
             let baselineOrigin = CGPoint(x: origin.x, y: top + baseline)
-            let color = showsPlaceholder ? placeholderColor : box.color
+            let color = showsPlaceholder ? placeholderColor : box.textInk
             let highlights = selected.map(line.selectedIntervals) ?? []
             let rects = highlights.map {
                 CGRect(

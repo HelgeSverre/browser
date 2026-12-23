@@ -74,7 +74,7 @@ final class SelectionPaint {
                     painted.append(
                         .group(
                             bounds: translated.union(content.backgroundBounds),
-                            effects: effects,
+                            effects: effects.offset(origin, snappingFillYTo: scale),
                             commands: content.commands
                         )
                     )

@@ -166,6 +166,7 @@ final class FrameNavigation {
                 child.permissions = permissions
                 child.setWindowMetrics(windowMetrics, fromHost: windowMetricsFromHost)
                 if let charset = content.charset { child.document.documentCharset = charset }
+                child.document.documentLastModified = response.lastModified?.timeIntervalSince1970
                 let hints = policy.network?.clientHints ?? .navigation
                 let hintContainer = hints.policy?.container(
                     allow: allow,

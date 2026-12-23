@@ -93,6 +93,8 @@ final class NodeInterfaces {
             )
         }
         document = documentInterface.prototype
+        // HTML §3.1.1 keeps the older name for the same interface.
+        context.installGlobalAlias("HTMLDocument", for: document)
         bridge.installDocumentForms(documentInterface)
         bridge.installDocumentScripts(documentInterface)
         bridge.installDocumentPrototype(documentInterface)

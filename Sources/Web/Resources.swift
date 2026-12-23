@@ -65,9 +65,10 @@ struct Resources: Sendable {
         try await fetch(references, resolving: { Self.resolve($0, relativeTo: base) }, using: request)
     }
 
-    func fetchImages(_ references: Set<ImageResource<String>>) async throws -> [ImageResource<String>:
-        Response]
-    {
+    func fetchImages(
+        _ references: Set<ImageResource<String>>,
+        referrerPolicy: ReferrerPolicy
+    ) async throws -> [ImageResource<String>: Response] {
         try await fetch(
             references,
             resolving: { source in
@@ -76,7 +77,9 @@ struct Resources: Sendable {
             using: { [self] target in
                 try await load(
                     target.address,
+                    as: .image,
                     inspector: network?.source(.image, from: base),
+                    referrer: (base, referrerPolicy),
                     imageWidth: target.width
                 )
             }
@@ -129,6 +132,7 @@ struct Resources: Sendable {
         try await linkedResource(
             target,
             kind: .font,
+            destination: .font,
             boundary: policy.fontRequestPolicy(cors: credentials != nil),
             credentials: credentials,
             referrer: referrer,
@@ -162,6 +166,7 @@ struct Resources: Sendable {
         return try await linkedResource(
             target,
             kind: .styleSheet,
+            destination: .style,
             boundary: policy.styleSheetPolicy(cors: credentials != nil, nonce: request.nonce),
             credentials: credentials,
             referrer: (request.referrer, request.referrerPolicy),
@@ -175,6 +180,7 @@ struct Resources: Sendable {
     private func linkedResource(
         _ target: URL,
         kind: NetworkLog.Kind,
+        destination: RequestDestination,
         boundary: ResourceRequestPolicy,
         credentials: ScriptCredentials?,
         referrer: (source: URL, policy: ReferrerPolicy),
@@ -191,12 +197,12 @@ struct Resources: Sendable {
         }
         let response = try await load(
             target,
+            as: destination,
             inspector: inspector,
             policy: boundary,
             credentials: target.isWebAddress ? credentials : nil,
             collectTiming: kind == .styleSheet,
             referrer: referrer,
-            defaultAccept: kind == .styleSheet ? Self.styleSheetAccept : nil,
             hints: hints,
             opaqueOrigin: opaqueOrigin,
             credentialless: credentialless
@@ -230,6 +236,7 @@ struct Resources: Sendable {
         guard boundary.allows(url) else { throw BrowserSessionError.policyRejected }
         return try await load(
             url,
+            as: .image,
             inspector: network?.source(.image, from: base),
             policy: boundary,
             referrer: (base, policy.referrerPolicy),
@@ -242,7 +249,7 @@ struct Resources: Sendable {
             let url = URL(string: source, relativeTo: base)?.absoluteURL, policy.allows(url)
         else { throw BrowserSessionError.policyRejected }
         let inspector = network?.source(.other, from: base)
-        return try await load(url, inspector: inspector, policy: policy, audio: true).data
+        return try await load(url, as: .audio, inspector: inspector, policy: policy, audio: true).data
     }
 
     /// Resolves a video source through the document's resource policy. Remote
@@ -254,7 +261,7 @@ struct Resources: Sendable {
             let url = URL(string: source, relativeTo: base)?.absoluteURL, policy.allows(url)
         else { throw BrowserSessionError.policyRejected }
         let inspector = network?.source(.other, from: base)
-        return try await load(url, inspector: inspector, policy: policy, video: true)
+        return try await load(url, as: .video, inspector: inspector, policy: policy, video: true)
     }
 
     func script(
@@ -327,6 +334,7 @@ struct Resources: Sendable {
         }
         return try await load(
             url,
+            as: .script,
             inspector: inspector,
             policy: boundary,
             credentials: kind.corsCredentials(for: url),
@@ -338,6 +346,7 @@ struct Resources: Sendable {
 
     private func load(
         _ url: URL,
+        as destination: RequestDestination,
         inspector: NetworkLog.Source?,
         policy: ResourceRequestPolicy? = nil,
         audio: Bool = false,
@@ -346,7 +355,6 @@ struct Resources: Sendable {
         collectTiming: Bool = false,
         referrer: (source: URL, policy: ReferrerPolicy)? = nil,
         imageWidth: Int? = nil,
-        defaultAccept: String? = nil,
         hints override: ClientHintContext? = nil,
         opaqueOrigin: Bool = false,
         credentialless: Bool = false
@@ -362,7 +370,7 @@ struct Resources: Sendable {
                 credentials: credentials,
                 referrer: referrer.map { RequestReferrer($0.source, policy: $0.policy) },
                 requestPolicy: policy,
-                defaultAccept: defaultAccept,
+                destination: destination,
                 inspector: inspector,
                 clientHints: hints
             )
@@ -382,7 +390,7 @@ struct Resources: Sendable {
                 requestPolicy: policy,
                 referrer: referrer?.source,
                 referrerPolicy: referrer?.policy ?? .strictOriginWhenCrossOrigin,
-                defaultAccept: defaultAccept,
+                destination: destination,
                 inspector: inspector,
                 clientHints: hints,
                 timingForDocument: collectTiming,
@@ -392,9 +400,6 @@ struct Resources: Sendable {
         guard (200..<300).contains(response.status) else { throw URLError(.badServerResponse) }
         return response
     }
-
-    /// Fetch §4.1's destination-specific default for style requests.
-    private static let styleSheetAccept = "text/css,*/*;q=0.1"
 
     private func localResponse(_ url: URL, policy: ResourceRequestPolicy?, audio: Bool, video: Bool) throws
         -> Response
