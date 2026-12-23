@@ -100,7 +100,7 @@ extension JSInterpreter {
         _ object: JSObject,
         _ pattern: JSValue,
         _ flags: JSValue,
-        recordsLegacyMatch: Bool
+        recordsLegacyMatch: Bool = true
     ) throws {
         var source: JSString = ""
         if case .undefined = pattern {} else { source = try toJSString(pattern) }
