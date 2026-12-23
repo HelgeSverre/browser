@@ -32,9 +32,12 @@ The login comes from the address, then from this launch, then from the saved one
 
 [#1597](https://github.com/HelgeSverre/browser/issues/1597) replaces that backend. It also covers two checks that are missing on purpose until then: every FTPS certificate and every SSH host key is accepted.
 
+## Links in other applications
+
+The app bundle declares all four schemes. macOS sends a link here at once if no other application claims its scheme. For the rest, such as `ftp`, the user chooses **Set as Default for FTP and SFTP Links…**, which asks for each scheme that does not open here yet.
+
 ## Left out
 
 - Uploading, renaming and deleting.
 - SSH keys and agents, and servers without AES-GCM or Curve25519.
 - Active mode, and FTP servers that insist on resuming the control connection's TLS session for data.
-- Registering the schemes with macOS, so links in other applications do not open here.

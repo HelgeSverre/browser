@@ -40,4 +40,25 @@ extension ViewportTests {
             #expect(tab.title == "Index of 127.0.0.1/")
         }
     }
+
+    @Test func aFileServerAddressFromAnotherApplicationOpensDuringAndAfterLaunch() async throws {
+        let profile = UserProfile()
+        let login = ServerLogin(user: "name", password: "secret")
+        try await withFTPServer(files: ["docs/notes.txt": Data("Hello".utf8)], login: login) { server in
+            let address = try #require(FileServerAddress(server))
+            profile.credentials.update { $0.save(login, for: address.server) }
+            let browser = makeBrowser(serving: [], profile: profile)
+            defer { for tab in browser.tabs { tab.close() } }
+            browser.application(NSApplication.shared, open: [server])
+            browser.openInitialWindows(address: nil)
+            let window = try #require(browser.windows.first)
+            await settle(try #require(window.selectedTab))
+            #expect(browser.tabs.map(\.current) == [server])
+
+            let directory = server.appending(path: "docs/")
+            browser.application(NSApplication.shared, open: [directory])
+            await settle(try #require(window.selectedTab))
+            #expect(browser.tabs.map(\.current) == [server, directory])
+        }
+    }
 }

@@ -55,6 +55,11 @@ final class Browser: NSObject, NSApplicationDelegate {
             title: "Set as Default for Gemini Links…",
             action: #selector(setAsDefaultGeminiBrowser(_:))
         ),
+        MenuCommand(
+            menu: .app,
+            title: "Set as Default for FTP and SFTP Links…",
+            action: #selector(setAsDefaultFileServerBrowser(_:))
+        ),
         .separator(in: .app),
         MenuCommand(menu: .file, title: "New Window", action: #selector(newBrowserWindow(_:)), key: "n"),
     ]

@@ -1,7 +1,8 @@
 import AppKit
+import Networking
 
-/// Making this application the one that opens web addresses, and separately Gopher and Gemini
-/// addresses.
+/// Making this application the one that opens web addresses, and separately Gopher, Gemini and file
+/// server addresses.
 extension Browser: NSMenuItemValidation {
     /// Whether macOS sends addresses with `scheme` to this application. Launch Services remembers an
     /// identifier, so another copy of the same bundle counts.
@@ -11,6 +12,8 @@ extension Browser: NSMenuItemValidation {
         else { return false }
         return Bundle(url: handler)?.bundleIdentifier == identifier
     }
+
+    private static let fileServerSchemes = FileServerAddress.Service.allCases.map(\.rawValue)
 
     private static var isDefaultBrowser: Bool {
         opensAddresses(with: "http") && opensAddresses(with: "https")
@@ -22,7 +25,7 @@ extension Browser: NSMenuItemValidation {
         Self.requestAddresses(with: ["http", "https"])
     }
 
-    /// Gopher and Gemini are choices of their own: another application may open those links for someone
+    /// Each of these is a choice of its own: another application may open those links for someone
     /// who browses the web here, and declining one leaves the others as they are.
     @objc func setAsDefaultGopherBrowser(_ sender: Any?) {
         Self.requestAddresses(with: ["gopher"])
@@ -32,9 +35,13 @@ extension Browser: NSMenuItemValidation {
         Self.requestAddresses(with: ["gemini"])
     }
 
+    @objc func setAsDefaultFileServerBrowser(_ sender: Any?) {
+        Self.requestAddresses(with: Self.fileServerSchemes)
+    }
+
     private static func requestAddresses(with schemes: [String]) {
         Task {
-            // Confirming one scheme can settle both, and a second request would ask again.
+            // Confirming one scheme can settle others, and another request would ask again.
             for scheme in schemes where !opensAddresses(with: scheme) {
                 do {
                     try await NSWorkspace.shared.setDefaultApplication(
@@ -55,6 +62,8 @@ extension Browser: NSMenuItemValidation {
         case #selector(setAsDefaultBrowser(_:)): isDefault = Self.isDefaultBrowser
         case #selector(setAsDefaultGopherBrowser(_:)): isDefault = Self.opensAddresses(with: "gopher")
         case #selector(setAsDefaultGeminiBrowser(_:)): isDefault = Self.opensAddresses(with: "gemini")
+        case #selector(setAsDefaultFileServerBrowser(_:)):
+            isDefault = Self.fileServerSchemes.allSatisfy { Self.opensAddresses(with: $0) }
         default: return true
         }
         item.state = isDefault ? .on : .off
