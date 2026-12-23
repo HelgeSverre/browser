@@ -26,6 +26,24 @@ struct ViewportInput {
         return false
     }
 
+    /// This move, holding the waiting move that it replaces as an earlier sample.
+    func replacing(_ earlier: ViewportInput) -> ViewportInput {
+        guard case .document(let input, let selection) = action,
+            case .pointer(.move, let target, let focus, var mouse) = input.action,
+            case .document(let replaced, _) = earlier.action, replaced.documentID == input.documentID,
+            case .pointer(.move, _, _, var sample) = replaced.action
+        else { return self }
+        mouse.mergedMoves = sample.mergedMoves
+        sample.mergedMoves = []
+        mouse.mergedMoves.append(sample)
+        var merged = DocumentInput(
+            documentID: input.documentID,
+            action: .pointer(.move, target: target, focus: focus, mouse: mouse)
+        )
+        merged.presentedScroll = input.presentedScroll
+        return ViewportInput(action: .document(merged, selection), disposition: disposition)
+    }
+
     var changesFocus: Bool {
         guard case .document(let input, _) = action else { return false }
         return switch input.action {
@@ -57,6 +75,12 @@ extension Frame {
 }
 
 extension NSEvent {
+    /// When the input happened. AppKit counts from startup and gives made-up events a time of zero.
+    private var instant: ContinuousClock.Instant? {
+        guard timestamp > 0 else { return nil }
+        return .now - .seconds(max(0, ProcessInfo.processInfo.systemUptime - timestamp))
+    }
+
     private var webModifiers: DOMEventModifiers {
         var result = DOMEventModifiers()
         result.metaKey = modifierFlags.contains(.command)
@@ -73,6 +97,7 @@ extension NSEvent {
         details.clientY = point.y
         details.screenX = point.x
         details.screenY = point.y
+        details.time = instant
         switch type {
         case .leftMouseDown, .leftMouseUp, .otherMouseDown, .otherMouseUp:
             details.button = buttonNumber == 2 ? 1 : 0
@@ -109,6 +134,7 @@ extension NSEvent {
             }
         var details = KeyboardEventDetails(key: names.0, code: names.1)
         details.isRepeat = isARepeat
+        details.time = instant
         details.modifiers = webModifiers
         return details
     }

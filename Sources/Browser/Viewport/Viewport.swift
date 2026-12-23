@@ -752,7 +752,7 @@ final class Viewport: NSView, NSMenuItemValidation {
                 scroll(by: delta.dy)
                 if frame.hasWheelListeners {
                     let cssPoint = scale.cssPoint(for: point)
-                    var mouse = event.mouseDetails(at: cssPoint)
+                    var mouse = mouseDetails(of: event, at: cssPoint)
                     if let hit { mouse = hit.mouse(mouse) }
                     let wheel = WheelEventDetails(deltaX: delta.dx, deltaY: delta.dy)
                     enqueue(
@@ -763,7 +763,7 @@ final class Viewport: NSView, NSMenuItemValidation {
                 return
             }
             let cssPoint = scale.cssPoint(for: point)
-            var mouse = event.mouseDetails(at: cssPoint)
+            var mouse = mouseDetails(of: event, at: cssPoint)
             if let hit { mouse = hit.mouse(mouse) }
             let wheel = WheelEventDetails(deltaX: delta.dx, deltaY: delta.dy)
             let targetDoc = hit?.documentID ?? frame.documentID
@@ -826,7 +826,7 @@ final class Viewport: NSView, NSMenuItemValidation {
             inputs.insert(event, at: index)
             defaultIndex = index + 1
         } else if event.isMove, inputs.last?.isMove == true {
-            inputs[inputs.count - 1] = event
+            inputs[inputs.count - 1] = event.replacing(inputs[inputs.count - 1])
         } else {
             inputs.append(event)
         }
@@ -846,6 +846,7 @@ final class Viewport: NSView, NSMenuItemValidation {
         scroller.trackEdge(at: nil)
         var mouse = pointer ?? MouseEventDetails()
         mouse.buttons = 0
+        mouse.time = nil
         pointer = nil
         hoveredTargetID = nil
         linkHover = nil
@@ -872,11 +873,13 @@ final class Viewport: NSView, NSMenuItemValidation {
         }
         guard let window, let frame = frameData else { return }
         updateFocusOverlay(in: frame)
-        let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        let location = window.mouseLocationOutsideOfEventStream
+        let point = convert(location, from: nil)
         guard bounds.contains(point) else { return }
         var mouse = MouseEventDetails()
         mouse.clientX = point.x
         mouse.clientY = point.y
+        setScreenPosition(of: &mouse, from: location)
         pointer = mouse
         updatePointer(in: frame, previous: nil)
     }
@@ -884,7 +887,7 @@ final class Viewport: NSView, NSMenuItemValidation {
     override func mouseExited(with event: NSEvent) {
         scroller.trackEdge(at: nil)
         NSCursor.arrow.set()
-        let mouse = event.mouseDetails(at: convert(event.locationInWindow, from: nil))
+        let mouse = mouseDetails(of: event, at: convert(event.locationInWindow, from: nil))
         pointer = nil
         hoveredTargetID = nil
         linkHover = nil
@@ -919,9 +922,23 @@ final class Viewport: NSView, NSMenuItemValidation {
         track(event, phase: .up)
     }
 
+    private func mouseDetails(of event: NSEvent, at point: CGPoint) -> MouseEventDetails {
+        var mouse = event.mouseDetails(at: point)
+        setScreenPosition(of: &mouse, from: event.locationInWindow)
+        return mouse
+    }
+
+    /// CSSOM View. `screenX` and `screenY` count from the origin that `window.screenX` uses.
+    private func setScreenPosition(of mouse: inout MouseEventDetails, from windowPoint: CGPoint) {
+        guard let window, let area = webExposedScreenArea, !area.isNull else { return }
+        let point = window.convertPoint(toScreen: windowPoint)
+        mouse.screenX = point.x - area.minX
+        mouse.screenY = area.maxY - point.y
+    }
+
     private func track(_ event: NSEvent, phase: DocumentInput.PointerPhase) {
         let point = convert(event.locationInWindow, from: nil)
-        let rawMouse = event.mouseDetails(at: point)
+        let rawMouse = mouseDetails(of: event, at: point)
         pointer = bounds.contains(point) ? rawMouse : nil
         retargetedPointer = false
         let hit = pointerHit(at: point, in: frameData)
@@ -1002,7 +1019,8 @@ final class Viewport: NSView, NSMenuItemValidation {
         guard isCurrent(frame), !retargetedPointer, hit?.nodeID != hoveredTargetID else { return }
         hoveredTargetID = hit?.nodeID
         retargetedPointer = true
-        let mouse = frame.cssMouse(pointer)
+        var mouse = frame.cssMouse(pointer)
+        mouse.time = nil
         enqueue(
             .pointer(
                 .boundary,

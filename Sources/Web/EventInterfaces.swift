@@ -732,7 +732,12 @@ final class EventInterfaces {
                     targetOrigin: { [weak self] in self?.targetOrigin($0) }
                 )
             case "KeyboardEvent": uiFields.installKeyboard(on: interface, in: context)
-            case "PointerEvent": uiFields.installPointer(on: interface, in: context)
+            case "PointerEvent":
+                uiFields.installPointer(
+                    on: interface,
+                    in: context,
+                    wrap: { [weak self] event in self.map { .object($0.wrap(event)) } ?? .undefined }
+                )
             case "WheelEvent": uiFields.installWheel(on: interface)
             case "CompositionEvent": uiFields.installComposition(on: interface)
             default:

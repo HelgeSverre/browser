@@ -1340,6 +1340,49 @@ struct ViewportTests {
         }
     }
 
+    @Test func pointerInputKeepsItsScreenPositionInFramesAndItsWaitingMoves() async throws {
+        try await withSelectionPage(
+            """
+            <style>body { margin:0; height:200px } iframe { position:absolute; left:30px; top:40px; border:0 }</style>
+            <iframe width=100 height=60 srcdoc="<body style='margin:0;height:60px'><script>
+              onmousedown = e => parent.postMessage([e.clientX, e.clientY, e.screenX, e.screenY], '*');
+            </script>"></iframe>
+            <script>
+              const report = (name, [x, y, left, top]) => {
+                document.title = [name, x, y, left - screenX, top - screenY].join();
+              };
+              onmessage = e => report('frame', e.data);
+              onmousedown = e => report('page', [e.clientX, e.clientY, e.screenX, e.screenY]);
+              onpointermove = e => {
+                document.title = e.getCoalescedEvents().map(move => move.clientX).join();
+              };
+            </script>
+            """
+        ) { viewport, window, _ in
+            var titles: [String] = []
+            viewport.onDocumentUpdate = { if let title = $0.title { titles.append(title) } }
+            for (name, point, local) in [
+                ("page", CGPoint(x: 10, y: 20), CGPoint(x: 10, y: 20)),
+                ("frame", CGPoint(x: 50, y: 70), CGPoint(x: 20, y: 30)),
+            ] {
+                let event = try mouseEvent(.leftMouseDown, in: viewport, at: point)
+                viewport.mouseDown(with: event)
+                viewport.mouseUp(with: try mouseEvent(.leftMouseUp, in: viewport, at: point))
+                try await waitFor { titles.last?.hasPrefix(name) == true }
+                let inWindow = [event.locationInWindow.x, window.frame.height - event.locationInWindow.y]
+                let expected = [local.x, local.y] + inWindow
+                #expect(titles.last == ([name] + expected.map { "\(Int($0))" }).joined(separator: ","))
+            }
+            // All three wait for the page, which gets one event.
+            for x in [3.0, 6, 9] {
+                let event = try mouseEvent(.mouseMoved, in: viewport, at: CGPoint(x: x, y: 5))
+                viewport.mouseMoved(with: event)
+            }
+            await viewport.pageTasks?.value
+            #expect(titles.last == "3,6,9")
+        }
+    }
+
     @Test func staticStylesFollowAStationaryPointerWhenScrolling() async throws {
         let browser = makeBrowser()
         let tab = browser.openTab()

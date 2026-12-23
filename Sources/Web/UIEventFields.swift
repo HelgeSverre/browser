@@ -311,7 +311,11 @@ struct UIEventFields {
         }
     }
 
-    func installPointer(on interface: JSHostInterface, in context: JSContext) {
+    func installPointer(
+        on interface: JSHostInterface,
+        in context: JSContext,
+        wrap: @escaping (DOMEvent) -> JSValue
+    ) {
         func pointer(_ receiver: JSValue) throws -> PointerEventDetails {
             guard case .object(let object) = receiver, let pointer = (object.hostState as? DOMEvent)?.pointer
             else { throw JSError.type("Expected a PointerEvent") }
@@ -329,12 +333,17 @@ struct UIEventFields {
         interface.getter("azimuthAngle") { .number(try pointer($0).azimuthAngle) }
         interface.getter("pointerType") { .string(try pointer($0).pointerType) }
         interface.getter("isPrimary") { .boolean(try pointer($0).isPrimary) }
-        // The host reports no coalesced or predicted samples.
-        for name in ["getCoalescedEvents", "getPredictedEvents"] {
-            interface.method(name, length: 0) { [weak context] receiver, _ in
-                _ = try pointer(receiver)
-                return try context?.makeArray([]) ?? .undefined
+        interface.method("getCoalescedEvents", length: 0) { [weak context] receiver, _ in
+            _ = try pointer(receiver)
+            guard case .object(let object) = receiver, let event = object.hostState as? DOMEvent else {
+                return .undefined
             }
+            return try context?.makeArray(event.coalescedEvents().map(wrap)) ?? .undefined
+        }
+        // The host predicts no samples.
+        interface.method("getPredictedEvents", length: 0) { [weak context] receiver, _ in
+            _ = try pointer(receiver)
+            return try context?.makeArray([]) ?? .undefined
         }
     }
 

@@ -322,6 +322,7 @@ final class DocumentInteraction {
             var details = details
             if focused?.markedTextRange != nil { details.isComposing = true }
             event.keyboard = details
+            if let time = details.time { event.created = time }
             notifyActivation?(action)
             result.canceled = try !target.dispatchEvent(event)
             let pressed = keyboardPress.first
@@ -381,6 +382,7 @@ final class DocumentInteraction {
             event.composed = true
             event.mouse = details
             event.wheel = wheel
+            if let time = details.time { event.created = time }
             let hasWheelListener = target.hasEventListenersOnPath(for: event)
             result.canceled = try !target.dispatchEvent(event)
             if !result.canceled && !hasWheelListener {
@@ -388,6 +390,7 @@ final class DocumentInteraction {
                 legacy.composed = true
                 legacy.mouse = details
                 legacy.wheel = wheel
+                legacy.created = event.created
                 result.canceled = try !target.dispatchEvent(legacy)
             }
         case .pointer(let phase, let id, let focusID, let rawMouse):
@@ -397,6 +400,15 @@ final class DocumentInteraction {
                 mouse.screenY = mouse.clientY
             }
             if phase == .move {
+                var sampled = lastPointerLocation
+                for index in mouse.mergedMoves.indices {
+                    let sample = mouse.mergedMoves[index]
+                    if let sampled {
+                        mouse.mergedMoves[index].movementX = sample.clientX - sampled.x
+                        mouse.mergedMoves[index].movementY = sample.clientY - sampled.y
+                    }
+                    sampled = CGPoint(x: sample.clientX, y: sample.clientY)
+                }
                 if let previous = lastPointerLocation {
                     mouse.movementX = mouse.clientX - previous.x
                     mouse.movementY = mouse.clientY - previous.y
@@ -482,7 +494,7 @@ final class DocumentInteraction {
                     !common.excludedFromInteraction, common.flatTreeElementAncestors.last?.parent === document
                 {
                     if let list, let start = original.path.first {
-                        if try send("click", to: common, mouse: mouse), allowed {
+                        if try sendClick("click", to: common, mouse: mouse, byPointer: true), allowed {
                             try listBox.click(
                                 from: start,
                                 to: target,
@@ -492,7 +504,7 @@ final class DocumentInteraction {
                             )
                         }
                     } else {
-                        let activation = try click(common, mouse: mouse)
+                        let activation = try click(common, mouse: mouse, byPointer: true)
                         if activation.allowed, common.tag == "video",
                             try videoControlAction?(common, CGPoint(x: mouse.clientX, y: mouse.clientY))
                                 == true
@@ -534,7 +546,8 @@ final class DocumentInteraction {
             if !button.isDisabledFormControl, !key.isRepeat {
                 var mouse = MouseEventDetails()
                 mouse.modifiers = key.modifiers
-                _ = try send("click", to: button, mouse: mouse)
+                mouse.time = key.time
+                try sendClick("click", to: button, mouse: mouse, byPointer: false)
             }
             return true
         }
@@ -572,11 +585,12 @@ final class DocumentInteraction {
         return pendingChanges
     }
 
-    private func click(_ node: Node, mouse: MouseEventDetails) throws -> (
+    private func click(_ node: Node, mouse: MouseEventDetails, byPointer: Bool) throws -> (
         allowed: Bool, link: ActivatedLink?
     ) {
         let link = node.flatTreeElementAncestors.first { $0.tag == "a" && $0["href"] != nil }
-        guard try send(mouse.button == 0 ? "click" : "auxclick", to: node, mouse: mouse) else {
+        let type = mouse.button == 0 ? "click" : "auxclick"
+        guard try sendClick(type, to: node, mouse: mouse, byPointer: byPointer) else {
             return (false, nil)
         }
         guard let link, let href = link["href"], !link.excludedFromInteraction,
@@ -598,7 +612,7 @@ final class DocumentInteraction {
     }
 
     private func activate(_ node: Node, mouse: MouseEventDetails) throws -> ActivatedLink? {
-        try click(node, mouse: mouse).link
+        try click(node, mouse: mouse, byPointer: false).link
     }
 
     private func releasePress(cancelRange: Bool = true) {
@@ -679,6 +693,7 @@ final class DocumentInteraction {
         }
         var mouse = MouseEventDetails()
         mouse.modifiers = details.modifiers
+        mouse.time = details.time
         result.link = try activate(target, mouse: mouse)
     }
 
@@ -759,13 +774,28 @@ final class DocumentInteraction {
         to target: Node,
         mouse: MouseEventDetails,
         related: Node? = nil,
-        bubbles: Bool = true
+        bubbles: Bool = true,
+        pointer: PointerEventDetails? = nil
     ) throws -> Bool {
         let event = DOMEvent(type: type, bubbles: bubbles, cancelable: bubbles)
         event.composed = type != "mouseenter" && type != "mouseleave"
         event.mouse = mouse
+        event.pointer = pointer
         event.relatedTarget = related
+        if let time = mouse.time { event.created = time }
         return try target.dispatchEvent(event)
+    }
+
+    /// Pointer Events §4.2. A click is a PointerEvent that names the pointer it came from.
+    @discardableResult
+    private func sendClick(
+        _ type: String,
+        to target: Node,
+        mouse: MouseEventDetails,
+        byPointer: Bool
+    ) throws -> Bool {
+        let pointer = byPointer ? pointerCapture.details(buttons: mouse.buttons) : .withoutPointer
+        return try send(type, to: target, mouse: mouse, pointer: pointer)
     }
 
     /// Pointer Events §4.2. Boundary events neither bubble nor cancel, and
@@ -792,6 +822,7 @@ final class DocumentInteraction {
         event.mouse = details
         event.pointer = pointerCapture.details(buttons: mouse.buttons)
         event.relatedTarget = related
+        if let time = mouse.time { event.created = time }
         return try target.dispatchEvent(event)
     }
 }

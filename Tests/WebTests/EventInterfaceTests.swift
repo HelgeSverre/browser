@@ -1376,6 +1376,81 @@ import Testing
         )
     }
 
+    /// Pointer Events §4.2 and §4.3, DOM §2.5.
+    @Test func trustedInputReportsItsPointerItsTimeAndTheMovesItStandsFor() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <button>Act</button><script>
+                  const button = document.querySelector("button"), log = [];
+                  const kind = e => `${e.constructor.name}:${e.pointerId}:${e.pointerType}:${e.isPrimary}`;
+                  for (const type of ["click", "auxclick"])
+                    button.addEventListener(type, e => log.push(`${type}:${kind(e)}:${e.detail}`));
+                  const late = e => log.push(`${e.type}:${performance.now() - e.timeStamp >= 40}`);
+                  for (const type of ["mousedown", "keydown", "wheel"]) addEventListener(type, late);
+                  addEventListener("pointermove", e => {
+                    const all = e.getCoalescedEvents();
+                    log.push(all.map(s => `${s.clientX}+${s.movementX}`).join() + "=" + e.movementX);
+                    log.push(all.every(s => s instanceof PointerEvent && s.isTrusted && s.target === e.target &&
+                      s.pointerId === e.pointerId && !s.bubbles && !s.cancelable));
+                    log.push(all[0] === e.getCoalescedEvents()[0] && all[0].timeStamp <= all.at(-1).timeStamp);
+                  });
+                  addEventListener("pointerup", e => log.push("up" + e.getCoalescedEvents().length));
+                  log.push("made" + new PointerEvent("pointermove").getCoalescedEvents().length);
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        let button = ObjectIdentifier(try #require(page.document.descendants.first { $0.tag == "button" }))
+        func send(_ action: DocumentInput.Action) async throws {
+            let input = DocumentInput(documentID: ObjectIdentifier(page.document), action: action)
+            _ = try await page.runDueTask(session: session, input: input)
+        }
+        func mouse(x: Double = 5, button: Int = 0, buttons: Int = 0) -> MouseEventDetails {
+            var mouse = MouseEventDetails()
+            mouse.clientX = x
+            mouse.button = button
+            mouse.buttons = buttons
+            mouse.detail = 1
+            mouse.time = .now
+            return mouse
+        }
+        func evaluate(_ source: String) async throws {
+            _ = try await page.evaluateConsole(source, in: page.console, session: session)
+        }
+        let down = mouse(buttons: 1)
+        let wheel = mouse()
+        var key = KeyboardEventDetails(key: "Enter", code: "Enter")
+        key.time = .now
+        // The page gets to all three late.
+        try await Task.sleep(for: .milliseconds(50))
+        try await send(.pointer(.down, target: button, focus: button, mouse: down))
+        try await send(.pointer(.up, target: button, focus: button, mouse: mouse()))
+        try await send(.wheel(target: button, mouse: wheel, wheel: WheelEventDetails(deltaY: 1)))
+        try await send(.key(key, down: true))
+        try await send(.pointer(.down, target: button, focus: button, mouse: mouse(button: 1, buttons: 4)))
+        try await send(.pointer(.up, target: button, focus: button, mouse: mouse(button: 1)))
+        try await evaluate("button.click()")
+        var move = mouse(x: 20)
+        move.mergedMoves = [mouse(x: 8), mouse(x: 14)]
+        try await send(.pointer(.move, target: button, focus: nil, mouse: move))
+        try await evaluate("document.title = log.join(' ')")
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title.split(separator: " ") == [
+                "made0",
+                "mousedown:true", "up0", "click:PointerEvent:1:mouse:true:1",
+                "wheel:true",
+                "keydown:true", "click:PointerEvent:-1::false:0",
+                "mousedown:false", "up0", "auxclick:PointerEvent:1:mouse:true:1",
+                "click:PointerEvent:-1::false:0",
+                "8+3,14+6,20+6=15", "true", "true",
+            ]
+        )
+    }
+
     @Test func animationAndTransitionEventsExposeReadOnlyFieldsAndGlobalHandlers() async throws {
         let worker = DedicatedWorkerRuntime()
         let workerHidden = await worker.run(
