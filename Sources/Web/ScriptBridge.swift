@@ -57,6 +57,7 @@ final class ScriptBridge {
     private(set) var isClosed = false
     let performance: PerformanceTimeline
     let trustedTypes: ScriptTrustedTypes
+    let stringLists: DOMStringLists
     private var lastTaskWasMedia = false
     private var preferDueTask = false
     let windowDocument: WindowDocument
@@ -337,6 +338,7 @@ final class ScriptBridge {
         webAssembly = shared.webAssembly
         performance = shared.performance
         trustedTypes = shared.trustedTypes
+        stringLists = shared.stringLists
         trustedTypes.policy = { [weak self] in self?.policy ?? policy }
         trustedTypes.documentURL = { [weak self] in
             self?.location.documentURL.absoluteString ?? url.absoluteString
@@ -411,7 +413,13 @@ final class ScriptBridge {
             )
         }
         installWindowNames()
-        location.install(document: host, window: window, prototype: locationPrototype, in: context)
+        location.install(
+            document: host,
+            window: window,
+            prototype: locationPrototype,
+            stringLists: stringLists,
+            in: context
+        )
         history.install(in: self)
         installDocumentWrites(on: host)
         installDocumentFocus(on: host)
@@ -424,7 +432,17 @@ final class ScriptBridge {
         for type in ["unhandledrejection", "rejectionhandled"] {
             eventListeners.installHandler(type, on: window, target: windowTarget)
         }
+        document.measureDispatch = { [weak performance] event, target in
+            performance?.measureDispatch(of: event, to: target)
+        }
+        performance.resolveURL = { [weak self] in
+            URLRecord.parse($0, base: self?.documentBaseURL)?.href
+        }
+        performance.awaitsPresentation = { [weak clientGeometry] in
+            clientGeometry?.awaitsPresentation ?? false
+        }
         clientGeometry?.didScroll = { [weak self] node in
+            self?.performance.endContentfulPaints()
             guard let self, context.isExecuting || eventListeners.observes("scroll") else { return }
             let target = node ?? document
             guard !pendingScrolls.contains(where: { $0 === target }) else { return }

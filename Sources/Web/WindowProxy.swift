@@ -127,6 +127,14 @@ private final class WindowProxy {
         for (name, field) in LocationComponents.readOnlyFields + [("hash", \.hash)] {
             object.defineThrowingAccessor(name) { .string(try current()[keyPath: field]) }
         }
+        let ancestors = bridge.stringLists.make(
+            { [weak document] in document?.ancestorOrigins ?? [] },
+            in: context
+        )
+        object.defineThrowingAccessor("ancestorOrigins") {
+            _ = try current()
+            return .object(ancestors)
+        }
         object["toString"] = .object(
             context.makeHostFunction("toString", length: 0) { _ in
                 .string(try current().href)

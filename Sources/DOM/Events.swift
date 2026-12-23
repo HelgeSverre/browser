@@ -530,7 +530,10 @@ public class DOMEventTarget {
             event.type == "click" && event.mouse != nil
             ? Node.activationControl(on: path.map(\.current), bubbles: event.bubbles) : nil
         let activation = control.flatMap(Node.InputActivation.init)
+        let node = event.isTrusted ? self as? Node : nil
+        let measured = node.flatMap { ($0.nodeDocument ?? $0).measureDispatch?(event, $0) }
         dispatchListeners(event, path: path)
+        measured?()
         try activation?.finish(canceled: event.defaultPrevented)
         if !event.defaultPrevented, let control {
             if control.tag == "label" {

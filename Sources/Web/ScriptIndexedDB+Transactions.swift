@@ -999,7 +999,7 @@ extension ScriptIndexedDB {
                 let db = try requireDB(receiver)
                 guard let self, let context else { throw JSError.host("Context closed") }
                 return .object(
-                    self.makeStringList(
+                    self.stringLists.make(
                         {
                             if let tx = db.versionchangeTransaction {
                                 return tx.workingSnapshot.objectStoreNames
@@ -1203,7 +1203,7 @@ extension ScriptIndexedDB {
             interface.getter("objectStoreNames") { [weak self, weak context] receiver in
                 let tx = try requireTx(receiver)
                 guard let self, let context else { throw JSError.host("Context closed") }
-                return .object(self.makeStringList({ tx.scope }, in: context))
+                return .object(self.stringLists.make({ tx.scope }, in: context))
             }
             interface.getter("mode") { .string(try requireTx($0).mode.rawValue) }
             interface.getter("durability") { .string(try requireTx($0).durability) }
@@ -1295,7 +1295,7 @@ extension ScriptIndexedDB {
                 let handle = try requireStore(receiver).1
                 guard let self, let context else { throw JSError.host("Context closed") }
                 return .object(
-                    self.makeStringList(
+                    self.stringLists.make(
                         {
                             handle.transaction.workingSnapshot.objectStoreMetadata(named: handle.name)?
                                 .indexNames ?? []

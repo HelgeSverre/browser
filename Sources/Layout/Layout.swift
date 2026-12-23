@@ -74,7 +74,7 @@ public final class LayoutEngine {
     package typealias EmbeddedContentProvider = (ObjectIdentifier, CGSize, Double, ScrollbarStyle) ->
         DisplayList?
 
-    private var engine: Engine
+    private(set) var engine: Engine
     private(set) var root: Box
     private var textIndex: RenderedText?
     private var scrollPorts: [ObjectIdentifier: ScrollPort] = [:]
@@ -1169,7 +1169,7 @@ final class Box {
         }
     }
 
-    private static func cascade(style: [String: String], size fontSize: Double, fonts: FontBook)
+    static func cascade(style: [String: String], size fontSize: Double, fonts: FontBook)
         -> FontCascade
     {
         fonts.cascade(

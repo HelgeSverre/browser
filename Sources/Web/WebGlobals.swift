@@ -13,6 +13,7 @@ enum WebGlobals {
         let performance: PerformanceTimeline
         let navigator: Navigator.Installed
         let trustedTypes: ScriptTrustedTypes
+        let stringLists: DOMStringLists
     }
 
     static func installShared(
@@ -73,7 +74,8 @@ enum WebGlobals {
         ScriptAbortSignal.installTimeout(in: context, events: events, timers: timers)
         ScriptScheduler.install(in: context, events: events, timers: timers)
         ScriptFileReader.install(in: context, events: events, timers: timers, isWindow: isWindow)
-        ScriptIndexedDB.install(in: context, events: events, timers: timers)
+        let stringLists = DOMStringLists(context)
+        ScriptIndexedDB.install(in: context, events: events, timers: timers, stringLists: stringLists)
         ScriptNotifications.install(
             in: context,
             events: events,
@@ -91,7 +93,8 @@ enum WebGlobals {
             webAssembly: webAssembly,
             performance: performance,
             navigator: navigator,
-            trustedTypes: trustedTypes
+            trustedTypes: trustedTypes,
+            stringLists: stringLists
         )
     }
 

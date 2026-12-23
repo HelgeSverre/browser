@@ -1621,6 +1621,7 @@ private let svgPaintProperties: Set<String> = [
 ]
 private let svgPresentationProperties = svgPaintProperties.union([
     "color", "display", "visibility", "opacity",
+    "font-family", "font-size", "font-style", "font-weight", "text-anchor",
 ])
 private let svgViewportProperties = svgPresentationProperties.union(["width", "height"])
 
@@ -1639,7 +1640,7 @@ package func svgPresentationValue(_ raw: String, for name: String) -> String? {
     guard let value = CSSComponentScanner.declarationValue(text, custom: false), !value.important else {
         return nil
     }
-    if name == "width" || name == "height", let number = cssNumber(value.text) {
+    if ["width", "height", "font-size"].contains(name), let number = cssNumber(value.text) {
         return number >= 0 ? value.text + "px" : nil
     }
     return CSSPropertyValue.normalized(value.text, for: name)
@@ -1655,7 +1656,7 @@ let inheritedProperties = svgPaintProperties.union([
     "text-underline-offset", "text-underline-position",
     "word-spacing", "word-break", "overflow-wrap",
     "list-style", "list-style-image", "list-style-position", "list-style-type", "quotes",
-    "image-rendering",
+    "image-rendering", "text-anchor",
 ])
 
 enum CSSWideKeyword: UInt8, Sendable {

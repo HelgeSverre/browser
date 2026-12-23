@@ -9,10 +9,23 @@ import Networking
 final class PerformanceTimeline {
     /// In the alphabetical order of `supportedEntryTypes`.
     private enum Kind: String, CaseIterable {
+        case event
+        case firstInput = "first-input"
+        case largestContentfulPaint = "largest-contentful-paint"
         case mark, measure, navigation, paint, resource
         case visibilityState = "visibility-state"
 
-        var isWindowOnly: Bool { [.navigation, .paint, .visibilityState].contains(self) }
+        var isWindowOnly: Bool { ![.mark, .measure, .resource].contains(self) }
+
+        /// The Timing Entry Names Registry sets how many entries wait for a buffered observer
+        /// when `performance.getEntries()` does not expose the type.
+        var observerBufferSize: Int? {
+            switch self {
+            case .event, .largestContentfulPaint: 150
+            case .firstInput: 1
+            default: nil
+            }
+        }
     }
     private typealias Record = (value: Entry, object: JSObject)
 
@@ -248,6 +261,11 @@ final class PerformanceTimeline {
         var types = Set<Kind>()
         var records: [Record] = []
         var reportDrops = false
+        var durationThreshold = PerformanceTimeline.defaultDurationThreshold
+
+        func accepts(_ entry: Entry) -> Bool {
+            types.contains(entry.kind) && (entry.kind != .event || entry.duration >= durationThreshold)
+        }
 
         func takeRecords() -> [Record] {
             defer { records = [] }
@@ -262,9 +280,21 @@ final class PerformanceTimeline {
         private let measuredDuration: Double
         let navigation: NavigationTiming?
         let resource: ResourceTiming?
+        /// Values of the members that only this kind of entry has.
+        let members: [String: JSValue]
+        private(set) weak var node: Node?
         var duration: Double { navigation?.duration ?? resource?.duration ?? measuredDuration }
 
-        init(_ kind: Kind, name: String, start: Double, duration: Double = 0) {
+        init(
+            _ kind: Kind,
+            name: String,
+            start: Double,
+            duration: Double = 0,
+            members: [String: JSValue] = [:],
+            node: Node? = nil
+        ) {
+            self.members = members
+            self.node = node
             self.kind = kind
             self.name = name
             self.start = start
@@ -274,6 +304,7 @@ final class PerformanceTimeline {
         }
 
         init(_ navigation: NavigationTiming) {
+            members = [:]
             kind = .navigation
             name = navigation.name
             start = 0
@@ -283,6 +314,7 @@ final class PerformanceTimeline {
         }
 
         init(_ resource: ResourceTiming) {
+            members = [:]
             kind = .resource
             name = resource.name
             start = resource.startTime
@@ -297,6 +329,7 @@ final class PerformanceTimeline {
             result["entryType"] = .string(kind.rawValue)
             result["startTime"] = .number(start)
             result["duration"] = .number(duration)
+            for (name, value) in members { result[name] = value }
             return result
         }
 
@@ -321,6 +354,18 @@ final class PerformanceTimeline {
 
     // W3C Resource Timing §4.5: initial resource timing buffer size limit is 250.
     private static let defaultResourceTimingBufferSize: UInt32 = 250
+    // W3C Event Timing §3.5 and §3.6. Shorter events are not buffered, and no observer can ask below 16.
+    private static let defaultDurationThreshold = 104.0
+    private static let minimumDurationThreshold = 16.0
+    /// W3C Event Timing §3.3, without the continuous events it excludes.
+    private static let measuredEventTypes = [
+        "auxclick", "beforeinput", "click", "compositionend", "compositionstart", "compositionupdate",
+        "contextmenu", "dblclick", "dragend", "dragenter", "dragleave", "dragover", "dragstart", "drop",
+        "gotpointercapture", "input", "keydown", "keypress", "keyup", "lostpointercapture", "mousedown",
+        "mouseenter", "mouseleave", "mouseout", "mouseover", "mouseup", "pointercancel", "pointerdown",
+        "pointerenter", "pointerleave", "pointerout", "pointerover", "pointerup", "touchcancel", "touchend",
+        "touchstart",
+    ]
 
     private let context: JSContext
     private let events: EventInterfaces
@@ -345,6 +390,33 @@ final class PerformanceTimeline {
     private var visibilityPrototype: JSObject?
     private var awaitsFirstPaint = true
     private var awaitsContentfulPaint = true
+    private var eventPrototype: JSObject?
+    private var largestPaintPrototype: JSObject?
+    private var observerBuffers: [Kind: [Record]] = [:]
+    private var droppedEntries: [Kind: Int] = [:]
+    private var eventCounts = Dictionary(uniqueKeysWithValues: measuredEventTypes.map { ($0, 0) })
+    private var interactionCount = 0
+    private var hasFirstInput = false
+    private struct MeasuredEvent {
+        let type: String
+        let start: Double
+        let processingStart: Double
+        let processingEnd: Double
+        let cancelable: Bool
+        let interaction: Int
+        weak var target: Node?
+    }
+    private var measuredEvents: [MeasuredEvent] = []
+    /// Whether a changed document still has to present a frame.
+    var awaitsPresentation: () -> Bool = { false }
+    var resolveURL: (String) -> String? = { _ in nil }
+    private var reportsLargestPaint = true
+    private var largestPaint = 0.0
+    /// The content each element has shown: an image source, or an empty string for text.
+    private let shownContent = NSMapTable<Node, NSString>(
+        keyOptions: [.weakMemory, .objectPointerPersonality],
+        valueOptions: .strongMemory
+    )
     private let observerCallback = JSHostSlot("callback")
     // Registration keeps the JS observer alive and establishes delivery order.
     private var observers: [(object: JSObject, state: Observer)] = []
@@ -399,6 +471,18 @@ final class PerformanceTimeline {
                 context.installHostInterface("PerformancePaintTiming", inheriting: entryPrototype) { _ in }
             visibilityPrototype =
                 context.installHostInterface("VisibilityStateEntry", inheriting: entryPrototype) { _ in }
+            eventPrototype = installMembers(
+                "PerformanceEventTiming",
+                kinds: [.event, .firstInput],
+                members: ["processingStart", "processingEnd", "cancelable", "interactionId"],
+                node: "target"
+            )
+            largestPaintPrototype = installMembers(
+                "LargestContentfulPaint",
+                kinds: [.largestContentfulPaint],
+                members: ["renderTime", "loadTime", "size", "id", "url"],
+                node: "element"
+            )
         }
         installPerformance(inheriting: events.targetPrototype)
         installPerformanceObserver()
@@ -465,13 +549,14 @@ final class PerformanceTimeline {
     private func observe(_ state: Observer, object: JSObject, options: JSValue) throws {
         guard case .object = options else { throw JSError.type("Expected PerformanceObserverInit") }
         let buffered = try member("buffered", in: options)
+        let threshold = try member("durationThreshold", in: options).map(finite)
         let entryTypes = try member("entryTypes", in: options).map { sequence in
             guard case .object = sequence else { throw JSError.type("Expected a sequence of entry types") }
             return try context.iterate(sequence).map { try context.string($0) }
         }
         let type = try member("type", in: options).map { try context.string($0) }
         guard entryTypes != nil || type != nil else { throw JSError.type("An entry type is required") }
-        guard entryTypes == nil || (type == nil && buffered == nil) else {
+        guard entryTypes == nil || (type == nil && buffered == nil && threshold == nil) else {
             throw JSError.type("entryTypes cannot be combined with other options")
         }
         let mode: Observer.Mode = entryTypes == nil ? .single : .multiple
@@ -484,10 +569,19 @@ final class PerformanceTimeline {
             let requested = Set(entryTypes.compactMap(Kind.init(rawValue:))).intersection(supportedTypes)
             guard !requested.isEmpty else { return }
             state.types = requested
+            state.durationThreshold = Self.defaultDurationThreshold
         } else if let type, let kind = Kind(rawValue: type), supportedTypes.contains(kind) {
             state.types.insert(kind)
+            if kind == .event {
+                state.durationThreshold = max(
+                    Self.minimumDurationThreshold,
+                    threshold ?? Self.defaultDurationThreshold
+                )
+            }
             if buffered?.isTruthy == true {
-                state.records.append(contentsOf: entries.filter { $0.value.kind == kind })
+                state.records += (observerBuffers[kind] ?? entries).filter {
+                    $0.value.kind == kind && state.accepts($0.value)
+                }
                 if !state.records.isEmpty { scheduleDelivery() }
             }
         } else {
@@ -499,7 +593,7 @@ final class PerformanceTimeline {
     }
 
     private func notifyObservers(of entry: Entry, object: JSObject) {
-        for (_, state) in observers where state.types.contains(entry.kind) {
+        for (_, state) in observers where state.accepts(entry) {
             state.records.append((entry, object))
             scheduleDelivery()
         }
@@ -522,8 +616,8 @@ final class PerformanceTimeline {
             do {
                 let options = try context.makeObject()
                 if state.reportDrops {
-                    // The currently supported timelines keep every entry.
-                    options["droppedEntriesCount"] = .number(0)
+                    let dropped = state.types.reduce(0) { $0 + (droppedEntries[$1] ?? 0) }
+                    options["droppedEntriesCount"] = .number(Double(dropped))
                     state.reportDrops = false
                 }
                 try events.invoke(
@@ -683,7 +777,9 @@ final class PerformanceTimeline {
     /// W3C Paint Timing: the first frame that shows anything, and the first
     /// that shows text or an image of this document. Embedded documents
     /// report their own content.
-    func didPresent(_ result: LayoutResult) {
+    func didPresent(_ result: LayoutResult, content: () -> [ContentRegion]) {
+        reportEvents(presentedAt: clock.currentTime)
+        if reportsLargestPaint { recordLargestPaint(in: content()) }
         guard awaitsContentfulPaint, let paintPrototype else { return }
         let painted = result.displayList.paintedContent
         guard !painted.isEmpty else { return }
@@ -696,6 +792,189 @@ final class PerformanceTimeline {
         guard painted.contentCount > embedded else { return }
         awaitsContentfulPaint = false
         record(Entry(.paint, name: "first-contentful-paint", start: time), prototype: paintPrototype)
+    }
+
+    /// W3C Largest Contentful Paint §4. Each element counts once per content, when it first shows.
+    private func recordLargestPaint(in regions: [ContentRegion]) {
+        guard let largestPaintPrototype else { return }
+        var candidate: ContentRegion?
+        for region in regions {
+            let content = (region.imageSource ?? "") as NSString
+            guard shownContent.object(forKey: region.node) != content else { continue }
+            shownContent.setObject(content, forKey: region.node)
+            if region.area > candidate?.area ?? largestPaint { candidate = region }
+        }
+        guard let candidate else { return }
+        largestPaint = candidate.area
+        let time = clock.currentTime
+        let url = candidate.imageSource.map { resolveURL($0) ?? $0 } ?? ""
+        let load = entries.last { $0.value.kind == .resource && $0.value.matches(url) }?.value
+        recordForObservers(
+            Entry(
+                .largestContentfulPaint,
+                name: "",
+                start: time,
+                members: [
+                    "renderTime": .number(time),
+                    "loadTime": .number(
+                        candidate.imageSource == nil ? 0 : load.map { $0.start + $0.duration } ?? time
+                    ),
+                    "size": .number(candidate.area.rounded()),
+                    "id": .string(candidate.node["id"] ?? ""),
+                    "url": .string(url),
+                ],
+                node: candidate.node
+            ),
+            prototype: largestPaintPrototype
+        )
+    }
+
+    /// Input and scrolling change what the page shows, so later content is not part of loading it.
+    func endContentfulPaints() { reportsLargestPaint = false }
+
+    /// W3C Event Timing §3.4. Returns the step to run after the event's listeners.
+    func measureDispatch(of event: DOMEvent, to target: Node) -> (() -> Void)? {
+        let type = event.type
+        guard eventPrototype != nil, let count = eventCounts[type] else { return nil }
+        eventCounts[type] = count + 1
+        let interaction: Int
+        switch type {
+        case "pointerdown",
+            "keydown" where event.keyboard?.isRepeat != true:
+            interactionCount += 1
+            interaction = interactionCount
+            endContentfulPaints()
+        case "keydown", "keyup", "pointerup", "click":
+            interaction = interactionCount
+        default:
+            interaction = 0
+        }
+        let begun = clock.currentTime
+        let start = min(begun, clock.timestamp(at: event.created))
+        let cancelable = event.cancelable
+        return { [weak self, weak target] in
+            guard let self else { return }
+            measuredEvents.append(
+                MeasuredEvent(
+                    type: type,
+                    start: start,
+                    processingStart: begun,
+                    processingEnd: clock.currentTime,
+                    cancelable: cancelable,
+                    interaction: interaction,
+                    target: target
+                )
+            )
+            guard measuredEvents.count == 1 else { return }
+            // Default actions can still change the document after the listeners.
+            timers.queueTask(for: self) { [weak self] _ in
+                guard let self, !awaitsPresentation() else { return }
+                reportEvents(presentedAt: nil)
+            }
+        }
+    }
+
+    /// An event that changed nothing visible ends when its listeners do.
+    private func reportEvents(presentedAt time: Double?) {
+        guard let eventPrototype, !measuredEvents.isEmpty else { return }
+        let events = measuredEvents
+        measuredEvents = []
+        for event in events {
+            func entry(_ kind: Kind) -> Entry {
+                // §3.2 limits the resolution of a duration to 8 milliseconds.
+                let duration = max(0, (time ?? event.processingEnd) - event.start)
+                return Entry(
+                    kind,
+                    name: event.type,
+                    start: event.start,
+                    duration: (duration / 8).rounded() * 8,
+                    members: [
+                        "processingStart": .number(event.processingStart),
+                        "processingEnd": .number(event.processingEnd),
+                        "cancelable": .boolean(event.cancelable),
+                        "interactionId": .number(Double(event.interaction)),
+                    ],
+                    node: event.target
+                )
+            }
+            recordForObservers(entry(.event), prototype: eventPrototype)
+            if !hasFirstInput, event.interaction > 0 {
+                hasFirstInput = true
+                recordForObservers(entry(.firstInput), prototype: eventPrototype)
+            }
+        }
+    }
+
+    private func recordForObservers(_ entry: Entry, prototype: JSObject) {
+        let object = context.makeHostObject(prototype: prototype)
+        object.hostState = entry
+        if entry.kind != .event || entry.duration >= Self.defaultDurationThreshold {
+            if observerBuffers[entry.kind, default: []].count < entry.kind.observerBufferSize ?? .max {
+                observerBuffers[entry.kind, default: []].append((entry, object))
+            } else {
+                droppedEntries[entry.kind, default: 0] += 1
+            }
+        }
+        notifyObservers(of: entry, object: object)
+    }
+
+    private func installMembers(
+        _ interfaceName: String,
+        kinds: [Kind],
+        members: [String],
+        node: String
+    ) -> JSObject {
+        context.installHostInterface(interfaceName, inheriting: entryPrototype) { interface in
+            func read(_ receiver: JSValue) throws -> Entry {
+                let entry = try Entry.read(receiver)
+                guard kinds.contains(entry.kind) else { throw JSError.type("Expected a " + interfaceName) }
+                return entry
+            }
+            for member in members {
+                interface.getter(member) { try read($0).members[member] ?? .undefined }
+            }
+            interface.getter(node) { [weak events] receiver in
+                guard let node = try read(receiver).node, node.root(composed: true) === node.nodeDocument
+                else { return .null }
+                return events?.wrapNode(node) ?? .null
+            }
+        }
+    }
+
+    private func installEventCounts() -> JSObject {
+        func timeline(_ receiver: JSValue) throws -> PerformanceTimeline {
+            guard case .object(let object) = receiver, let state = object.hostState as? EventCounts,
+                let timeline = state.timeline
+            else { throw JSError.type("Expected an EventCounts") }
+            return timeline
+        }
+        let prototype = context.installHostInterface("EventCounts") { [weak context] interface in
+            interface.getter("size") { .number(Double(try timeline($0).eventCounts.count)) }
+            interface.method("get", length: 1) { receiver, arguments in
+                let timeline = try timeline(receiver)
+                return timeline.eventCounts[try timeline.name(arguments)].map { .number(Double($0)) }
+                    ?? .undefined
+            }
+            interface.method("has", length: 1) { receiver, arguments in
+                let timeline = try timeline(receiver)
+                return .boolean(timeline.eventCounts[try timeline.name(arguments)] != nil)
+            }
+            context?.installPairIteration("EventCounts", on: interface, require: timeline) {
+                timeline,
+                index in
+                guard Self.measuredEventTypes.indices.contains(index) else { return nil }
+                let type = Self.measuredEventTypes[index]
+                return (type, .number(Double(timeline.eventCounts[type] ?? 0)))
+            }
+        }
+        let object = context.makeHostObject(prototype: prototype)
+        object.hostState = EventCounts(self)
+        return object
+    }
+
+    private final class EventCounts {
+        weak var timeline: PerformanceTimeline?
+        init(_ timeline: PerformanceTimeline) { self.timeline = timeline }
     }
 
     /// HTML records the initial state at the time origin, then every change.
@@ -756,6 +1035,14 @@ final class PerformanceTimeline {
                 interface.getter("timing") { receiver in
                     _ = try checked(receiver)
                     return .object(timing)
+                }
+                let counts = installEventCounts()
+                interface.getter("eventCounts") { receiver in
+                    _ = try checked(receiver)
+                    return .object(counts)
+                }
+                interface.getter("interactionCount") {
+                    .number(Double(try checked($0).interactionCount))
                 }
             }
             interface.method("now", length: 0) { receiver, _ in

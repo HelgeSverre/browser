@@ -99,7 +99,13 @@ final class DocumentLocation {
             ?? url.fragment(percentEncoded: true).map(Scroll.fragment)
     }
 
-    func install(document: JSObject, window: JSObject, prototype: JSObject, in context: JSContext) {
+    func install(
+        document: JSObject,
+        window: JSObject,
+        prototype: JSObject,
+        stringLists: DOMStringLists,
+        in context: JSContext
+    ) {
         let location = context.makeHostObject(prototype: prototype)
         let navigate: (JSValue) -> Void = { [weak self] in self?.request($0.description) }
         for object in [window, document] {
@@ -131,6 +137,13 @@ final class DocumentLocation {
                 getter: { [self] in .string(LocationComponents(documentURL)[keyPath: field]) }
             )
         }
+        let ancestors = stringLists.make(
+            { [weak self] in
+                self?.windowDocument?.ancestorOrigins ?? []
+            },
+            in: context
+        )
+        location.defineAccessor("ancestorOrigins", getter: { .object(ancestors) })
         for name in ["assign", "replace"] {
             location.defineHostFunction(name) { [weak self] args in
                 guard let value = args.first else { throw JSError.type("Missing URL argument") }

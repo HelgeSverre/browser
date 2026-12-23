@@ -254,6 +254,14 @@ extension ScriptBridge {
     }
 
     func installWindowNames() {
+        window.defineThrowingAccessor(
+            "name",
+            getter: { [weak self] in .string(self?.windowDocument.window.name ?? "") },
+            setter: { [weak self] value in
+                guard let self else { return }
+                windowDocument.window.name = try context.string(value)
+            }
+        )
         window.defineAccessor("length") { [weak self] in .number(Double(self?.frameElements.count ?? 0)) }
         context.installGlobalNames(
             keys: { [weak self] in self?.documentNames.keys.sorted() ?? [] },

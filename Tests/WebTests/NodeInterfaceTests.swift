@@ -939,6 +939,47 @@ import Web
         #expect(page.title == "true,true,true,14,6,3,true,true,18,18,9,3")
     }
 
+    @Test func svgBoundingBoxesCoverRenderedFillGeometryInUserSpace() async throws {
+        let page = Page(
+            html: """
+                <svg width="100" height="100" viewBox="0 0 50 50">
+                  <g transform="scale(3)">
+                    <rect x="2" y="3" width="10" height="4" stroke="navy" stroke-width="8"/>
+                    <circle cx="5" cy="5" r="2" transform="translate(20 10)"/>
+                    <path display="none" d="M0 0L900 900"/>
+                  </g>
+                  <line x1="1" y1="2" x2="4" y2="6"/>
+                  <text x="30" y="20" font-size="10">ab</text>
+                  <text x="30" y="20" font-size="20" text-anchor="end">ab</text>
+                </svg>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        _ = page.layout(viewport: CGSize(width: 200, height: 200))
+        _ = try await page.evaluateConsole(
+            """
+            const find = s => document.querySelector(s);
+            const list = ({x, y, width, height}) => [x, y, width, height].join();
+            const [start, end] = [...document.querySelectorAll("text")].map(t => t.getBBox());
+            const near = (a, b) => Math.abs(a - b) < 0.01;
+            const detached = find("line").cloneNode();
+            document.title = [
+              list(find("g").getBBox()), list(find("line").getBBox()), list(detached.getBBox()),
+              find("line").getBBox() instanceof DOMRect,
+              start.x === 30 && start.y < 20 && start.y + start.height > 20 && start.width > 0,
+              near(end.x + end.width, 30), near(end.width, 2 * start.width)
+            ].join("|");
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "2,3,25,14|1,2,3,4|0,0,0,0|true|true|true|true")
+    }
+
     @Test func objectDataResolvesAndSVGDocumentRequiresAnSVGRoot() async throws {
         let page = Page(
             html: """

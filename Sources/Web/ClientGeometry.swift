@@ -9,6 +9,8 @@ final class ClientGeometry {
     private weak var layout: LayoutEngine?
     var hasPresentedLayout: Bool { layout != nil }
     var hasCurrentLayout: Bool { layout != nil || measurement != nil }
+    /// The document changed since the last frame it presented.
+    private(set) var awaitsPresentation = true
 
     func ensureLayout() {
         _ = currentLayout()
@@ -49,6 +51,7 @@ final class ClientGeometry {
         measurement = nil
         textChange = nil
         self.layout = layout
+        awaitsPresentation = false
         self.viewport = viewport
         boxes = nil
         cachedHitRegions = nil
@@ -58,6 +61,7 @@ final class ClientGeometry {
 
     func invalidate(changingChildrenOf parent: Node? = nil, previous: [Node]? = nil) {
         layout = nil
+        awaitsPresentation = true
         boxes = nil
         cachedHitRegions = nil
         resizeObservers?.invalidated = true
@@ -107,6 +111,10 @@ final class ClientGeometry {
 
     func generatedSize(for node: Node, pseudoElement: String) -> CGSize? {
         currentLayout()?.generatedSize(for: node, pseudoElement: pseudoElement)
+    }
+
+    func svgBoundingBox(of node: Node) -> CGRect? {
+        currentLayout()?.svgBoundingBox(of: node)
     }
 
     func frameViewports() -> [ObjectIdentifier: LayoutViewport] {
