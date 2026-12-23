@@ -123,7 +123,7 @@ final class FrameNavigation {
         source: Source,
         declaredSource: URL,
         timingClock: PerformanceClock?,
-        isObject: Bool = false,
+        loadsObjectData: Bool = false,
         allow: String? = nil,
         policy: FramePolicy,
         context: InlineFrameContext,
@@ -254,7 +254,7 @@ final class FrameNavigation {
                     baseURL = base
                 }
                 try Task.checkCancellation()
-                if isObject {
+                if loadsObjectData {
                     guard (200..<300).contains(response.status), ![204, 205].contains(response.status)
                     else { throw URLError(.badServerResponse) }
                     if let type = response.mimeType?.lowercased(), type.hasPrefix("image/"),
@@ -270,7 +270,7 @@ final class FrameNavigation {
                 } else {
                     content = NavigatedDocument.content(for: response)
                 }
-                if isObject, content.document == nil, let type = response.mimeType,
+                if loadsObjectData, content.document == nil, let type = response.mimeType,
                     type.lowercased() != "text/html"
                 {
                     throw URLError(.cannotDecodeContentData)

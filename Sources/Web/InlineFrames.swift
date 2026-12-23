@@ -277,7 +277,8 @@ final class InlineFrameDocument {
         return page.isLoadPending ? nil : inlineLoad
     }
 
-    private static func context(for element: Node, parent: Page, window: WindowIdentity?)
+    /// A navigable gets its name when it is created. Changing the attribute later does not rename it.
+    private static func context(for element: Node, parent: Page, replacing existing: Page?)
         -> InlineFrameContext
     {
         let sandbox = FrameSandbox.parse(element["sandbox"])
@@ -286,10 +287,10 @@ final class InlineFrameDocument {
             sandboxedOrigin: parent.sandboxedOrigin || !sandbox.preservesOrigin,
             allowsForms: parent.permitsForms && sandbox.allowsForms,
             allowedNavigation: parent.allowedNavigation.intersection(sandbox.navigation),
-            name: element["name"] ?? "",
+            name: existing?.inlineFrameContext.name ?? element["name"] ?? "",
             sessionStorage: parent.sessionStorage
         )
-        context.window = window ?? WindowIdentity(embedder: parent.windowDocument)
+        context.window = existing?.windowDocument.window ?? WindowIdentity(embedder: parent.windowDocument)
         return context
     }
 
@@ -298,9 +299,9 @@ final class InlineFrameDocument {
         element: Node,
         parent: Page,
         inheritedBaseURL: URL,
-        window: WindowIdentity?
+        replacing existing: Page?
     ) {
-        let context = Self.context(for: element, parent: parent, window: window)
+        let context = Self.context(for: element, parent: parent, replacing: existing)
         let markup: String? = if case .srcdoc(let value) = source { value } else { nil }
         self.parent = parent
         self.element = element
@@ -367,7 +368,6 @@ final class InlineFrameDocument {
         let declared = source.declaredURL(relativeTo: parent.linkBaseURL, inheriting: parent.url)
         let destinationSource: FrameNavigation.Source
         if let destination {
-            inlineLoad = nil
             destinationSource = .network(destination)
         } else if case .external = source, canLoad(declared) {
             destinationSource = .network(declared)
@@ -402,15 +402,14 @@ final class InlineFrameDocument {
             initiator: location == nil ? nil : page,
             link: link
         )
-        // Changing the attribute does not rename a navigable that exists.
-        var context = Self.context(for: element, parent: parent, window: page.windowDocument.window)
-        context.name = page.inlineFrameContext.name
+        let context = Self.context(for: element, parent: parent, replacing: page)
         navigation = FrameNavigation(
             source: destinationSource,
             declaredSource: declared,
             timingClock: element.tag == "iframe" && destination == nil
                 ? parent.scripts?.performance.clock : nil,
-            isObject: element.tag == "object",
+            // Only the element's own data can turn into an image or its fallback content.
+            loadsObjectData: element.tag == "object" && destination == nil,
             allow: element.framePermissions,
             policy: policy,
             context: context,
@@ -432,7 +431,7 @@ final class InlineFrameDocument {
         guard !closed, ready != nil else { return nil }
         let prepared = navigation?.takeResult()
         navigation = nil
-        inlineLoad = nil
+        // A file leaves the document in place, along with the load event it still owes.
         switch prepared?.transfer {
         case .download(let download): return download
         case .blocked:
@@ -440,6 +439,7 @@ final class InlineFrameDocument {
             return nil
         case nil: break
         }
+        inlineLoad = nil
         if let failure = prepared?.failure { parent.record(failure) }
         if element.tag == "object", element.objectRepresentation == .pending {
             image = prepared?.image.flatMap { parent.decodedImage($0, width: nil, crop: true) }
@@ -645,14 +645,14 @@ extension Page {
             let id = ObjectIdentifier(frame)
             let source = InlineFrameSource(frame)
             guard inlineFrames[id]?.source != source else { continue }
-            let identity = inlineFrames[id]?.page.windowDocument.window
-            inlineFrames.removeValue(forKey: id)?.close()
+            let existing = inlineFrames.removeValue(forKey: id)
+            existing?.close()
             inlineFrames[id] = InlineFrameDocument(
                 source: source,
                 element: frame,
                 parent: self,
                 inheritedBaseURL: inheritedBaseURL,
-                window: identity
+                replacing: existing?.page
             )
         }
         windowDocument.frames = frames.compactMap {
