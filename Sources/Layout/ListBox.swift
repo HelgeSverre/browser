@@ -23,7 +23,7 @@ extension Box {
                 .text(
                     row.rowLabel,
                     row.font,
-                    row.color,
+                    row.textInk,
                     origin: CGPoint(x: x, y: baseline),
                     spacing: row.spacing
                 )

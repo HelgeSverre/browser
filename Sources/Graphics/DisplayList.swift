@@ -72,7 +72,18 @@ public struct DisplayList: Sendable {
                     continue
                 case .group(_, let effects, let children):
                     // An animated opacity can rise later without another paint.
-                    if effects.opacity > 0 || effects.opacityEffect != nil { visit(children) }
+                    guard effects.opacity > 0 || effects.opacityEffect != nil else { continue }
+                    if let mask = effects.mask {
+                        guard !mask.commands.isEmpty else { continue }
+                        // A background clipped to text shows the text.
+                        visit(
+                            mask.commands.filter {
+                                if case .text = $0 { return true }
+                                return false
+                            }
+                        )
+                    }
+                    visit(children)
                 }
             }
         }
@@ -376,7 +387,7 @@ public struct GroupEffects: Sendable {
     package var opacityEffect: OpacityEffect?
     package var opacityRelease: ContinuousClock.Instant?
     package var filters: [FilterOperation]
-    package var mask: ImageMask?
+    package var mask: GroupMask?
     /// Maps the group's page coordinates into its parent's.
     package var transform = Transform3D.identity
     package var transformEffect: TransformEffect?
@@ -663,12 +674,13 @@ public struct GroupEffects: Sendable {
         return Self.isFiniteRect(required) ? required : output
     }
 
-    package func offset(_ point: CGPoint) -> Self {
+    package func offset(_ point: CGPoint, snappingFillYTo scale: Double? = nil) -> Self {
         guard needsRasterization || localBounds != nil else { return self }
         var moved = self
         if let mask {
             moved.mask?.bounds = mask.bounds.offsetBy(dx: point.x, dy: point.y)
             moved.mask?.clip = mask.clip.offsetBy(dx: point.x, dy: point.y)
+            moved.mask?.commands = mask.commands.map { $0.offset(point, snappingFillYTo: scale) }
         }
         if let localBounds {
             moved.localBounds = localBounds.offsetBy(dx: point.x, dy: point.y)
@@ -702,24 +714,22 @@ public struct GroupEffects: Sendable {
     }
 }
 
-/// Alpha coverage of a single image layer, in the group's local CSS coordinates.
-package struct ImageMask: Sendable {
-    package let image: CGImage
+/// Alpha coverage painted by commands in the group's local CSS coordinates.
+package struct GroupMask: Sendable {
+    package var commands: [DrawCommand]
     package var bounds: CGRect
     package var clip: CGRect
-    package let pattern: TilePattern?
+    /// The inline fragment whose text supplies the commands once its lines are complete.
+    package var fragment: Int?
 
-    package init(image: CGImage, bounds: CGRect, clip: CGRect, pattern: TilePattern?) {
-        self.image = image
+    package init(commands: [DrawCommand], bounds: CGRect, clip: CGRect, fragment: Int? = nil) {
+        self.commands = commands
         self.bounds = bounds
         self.clip = clip
-        self.pattern = pattern
+        self.fragment = fragment
     }
 
-    package var command: DrawCommand {
-        if let pattern { return .tile(image, bounds, pattern: pattern) }
-        return .image(image, bounds)
-    }
+    package var clippedCommands: [DrawCommand] { [.clip(clip, radii: .zero)] + commands + [.restore] }
 }
 
 /// Only the compositor samples the media clock. No DOM or script state crosses threads.
@@ -867,7 +877,7 @@ extension DrawCommand {
         case .group(let bounds, let effects, let commands):
             return .group(
                 bounds: move(bounds),
-                effects: effects.offset(point),
+                effects: effects.offset(point, snappingFillYTo: scale),
                 commands: commands.map { $0.offset(point, snappingFillYTo: scale) }
             )
         case .restore: return .restore

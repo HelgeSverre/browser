@@ -993,6 +993,14 @@ private final class PaintPass {
                 radii: radii,
                 recording: recording,
                 unclipped: unclipped,
+                textMask: { bounds in
+                    let origin = space.map(box.scrolledContent(in: local)).origin
+                    return GroupMask(
+                        commands: box.textSilhouettes(at: origin, scale: self.scale),
+                        bounds: bounds,
+                        clip: bounds
+                    )
+                },
                 commands: &result.displayList.commands
             )
         }
@@ -1459,11 +1467,15 @@ extension Engine {
                     return GroupEffects(opacity: 0)
                 }
             }
-            effects.mask = ImageMask(
-                image: source.bitmap(for: geometry.pattern.size, scale: scale),
+            let image = source.bitmap(for: geometry.pattern.size, scale: scale)
+            effects.mask = GroupMask(
+                commands: [
+                    repeatValue == "no-repeat"
+                        ? .image(image, geometry.bounds)
+                        : .tile(image, geometry.bounds, pattern: geometry.pattern)
+                ],
                 bounds: geometry.bounds,
-                clip: clip,
-                pattern: repeatValue == "no-repeat" ? nil : geometry.pattern
+                clip: clip
             )
         }
         return effects

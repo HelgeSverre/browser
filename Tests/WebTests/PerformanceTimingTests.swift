@@ -194,6 +194,11 @@ import Testing
             ("", []),
             ("<div style='height:9px;background:navy'></div>", ["first-paint"]),
             ("<p style='color:transparent'>a</p>", []),
+            ("<p style='height:9px;background:navy;background-clip:text'></p>", []),
+            (
+                "<p style='background:navy;background-clip:text;color:transparent'>a</p>",
+                ["first-paint", "first-contentful-paint"]
+            ),
             ("<iframe srcdoc='text'></iframe>", ["first-paint"]),
             ("<p>text</p>", ["first-paint", "first-contentful-paint"]),
         ]

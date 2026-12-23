@@ -377,7 +377,7 @@ final class SoftwarePass {
                     let layer = try rasterizeFiltered(commands, in: source, effects: effects)
                     let image = try layer.makeImage()
                     let coverage = try effects.mask.map {
-                        try rasterize([.clip($0.clip, radii: .zero), $0.command, .restore], in: source)
+                        try rasterize($0.clippedCommands, in: source)
                             .makeImage()
                     }
                     context.concatenate(affine)
@@ -495,7 +495,7 @@ final class SoftwarePass {
             let layer = try rasterizeFiltered(plane.commands, in: local, effects: plane.effects)
             let image = try layer.makeImage()
             let coverage = try plane.effects.mask.map {
-                try rasterize([.clip($0.clip, radii: .zero), $0.command, .restore], in: local)
+                try rasterize($0.clippedCommands, in: local)
                     .makeImage()
             }
             context.saveGState()
