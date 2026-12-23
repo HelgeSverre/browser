@@ -227,7 +227,10 @@ final class NodeInterfaces {
                     bridge.installInputPrototype(interface, kind: kind)
                 case .webHTMLLabelElement: bridge.installLabelPrototype(interface)
                 case .webHTMLMetaElement: bridge.installMetaPrototype(interface)
-                case .webHTMLLinkElement: bridge.installLinkPrototype(interface)
+                case .webHTMLLinkElement:
+                    bridge.installLinkPrototype(interface)
+                    bridge.installOwnedStyleSheet(on: interface)
+                case .webHTMLStyleElement: bridge.installOwnedStyleSheet(on: interface)
                 case .webHTMLSelectElement, .webHTMLOptionElement, .webHTMLOptGroupElement:
                     bridge.installSelectionMembers(on: interface, kind: kind)
                 case .webHTMLScriptElement: bridge.installScriptPrototype(interface)

@@ -23,6 +23,12 @@ struct FrameSandbox: Equatable, Sendable {
         ]
     }
 
+    /// The tokens that `parse` acts on.
+    static let supportedTokens: Set<String> = [
+        "allow-downloads", "allow-forms", "allow-popups", "allow-same-origin", "allow-scripts",
+        "allow-top-navigation", "allow-top-navigation-by-user-activation",
+    ]
+
     /// Parses a sandboxing directive per HTML §7.1.4. All sandboxing flags
     /// start set; recognized tokens clear their flag while unimplemented
     /// standard tokens and unknown tokens are ignored.

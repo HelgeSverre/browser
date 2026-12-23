@@ -149,7 +149,7 @@ final class ScriptBridge {
         else { return nil }
         return pendingLoad.dispatch
     }
-    private var currentScript: Node?
+    private(set) var currentScript: Node?
     let events: EventInterfaces
     let rtcConnections: ScriptRTCConnections
     let animations: ScriptAnimations
@@ -207,9 +207,10 @@ final class ScriptBridge {
     lazy var ranges = RangeInterfaces(self)
     lazy var selection = DocumentSelection(bridge: self)
     lazy var canvases = CanvasBindings(self)
-    let ruleInterfaces: RuleInterfaces
+    lazy var ruleInterfaces = RuleInterfaces(self)
     lazy var styleDeclarationPrototype = installStyleDeclarationPrototype()
     lazy var sheetPrototype = installStyleSheets()
+    lazy var tokenListPrototype = installTokenListPrototype()
     lazy var locationPrototype = context.installHostInterface("Location")
     let textEncoding: TextEncodingInstaller
     let webAssembly: WebAssemblyHost
@@ -280,7 +281,6 @@ final class ScriptBridge {
         documentReferrer = referrer
         datasetPrototype = context.installHostInterface("DOMStringMap")
         rectangles = RectangleInterfaces(context)
-        ruleInterfaces = RuleInterfaces(context)
         self.windowDocument =
             windowDocument
             ?? WindowDocument(
@@ -421,10 +421,10 @@ final class ScriptBridge {
             in: context
         )
         history.install(in: self)
-        installDocumentWrites(on: host)
-        installDocumentFocus(on: host)
         _ = styleDeclarationPrototype
+        _ = ruleInterfaces
         _ = sheetPrototype
+        _ = tokenListPrototype
         window.hostState = windowTarget
         for type in Self.globalEventHandlerTypes {
             eventListeners.installHandler(type, on: window, target: windowTarget)
@@ -477,26 +477,6 @@ final class ScriptBridge {
             events: events,
             policy: { [weak self] in self?.policy ?? policy },
             loader: workerScriptLoader
-        )
-        host.defineAccessor("defaultView", getter: { [weak window] in window.map(JSValue.object) ?? .null })
-        host.defineAccessor("currentScript") { [weak self] in self?.wrap(self?.currentScript) ?? .null }
-        host.defineAccessor("readyState", getter: { [weak self] in .string(self?.readyState.rawValue ?? "") })
-        host.defineThrowingAccessor(
-            "cookie",
-            getter: { [weak self] in
-                if self?.policy.opaqueOrigin == true {
-                    throw JSHostException("SecurityError", "Opaque origin")
-                }
-                return .string(self?.cookies?.value ?? "")
-            },
-            setter: { [weak self] value in
-                guard let self else { return }
-                guard !self.policy.opaqueOrigin else {
-                    throw JSHostException("SecurityError", "Opaque origin")
-                }
-                writes.append(.documentCookie(value.description))
-                cookies?.set(value.description)
-            }
         )
     }
 
@@ -1114,44 +1094,9 @@ final class ScriptBridge {
             return .object(object)
         }
         guard node.isElement else { return .object(object) }
-        if node.isStyleSheetOwner {
-            installStyleSheet(on: object, node: node)
-        }
         if node.namespace == .html, node.tag == "audio" { installAudio(on: object, node: node) }
         if node.namespace == .html, node.tag == "video" { installVideo(on: object, node: node) }
         if htmlInterface == .webHTMLVideoElement { _ = video.element(for: node) }
-        if htmlInterface == .webHTMLIFrameElement {
-            for attribute in ["srcdoc", "sandbox"] {
-                if attribute == "srcdoc" {
-                    object.defineThrowingAccessor(
-                        attribute,
-                        getter: { .string(node[attribute] ?? "") },
-                        setter: { [weak self] value in
-                            guard let self else { return }
-                            let text = try trustedTypes.enforce(
-                                .html,
-                                sink: "HTMLIFrameElement srcdoc",
-                                value: value
-                            )
-                            guard node[attribute] != text else { return }
-                            node.setAttribute(attribute, value: text)
-                            needsLayout = true
-                        }
-                    )
-                    continue
-                }
-                object.defineAccessor(
-                    attribute,
-                    getter: { .string(node[attribute] ?? "") },
-                    setter: { [weak self] value in
-                        let text = value.description
-                        guard node[attribute] != text else { return }
-                        node.setAttribute(attribute, value: text)
-                        self?.needsLayout = true
-                    }
-                )
-            }
-        }
         return .object(object)
     }
 

@@ -84,22 +84,9 @@ extension ScriptBridge {
             }
         )
 
-        let blocking = JSHostSlot("blocking")
-        property(
-            "blocking",
-            get: { bridge, node in
-                guard case .object(let object) = bridge.wrap(node) else { return .undefined }
-                if let list = blocking[object] { return list }
-                let list = JSValue.object(
-                    bridge.tokenList(for: node, attribute: "blocking", supported: ["render"])
-                )
-                blocking[object] = list
-                return list
-            },
-            set: { bridge, node, value in
-                node.setAttribute("blocking", value: try bridge.context.string(value))
-            }
-        )
+        installTokenList("blocking", attribute: "blocking", supported: ["render"], on: prototype) {
+            [weak self] in try self?.scriptElement($0)
+        }
 
         property(
             "text",

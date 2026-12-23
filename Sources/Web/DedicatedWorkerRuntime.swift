@@ -312,9 +312,9 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             trustedTypes = shared.trustedTypes
             animationFrames.install(in: context)
             events = WorkerEvents(
-                object: context.globalObject,
+                global: context.globalObject,
                 events: interfaces,
-                globalHandlers: ["unhandledrejection", "rejectionhandled"]
+                handlers: ["unhandledrejection", "rejectionhandled"]
             )
             promiseRejections = ScriptPromiseRejectionTracker(
                 events: interfaces,

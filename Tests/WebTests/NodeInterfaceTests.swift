@@ -616,6 +616,144 @@ import Web
         #expect(page.title == "reflected")
     }
 
+    @Test func interfaceMembersLiveOnPrototypesAndRejectOtherReceivers() async throws {
+        let page = Page(
+            html: """
+                <style>@media all { p { color: red } } @keyframes k { from { top: 0 } }
+                @font-face { font-family: f; src: local(f) }</style>
+                <iframe></iframe><p class="a b"></p><script>
+                  const sheet = document.styleSheets[0];
+                  const media = sheet.cssRules[0];
+                  const worker = new Worker(URL.createObjectURL(new Blob([""])));
+                  const observer = new MutationObserver(() => {});
+                  const p = document.querySelector("p");
+                  observer.observe(p, { attributes: true });
+                  p.title = "changed";
+                  const samples = {
+                    readyState: document, parsed: document.implementation.createHTMLDocument(""),
+                    srcdoc: document.querySelector("iframe"), sheet: document.querySelector("style"),
+                    insertRule: sheet, constructed: new CSSStyleSheet(), length: sheet.cssRules,
+                    cssText: media, selectorText: media.cssRules[0], keyText: sheet.cssRules[1].cssRules[0],
+                    name: sheet.cssRules[1], style: sheet.cssRules[2], item: document.styleSheets,
+                    getPropertyValue: getComputedStyle(p), matches: matchMedia("all"),
+                    oldValue: observer.takeRecords()[0], terminate: worker, toggle: p.classList,
+                    currentNode: document.createTreeWalker(p), referenceNode: document.createNodeIterator(p),
+                    onloading: document.fonts,
+                  };
+                  const failures = [];
+                  for (const [member, object] of Object.entries(samples)) {
+                    const own = Object.getOwnPropertyNames(object).filter(name => !/^\\d+$/.test(name));
+                    if (own.join() !== (object instanceof Document ? "location" : ""))
+                      failures.push(member + " owns " + own.slice(0, 5));
+                    let holder = object;
+                    while (holder && !Object.hasOwn(holder, member)) holder = Object.getPrototypeOf(holder);
+                    if (!holder) {
+                      if (member !== "parsed" && member !== "constructed") failures.push(member + " is missing");
+                      continue;
+                    }
+                    const { get, value } = Object.getOwnPropertyDescriptor(holder, member);
+                    try { (get ?? value).call({}); failures.push(member + " accepts any receiver"); }
+                    catch (error) { if (!(error instanceof TypeError)) failures.push(member + " " + error); }
+                  }
+                  worker.terminate();
+                  document.title = failures.join("; ") || "clean";
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "clean")
+    }
+
+    /// Web IDL §3.7 names operations after their identifier, and accessors with a prefix.
+    @Test func builtInFunctionsReportTheirNames() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  // Aliases that ECMAScript defines as the same function object.
+                  const aliases = new Set(["trimLeft", "trimRight", "toGMTString", "keys"]);
+                  const seen = new Set([Function.prototype]);
+                  const failures = [];
+                  function visit(object, label) {
+                    if (!object || seen.has(object)) return;
+                    seen.add(object);
+                    for (const [key, { value, get, set }] of
+                         Object.entries(Object.getOwnPropertyDescriptors(object))) {
+                      const isInterface = /^[A-Z]|^(constructor|prototype)$|^webkit[A-Z]/.test(key);
+                      if (typeof value === "function" && !isInterface && !aliases.has(key) && value.name !== key)
+                        failures.push(label + key);
+                      if (get && get.name !== "get " + key) failures.push(label + "get " + key);
+                      if (set && set.name !== "set " + key) failures.push(label + "set " + key);
+                    }
+                  }
+                  const interfaces = Object.getOwnPropertyNames(window).filter(name => /^[A-Z]/.test(name));
+                  visit(document, "document.");
+                  for (const name of interfaces) {
+                    visit(window[name], name + ".");
+                    visit(window[name]?.prototype, name + "#");
+                  }
+                  visit(window, "window.");
+                  let constructed = true;
+                  try { new setTimeout(() => {}); } catch (error) { constructed = !(error instanceof TypeError); }
+                  document.title = failures.slice(0, 9).join() + "|" + constructed + "|" +
+                    [setTimeout.length, matchMedia.length, String(setTimeout)];
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "|false|1,1,function setTimeout() { [native code] }")
+    }
+
+    @Test func movedMembersKeepTheirBehavior() async throws {
+        let page = Page(
+            html: """
+                <style>p { color: red }</style><p style="width: 10px"></p><iframe></iframe><script>
+                  const results = [];
+                  const check = (name, value) => { if (!value) results.push(name) };
+                  const errorName = action => { try { action() } catch (error) { return error.name } };
+                  const computed = getComputedStyle(document.querySelector("p"));
+                  check("computed", computed instanceof CSSStyleDeclaration && computed.width === "10px" &&
+                    computed.cssText === "" && computed.getPropertyPriority("width") === "" &&
+                    computed[0] === computed.item(0) && computed[computed.length] === undefined);
+                  for (const write of [() => computed.width = "1px", () => computed.cssText = "",
+                                       () => computed.setProperty("width", "1px"),
+                                       () => computed.removeProperty("width")])
+                    check("read-only", errorName(write) === "NoModificationAllowedError");
+                  const frame = document.querySelector("iframe");
+                  const sandbox = frame.sandbox;
+                  frame.sandbox = "allow-forms allow-scripts";
+                  sandbox.remove("allow-forms");
+                  check("sandbox", frame.sandbox === sandbox && sandbox.supports("allow-scripts") &&
+                    !sandbox.supports("allow-everything") && frame.getAttribute("sandbox") === "allow-scripts");
+                  const tokens = document.querySelector("p").classList;
+                  check("tokens", tokens instanceof DOMTokenList && errorName(() => tokens.supports("a")) === "TypeError");
+                  const sheet = document.styleSheets[0];
+                  const rule = sheet.cssRules[0];
+                  const { style } = rule;
+                  sheet.deleteRule(0);
+                  rule.style = "color: blue";
+                  check("removed rule", rule.style === style && style.color === "blue" &&
+                    rule.parentStyleSheet === null && sheet.cssRules.length === 0);
+                  const other = document.implementation.createHTMLDocument("");
+                  other.cookie = "a=b";
+                  check("windowless document", other.cookie === "" && other.defaultView === null &&
+                    other.activeElement === null && other.readyState === "complete" &&
+                    other.URL === "about:blank" && other.currentScript === null);
+                  check("document", document.defaultView === window && document.URL === location.href &&
+                    document.currentScript !== null && document.activeElement === document.body);
+                  document.title = results.join() || "kept";
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "kept")
+    }
+
     @Test func sharedMethodsUseTheActualReceiverAndStayInTheirRealm() async throws {
         let page = Page(
             html: """

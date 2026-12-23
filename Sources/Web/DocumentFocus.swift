@@ -283,17 +283,6 @@ extension Node {
 }
 
 extension ScriptBridge {
-    func installDocumentFocus(on documentObject: JSObject) {
-        documentObject.defineAccessor(
-            "activeElement",
-            getter: { [weak self] in
-                guard let self else { return .null }
-                focus.reconcile()
-                return wrap(focus.activeElement(in: document))
-            }
-        )
-    }
-
     func installElementFocus(on prototype: JSHostInterface, namespace: NodeNamespace) {
         func element(_ bridge: ScriptBridge, _ receiver: JSValue) throws -> Node {
             let node = try bridge.wrappedElement(from: receiver)

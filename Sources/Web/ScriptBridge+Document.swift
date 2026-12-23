@@ -77,32 +77,97 @@ extension ScriptBridge {
             document: node,
             origin: origin,
             address: address,
-            referrer: node === document ? documentReferrer : (framePage?.documentReferrer ?? "")
+            referrer: node === document ? documentReferrer : (framePage?.documentReferrer ?? ""),
+            framePage: framePage
         )
         implementation[object] = .object(instance)
-        installDocumentFullscreenHandlers(on: object, for: node)
         // A retained implementation can expose the same wrapper via a new doctype's ownerDocument.
         JSHostSlot("associated document")[instance] = .object(object)
-        object.defineAccessor("domain") { .string(origin?.hostname ?? "") }
-        object.defineAccessor("compatMode") { .string(node.quirksMode ? "BackCompat" : "CSS1Compat") }
         guard node !== document else { return }
-        let view: () throws -> JSValue = { [weak self, weak framePage] in
-            guard let self, let framePage, frames?.resolve(framePage.windowDocument) === framePage else {
-                return .null
-            }
-            return try proxy(for: framePage.windowDocument.window)
-        }
-        object.defineThrowingAccessor("defaultView", getter: view)
-        object.defineThrowingAccessor("location") { [weak self] in
-            guard let self, case .object(let window) = try view() else { return .null }
+        // HTML §3.1.1: `location` is unforgeable, so it stays on each document.
+        object.defineThrowingAccessor("location") { [weak self, weak framePage] in
+            guard let self, case .object(let window) = try view(of: framePage) else { return .null }
             return try context.property("location", of: .object(window))
         }
-        for (name, value) in [("URL", address), ("documentURI", address)] {
-            object.defineAccessor(name) { .string(value) }
+    }
+
+    private func view(of framePage: Page?) throws -> JSValue {
+        guard let framePage, frames?.resolve(framePage.windowDocument) === framePage else { return .null }
+        return try proxy(for: framePage.windowDocument.window)
+    }
+
+    private func documentState(_ receiver: JSValue) throws -> DocumentImplementation {
+        guard case .object(let object) = receiver, case .object(let instance) = implementation[object],
+            let state = instance.hostState as? DocumentImplementation
+        else { throw JSError.type("Expected a Document") }
+        return state
+    }
+
+    /// The realm that runs a document. A document without a window has none.
+    private func realm(of state: DocumentImplementation) -> ScriptBridge? {
+        state.document === document ? self : state.framePage?.scripts
+    }
+
+    private func installDocumentState(on prototype: JSHostInterface) {
+        for name in ["URL", "documentURI"] {
+            prototype.getter(name) { [weak self] receiver in
+                guard let self else { return .undefined }
+                let state = try documentState(receiver)
+                let active = state.document === document
+                return .string(active ? location.documentURL.absoluteString : state.address)
+            }
         }
-        object.defineAccessor("readyState") { [weak framePage] in
-            .string(framePage?.scripts?.readyState.rawValue ?? "complete")
+        prototype.getter("domain") { [weak self] receiver in
+            .string(try self?.documentState(receiver).origin?.hostname ?? "")
         }
+        prototype.getter("compatMode") { [weak self] receiver in
+            guard let self else { return .undefined }
+            return .string(try documentState(receiver).document.quirksMode ? "BackCompat" : "CSS1Compat")
+        }
+        prototype.getter("readyState") { [weak self] receiver in
+            guard let self else { return .undefined }
+            return .string(realm(of: try documentState(receiver))?.readyState.rawValue ?? "complete")
+        }
+        prototype.getter("defaultView") { [weak self] receiver in
+            guard let self else { return .null }
+            let state = try documentState(receiver)
+            return state.document === document ? .object(window) : try view(of: state.framePage)
+        }
+        prototype.getter("currentScript") { [weak self] receiver in
+            guard let self else { return .null }
+            return wrap(realm(of: try documentState(receiver))?.currentScript)
+        }
+        prototype.getter("activeElement") { [weak self] receiver in
+            guard let self else { return .null }
+            let state = try documentState(receiver)
+            guard let focus = realm(of: state)?.focus else { return .null }
+            focus.reconcile()
+            return wrap(focus.activeElement(in: state.document))
+        }
+        prototype.accessor(
+            "cookie",
+            get: { [weak self] receiver in
+                guard let self else { return .undefined }
+                return .string(try realm(of: documentState(receiver))?.documentCookie() ?? "")
+            },
+            set: { [weak self] receiver, value in
+                guard let self else { return }
+                let realm = realm(of: try documentState(receiver))
+                try realm?.setDocumentCookie(context.string(value))
+            }
+        )
+    }
+
+    /// HTML §3.1.4. A document without a window has no cookies.
+    private func documentCookie() throws -> String {
+        guard !policy.opaqueOrigin else { throw JSHostException("SecurityError", "Opaque origin") }
+        return cookies?.value ?? ""
+    }
+
+    private func setDocumentCookie(_ value: String) throws {
+        guard !policy.opaqueOrigin else { throw JSHostException("SecurityError", "Opaque origin") }
+        writes.append(.documentCookie(value))
+        cookies?.set(value)
     }
 
     /// Live document collections (HTML §3.1.5), each filtering descendants in tree order.
@@ -134,6 +199,7 @@ extension ScriptBridge {
 
     func installDocumentPrototype(_ prototype: JSHostInterface) {
         installDocumentReflection(on: prototype)
+        installDocumentState(on: prototype)
         installDocumentFullscreen(on: prototype)
         prototype.method("hasFocus", length: 0) { [weak self] receiver, _ in
             guard let self else { return .boolean(false) }
@@ -201,14 +267,8 @@ extension ScriptBridge {
             }
             return value
         }
-        prototype.getter("referrer") { [implementation] receiver in
-            guard case .object(let object) = receiver,
-                case .object(let instance) = implementation[object],
-                let state = instance.hostState as? DocumentImplementation
-            else {
-                throw JSError.type("Expected a Document")
-            }
-            return .string(state.referrer)
+        prototype.getter("referrer") { [weak self] receiver in
+            .string(try self?.documentState(receiver).referrer ?? "")
         }
         prototype.getter("doctype") { [weak self] receiver in
             guard let self else { return .undefined }
