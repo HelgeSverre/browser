@@ -8,6 +8,7 @@ struct SVGInterfaces {
     private let anchor: JSObject
     private let rectangle: JSObject
     private let textContent: JSObject
+    private let style: JSObject
 
     init(_ bridge: ScriptBridge, inheriting parent: JSObject) {
         let context = bridge.context
@@ -97,11 +98,15 @@ struct SVGInterfaces {
         anchor = context.installHostInterface("SVGAElement", inheriting: graphics) { interface in
             reflect("href", attribute: "href", tag: "a", on: interface)
         }
+        style = context.installHostInterface("SVGStyleElement", inheriting: element) { interface in
+            bridge.installOwnedStyleSheet(on: interface)
+        }
     }
 
     func prototype(for node: Node) -> JSObject {
         switch node.tag {
         case "a": anchor
+        case "style": style
         case "rect": rectangle
         case "text", "textPath", "textpath", "tspan": textContent
         case "circle", "defs", "ellipse", "foreignObject", "foreignobject", "g", "image", "line",

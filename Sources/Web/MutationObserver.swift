@@ -103,12 +103,27 @@ final class MutationObserverInstaller {
     private var signaledIDs: Set<ObjectIdentifier> = []
     private var microtaskQueued = false
     private var nextCreationOrder = 0
+    /// DOM §4.3.3: a record is a snapshot, so each attribute returns the value it was created with.
+    private static let recordFields = [
+        "type", "target", "addedNodes", "removedNodes", "previousSibling", "nextSibling",
+        "attributeName", "attributeNamespace", "oldValue",
+    ].map { ($0, JSHostSlot($0)) }
+
     private let recordPrototype: JSObject
 
     init(bridge: ScriptBridge) {
         self.bridge = bridge
         context = bridge.context
-        recordPrototype = context.installHostInterface("MutationRecord")
+        recordPrototype = context.installHostInterface("MutationRecord") { interface in
+            for (name, slot) in Self.recordFields {
+                interface.getter(name) { receiver in
+                    guard case .object(let record) = receiver, let value = slot[record] else {
+                        throw JSError.type("Expected a MutationRecord")
+                    }
+                    return value
+                }
+            }
+        }
         bridge.document.signalSlotChange = { [weak self] slot in
             guard let self, signaledIDs.insert(ObjectIdentifier(slot)).inserted else { return }
             signaledSlots.append(slot)
@@ -277,25 +292,18 @@ final class MutationObserverInstaller {
     private func makeRecord(_ mutation: DOMMutation) throws -> JSValue {
         let record = context.makeHostObject(prototype: recordPrototype)
         guard let bridge else { throw JSError.host("MutationObserver realm is unavailable") }
-        let target = bridge.wrap(mutation.target)
-        let addedNodes = bridge.makeStaticNodeList(mutation.addedNodes)
-        let removedNodes = bridge.makeStaticNodeList(mutation.removedNodes)
-        let previousSibling = bridge.wrap(mutation.previousSibling)
-        let nextSibling = bridge.wrap(mutation.nextSibling)
-        let attributeName = mutation.attributeName.map(JSValue.string) ?? .null
-        let oldValue = mutation.oldValue.map(JSValue.domString) ?? .null
-        record.defineAccessor("type", getter: { .string(mutation.type.rawValue) })
-        record.defineAccessor("target", getter: { target })
-        record.defineAccessor("addedNodes", getter: { addedNodes })
-        record.defineAccessor("removedNodes", getter: { removedNodes })
-        record.defineAccessor("previousSibling", getter: { previousSibling })
-        record.defineAccessor("nextSibling", getter: { nextSibling })
-        record.defineAccessor("attributeName", getter: { attributeName })
-        record.defineAccessor(
-            "attributeNamespace",
-            getter: { mutation.attributeNamespace.map(JSValue.string) ?? .null }
-        )
-        record.defineAccessor("oldValue", getter: { oldValue })
+        let values: [JSValue] = [
+            .string(mutation.type.rawValue),
+            bridge.wrap(mutation.target),
+            bridge.makeStaticNodeList(mutation.addedNodes),
+            bridge.makeStaticNodeList(mutation.removedNodes),
+            bridge.wrap(mutation.previousSibling),
+            bridge.wrap(mutation.nextSibling),
+            mutation.attributeName.map(JSValue.string) ?? .null,
+            mutation.attributeNamespace.map(JSValue.string) ?? .null,
+            mutation.oldValue.map(JSValue.domString) ?? .null,
+        ]
+        for ((_, slot), value) in zip(Self.recordFields, values) { slot[record] = value }
         return .object(record)
     }
 

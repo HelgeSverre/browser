@@ -326,7 +326,10 @@ extension ScriptBridge {
     }
 
     func installFramePrototype(_ interface: JSHostInterface, kind: WebInterface) {
-        if kind == .webHTMLIFrameElement { reflectString("allow", on: interface, kind: kind) }
+        if kind == .webHTMLIFrameElement {
+            reflectString("allow", on: interface, kind: kind)
+            installFrameContent(on: interface)
+        }
         interface.getter("contentWindow") { [weak self] receiver in
             guard let self else { return .null }
             let node = try wrappedElement(receiver, as: kind)
@@ -341,5 +344,29 @@ extension ScriptBridge {
             else { return .null }
             return wrapFrameDocument(page)
         }
+    }
+
+    private func installFrameContent(on interface: JSHostInterface) {
+        interface.accessor(
+            "srcdoc",
+            get: { [weak self] receiver in
+                guard let self else { return .undefined }
+                return .string(try wrappedElement(receiver, as: .webHTMLIFrameElement)["srcdoc"] ?? "")
+            },
+            set: { [weak self] receiver, value in
+                guard let self else { return }
+                let node = try wrappedElement(receiver, as: .webHTMLIFrameElement)
+                let text = try trustedTypes.enforce(.html, sink: "HTMLIFrameElement srcdoc", value: value)
+                guard node["srcdoc"] != text else { return }
+                node.setAttribute("srcdoc", value: text)
+                needsLayout = true
+            }
+        )
+        installTokenList(
+            "sandbox",
+            attribute: "sandbox",
+            supported: FrameSandbox.supportedTokens,
+            on: interface
+        ) { [weak self] in try self?.wrappedElement($0, as: .webHTMLIFrameElement) }
     }
 }

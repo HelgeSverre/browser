@@ -13,12 +13,15 @@ struct RuleInterfaces {
     private let mediaList: JSObject
     private let keyframes: JSObject
     private let keyframe: JSObject
+    private let fontFace: JSObject
+    private let page: JSObject
     let ruleList: JSObject
     let styleSheetList: JSObject
     private let mediaSlot = JSHostSlot("media")
 
-    init(_ context: JSContext) {
-        rule = context.installHostInterface("CSSRule") { interface in
+    init(_ bridge: ScriptBridge) {
+        let context = bridge.context
+        let rule = context.installHostInterface("CSSRule") { interface in
             interface.defineConstants([
                 ("STYLE_RULE", .number(1)),
                 ("IMPORT_RULE", .number(3)),
@@ -29,10 +32,41 @@ struct RuleInterfaces {
                 ("KEYFRAME_RULE", .number(8)),
                 ("SUPPORTS_RULE", .number(12)),
             ])
+            interface.getter("type") { .number(Double(try ruleState($0).kind.type)) }
+            // CSSOM §6.4.2: assignment to cssText has no effect.
+            interface.accessor("cssText", get: { .string(try ruleState($0).cssText) }, set: { _, _ in })
+            interface.getter("parentStyleSheet") {
+                try ruleState($0).parentSheet.map(JSValue.object) ?? .null
+            }
+            interface.getter("parentRule") { try ruleState($0).parentRule.map(JSValue.object) ?? .null }
         }
-        let group = context.installHostInterface("CSSGroupingRule", inheriting: rule)
-        style = context.installHostInterface("CSSStyleRule", inheriting: group)
-        declarations = context.installHostInterface("CSSNestedDeclarations", inheriting: rule)
+        self.rule = rule
+        func declarationRule(_ name: String, kind: CSSRule.Kind) -> JSObject {
+            context.installHostInterface(name, inheriting: rule) { interface in
+                bridge.installStyle(on: interface) { try RuleBinding.from($0, kind: kind).declarations }
+            }
+        }
+        let group = context.installHostInterface("CSSGroupingRule", inheriting: rule) { interface in
+            bridge.installRuleListMembers(on: interface) { _ = try RuleBinding.from($0) }
+        }
+        style = context.installHostInterface("CSSStyleRule", inheriting: group) { interface in
+            interface.accessor(
+                "selectorText",
+                get: { .string(try RuleBinding.from($0, kind: .style).rule.selectorText) },
+                set: { [weak context] receiver, value in
+                    let binding = try RuleBinding.from(receiver, kind: .style)
+                    guard let source = try context?.string(value) else { return }
+                    let text =
+                        binding.isNested
+                        ? ElementSelector.serializedNested(source) : ElementSelector.serialized(source)
+                    if let text { binding.rule.selectorText = text }
+                }
+            )
+            bridge.installStyle(on: interface) { try RuleBinding.from($0, kind: .style).declarations }
+        }
+        declarations = declarationRule("CSSNestedDeclarations", kind: .nestedDeclarations)
+        fontFace = declarationRule("CSSFontFaceRule", kind: .fontFace)
+        page = declarationRule("CSSPageRule", kind: .page)
         mediaList = Self.installMediaList(in: context)
         let condition = context.installHostInterface("CSSConditionRule", inheriting: group) { interface in
             interface.getter("conditionText") { receiver in
@@ -48,18 +82,37 @@ struct RuleInterfaces {
         media = Self.installMediaRule(in: context, condition: condition, slot: mediaSlot)
         importRule = Self.installImportRule(in: context, rule: rule, slot: mediaSlot)
         container = Self.installContainerRule(in: context, condition: condition)
-        keyframe = Self.installKeyframeRule(in: context, rule: rule)
+        keyframe = Self.installKeyframeRule(in: bridge, rule: rule)
         keyframes = Self.installKeyframesRule(in: context, rule: rule)
-        ruleList = context.installHostInterface("CSSRuleList") { interface in
-            context.installArrayLikeIterator(on: interface.prototype)
-        }
-        styleSheetList = context.installHostInterface("StyleSheetList") { interface in
+        ruleList = Self.installList("CSSRuleList", in: context)
+        styleSheetList = Self.installList("StyleSheetList", in: context)
+    }
+
+    private static func installList(_ name: String, in context: JSContext) -> JSObject {
+        context.installHostInterface(name) { interface in
+            interface.getter("length") { .number(Double(try ObjectList.from($0).count())) }
+            interface.method("item", length: 1) { [weak context] receiver, arguments in
+                let list = try ObjectList.from(receiver)
+                guard let value = arguments.first else { throw JSError.type("Missing index") }
+                guard let context else { return .null }
+                let index = Int(try context.int32(value))
+                return (0..<list.count()).contains(index) ? list.item(index) : .null
+            }
             context.installArrayLikeIterator(on: interface.prototype)
         }
     }
 
-    private static func installKeyframeRule(in context: JSContext, rule: JSObject) -> JSObject {
-        context.installHostInterface("CSSKeyframeRule", inheriting: rule) { interface in
+    private static func installKeyframeRule(in bridge: ScriptBridge, rule: JSObject) -> JSObject {
+        let context = bridge.context
+        return context.installHostInterface("CSSKeyframeRule", inheriting: rule) { interface in
+            bridge.installStyle(on: interface) { receiver in
+                let binding = try KeyframeRuleBinding.from(receiver)
+                return StyleDeclarationBinding(
+                    kind: .keyframe,
+                    read: { binding.rule.style },
+                    write: { binding.rule.style = $0 }
+                )
+            }
             interface.accessor(
                 "keyText",
                 get: { .string(try KeyframeRuleBinding.from($0).rule.keyText) },
@@ -229,9 +282,8 @@ struct RuleInterfaces {
     }
 
     fileprivate func installMedia(on object: JSObject, in context: JSContext, binding: RuleBinding) {
-        object.hostState = binding
         let list = context.makeHostObject(prototype: mediaList)
-        list.hostState = binding
+        list.hostState = MediaListState(binding)
         list.defineLiveProperties(
             indexed: true,
             keys: { binding.rule.mediaQueries.indices.map(String.init) },
@@ -252,12 +304,73 @@ struct RuleInterfaces {
         case .keyframes: keyframes
         case .keyframe: keyframe
         case .nestedDeclarations: declarations
+        case .fontFace: fontFace
+        case .page: page
         default: rule
         }
     }
 }
 
-private final class KeyframeRuleBinding {
+/// What every rule object answers, whichever binding holds its state.
+private protocol RuleState: AnyObject {
+    var kind: CSSRule.Kind { get }
+    var cssText: String { get }
+    var parentSheet: JSObject? { get }
+    var parentRule: JSObject? { get }
+}
+
+private func ruleState(_ receiver: JSValue) throws -> any RuleState {
+    guard case .object(let object) = receiver, let state = object.hostState as? any RuleState else {
+        throw JSError.type("Expected a CSSRule")
+    }
+    return state
+}
+
+private final class MediaListState {
+    let binding: RuleBinding
+
+    init(_ binding: RuleBinding) {
+        self.binding = binding
+    }
+}
+
+/// A live list of rules or sheets.
+private final class ObjectList: JSReferenceHolder {
+    let count: () -> Int
+    let item: (Int) -> JSValue
+    /// The rules that `insertRule` and `deleteRule` change through this list.
+    let rules: RuleListBinding?
+    private var owner: JSObject?
+
+    init(
+        owner: JSObject? = nil,
+        rules: RuleListBinding? = nil,
+        count: @escaping () -> Int,
+        item: @escaping (Int) -> JSValue
+    ) {
+        self.owner = owner
+        self.rules = rules
+        self.count = count
+        self.item = item
+    }
+
+    static func from(_ receiver: JSValue) throws -> ObjectList {
+        guard case .object(let object) = receiver, let list = object.hostState as? ObjectList else {
+            throw JSError.type("Expected a list of rules or sheets")
+        }
+        return list
+    }
+
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        graph.visit(owner.map(JSValue.object))
+    }
+
+    func releaseReferences() {
+        owner = nil
+    }
+}
+
+private final class KeyframeRuleBinding: RuleState {
     weak var parent: KeyframesRuleBinding?
     var rule: CSSKeyframeRule {
         didSet { parent?.sync() }
@@ -273,25 +386,14 @@ private final class KeyframeRuleBinding {
         else { throw JSError.type("Expected a CSSKeyframeRule") }
         return binding
     }
+
+    var kind: CSSRule.Kind { .keyframe }
+    var cssText: String { rule.cssText }
+    var parentSheet: JSObject? { parent?.parentSheet }
+    var parentRule: JSObject? { parent?.object }
 }
 
-private final class KeyframesRuleListBinding: JSReferenceHolder {
-    var owner: JSObject?
-
-    init(owner: JSObject) {
-        self.owner = owner
-    }
-
-    func visitReferences(_ graph: inout JSReferenceGraph) {
-        graph.visit(owner.map(JSValue.object))
-    }
-
-    func releaseReferences() {
-        owner = nil
-    }
-}
-
-private final class KeyframesRuleBinding: JSReferenceHolder {
+private final class KeyframesRuleBinding: JSReferenceHolder, RuleState {
     let ruleBinding: RuleBinding
     weak var object: JSObject?
     weak var bridge: ScriptBridge?
@@ -332,6 +434,11 @@ private final class KeyframesRuleBinding: JSReferenceHolder {
         return binding
     }
 
+    var kind: CSSRule.Kind { ruleBinding.kind }
+    var cssText: String { ruleBinding.cssText }
+    var parentSheet: JSObject? { ruleBinding.parentSheet }
+    var parentRule: JSObject? { ruleBinding.parentRule }
+
     func sync() {
         ruleBinding.rule.keyframesRule = CSSKeyframesRule(
             name: name,
@@ -360,11 +467,13 @@ private final class KeyframesRuleBinding: JSReferenceHolder {
 }
 
 /// A retained rule keeps working after removal, without updating the sheet.
-private final class RuleBinding {
+private final class RuleBinding: RuleState {
     weak var list: RuleListBinding?
     var rule: CSSRule {
         didSet { list?.changed() }
     }
+    /// Whether the rule was created inside a style rule, which allows relative selectors.
+    let isNested: Bool
     /// The loaded sheet of an import.
     let imported: SheetUse?
     /// Returns the object for the imported sheet, which exists from its first use.
@@ -374,13 +483,34 @@ private final class RuleBinding {
         self.rule = rule
         self.list = list
         self.imported = imported
+        isNested = list.depth > 0
     }
 
     static func mediaList(_ receiver: JSValue) throws -> RuleBinding {
-        guard case .object(let object) = receiver, let binding = object.hostState as? RuleBinding else {
+        guard case .object(let object) = receiver, let state = object.hostState as? MediaListState else {
             throw JSError.type("Expected a MediaList")
         }
+        return state.binding
+    }
+
+    static func from(_ receiver: JSValue, kind: CSSRule.Kind? = nil) throws -> RuleBinding {
+        guard case .object(let object) = receiver, let binding = object.hostState as? RuleBinding,
+            kind == nil || binding.kind == kind
+        else { throw JSError.type("Expected another kind of CSS rule") }
         return binding
+    }
+
+    var kind: CSSRule.Kind { rule.kind }
+    var cssText: String { rule.cssText }
+    var parentSheet: JSObject? { list?.sheet }
+    var parentRule: JSObject? { list?.parent == nil ? nil : list?.object }
+
+    var declarations: StyleDeclarationBinding {
+        StyleDeclarationBinding(
+            kind: rule.kind,
+            read: { self.rule.style ?? StyleSheet.inlineStyle("") },
+            write: { self.rule.style = $0 }
+        )
     }
 
     func medium(at index: Int) -> JSValue? {
@@ -492,10 +622,32 @@ extension [CSSRule] {
 private final class SheetBinding {
     let constructed: DocumentStyleSheets.Constructed?
     let list: RuleListBinding?
+    let href: String?
+    /// The element that a sheet belongs to. Constructed and imported sheets have none.
+    weak var ownerNode: Node?
+    /// The import that loaded the sheet.
+    private weak var ownerRule: JSObject?
+    private weak var importing: RuleBinding?
 
-    init(constructed: DocumentStyleSheets.Constructed? = nil, list: RuleListBinding? = nil) {
+    init(
+        constructed: DocumentStyleSheets.Constructed? = nil,
+        list: RuleListBinding? = nil,
+        href: String? = nil
+    ) {
         self.constructed = constructed
         self.list = list
+        self.href = href
+    }
+
+    func setOwner(_ rule: JSObject, binding: RuleBinding) {
+        ownerRule = rule
+        importing = binding
+    }
+
+    /// A removed import keeps its sheet, which then has no owner.
+    var owner: (rule: JSObject?, sheet: JSObject?) {
+        guard let list = importing?.list else { return (nil, nil) }
+        return (ownerRule, list.sheet)
     }
 
     static func from(_ value: JSValue) throws -> SheetBinding {
@@ -530,11 +682,39 @@ extension ScriptBridge {
             }
         )
 
-        let base = context.installHostInterface("StyleSheet")
+        let base = context.installHostInterface("StyleSheet") { interface in
+            interface.getter("type") { receiver in
+                _ = try SheetBinding.from(receiver)
+                return .string("text/css")
+            }
+            interface.getter("href") { try SheetBinding.from($0).href.map(JSValue.string) ?? .null }
+            interface.getter("ownerNode") { [weak self] in
+                self?.wrap(try SheetBinding.from($0).ownerNode) ?? .null
+            }
+            interface.getter("parentStyleSheet") {
+                try SheetBinding.from($0).owner.sheet.map(JSValue.object) ?? .null
+            }
+            interface.getter("title") { receiver in
+                let title = try SheetBinding.from(receiver).ownerNode?["title"] ?? ""
+                return title.isEmpty ? .null : .string(title)
+            }
+            interface.accessor(
+                "disabled",
+                get: { .boolean(try SheetBinding.from($0).constructed?.disabled ?? false) },
+                set: { [weak self] receiver, value in
+                    // Only constructed sheets can be disabled so far.
+                    guard let sheet = try SheetBinding.from(receiver).constructed else { return }
+                    sheet.disabled = value.isTruthy
+                    self?.needsLayout = true
+                }
+            )
+        }
         let sheet = context.installHostInterface("CSSStyleSheet", length: 0, inheriting: base) {
             [weak self] object, arguments in
             try self?.constructStyleSheet(object, options: arguments.first ?? .undefined)
         }
+        sheet.getter("ownerRule") { try SheetBinding.from($0).owner.rule.map(JSValue.object) ?? .null }
+        installRuleListMembers(on: sheet, legacyRules: true) { _ = try SheetBinding.from($0) }
         sheet.method("replaceSync", length: 1) { [weak self] receiver, arguments in
             guard let self else { return .undefined }
             let (list, source) = try replacement(receiver, arguments)
@@ -591,18 +771,6 @@ extension ScriptBridge {
             self?.needsLayout = true
         }
         object.hostState = SheetBinding(constructed: sheet, list: list)
-        for name in ["ownerNode", "ownerRule", "parentStyleSheet", "href", "title"] {
-            object.defineAccessor(name) { .null }
-        }
-        object.defineAccessor("type") { .string("text/css") }
-        object.defineAccessor(
-            "disabled",
-            getter: { .boolean(sheet.disabled) },
-            setter: { [weak self] value in
-                sheet.disabled = value.isTruthy
-                self?.needsLayout = true
-            }
-        )
     }
 
     private func replacement(_ receiver: JSValue, _ arguments: [JSValue]) throws -> (RuleListBinding, String)
@@ -610,7 +778,7 @@ extension ScriptBridge {
         let binding = try SheetBinding.from(receiver)
         guard let value = arguments.first else { throw JSError.type("Missing stylesheet text") }
         let source = try context.string(value)
-        guard let list = binding.list, !list.replacing else {
+        guard binding.constructed != nil, let list = binding.list, !list.replacing else {
             throw JSHostException("NotAllowedError", "Only idle constructed sheets may be replaced")
         }
         return (list, source)
@@ -639,13 +807,15 @@ extension ScriptBridge {
             guard let self else { return .undefined }
             let (object, node) = try root(receiver)
             if let list = associated[object] { return list }
-            let list = makeRuleList(
-                prototype: ruleInterfaces.styleSheetList,
+            let sheets = ObjectList(
                 count: { [weak self] in self?.authorSheets(for: node).snapshot(for: node).sheets.count ?? 0 },
                 item: { [weak self] index in
                     guard let self else { return .null }
                     return styleSheet(for: authorSheets(for: node).snapshot(for: node).sheets[index].node)
                 }
+            )
+            let list = JSValue.object(
+                makeListObject(sheets, prototype: ruleInterfaces.styleSheetList)
             )
             associated[object] = list
             return list
@@ -689,16 +859,14 @@ extension ScriptBridge {
         )
     }
 
-    func installStyleSheet(on object: JSObject, node: Node) {
-        object.defineAccessor(
-            "sheet",
-            getter: { [weak self, weak node] in
-                guard let self, let node else {
-                    return .null
-                }
-                return styleSheet(for: node)
-            }
-        )
+    /// The `sheet` of an element that owns one.
+    func installOwnedStyleSheet(on interface: JSHostInterface) {
+        interface.getter("sheet") { [weak self] receiver in
+            guard let self else { return .null }
+            let node = try wrappedElement(from: receiver)
+            guard node.isStyleSheetOwner else { throw JSError.type("Expected a style or link element") }
+            return styleSheet(for: node)
+        }
     }
 
     private func styleSheet(for node: Node) -> JSValue {
@@ -719,7 +887,7 @@ extension ScriptBridge {
         styleSheetObjects[identifier] = (source, href, sheet.originClean, object)
         let css = node.tag == "style" ? authorSheets(for: node).styleText(source) : source
         let use = SheetUse(sheet.graph ?? StyleSheetGraph(css: css), css: css)
-        install(use, on: object, href: href, originClean: sheet.originClean) {
+        let binding = install(use, on: object, href: href, originClean: sheet.originClean) {
             [weak self, weak node, weak object] in
             guard let self, let node, let object, styleSheetObjects[identifier]?.object === object
             else { return }
@@ -729,13 +897,7 @@ extension ScriptBridge {
             sheets.replaceRules(in: node, source: source, with: use.css, imports: use.imports)
             invalidateLayout(rendering: node)
         }
-        object.defineAccessor(
-            "ownerNode",
-            getter: { [weak self, weak node] in
-                self?.wrap(node) ?? .null
-            }
-        )
-        for name in ["ownerRule", "parentStyleSheet"] { object.defineAccessor(name) { .null } }
+        binding.ownerNode = node
         return .object(object)
     }
 
@@ -746,22 +908,15 @@ extension ScriptBridge {
         href: String?,
         originClean: Bool,
         apply: @escaping () -> Void
-    ) {
-        object.hostState = SheetBinding()
+    ) -> SheetBinding {
+        var list: RuleListBinding?
         if originClean {
             let rules = StyleSheet.cssRules(in: use.css, viewportWidth: viewportWidth)
-            installRules(rules, on: object, use: use) { _ in apply() }
-        } else {
-            let denied = JSHostException("SecurityError", "CSS rules are not origin-clean")
-            for name in ["cssRules", "rules"] {
-                object.defineThrowingAccessor(name) { throw denied }
-            }
-            for name in ["insertRule", "deleteRule"] {
-                object.defineHostFunction(name) { _ in throw denied }
-            }
+            list = installRules(rules, on: object, use: use) { _ in apply() }
         }
-        object.defineAccessor("href", getter: { href.map(JSValue.string) ?? .null })
-        object.defineAccessor("disabled", getter: { .boolean(false) })
+        let binding = SheetBinding(list: list, href: href)
+        object.hostState = binding
+        return binding
     }
 
     /// The sheet of an import. A removed rule keeps it, but the two no longer refer to the document.
@@ -771,14 +926,7 @@ extension ScriptBridge {
         install(use, on: object, href: sheet.href.absoluteString, originClean: sheet.originClean) {
             [weak binding] in binding?.list?.importChanged()
         }
-        object.defineAccessor("ownerNode") { .null }
-        object.defineAccessor("ownerRule") { [weak binding, weak rule] in
-            guard binding?.list != nil, let rule else { return .null }
-            return .object(rule)
-        }
-        object.defineAccessor("parentStyleSheet") { [weak binding] in
-            binding?.list?.sheet.map(JSValue.object) ?? .null
-        }
+        .setOwner(rule, binding: binding)
         return object
     }
 
@@ -795,45 +943,54 @@ extension ScriptBridge {
         collection.rules = rules.map { rule in
             makeRule(rule, in: collection, imported: rule.kind == .import ? imports.next() ?? nil : nil)
         }
-        let list = makeRuleList(
-            count: { collection.rules.count },
-            item: { .object(collection.rules[$0].object) }
+        let list = makeListObject(
+            ObjectList(
+                rules: collection,
+                count: { collection.rules.count },
+                item: { .object(collection.rules[$0].object) }
+            ),
+            prototype: ruleInterfaces.ruleList
         )
-        object.defineHostFunction("insertRule") { [weak self] arguments in
-            guard let self, let first = arguments.first else { throw JSError.type("Missing rule") }
-            guard !collection.replacing else {
+        ruleListSlot[object] = .object(list)
+        return collection
+    }
+
+    /// CSSOM §6.1.2 and §6.4.5: sheets and grouping rules change their rules in the same way.
+    /// `require` rejects a receiver of another interface.
+    func installRuleListMembers(
+        on interface: JSHostInterface,
+        legacyRules: Bool = false,
+        require: @escaping (JSValue) throws -> Void
+    ) {
+        func list(_ receiver: JSValue) throws -> JSValue {
+            try require(receiver)
+            guard case .object(let object) = receiver, let list = ruleListSlot[object] else {
+                throw JSHostException("SecurityError", "CSS rules are not origin-clean")
+            }
+            return list
+        }
+        func rules(_ receiver: JSValue) throws -> RuleListBinding {
+            guard let rules = try ObjectList.from(list(receiver)).rules else {
+                throw JSError.type("Expected a list of rules")
+            }
+            guard !rules.replacing else {
                 throw JSHostException("NotAllowedError", "Replacement pending")
             }
+            return rules
+        }
+        for name in legacyRules ? ["cssRules", "rules"] : ["cssRules"] {
+            interface.getter(name, list)
+        }
+        interface.method("insertRule", length: 1) { [weak self] receiver, arguments in
+            let collection = try rules(receiver)
+            guard let self, let first = arguments.first else { throw JSError.type("Missing rule") }
             let index = try arguments.dropFirst().first.map { Int(try context.int32($0)) } ?? 0
-            guard (0...collection.rules.count).contains(index) else {
-                throw JSHostException("IndexSizeError", "Rule index exceeds the stylesheet length")
-            }
-            guard
-                let rule = StyleSheet.cssRule(
-                    first.description,
-                    viewportWidth: viewportWidth,
-                    nestingDepth: collection.depth
-                )
-            else {
-                throw JSHostException("SyntaxError", "Expected a single CSS rule")
-            }
-            if rule.kind == .import, parent == nil, collection.use == nil {
-                throw JSHostException("SyntaxError", "A constructed stylesheet cannot import another")
-            }
-            var order = collection.rules.map(\.binding.rule)
-            order.insert(rule, at: index)
-            guard parent == nil ? CSSRule.canContainImports(order) : rule.kind != .import else {
-                throw JSHostException("HierarchyRequestError", "Imports precede all other rules")
-            }
-            collection.rules.insert(makeRule(rule, in: collection), at: index)
-            collection.changed()
+            try insertRule(context.string(first), into: collection, at: index)
             return .number(Double(index))
         }
-        object.defineHostFunction("deleteRule") { [weak self] arguments in
+        interface.method("deleteRule", length: 1) { [weak self] receiver, arguments in
+            let collection = try rules(receiver)
             guard let self, let value = arguments.first else { throw JSError.type("Missing index") }
-            guard !collection.replacing else {
-                throw JSHostException("NotAllowedError", "Replacement pending")
-            }
             let index = Int(try context.int32(value))
             guard collection.rules.indices.contains(index) else {
                 throw JSHostException("IndexSizeError", "Rule index is outside the stylesheet")
@@ -842,9 +999,32 @@ extension ScriptBridge {
             collection.changed()
             return .undefined
         }
-        object.defineAccessor("cssRules", getter: { list })
-        if parent == nil { object.defineAccessor("rules", getter: { list }) }
-        return collection
+    }
+
+    private func insertRule(_ text: String, into collection: RuleListBinding, at index: Int) throws {
+        guard (0...collection.rules.count).contains(index) else {
+            throw JSHostException("IndexSizeError", "Rule index exceeds the stylesheet length")
+        }
+        guard
+            let rule = StyleSheet.cssRule(
+                text,
+                viewportWidth: viewportWidth,
+                nestingDepth: collection.depth
+            )
+        else {
+            throw JSHostException("SyntaxError", "Expected a single CSS rule")
+        }
+        let isSheet = collection.parent == nil
+        if rule.kind == .import, isSheet, collection.use == nil {
+            throw JSHostException("SyntaxError", "A constructed stylesheet cannot import another")
+        }
+        var order = collection.rules.map(\.binding.rule)
+        order.insert(rule, at: index)
+        guard isSheet ? CSSRule.canContainImports(order) : rule.kind != .import else {
+            throw JSHostException("HierarchyRequestError", "Imports precede all other rules")
+        }
+        collection.rules.insert(makeRule(rule, in: collection), at: index)
+        collection.changed()
     }
 
     private func makeRule(_ rule: CSSRule, in list: RuleListBinding, imported: SheetUse? = nil)
@@ -852,16 +1032,7 @@ extension ScriptBridge {
     {
         let binding = RuleBinding(rule, list: list, imported: imported)
         let object = context.makeHostObject(prototype: ruleInterfaces.prototype(for: rule.kind))
-        object.defineAccessor("type", getter: { .number(Double(binding.rule.kind.type)) })
-        object.defineAccessor("cssText", getter: { .string(binding.rule.cssText) })
-        object.defineAccessor(
-            "parentStyleSheet",
-            getter: { binding.list?.sheet.map(JSValue.object) ?? .null }
-        )
-        object.defineAccessor("parentRule") {
-            guard let list = binding.list, list.parent != nil, let object = list.object else { return .null }
-            return .object(object)
-        }
+        object.hostState = binding
         if rule.kind == .style || rule.kind == .media || rule.kind == .container {
             installRules(rule.children, on: object, parent: binding) {
                 binding.rule.children = $0
@@ -878,9 +1049,6 @@ extension ScriptBridge {
         }
         if rule.kind == .media || rule.kind == .import {
             ruleInterfaces.installMedia(on: object, in: context, binding: binding)
-        }
-        if rule.kind == .container {
-            object.hostState = binding
         }
         if rule.kind == .keyframes {
             let initial = rule.keyframesRule ?? CSSKeyframesRule(name: "", cssRules: [])
@@ -903,30 +1071,6 @@ extension ScriptBridge {
                 }
             )
         }
-        if rule.kind == .style {
-            let nested = list.depth > 0
-            object.defineAccessor(
-                "selectorText",
-                getter: { .string(binding.rule.selectorText) },
-                setter: { value in
-                    let text =
-                        nested
-                        ? ElementSelector.serializedNested(value.description)
-                        : ElementSelector.serialized(value.description)
-                    if let text { binding.rule.selectorText = text }
-                }
-            )
-        }
-        if let style = rule.style {
-            installStyle(
-                on: object,
-                binding: StyleDeclarationBinding(
-                    kind: rule.kind,
-                    read: { binding.rule.style ?? style },
-                    write: { binding.rule.style = $0 }
-                )
-            )
-        }
         return (binding, object)
     }
 
@@ -937,23 +1081,6 @@ extension ScriptBridge {
         let binding = KeyframeRuleBinding(rule, parent: parent)
         let object = context.makeHostObject(prototype: ruleInterfaces.prototype(for: .keyframe))
         object.hostState = binding
-        object.defineAccessor("type", getter: { .number(Double(CSSRule.Kind.keyframe.type)) })
-        object.defineAccessor("cssText", getter: { .string(binding.rule.cssText) })
-        object.defineAccessor(
-            "parentStyleSheet",
-            getter: { binding.parent?.ruleBinding.list?.sheet.map(JSValue.object) ?? .null }
-        )
-        object.defineAccessor("parentRule") {
-            binding.parent?.object.map(JSValue.object) ?? .null
-        }
-        installStyle(
-            on: object,
-            binding: StyleDeclarationBinding(
-                kind: .keyframe,
-                read: { binding.rule.style },
-                write: { binding.rule.style = $0 }
-            )
-        )
         return (binding, object)
     }
 
@@ -961,47 +1088,38 @@ extension ScriptBridge {
         for binding: KeyframesRuleBinding,
         owner: JSObject
     ) -> JSObject {
-        let holder = KeyframesRuleListBinding(owner: owner)
-        let listValue = makeRuleList(
-            count: { [weak binding] in binding?.frames.count ?? 0 },
-            item: { [weak binding] index in
-                guard let binding, binding.frames.indices.contains(index) else { return .null }
-                return .object(binding.frames[index].object)
-            }
+        makeListObject(
+            ObjectList(
+                owner: owner,
+                count: { [weak binding] in binding?.frames.count ?? 0 },
+                item: { [weak binding] index in
+                    guard let binding, binding.frames.indices.contains(index) else { return .null }
+                    return .object(binding.frames[index].object)
+                }
+            ),
+            prototype: ruleInterfaces.ruleList
         )
-        guard case .object(let list) = listValue else {
-            return context.makeHostObject(prototype: ruleInterfaces.ruleList)
-        }
-        list.hostState = holder
-        return list
     }
 
-    private func makeRuleList(
-        prototype: JSObject? = nil,
-        count: @escaping () -> Int,
-        item: @escaping (Int) -> JSValue
-    ) -> JSValue {
-        let list = context.makeHostObject(prototype: prototype ?? ruleInterfaces.ruleList)
-        list.defineAccessor("length", getter: { .number(Double(count())) })
+    private func makeListObject(_ state: ObjectList, prototype: JSObject) -> JSObject {
+        let list = context.makeHostObject(prototype: prototype)
+        list.hostState = state
         list.defineLiveProperties(
             indexed: true,
-            keys: { (0..<count()).map(String.init) },
-            value: { key in
-                guard let index = Int(key), String(index) == key, (0..<count()).contains(index) else {
-                    return nil
-                }
-                return item(index)
+            keys: { [weak state] in (0..<(state?.count() ?? 0)).map(String.init) },
+            value: { [weak state] key in
+                guard let state, let index = Int(key), String(index) == key,
+                    (0..<state.count()).contains(index)
+                else { return nil }
+                return state.item(index)
             }
         )
-        list.defineHostFunction("item") { [weak self] arguments in
-            guard let value = arguments.first else { throw JSError.type("Missing index") }
-            guard let self else { return .null }
-            let index = Int(try context.int32(value))
-            return (0..<count()).contains(index) ? item(index) : .null
-        }
-        return .object(list)
+        return list
     }
 }
+
+/// The rule list of a sheet or grouping rule. A sheet that the document must not read has none.
+private let ruleListSlot = JSHostSlot("cssRules")
 
 /// CSSOM §2.1: serialize a CSS identifier. Work on UTF-16 code units so
 /// surrogate pairs and lone surrogates survive unchanged.

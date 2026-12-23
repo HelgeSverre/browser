@@ -124,8 +124,6 @@ enum JSPropertyKey: Hashable, ExpressibleByStringLiteral, CustomStringConvertibl
 typealias JSBuiltinBody = (JSInterpreter, JSValue, [JSValue], JSObject?) throws -> JSValue
 
 enum JSCallable {
-    /// A function defined through the public host API. It receives no `this` value.
-    case native(([JSValue]) throws -> JSValue)
     case host(String)
     /// An intrinsic. The last closure argument is the constructor that `new` was applied to.
     case builtin(JSBuiltinBody, constructs: Bool, initialName: String)
@@ -918,11 +916,17 @@ public final class JSObject: CustomStringConvertible {
         self.prototype = prototype
     }
 
-    init(hostFunction body: @escaping ([JSValue]) throws -> JSValue) {
+    /// A function defined through the public host API. It receives no `this` value.
+    init(hostFunction name: String, length: Int, body: @escaping ([JSValue]) throws -> JSValue) {
         storedKind = .function
         self.supportsPackedLookup = false
         self.usesIntrinsicPrototype = true
-        self.callable = .native(body)
+        self.callable = .builtin(
+            { interpreter, _, arguments, _ in try interpreter.callHost(body, arguments: arguments) },
+            constructs: false,
+            initialName: name
+        )
+        configureLazyBuiltinProperties(length: length)
     }
 
     /// Gets or sets an own property. Array indexes and `length` are supported for arrays.
@@ -1017,7 +1021,7 @@ public final class JSObject: CustomStringConvertible {
         getter: @escaping () throws -> JSValue,
         setter: ((JSValue) throws -> Void)? = nil
     ) {
-        defineOwn(property, throwingAccessor(getter: getter, setter: setter))
+        defineOwn(property, throwingAccessor(property, getter: getter, setter: setter))
     }
 
     /// Reserve the same own properties as individual accessor definitions,
@@ -1028,21 +1032,26 @@ public final class JSObject: CustomStringConvertible {
         set: @escaping (Int, JSValue) throws -> Void
     ) {
         defineLazyProperties(schema: schema) { [weak self] index in
-            self?.throwingAccessor(getter: { try get(index) }, setter: { try set(index, $0) })
+            self?.throwingAccessor(
+                schema.keys[index].text,
+                getter: { try get(index) },
+                setter: { try set(index, $0) }
+            )
         }
     }
 
     private func throwingAccessor(
+        _ name: String,
         getter: @escaping () throws -> JSValue,
         setter: ((JSValue) throws -> Void)?
     ) -> JSProperty {
-        let get = JSObject(hostFunction: { _ in try getter() })
+        let get = JSObject(hostFunction: "get \(name)", length: 0) { _ in try getter() }
         realm?.register(get)
         let set = setter.map { setter in
-            let function = JSObject(hostFunction: { arguments in
+            let function = JSObject(hostFunction: "set \(name)", length: 1) { arguments in
                 try setter(arguments.first ?? .undefined)
                 return .undefined
-            })
+            }
             realm?.register(function)
             return function
         }
@@ -1052,9 +1061,10 @@ public final class JSObject: CustomStringConvertible {
     /// Defines a callable host function on this object.
     public func defineHostFunction(
         _ property: String,
+        length: Int = 0,
         body: @escaping ([JSValue]) throws -> JSValue
     ) {
-        let function = JSObject(hostFunction: body)
+        let function = JSObject(hostFunction: property, length: length, body: body)
         realm?.register(function)
         defineOwn(property, JSProperty(slot: .data(.object(function))))
     }

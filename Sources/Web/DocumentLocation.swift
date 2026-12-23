@@ -111,9 +111,6 @@ final class DocumentLocation {
         for object in [window, document] {
             object.defineAccessor("location", getter: { .object(location) }, setter: navigate)
         }
-        for key in ["URL", "documentURI"] {
-            document.defineAccessor(key, getter: { [self] in .string(documentURL.absoluteString) })
-        }
         location.defineAccessor(
             "href",
             getter: { [self] in .string(documentURL.absoluteString) },

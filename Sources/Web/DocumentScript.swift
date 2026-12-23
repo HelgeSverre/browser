@@ -156,7 +156,7 @@ extension JSContext {
     func moduleMetadata(base: URL, resolver: ModuleResolver) -> JSObject {
         let metadata = JSObject(prototype: nil)
         metadata["url"] = .string(base.absoluteString)
-        metadata.defineHostFunction("resolve") { [weak context = self] arguments in
+        metadata.defineHostFunction("resolve", length: 1) { [weak context = self] arguments in
             guard let context else { throw JSError.host("Module context is closed") }
             let value = try context.string(arguments.first ?? .undefined)
             return .string(try resolver.resolve(value, relativeTo: base).absoluteString)

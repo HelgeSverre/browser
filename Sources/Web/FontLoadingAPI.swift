@@ -920,6 +920,7 @@ extension ScriptBridge {
             "FontFaceSet",
             inheriting: events.targetPrototype
         ) { [weak self] setInterface in
+            setInterface.eventHandlers(["loading", "loadingdone", "loadingerror"], requireFontFaceSet)
             setInterface.getter("status") { receiver in
                 .string(try requireFontFaceSet(receiver).status)
             }
@@ -1069,9 +1070,6 @@ extension ScriptBridge {
             let state = ScriptFontFaceSet(bridge: self, listeners: eventListeners.forSingleTarget())
             state.object = setObject
             setObject.hostState = state
-            for type in ["loading", "loadingdone", "loadingerror"] {
-                state.listeners.installHandler(type, on: setObject, target: state.target)
-            }
             fontFaceSetSlot[docObject] = .object(setObject)
             return .object(setObject)
         }

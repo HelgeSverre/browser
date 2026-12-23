@@ -44,6 +44,26 @@ private final class ScriptTraversalFilter {
     }
 }
 
+/// What an iterator or walker reads. The object keeps the wrapper of its root.
+private final class TraversalState<Traverser> {
+    let filter: ScriptTraversalFilter
+    let traverser: Traverser
+
+    init(filter: ScriptTraversalFilter, traverser: Traverser) {
+        self.filter = filter
+        self.traverser = traverser
+    }
+
+    static func from(_ receiver: JSValue) throws -> TraversalState {
+        guard case .object(let object) = receiver, let state = object.hostState as? TraversalState else {
+            throw JSError.type("Invalid traversal receiver")
+        }
+        return state
+    }
+}
+
+private let traversalRoot = JSHostSlot("root")
+
 extension ScriptBridge {
     func installTreeTraversal(on prototype: JSHostInterface) {
         let nodeFilter = JSObject()
@@ -52,70 +72,89 @@ extension ScriptBridge {
         }
         window["NodeFilter"] = .object(nodeFilter)
 
-        let iteratorPrototype = context.installHostInterface("NodeIterator")
-        prototype.method("createNodeIterator", length: 1) { [weak self] receiver, arguments in
-            guard let self else { return .undefined }
-            _ = try wrappedParent(receiver, as: .document)
-            let root = try wrappedNode(from: arguments.first)
-            let filter = try ScriptTraversalFilter(bridge: self, arguments: arguments)
-            let iterator = DOMNodeIterator(root: root, filter: filter.filter)
-            let object = traversalObject(prototype: iteratorPrototype, root: root, filter: filter)
-            object.defineAccessor(
-                "referenceNode",
-                getter: { [weak self] in self?.wrap(iterator.referenceNode) ?? .null }
-            )
-            object.defineAccessor(
-                "pointerBeforeReferenceNode",
-                getter: { .boolean(iterator.pointerBeforeReferenceNode) }
-            )
-            object.defineHostFunction("nextNode") { [weak self] _ in
-                self?.wrap(try iterator.nextNode()) ?? .null
+        let iteratorPrototype = context.installHostInterface("NodeIterator") { interface in
+            typealias State = TraversalState<DOMNodeIterator>
+            installTraversalMembers(on: interface, of: DOMNodeIterator.self)
+            interface.getter("referenceNode") { [weak self] receiver in
+                self?.wrap(try State.from(receiver).traverser.referenceNode) ?? .null
             }
-            object.defineHostFunction("previousNode") { [weak self] _ in
-                self?.wrap(try iterator.previousNode()) ?? .null
+            interface.getter("pointerBeforeReferenceNode") {
+                .boolean(try State.from($0).traverser.pointerBeforeReferenceNode)
             }
-            object.defineHostFunction("detach") { _ in .undefined }
-            return .object(object)
+            for (name, operation) in [
+                ("nextNode", DOMNodeIterator.nextNode), ("previousNode", DOMNodeIterator.previousNode),
+            ] {
+                interface.method(name, length: 0) { [weak self] receiver, _ in
+                    self?.wrap(try operation(State.from(receiver).traverser)()) ?? .null
+                }
+            }
+            interface.method("detach", length: 0) { receiver, _ in
+                _ = try State.from(receiver)
+                return .undefined
+            }
         }
-
-        let walkerPrototype = context.installHostInterface("TreeWalker")
-        prototype.method("createTreeWalker", length: 1) { [weak self] receiver, arguments in
-            guard let self else { return .undefined }
-            _ = try wrappedParent(receiver, as: .document)
-            let root = try wrappedNode(from: arguments.first)
-            let filter = try ScriptTraversalFilter(bridge: self, arguments: arguments)
-            let walker = DOMTreeWalker(root: root, filter: filter.filter)
-            let object = traversalObject(prototype: walkerPrototype, root: root, filter: filter)
-            object.defineThrowingAccessor(
+        let walkerPrototype = context.installHostInterface("TreeWalker") { interface in
+            typealias State = TraversalState<DOMTreeWalker>
+            installTraversalMembers(on: interface, of: DOMTreeWalker.self)
+            interface.accessor(
                 "currentNode",
-                getter: { [weak self] in self?.wrap(walker.currentNode) ?? .null },
-                setter: { [weak self] value in
-                    guard let self else { return }
-                    walker.currentNode = try self.wrappedNode(from: value)
+                get: { [weak self] receiver in
+                    self?.wrap(try State.from(receiver).traverser.currentNode) ?? .null
+                },
+                set: { [weak self] receiver, value in
+                    let walker = try State.from(receiver).traverser
+                    if let self { walker.currentNode = try wrappedNode(from: value) }
                 }
             )
             for (name, operation) in [
-                ("parentNode", walker.parentNode),
-                ("firstChild", walker.firstChild),
-                ("lastChild", walker.lastChild),
-                ("previousSibling", walker.previousSibling),
-                ("nextSibling", walker.nextSibling),
-                ("previousNode", walker.previousNode),
-                ("nextNode", walker.nextNode),
+                ("parentNode", DOMTreeWalker.parentNode),
+                ("firstChild", DOMTreeWalker.firstChild),
+                ("lastChild", DOMTreeWalker.lastChild),
+                ("previousSibling", DOMTreeWalker.previousSibling),
+                ("nextSibling", DOMTreeWalker.nextSibling),
+                ("previousNode", DOMTreeWalker.previousNode),
+                ("nextNode", DOMTreeWalker.nextNode),
             ] {
-                object.defineHostFunction(name) { [weak self] _ in self?.wrap(try operation()) ?? .null }
+                interface.method(name, length: 0) { [weak self] receiver, _ in
+                    self?.wrap(try operation(State.from(receiver).traverser)()) ?? .null
+                }
             }
-            return .object(object)
+        }
+        installTraversalFactory("createNodeIterator", creating: iteratorPrototype, on: prototype) {
+            DOMNodeIterator(root: $0, filter: $1.filter)
+        }
+        installTraversalFactory("createTreeWalker", creating: walkerPrototype, on: prototype) {
+            DOMTreeWalker(root: $0, filter: $1.filter)
         }
     }
 
-    private func traversalObject(prototype: JSObject, root: Node, filter: ScriptTraversalFilter) -> JSObject {
-        let object = context.makeHostObject(prototype: prototype)
-        JSHostSlot("root")[object] = wrap(root)
-        object.defineAccessor("root", getter: { [weak self] in self?.wrap(root) ?? .null })
-        object.defineAccessor("whatToShow", getter: { .number(Double(filter.mask)) })
-        object.defineAccessor("filter", getter: { filter.value })
-        return object
+    private func installTraversalMembers<Traverser>(on interface: JSHostInterface, of _: Traverser.Type) {
+        typealias State = TraversalState<Traverser>
+        interface.getter("root") { receiver in
+            _ = try State.from(receiver)
+            guard case .object(let object) = receiver else { return .null }
+            return traversalRoot[object] ?? .null
+        }
+        interface.getter("whatToShow") { .number(Double(try State.from($0).filter.mask)) }
+        interface.getter("filter") { try State.from($0).filter.value }
+    }
+
+    private func installTraversalFactory<Traverser>(
+        _ name: String,
+        creating result: JSObject,
+        on document: JSHostInterface,
+        make: @escaping (Node, ScriptTraversalFilter) -> Traverser
+    ) {
+        document.method(name, length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            _ = try wrappedParent(receiver, as: .document)
+            let root = try wrappedNode(from: arguments.first)
+            let filter = try ScriptTraversalFilter(bridge: self, arguments: arguments)
+            let object = context.makeHostObject(prototype: result)
+            traversalRoot[object] = wrap(root)
+            object.hostState = TraversalState(filter: filter, traverser: make(root, filter))
+            return .object(object)
+        }
     }
 }
 

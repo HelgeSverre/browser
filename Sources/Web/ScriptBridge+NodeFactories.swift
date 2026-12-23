@@ -8,12 +8,21 @@ final class DocumentImplementation {
     let origin: HTTPOrigin?
     let address: String
     let referrer: String
+    /// The page that displays the document, when another realm wraps it.
+    private(set) weak var framePage: Page?
 
-    init(document: Node, origin: HTTPOrigin?, address: String, referrer: String = "") {
+    init(
+        document: Node,
+        origin: HTTPOrigin?,
+        address: String,
+        referrer: String = "",
+        framePage: Page? = nil
+    ) {
         self.document = document
         self.origin = origin
         self.address = address
         self.referrer = referrer
+        self.framePage = framePage
     }
 
     static func from(_ value: JSValue) throws -> DocumentImplementation {

@@ -4,21 +4,12 @@ import JavaScript
 import Layout
 
 extension ScriptBridge {
-    private static let commonComputedNames = cssOMCommonProperties.union(["content", "margin"])
+    static let commonComputedNames = cssOMCommonProperties.union(["content", "margin"])
         .union(cssOMInitialValues.keys)
-    // CSSOM exposes supported property names as IDL members. Custom properties
-    // are read with getPropertyValue(). They can number in the thousands and
-    // must not allocate getter/setter pairs for every declaration a page reads.
-    private static let computedAccessors =
-        commonComputedNames
-        .union(CSSProperty.allCases.map(\.rawValue))
-        .sorted().flatMap { css in
-            cssOMPropertyNames(css).map { (idl: JSString($0), css: css) }
-        }
-    private static let computedSchema = JSLazyPropertySchema(computedAccessors.map(\.idl))
+    private static let sortedCommonNames = commonComputedNames.sorted()
 
     func installComputedStyle() {
-        window.defineHostFunction("getComputedStyle") { [weak self] arguments in
+        window.defineHostFunction("getComputedStyle", length: 1) { [weak self] arguments in
             guard let self else { return .undefined }
             guard case .object(let object) = arguments.first,
                 let node = nodeWrapperTarget(object), !node.tag.hasPrefix("#")
@@ -39,9 +30,9 @@ extension ScriptBridge {
     }
 
     private func computedStyleDeclaration(for node: Node?, pseudo: String? = nil) -> JSObject {
-        let declaration = JSObject()
-        let read = { [weak self, weak node] (property: String) -> JSValue in
-            guard let self, let node else { return .string("") }
+        let declaration = context.makeHostObject(prototype: styleDeclarationPrototype)
+        let read = { [weak self, weak node] (property: String) -> String in
+            guard let self, let node else { return "" }
             var style = computedStyle(node, pseudo)
             if property == "transform" || property == "translate",
                 pseudo == nil,
@@ -55,39 +46,37 @@ extension ScriptBridge {
             if let pseudo, pseudo == "before" || pseudo == "after" {
                 if property == "content" {
                     guard let content = style[property], content.lowercased() != "normal" else {
-                        return .string("none")
+                        return "none"
                     }
-                    return .string(GeneratedContent.serialized(content) { node[$0] } ?? content)
+                    return GeneratedContent.serialized(content) { node[$0] } ?? content
                 }
                 if property == "width" || property == "height",
                     let size = clientGeometry?.generatedSize(for: node, pseudoElement: pseudo)
                 {
                     let length = property == "width" ? size.width : size.height
-                    return .string(JSValue.number(length).description + "px")
+                    return JSValue.number(length).description + "px"
                 }
             }
-            return .string(cssOMValue(property, in: style))
+            return cssOMValue(property, in: style)
         }
-        declaration.defineAccessor("length") { [weak self, weak node] in
-            guard let self, let node else { return .number(0) }
-            let names = Self.commonComputedNames.union(computedStyle(node, pseudo).keys)
-            return .number(Double(names.count))
+        let names = { [weak self, weak node] () -> [String] in
+            guard let self, let node else { return [] }
+            // Loops over a style read the names once per index, so only the element's own are sorted.
+            let others = computedStyle(node, pseudo).keys.filter { !Self.commonComputedNames.contains($0) }
+            return Self.sortedCommonNames + others.sorted()
         }
-        func rejectWrite(_ value: JSValue) throws {
-            throw JSHostException("NoModificationAllowedError", "Computed styles are read-only")
-        }
-        declaration.defineLazyThrowingAccessors(
-            schema: Self.computedSchema,
-            get: { read(Self.computedAccessors[$0].css) },
-            set: { _, value in try rejectWrite(value) }
+        declaration.hostState = StyleDeclarationState(
+            .computed(ComputedStyleReader(names: names, value: read))
         )
-        declaration.defineHostFunction("getPropertyValue") { [weak self] arguments in
-            guard let self else { return .string("") }
-            guard let value = arguments.first else { throw JSError.type("Missing property name") }
-            let specified = try context.string(value)
-            let property = specified.hasPrefix("--") ? specified : specified.lowercased()
-            return read(property)
-        }
+        declaration.defineLiveProperties(
+            indexed: true,
+            keys: { names().indices.map(String.init) },
+            value: { key in
+                guard let index = Int(key), index >= 0, String(index) == key else { return nil }
+                let names = names()
+                return names.indices.contains(index) ? .string(names[index]) : nil
+            }
+        )
         return declaration
     }
 

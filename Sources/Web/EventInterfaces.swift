@@ -982,6 +982,28 @@ final class EventInterfaces {
     }
 }
 
+extension JSHostInterface {
+    /// Event handler IDL attributes for objects that own their listeners.
+    func eventHandlers<T: ScriptEventTarget>(
+        _ types: [String],
+        _ require: @escaping (JSValue) throws -> T
+    ) {
+        for type in types {
+            accessor(
+                "on" + type,
+                get: { receiver in
+                    let state = try require(receiver)
+                    return state.listeners.handler(type, on: state.target)
+                },
+                set: { receiver, value in
+                    let state = try require(receiver)
+                    state.listeners.setHandler(type, on: state.target, to: value)
+                }
+            )
+        }
+    }
+}
+
 extension JSObject {
     var eventTarget: DOMEventTarget? {
         hostState as? DOMEventTarget ?? (hostState as? any ScriptEventTarget)?.target
