@@ -9,6 +9,21 @@ import Platform
 /// The geometry of the elements in one rendered SVG fragment. The outermost `svg` element has a
 /// layout box. Its descendants have styles and coordinate systems but no boxes of their own.
 struct SVGBounds {
+    /// The coordinate system that an `svg` element establishes.
+    private struct NestedViewport {
+        let style: [String: String]
+        /// Resolves the element's own attributes, whose percentages refer to the viewport around it.
+        let lengths: SVGLengthContext
+        let size: CGSize
+        /// The size of 100% for the contents, in user units.
+        let contentSize: CGSize
+    }
+
+    /// Every element inside a viewport refers to it, so one query resolves each viewport once.
+    private final class ViewportCache {
+        var viewports: [ObjectIdentifier: NestedViewport] = [:]
+    }
+
     let sheet: StyleSheet
     let fonts: FontBook
     let viewport: CGSize
@@ -19,6 +34,7 @@ struct SVGBounds {
     /// Percentages on the outermost `svg` element refer to its containing block.
     private let containerSize: CGSize
     private let stack = NativeStackLimit()
+    private let cache = ViewportCache()
 
     init(_ box: Box, in container: Box?, engine: Engine) {
         sheet = engine.sheet
@@ -31,6 +47,12 @@ struct SVGBounds {
         rootStyle = style
         rootSize = box.contentBox(in: box.frame).size
         containerSize = container.map { $0.contentBox(in: $0.frame).size } ?? engine.viewport
+        cache.viewports[ObjectIdentifier(root)] = NestedViewport(
+            style: style,
+            lengths: SVGLengthContext(viewport: containerSize, lengths: lengths(style)),
+            size: rootSize,
+            contentSize: SVGViewBox(root["viewBox"])?.size ?? rootSize
+        )
     }
 
     /// Resolve the font size while descending so nested relative sizes compound once.
@@ -61,42 +83,64 @@ struct SVGBounds {
 
     /// SVG attribute lengths, whose percentages refer to the element's nearest viewport.
     func lengths(of node: Node, style: [String: String]) -> SVGLengthContext {
-        SVGLengthContext(viewport: enclosingViewport(of: node), lengths: lengths(style))
+        let size = node === root ? containerSize : nearestViewport(from: node.parent)?.contentSize
+        return SVGLengthContext(viewport: size ?? rootSize, lengths: lengths(style))
     }
 
-    private func enclosingViewport(of node: Node) -> CGSize {
-        guard node !== root else { return containerSize }
-        guard let svg = node.parent?.elementAncestors.first(where: { $0 === root || $0.tag == "svg" })
-        else { return rootSize }
-        if let viewBox = SVGViewBox(svg["viewBox"]) {
-            return CGSize(width: viewBox.width, height: viewBox.height)
+    /// The viewport that an element or its nearest `svg` ancestor establishes. Returns nil
+    /// without such an element. A viewport can depend on every viewport around it, so this
+    /// resolves them from the outermost one inwards.
+    private func nearestViewport(from node: Node?) -> NestedViewport? {
+        var path: [Node] = []
+        var viewport: NestedViewport?
+        var next = node
+        while let element = next {
+            if element.tag == "svg" { viewport = cache.viewports[ObjectIdentifier(element)] }
+            if viewport != nil { break }
+            if element.isElement { path.append(element) }
+            next = element.parent
         }
-        return extent(of: svg)
-    }
-
-    /// The size of the viewport that an `svg` element establishes.
-    private func extent(of svg: Node) -> CGSize {
-        guard svg !== root, let style = style(of: svg) else { return rootSize }
-        let lengths = lengths(of: svg, style: style)
-        return CGSize(
-            width: svg["width"].flatMap { lengths.value($0, .horizontal) } ?? lengths.basis(.horizontal),
-            height: svg["height"].flatMap { lengths.value($0, .vertical) } ?? lengths.basis(.vertical)
-        )
+        var style = viewport?.style ?? rootStyle
+        for element in path.drop(while: { $0.tag != "svg" }).reversed() {
+            style = self.style(of: element, inheriting: style)
+            guard element.tag == "svg" else { continue }
+            let lengths = SVGLengthContext(
+                viewport: viewport?.contentSize ?? rootSize,
+                lengths: lengths(style)
+            )
+            func side(_ name: String, _ axis: SVGAxis) -> Double {
+                element[name].flatMap { lengths.value($0, axis) } ?? lengths.basis(axis)
+            }
+            let size = CGSize(width: side("width", .horizontal), height: side("height", .vertical))
+            let resolved = NestedViewport(
+                style: style,
+                lengths: lengths,
+                size: size,
+                contentSize: SVGViewBox(element["viewBox"])?.size ?? size
+            )
+            cache.viewports[ObjectIdentifier(element)] = resolved
+            viewport = resolved
+        }
+        return viewport
     }
 
     /// Maps the coordinate system for the contents of an element to that of its parent.
     private func transform(of node: Node) -> CGAffineTransform {
-        guard node.tag == "svg" else { return SVGImage.transform(of: node) }
-        let size = extent(of: node)
+        guard node.tag == "svg", let viewport = nearestViewport(from: node) else {
+            return SVGImage.transform(of: node)
+        }
         let contents =
             SVGViewBox(node["viewBox"]).map {
-                SVGImage.viewportTransform($0, to: size, preserveAspectRatio: node["preserveAspectRatio"])
+                SVGImage.viewportTransform(
+                    $0,
+                    to: viewport.size,
+                    preserveAspectRatio: node["preserveAspectRatio"]
+                )
             } ?? .identity
         guard node !== root else { return contents }
-        let lengths = lengths(of: node, style: style(of: node) ?? rootStyle)
         let offset = CGAffineTransform(
-            translationX: node["x"].flatMap { lengths.value($0, .horizontal) } ?? 0,
-            y: node["y"].flatMap { lengths.value($0, .vertical) } ?? 0
+            translationX: node["x"].flatMap { viewport.lengths.value($0, .horizontal) } ?? 0,
+            y: node["y"].flatMap { viewport.lengths.value($0, .vertical) } ?? 0
         )
         return contents.concatenating(offset).concatenating(SVGImage.transform(of: node))
     }

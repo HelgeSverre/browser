@@ -23,8 +23,7 @@ package struct SVGLengthContext {
         let svg = node?.parent?.elementAncestors.first { $0.namespace == .svg && $0.tag == "svg" }
         viewport =
             svg.map { svg in
-                SVGViewBox(svg["viewBox"]).map { CGSize(width: $0.width, height: $0.height) }
-                    ?? SVGImage.intrinsicSize(svg)
+                SVGViewBox(svg["viewBox"])?.size ?? SVGImage.intrinsicSize(svg)
             } ?? .zero
         lengths = CSSLength(fontSize: 16, viewport: viewport)
     }

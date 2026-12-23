@@ -304,6 +304,8 @@ struct SVGViewBox {
         }
         self.init(x: values[0], y: values[1], width: values[2], height: values[3])
     }
+
+    var size: CGSize { CGSize(width: width, height: height) }
 }
 
 private struct PaintStyle {
