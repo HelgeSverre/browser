@@ -36,7 +36,11 @@ just screenshot https://example.com/  # Save and open a full-page PNG
 
 Choose **Browser → Set as Default Browser…** in the installed app to open links from other applications in it. macOS asks you to confirm.
 
-The browser also opens `gopher://` and `gemini://` addresses. **Browser → Set as Default for Gopher Links…** and **Set as Default for Gemini Links…** do the same for links to them.
+The browser also opens `gopher://` and `gemini://` addresses.
+
+It also shows files and directories at `ftp://`, `ftpes://` (explicit TLS), `ftps://` (implicit TLS) and `sftp://` addresses, and asks for a login when the server needs one. **Saved passwords are plain text in the profile, and the browser does not yet check the identity of FTPS and SFTP servers.** [#1597](https://github.com/HelgeSverre/browser/issues/1597) tracks both.
+
+To open Gopher, Gemini, FTP and SFTP links from other applications here, choose **Set as Default…** under **Settings → Advanced**.
 
 ## Profiles
 

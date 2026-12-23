@@ -73,6 +73,7 @@ final class LineProtocol: URLProtocol, @unchecked Sendable {
     private let queue = DispatchQueue(label: "line-protocol")
     private var connection: NWConnection?
     private var certificate: ServerCertificate?
+    private let recordEnd = TLSRecordEnd()
     private var finished = false
     private var responded = false
     private var isDownload = false
@@ -113,6 +114,10 @@ final class LineProtocol: URLProtocol, @unchecked Sendable {
                 return complete(throwing: URLError(.clientCertificateRejected))
             }
             parameters = NWParameters(tls: options)
+            // The last protocol is the lowest, so this one sees the encrypted records.
+            parameters.defaultProtocolStack.applicationProtocols.append(
+                TLSRecordObserver.options(reportingTo: recordEnd)
+            )
         }
         let connection = NWConnection(host: NWEndpoint.Host(exchange.host), port: port, using: parameters)
         self.connection = connection
@@ -134,7 +139,7 @@ final class LineProtocol: URLProtocol, @unchecked Sendable {
         {
             refuse(.exposedIdentity)
         } else {
-            complete(throwing: Self.urlError(error))
+            complete(throwing: URLError(error))
         }
     }
 
@@ -183,7 +188,7 @@ final class LineProtocol: URLProtocol, @unchecked Sendable {
         connection?.send(
             content: exchange.request,
             completion: .contentProcessed { [weak self] error in
-                if let error { self?.complete(throwing: Self.urlError(error)) }
+                if let error { self?.complete(throwing: URLError(error)) }
             }
         )
         receive(exchange)
@@ -198,14 +203,17 @@ final class LineProtocol: URLProtocol, @unchecked Sendable {
                     try deliver(data, of: exchange, isComplete: false)
                     tail = (tail + data).suffix(4)
                 }
-                if (isComplete && error == nil) || exchange.ends(with: tail) {
-                    try deliver(Data(), of: exchange, isComplete: true)
+                let ended = (isComplete && error == nil) || exchange.ends(with: tail)
+                if ended { try deliver(Data(), of: exchange, isComplete: true) }
+                if ended, isEndMarked {
                     complete(throwing: nil)
-                } else if error != nil, responded, !isDownload, GeminiConnection.markIncomplete(request) {
+                } else if ended || error != nil {
                     // Show what arrived. A file has to be whole.
-                    complete(throwing: nil)
-                } else if let error {
-                    complete(throwing: Self.urlError(error))
+                    let isShown = responded && !isDownload && GeminiConnection.markIncomplete(request)
+                    complete(
+                        throwing: isShown
+                            ? nil : error.map { URLError($0) } ?? URLError(.networkConnectionLost)
+                    )
                 } else {
                     receive(exchange)
                 }
@@ -213,6 +221,17 @@ final class LineProtocol: URLProtocol, @unchecked Sendable {
                 complete(throwing: error)
             }
         }
+    }
+
+    /// Whether the end of the stream is one the server meant. Without TLS nothing tells.
+    private var isEndMarked: Bool {
+        guard
+            let metadata = connection?.metadata(definition: NWProtocolTLS.definition)
+                as? NWProtocolTLS.Metadata
+        else { return true }
+        return recordEnd.isMarked(
+            over: sec_protocol_metadata_get_negotiated_tls_protocol_version(metadata.securityProtocolMetadata)
+        )
     }
 
     private func deliver(_ data: Data, of exchange: any LineExchange, isComplete: Bool) throws(URLError) {
@@ -254,16 +273,20 @@ final class LineProtocol: URLProtocol, @unchecked Sendable {
         connection?.cancel()
         connection = nil
     }
+}
 
-    private static func urlError(_ error: NWError) -> URLError {
-        switch error {
-        case .dns: URLError(.cannotFindHost)
-        case .tls: URLError(.secureConnectionFailed)
-        case .posix(.ECONNREFUSED), .posix(.EHOSTUNREACH), .posix(.EHOSTDOWN): URLError(.cannotConnectToHost)
-        case .posix(.ENETDOWN), .posix(.ENETUNREACH): URLError(.notConnectedToInternet)
-        case .posix(.ETIMEDOUT): URLError(.timedOut)
-        default: URLError(.networkConnectionLost)
-        }
+extension URLError {
+    init(_ error: NWError) {
+        let code: Code =
+            switch error {
+            case .dns: .cannotFindHost
+            case .tls: .secureConnectionFailed
+            case .posix(.ECONNREFUSED), .posix(.EHOSTUNREACH), .posix(.EHOSTDOWN): .cannotConnectToHost
+            case .posix(.ENETDOWN), .posix(.ENETUNREACH): .notConnectedToInternet
+            case .posix(.ETIMEDOUT): .timedOut
+            default: .networkConnectionLost
+            }
+        self.init(code)
     }
 }
 

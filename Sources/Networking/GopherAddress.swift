@@ -35,7 +35,9 @@ package struct GopherAddress: Hashable, Sendable {
         let address = url.absoluteString.utf8.prefix { $0 != UInt8(ascii: "#") }
         let authority = address.dropFirst("gopher://".utf8.count)
         let path = authority.drop { $0 != UInt8(ascii: "/") && $0 != UInt8(ascii: "?") }
-        guard path.first != UInt8(ascii: "?"), let bytes = Self.decode(path.dropFirst()) else { return nil }
+        guard path.first != UInt8(ascii: "?"), let bytes = PercentEncoding.decode(path.dropFirst()) else {
+            return nil
+        }
         let fields = bytes.dropFirst().split(separator: 0x09, omittingEmptySubsequences: false)
         guard fields.count <= 2 else { return nil }
         self.init(
@@ -75,35 +77,7 @@ package struct GopherAddress: Hashable, Sendable {
     }
 
     private static func isHostByte(_ byte: UInt8) -> Bool {
-        isAlphanumeric(byte) || "-._:".utf8.contains(byte)
-    }
-
-    private static func isAlphanumeric(_ byte: UInt8) -> Bool {
-        switch byte {
-        case UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "A")...UInt8(ascii: "Z"),
-            UInt8(ascii: "0")...UInt8(ascii: "9"):
-            true
-        default: false
-        }
-    }
-
-    private static func decode(_ text: some Sequence<UInt8>) -> [UInt8]? {
-        var result: [UInt8] = []
-        var bytes = text.makeIterator()
-        while let byte = bytes.next() {
-            guard byte == UInt8(ascii: "%") else {
-                result.append(byte)
-                continue
-            }
-            guard let high = bytes.next().flatMap(hexDigit), let low = bytes.next().flatMap(hexDigit)
-            else { return nil }
-            result.append(high << 4 | low)
-        }
-        return result
-    }
-
-    private static func hexDigit(_ byte: UInt8) -> UInt8? {
-        Character(UnicodeScalar(byte)).hexDigitValue.map(UInt8.init)
+        PercentEncoding.isAlphanumeric(byte) || "-._:".utf8.contains(byte)
     }
 
     /// A URL parser removes `.` and `..` between slashes. Escape the slashes beside them so that the
@@ -115,13 +89,7 @@ package struct GopherAddress: Hashable, Sendable {
         var result = ""
         for (index, segment) in segments.enumerated() {
             if index > 0 { result += dots[index - 1] || dots[index] ? "%2F" : "/" }
-            for byte in segment {
-                if isAlphanumeric(byte) || "-._~!$&'()*+,;=:@".utf8.contains(byte) {
-                    result.unicodeScalars.append(UnicodeScalar(byte))
-                } else {
-                    result += "%" + (byte < 16 ? "0" : "") + String(byte, radix: 16, uppercase: true)
-                }
-            }
+            result += PercentEncoding.encode(segment, keeping: "-._~!$&'()*+,;=:@")
         }
         return result
     }

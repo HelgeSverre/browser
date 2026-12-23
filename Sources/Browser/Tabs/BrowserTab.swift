@@ -648,6 +648,7 @@ final class BrowserTab: Hashable {
                 switch error {
                 case let change as ServerCertificateChanged: ask(.changedCertificate(change))
                 case let exposure as IdentityWouldBeExposed: ask(.exposedIdentity(exposure))
+                case let request as LoginRequired: ask(.login(request))
                 default: break
                 }
                 if let current, addressText == pendingAddress {

@@ -19,13 +19,13 @@ enum GopherDocument {
         }
     }
 
-    /// Gopher does not name an encoding. Older servers used Latin-1.
-    private static func encoding(of data: Data) -> WebTextEncoding {
+    /// Gopher and file servers do not name an encoding. Older ones used Latin-1.
+    static func encoding(of data: Data) -> WebTextEncoding {
         WebTextEncoding.bom(data)
             ?? (String(validating: data, as: UTF8.self) == nil ? .singleByte(.windows1252) : .utf8)
     }
 
-    private static func text(_ data: Data) -> Node {
+    static func text(_ data: Data) -> Node {
         let encoding = encoding(of: data)
         let document = NavigatedDocument.textDocument(WebTextEncoding.decode(data, charset: encoding.name))
         document.documentCharset = encoding.documentName

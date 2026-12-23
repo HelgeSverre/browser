@@ -74,6 +74,11 @@ func build(_ configuration: String) throws {
                 "CFBundleTypeRole": "Viewer",
                 "CFBundleURLSchemes": ["gemini"],
             ],
+            [
+                "CFBundleURLName": "File server address",
+                "CFBundleTypeRole": "Viewer",
+                "CFBundleURLSchemes": ["ftp", "ftpes", "ftps", "sftp"],
+            ],
         ],
         // Explicit HTTP navigations and their resources use URLSession in our own engine.
         "NSAppTransportSecurity": ["NSAllowsArbitraryLoads": true],

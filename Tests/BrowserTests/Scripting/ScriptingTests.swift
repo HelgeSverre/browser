@@ -127,7 +127,7 @@ extension ViewportTests {
         #expect(scripted.scriptTabs.map(\.tab.id) == [second.id, first.id])
         ScriptTab(second).zoom = 500
         #expect(ScriptTab(second).zoom == 100)
-        #expect(throws: ScriptFailure.self) { try ScriptTab(second).open("ftp://example.test") }
+        #expect(throws: ScriptFailure.self) { try ScriptTab(second).open("telnet://example.test") }
     }
 
     @Test func scriptedBookmarksSeparateLinksFromFolders() throws {

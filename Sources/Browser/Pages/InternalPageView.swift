@@ -13,7 +13,7 @@ enum InternalPageView {
         _ page: InternalPage,
         settings: Store<Settings>,
         permissions: Store<SitePermissions>,
-        identities: Store<ClientIdentities>,
+        credentials: any CredentialStoreBackend,
         history: HistoryController,
         show: @escaping @MainActor (InternalPage) -> Void
     ) -> NSView {
@@ -24,7 +24,7 @@ enum InternalPageView {
                 section: section,
                 settings: settings,
                 permissions: permissions,
-                identities: identities,
+                credentials: credentials,
                 history: history,
                 show: show
             )

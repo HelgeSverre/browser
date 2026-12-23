@@ -22,6 +22,8 @@ struct AddressInputTests {
         ("HTTP://Example.org", "HTTP://Example.org"),
         ("gopher://example.org:7070/1/docs", "gopher://example.org:7070/1/docs"),
         ("gemini://example.org/docs", "gemini://example.org/docs"),
+        ("ftp://example.org/docs/", "ftp://example.org/docs/"),
+        ("sftp://name@example.org:2222/docs", "sftp://name@example.org:2222/docs"),
         ("http://example.net:8080/a/b", "http://example.net:8080/a/b"),
         ("example.org", "https://example.org"),
         ("docs.example/guide?page=2", "https://docs.example/guide?page=2"),
@@ -41,7 +43,7 @@ struct AddressInputTests {
     @Test(arguments: [
         "",
         " \t\n",
-        "ftp://example.org/file",
+        "ftp:example.org",
         "file:///tmp/page.html",
         "mailto:someone@example.org",
         "javascript:void(0)",

@@ -8,11 +8,17 @@ struct IdentityRequest: Equatable, Sendable {
     let message: String
 }
 
-/// What the user has to decide before a Gemini page can load.
+/// What the user has to answer before a page can load.
 enum ServerQuestion: Equatable, Sendable {
     case changedCertificate(ServerCertificateChanged)
     case exposedIdentity(IdentityWouldBeExposed)
     case identity(IdentityRequest)
+    case login(LoginRequired)
+}
+
+struct LoginChoice: Equatable, Sendable {
+    let login: ServerLogin
+    let isSaved: Bool
 }
 
 struct IdentityChoice: Equatable, Sendable {
@@ -25,7 +31,7 @@ struct IdentityChoice: Equatable, Sendable {
     let onWholeServer: Bool
 }
 
-/// The sheets for questions about Gemini servers. Each calls back once, and canceling changes nothing.
+/// The sheets for questions about servers. Each calls back once, and canceling changes nothing.
 @MainActor
 struct ServerPrompts {
     typealias Answer<Value> = @MainActor (Value) -> Void
@@ -82,6 +88,21 @@ struct ServerPrompts {
         alert.beginSheetModal(for: window) { answer($0 == .alertFirstButtonReturn ? form.choice : nil) }
     }
 
+    var logIn: (LoginRequired, NSWindow, @escaping Answer<LoginChoice?>) -> Void = {
+        request,
+        window,
+        answer in
+        let form = LoginForm(user: request.user)
+        let alert = NSAlert()
+        alert.messageText = "Log in to “\(request.host)”"
+        alert.informativeText = request.message.map { "The server says: “\($0)”" } ?? ""
+        alert.accessoryView = form
+        alert.addButton(withTitle: "Log In")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = form.firstField
+        alert.beginSheetModal(for: window) { answer($0 == .alertFirstButtonReturn ? form.choice : nil) }
+    }
+
     /// True to stop using the identity at this address.
     var stopUsing: (ClientIdentity, URL, NSWindow, @escaping Answer<Bool>) -> Void = {
         identity,
@@ -111,6 +132,44 @@ struct ServerPrompts {
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: action).hasDestructiveAction = true
         alert.beginSheetModal(for: window) { answer($0 == .alertSecondButtonReturn) }
+    }
+}
+
+/// Asks for a user name and password, and whether to save them.
+@MainActor
+final class LoginForm: NSStackView {
+    private let user = NSTextField()
+    private let password = NSSecureTextField()
+    private let save = NSButton(checkboxWithTitle: "Save password", target: nil, action: nil)
+
+    init(user name: String?) {
+        super.init(frame: NSRect(x: 0, y: 0, width: 280, height: 104))
+        user.stringValue = name ?? ""
+        user.placeholderString = "User name"
+        user.setAccessibilityLabel("User name")
+        password.placeholderString = "Password"
+        password.setAccessibilityLabel("Password")
+        user.nextKeyView = password
+        let note = NSTextField(labelWithString: "It is stored in this profile without encryption.")
+        note.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        note.textColor = .secondaryLabelColor
+        orientation = .vertical
+        alignment = .leading
+        for view in [user, password, save, note] { addArrangedSubview(view) }
+        for field in [user, password] {
+            field.widthAnchor.constraint(equalToConstant: 280).isActive = true
+        }
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    var firstField: NSView { user.stringValue.isEmpty ? user : password }
+
+    var choice: LoginChoice {
+        LoginChoice(
+            login: ServerLogin(user: user.stringValue, password: password.stringValue),
+            isSaved: save.state == .on
+        )
     }
 }
 

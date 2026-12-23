@@ -192,7 +192,7 @@ private func echo(on connection: NWConnection) {
     }
 }
 
-private func withListener(
+func withListener(
     _ listener: NWListener,
     scheme: String,
     isolation: isolated (any Actor)? = #isolation,

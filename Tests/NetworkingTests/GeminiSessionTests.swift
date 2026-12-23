@@ -178,7 +178,7 @@ struct GeminiSessionTests {
             let page = server.appending(path: "private", directoryHint: .isDirectory)
             let question = try await session.navigate(to: page)
             #expect(question.gemini?.reply.kind == .certificateNeeded)
-            session.geminiSettings.withLock {
+            session.credentials.withLock {
                 $0.identities.add(identity)
                 $0.identities.use(identity.id, for: page)
             }
@@ -191,7 +191,7 @@ struct GeminiSessionTests {
         let url = try #require(address)
         // Another server on this port has another certificate, so start without the known one.
         let next = BrowserSession()
-        next.geminiSettings.withLock { $0 = session.geminiSettings.withLock { $0 } }
+        next.credentials.withLock { $0 = session.credentials.withLock { $0 } }
         try await withGeminiServer(
             port: url.port,
             client: { certificate in clients.withLock { $0.append(certificate) } }
@@ -213,7 +213,7 @@ struct GeminiSessionTests {
         try await withGeminiServer(maximumTLS: .TLSv12, client: { _ in clients.withLock { $0 += 1 } }) { _ in
             ServerReply("20 text/plain\r\nWelcome")
         } run: { server in
-            session.geminiSettings.withLock {
+            session.credentials.withLock {
                 $0.identities.add(identity)
                 $0.identities.use(identity.id, for: server)
             }
@@ -221,7 +221,7 @@ struct GeminiSessionTests {
                 try await session.navigate(to: server)
             }
             #expect(clients.withLock { $0 } == 0)
-            session.geminiSettings.withLock { $0.identities.allowTLS12(for: server) }
+            session.credentials.withLock { $0.identities.allowTLS12(for: server) }
             let response = try await session.navigate(to: server)
             #expect(response.data == Data("Welcome".utf8))
             #expect(clients.withLock { $0 } == 1)
@@ -237,8 +237,8 @@ struct GeminiSessionTests {
             let session = BrowserSession()
             let identity = try ClientIdentity(named: "Reader")
             let url = try #require(URL(string: "gemini://example.test/a"))
-            session.geminiSettings.withLock {
-                $0.proxy = GeminiProxy("127.0.0.1:\(server.port ?? 0)")
+            session.geminiProxy.withLock { $0 = GeminiProxy("127.0.0.1:\(server.port ?? 0)") }
+            session.credentials.withLock {
                 $0.identities.add(identity)
                 $0.identities.use(identity.id, for: url)
             }

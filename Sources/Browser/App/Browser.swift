@@ -31,7 +31,7 @@ final class Browser: NSObject, NSApplicationDelegate {
     private var addressesBeforeLaunch: [URL]? = []
     private var themeObservation: Profile.Observation?
     private var userAgentObservation: Profile.Observation?
-    private var geminiObservations: [Profile.Observation] = []
+    private var serverObservations: [Profile.Observation] = []
     private var reportedProfileProblems: Set<StoreFailure> = []
     /// How the user learns that the profile is not saving normally. Called once per kind of problem.
     var onProfileProblem: @MainActor (StoreFailure, NSWindow) -> Void = {
@@ -44,16 +44,6 @@ final class Browser: NSObject, NSApplicationDelegate {
             menu: .app,
             title: "Set as Default Browser…",
             action: #selector(setAsDefaultBrowser(_:))
-        ),
-        MenuCommand(
-            menu: .app,
-            title: "Set as Default for Gopher Links…",
-            action: #selector(setAsDefaultGopherBrowser(_:))
-        ),
-        MenuCommand(
-            menu: .app,
-            title: "Set as Default for Gemini Links…",
-            action: #selector(setAsDefaultGeminiBrowser(_:))
         ),
         .separator(in: .app),
         MenuCommand(menu: .file, title: "New Window", action: #selector(newBrowserWindow(_:)), key: "n"),
@@ -79,7 +69,7 @@ final class Browser: NSObject, NSApplicationDelegate {
             self?.windows.compactMap(\.window) ?? []
         }
         userAgentObservation = UserAgentSetting.follow(profile.settings)
-        geminiObservations = GeminiSetting.follow(profile, for: self.session)
+        serverObservations = ServerSetting.follow(profile, for: self.session)
     }
 
     deinit { auxiliaryCommands.continuation.finish() }
@@ -178,7 +168,9 @@ final class Browser: NSObject, NSApplicationDelegate {
 
         Task.detached {
             let (defaultSession, storageDirectory, isReadOnly) = await MainActor.run {
-                (makeSession(profile: profile), profile.storageDirectory, profile.isReadOnly)
+                let session = makeSession(profile: profile)
+                ServerSetting.apply(profile, to: session)
+                return (session, profile.storageDirectory, profile.isReadOnly)
             }
             let viewport = options.windowSize ?? CGSize(width: 1280, height: 800)
             let host = HeadlessBrowserHost(

@@ -192,6 +192,60 @@ struct AutomationLaunchTests {
             #expect(targetsAfterClose.first?.id == initialTab.id.raw.uuidString)
         }
 
+        @Test func navigatingToASettingsAddressShowsTheSettingsPage() async throws {
+            let browser = AutomationLaunchTests.makeTestBrowser()
+            defer { for tab in browser.tabs { tab.close() } }
+            let tab = browser.openTab()
+            let targetId = tab.id.raw.uuidString
+            let adapter = BrowserAutomationAdapter(browser: browser)
+            func open(_ address: String) async throws -> AutomationNavigateResult {
+                try await adapter.navigate(
+                    targetId: targetId,
+                    url: address,
+                    frameId: nil,
+                    waitUntil: .complete
+                )
+            }
+            _ = try await open("https://example.test/next")
+            let result = try await open("about:settings/privacy")
+            #expect(result.url == "about:settings/privacy")
+            #expect(tab.page == .settings(.privacy))
+            #expect(tab.title == "Settings")
+            #expect(try await adapter.frameTree(targetId: targetId).url == "about:settings/privacy")
+
+            try await adapter.reload(targetId: targetId, ignoreCache: false)
+            #expect(tab.page == .settings(.privacy))
+
+            try await adapter.traverseHistory(targetId: targetId, delta: -1)
+            #expect(tab.page == nil)
+            #expect(tab.current?.path == "/next")
+            try await adapter.traverseHistory(targetId: targetId, delta: 1)
+            #expect(tab.page == .settings(.privacy))
+        }
+
+        @Test func aDocumentCannotOpenTheSettingsPage() async throws {
+            let browser = AutomationLaunchTests.makeTestBrowser()
+            defer { for tab in browser.tabs { tab.close() } }
+            let tab = browser.openTab()
+            let targetId = tab.id.raw.uuidString
+            let adapter = BrowserAutomationAdapter(browser: browser)
+            _ = try await adapter.navigate(
+                targetId: targetId,
+                url: "data:text/html,<title>Links</title><body style=\"margin:0\">"
+                    + "<a href=\"about:settings/privacy\" style=\"display:block;height:50px\">Settings</a>",
+                frameId: nil,
+                waitUntil: .complete
+            )
+            for kind in [AutomationMouseEvent.Kind.pressed, .released] {
+                try await adapter.dispatchMouseEvent(
+                    targetId: targetId,
+                    event: AutomationMouseEvent(kind: kind, x: 10, y: 10, button: "left")
+                )
+            }
+            #expect(tab.page == nil)
+            #expect(tab.title == "Links")
+        }
+
         @Test func clickingALinkInAFrameNavigatesTheFrame() async throws {
             let browser = AutomationLaunchTests.makeTestBrowser()
             defer { for tab in browser.tabs { tab.close() } }

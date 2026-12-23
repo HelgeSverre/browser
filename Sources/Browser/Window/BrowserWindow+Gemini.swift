@@ -25,7 +25,7 @@ extension BrowserWindow {
 
     func serverChips(for tab: BrowserTab) -> [ServerChip] {
         guard tab.page == nil, let visit = tab.gemini else { return [] }
-        let identity = visit.identity.flatMap { profile.identities.value[$0] }
+        let identity = visit.identity.flatMap { profile.credentials.value.identities[$0] }
         return [identity.map(ServerChip.identity), visit.proxy.map { .proxy($0.host) }].compactMap { $0 }
     }
 
@@ -36,7 +36,7 @@ extension BrowserWindow {
             guard let window, let url = tab.current else { return }
             serverPrompts.stopUsing(identity, url, window) { [profile, weak tab] stops in
                 guard stops else { return }
-                profile.identities.update { $0.stopUsing(for: url) }
+                profile.credentials.update { $0.identities.stopUsing(for: url) }
                 tab?.retry(url)
             }
         }
@@ -57,11 +57,22 @@ extension BrowserWindow {
         case .exposedIdentity(let exposure):
             serverPrompts.expose(exposure, window) { [profile, weak tab] accepted in
                 guard accepted else { return }
-                profile.identities.update { $0.allowTLS12(for: exposure.url) }
+                profile.credentials.update { $0.identities.allowTLS12(for: exposure.url) }
                 tab?.retry(exposure.url)
             }
+        case .login(let request):
+            serverPrompts.logIn(request, window) { [profile, session, weak tab] choice in
+                guard let choice else { return }
+                if choice.isSaved {
+                    profile.credentials.update { $0.save(choice.login, for: request.server) }
+                }
+                Task {
+                    await session.signIn(choice.login, for: request)
+                    tab?.retry(request.url)
+                }
+            }
         case .identity(let request):
-            let identities = profile.identities.value
+            let identities = profile.credentials.value.identities
             let used = identities.use(for: request.url)?.identity.id
             let choices =
                 identities.identities.filter { $0.id == used }
@@ -76,10 +87,10 @@ extension BrowserWindow {
         do {
             let created: ClientIdentity? =
                 if case .new(let name) = choice.identity { try ClientIdentity(named: name) } else { nil }
-            profile.identities.update { identities in
-                if let created { identities.add(created) }
+            profile.credentials.update {
+                if let created { $0.identities.add(created) }
                 let id = if case .existing(let id) = choice.identity { Optional(id) } else { created?.id }
-                if let id { identities.use(id, for: url, onWholeServer: choice.onWholeServer) }
+                if let id { $0.identities.use(id, for: url, onWholeServer: choice.onWholeServer) }
             }
             tab.retry(url)
         } catch {

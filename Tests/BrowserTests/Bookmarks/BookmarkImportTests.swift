@@ -29,7 +29,7 @@ struct BookmarkImportTests {
                 <DT><A HREF="http://example.net/news">  News
                     today </A>
             </DL><p>
-            <DT><A HREF="ftp://example.org/file">File server</A>
+            <DT><A HREF="telnet://example.org/file">Terminal</A>
             <DT><A HREF="https://example.net/after">After</A>
             <DT><H3>Other</H3>
             <DL><p>
@@ -55,7 +55,7 @@ struct BookmarkImportTests {
               <dt><a href="http://example.net/news">News today</a></dt>
             </dl>
           </dt>
-          <dt><a href="ftp://example.org/file">File server</a></dt>
+          <dt><a href="telnet://example.org/file">Terminal</a></dt>
           <dt><a href="https://example.net/after">After</a></dt>
           <dt><h3>Other</h3><dl><dt><a>No address</a></dt><dt><a href="HTTPS://Example.org/Upper">Upper</a></dt></dl></dt>
         </dl>

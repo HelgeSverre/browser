@@ -287,8 +287,11 @@ public actor BrowserSession {
     private let writeCookies: (@Sendable ([Cookie]) -> Bool)?
     private var savedCookies: [Cookie]
     var knownServers: KnownServers
-    /// Set from the main actor, so a choice applies to the next request.
-    package nonisolated let geminiSettings = Mutex(GeminiSettings())
+    /// What the user saved and chose. The application sets both, and a change applies to the next request.
+    package nonisolated let credentials = Mutex(Credentials())
+    package nonisolated let geminiProxy = Mutex<GeminiProxy?>(nil)
+    /// The logins that file servers accepted since launch, by server.
+    var logins: [String: ServerLogin] = [:]
     let writeKnownServers: (@Sendable (KnownServers) -> Bool)?
     var automation = SessionAutomationControls()
     private var clientHints = ClientHintStore()
@@ -346,7 +349,9 @@ public actor BrowserSession {
             isReadOnly: isReadOnly,
             persists: persistsLocalStorage
         )
-        copied.protocolClasses = (copied.protocolClasses ?? []) + [LineProtocol.self]
+        // The system's list has an FTP loader of its own, so ours comes first.
+        copied.protocolClasses =
+            [FileServerProtocol.self] + (copied.protocolClasses ?? []) + [LineProtocol.self]
         session = URLSession(configuration: copied)
         let restored = CookieStore(restoring: savedCookies)
         cookieStore = restored
@@ -517,6 +522,14 @@ public actor BrowserSession {
         }
         if url.isGeminiAddress, formPost == nil {
             return try await navigateGemini(
+                to: url,
+                requestPolicy: requestPolicy,
+                downloadFolder: downloadFolder,
+                inspector: inspector
+            )
+        }
+        if url.isFileServerAddress, formPost == nil {
+            return try await navigateFileServer(
                 to: url,
                 requestPolicy: requestPolicy,
                 downloadFolder: downloadFolder,

@@ -1337,6 +1337,7 @@ struct ResourceLoadingTests {
                 .neutral { color: black; }
                 </style>
                 <div id="target" class="themed"></div>
+                <img src="https://blocked.test/initial.svg">
                 <script>
                 window.onload = () => {
                   const link = document.createElement('link');

@@ -100,21 +100,21 @@ extension ViewportTests {
             tab.open(server)
             await settle(tab)
             #expect(questions == [IdentityRequest(url: server, message: "Members only")])
-            #expect(profile.identities.value.identities.isEmpty && window.address.chips.isEmpty)
+            #expect(profile.credentials.value.identities.identities.isEmpty && window.address.chips.isEmpty)
 
             tab.reload()
             await eventually { tab.title == "Welcome" }
             await settle(tab)
             #expect(questions.count == 2)
-            let identity = try #require(profile.identities.value.use(for: server)?.identity)
+            let identity = try #require(profile.credentials.value.identities.use(for: server)?.identity)
             #expect(tab.gemini?.identity == identity.id)
             #expect(window.address.chips.map(\.title) == ["Reader"])
 
             window.open(.identity(identity), of: tab)
             await eventually { window.address.chips.isEmpty }
             #expect(tab.gemini?.identity == nil)
-            #expect(profile.identities.value.uses.isEmpty)
-            #expect(profile.identities.value.identities == [identity])
+            #expect(profile.credentials.value.identities.uses.isEmpty)
+            #expect(profile.credentials.value.identities.identities == [identity])
         }
     }
 

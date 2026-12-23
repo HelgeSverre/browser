@@ -1,7 +1,7 @@
 import Foundation
 
-/// Gopher and Gemini. Only a top-level navigation reaches them. Every other request takes the HTTP path,
-/// which rejects their schemes, also when a redirect leads to one.
+/// Gopher, Gemini and file servers. Only a top-level navigation reaches them. Every other request takes the
+/// HTTP path, which rejects their schemes, also when a redirect leads to one.
 extension BrowserSession {
     /// The documents get no origin, scripts, cookies or requests of their own. Images arrive as `data:`
     /// URLs made from the body, and styles are inline.
@@ -47,10 +47,11 @@ extension BrowserSession {
             let hop = inspector?.begin(target)
             do {
                 var connection = GeminiConnection()
-                let settings = geminiSettings.withLock { $0 }
-                connection.proxy = settings.proxy
+                connection.proxy = geminiProxy.withLock { $0 }
                 // An identity belongs to one server, and the proxy is another.
-                if settings.proxy == nil, let (identity, use) = settings.identities.use(for: target) {
+                if connection.proxy == nil,
+                    let (identity, use) = credentials.withLock({ $0.identities.use(for: target) })
+                {
                     connection.identity = identity
                     connection.allowsTLS12 = use.allowsTLS12
                 }
@@ -95,6 +96,63 @@ extension BrowserSession {
         }
     }
 
+    /// A user name in the address comes first, then the login of an earlier visit, then a saved one.
+    func navigateFileServer(
+        to url: URL,
+        requestPolicy: ResourceRequestPolicy?,
+        downloadFolder: URL?,
+        inspector: NetworkLog.Source?
+    ) async throws -> Response {
+        guard let address = FileServerAddress(url), let place = address.url else { throw URLError(.badURL) }
+        let hop = inspector?.begin(place)
+        do {
+            // The ports that web pages may not reach include those of these protocols.
+            try checkNavigation(
+                to: place,
+                port: address.isDefaultPort ? nil : address.port,
+                requestPolicy: requestPolicy
+            )
+            guard let login = login(for: address), let target = address.url(with: login) else {
+                throw LoginRequired(url: place, server: address.server, user: address.user, message: nil)
+            }
+            do {
+                let response = try await exchange(place, requestPolicy, downloadFolder, hop, sending: target)
+                    .response
+                if login != .anonymous { logins[address.server] = login }
+                return response
+            } catch let error as URLError where error.code == .userAuthenticationRequired {
+                logins[address.server] = nil
+                throw LoginRequired(
+                    url: place,
+                    server: address.server,
+                    user: login == .anonymous ? nil : login.user,
+                    message: error.localizedDescription
+                )
+            }
+        } catch {
+            hop?.fail(error)
+            throw error
+        }
+    }
+
+    private func login(for address: FileServerAddress) -> ServerLogin? {
+        if let user = address.user, let password = address.password {
+            return ServerLogin(user: user, password: password)
+        }
+        if let login = logins[address.server], address.user == nil || address.user == login.user {
+            return login
+        }
+        if let saved = credentials.withLock({ $0.login(for: address.server, user: address.user) }) {
+            return saved
+        }
+        return address.user == nil && address.service != .sftp ? .anonymous : nil
+    }
+
+    /// Uses the login for the server that asked for it, until the browser quits.
+    package func signIn(_ login: ServerLogin, for question: LoginRequired) {
+        logins[question.server] = login
+    }
+
     /// The user accepts the certificate that a server changed to.
     package func accept(_ change: ServerCertificateChanged) {
         remember(change.presented, of: change.server)
@@ -106,11 +164,11 @@ extension BrowserSession {
         if knownServers != previous { _ = writeKnownServers?(knownServers) }
     }
 
-    private func checkNavigation(to url: URL, port: Int, requestPolicy: ResourceRequestPolicy?) throws {
+    private func checkNavigation(to url: URL, port: Int?, requestPolicy: ResourceRequestPolicy?) throws {
         try Task.checkCancellation()
         guard !automation.offline else { throw BrowserSessionError.offline }
         guard !automation.isBlocked(url) else { throw BrowserSessionError.blockedByClient }
-        guard !HTTPOrigin.blocks(port: port), requestPolicy?.allows(url) ?? true
+        guard port.map(HTTPOrigin.blocks) != true, requestPolicy?.allows(url) ?? true
         else { throw BrowserSessionError.policyRejected }
     }
 
@@ -120,14 +178,16 @@ extension BrowserSession {
         var refusal: LineProtocol.Refusal?
     }
 
+    /// - Parameter target: The address with the login, which stays out of the log and the response.
     private func exchange(
         _ url: URL,
         _ requestPolicy: ResourceRequestPolicy?,
         _ downloadFolder: URL?,
         _ hop: NetworkLog.Hop?,
-        over connection: GeminiConnection? = nil
+        over connection: GeminiConnection? = nil,
+        sending target: URL? = nil
     ) async throws -> ExchangeResult {
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        var request = URLRequest(url: target ?? url, cachePolicy: .reloadIgnoringLocalCacheData)
         hop?.prepare(&request)
         let name = connection?.attach(to: &request)
         defer { name.map { _ = GeminiConnection.remove($0) } }
@@ -152,7 +212,9 @@ extension BrowserSession {
         let refusal = fields.removeValue(forKey: LineProtocol.refusalField.lowercased())?.first
             .flatMap(LineProtocol.Refusal.init)
         let isIncomplete = name.flatMap(GeminiConnection.remove)?.isIncomplete ?? false
-        var response = Self.document(url, fields: fields, data: result.data)
+        // A directory is only known as one after the request, and its address then ends with a slash.
+        let place = fields.removeValue(forKey: "content-location")?.first.flatMap(URL.init(string:))
+        var response = Self.document(place ?? url, fields: fields, data: result.data)
         if let refusal {
             return ExchangeResult(response: response, certificate: certificate, refusal: refusal)
         }
