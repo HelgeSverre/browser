@@ -9,6 +9,8 @@ struct AcidComparison {
     let reference: CGImage
     let difference: PixelDifference
     let progress: Acid3Progress?
+    /// Largest channel difference that strict mode accepts in any pixel.
+    let tolerance: UInt8
 
     var displaySize: (width: Int, height: Int) {
         let scale = min(actual.width <= 250 ? 2.0 : 1.0, 525.0 / Double(actual.width))
@@ -17,8 +19,15 @@ struct AcidComparison {
 
     var area: Int { actual.width * actual.height }
 
-    init(name: String, actual: CGImage, reference: CGImage, progress: Acid3Progress? = nil) throws {
+    init(
+        name: String,
+        actual: CGImage,
+        reference: CGImage,
+        progress: Acid3Progress? = nil,
+        tolerance: UInt8 = 0
+    ) throws {
         self.name = name
+        self.tolerance = tolerance
         self.progress = progress
         self.actual = actual
         self.reference = reference

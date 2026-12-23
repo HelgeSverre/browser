@@ -19,6 +19,7 @@ struct PixelDifferenceTests {
         let difference = try PixelDifference(image, image)
 
         #expect(difference.count == 0)
+        #expect(difference.maximumChannelDifference == 0)
         #expect(
             try pixels(in: difference.image) == [
                 0, 0, 0, 0,
@@ -49,6 +50,7 @@ struct PixelDifferenceTests {
         let difference = try PixelDifference(lhs, rhs)
 
         #expect(difference.count == 1)
+        #expect(difference.maximumChannelDifference == 4)
         #expect(
             try pixels(in: difference.image) == [
                 1, 2, 3, 255,
