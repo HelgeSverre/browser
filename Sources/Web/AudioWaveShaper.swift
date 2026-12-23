@@ -107,6 +107,8 @@ private struct Oversampler: Sendable {
     private static func convolve(_ samples: [Float], _ filter: [Float], _ history: inout [Float]) -> [Float] {
         let line = history + samples
         history = Array(line.suffix(filter.count - 1))
-        return vDSP.convolve(line, withKernel: filter)
+        var output = samples
+        vDSP_conv(line, 1, filter, 1, &output, 1, vDSP_Length(output.count), vDSP_Length(filter.count))
+        return output
     }
 }

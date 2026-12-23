@@ -40,7 +40,7 @@ extension ScriptWebAudioTests {
         let title = try await render(
             """
             let node;
-            const play = level => offline(1, 24000, context =>
+            const play = level => offline(1, 25600, context =>
               constant(context, level).connect(node = new DynamicsCompressorNode(context)));
             const [loud] = await play(1);
             const reduction = node.reduction;
