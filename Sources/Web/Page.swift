@@ -699,7 +699,8 @@ public final class Page {
     private var canvasProvider: LayoutEngine.CanvasProvider? {
         guard permitsScripting else { return nil }
         return { [weak self] node in
-            (CanvasDimensions(node).size, self?.scripts?.canvases.image(for: node))
+            guard let canvases = self?.scripts?.canvases else { return (CanvasDimensions(node).size, nil) }
+            return (canvases.dimensions(of: node).size, canvases.image(for: node))
         }
     }
 
@@ -2177,6 +2178,7 @@ public final class Page {
             scripts.clipboardChanges.observe { wake.yield() }
             scripts.mediaSources.observe(wake)
             scripts.workers?.observe(wake)
+            scripts.canvases.observe { wake.yield() }
             let hasAudio = audio.observeTasks(wake)
             let hasVideo = scripts.video.observeTasks(wake)
             fetching =
