@@ -51,6 +51,7 @@ import Testing
         settings.allowsJavaScriptFromAppleEvents = true
         settings.userAgent = .custom
         settings.customUserAgent = "Example/1.0"
+        settings.geminiProxy = "proxy.test"
         settings.searchTemplate = "https://example.org/search?q=%s"
         let data = try ProfileFiles.encoder().encode(settings)
         #expect(try ProfileFiles.decoder().decode(Settings.self, from: data) == settings)

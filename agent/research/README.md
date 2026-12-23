@@ -16,6 +16,8 @@ The [brief](brief.md) separates data extraction, browser behavior and visual ver
 | [Metal](metal.md) and [repeated rendering](render-performance.md) | Display commands and textures | Device compositing, independent pixel readback | 🟢 API, 🟡 parity |
 | [Backgrounds](gradients.md) and [borders](borders.md) | Box geometry and pixel samples | Position and tile layers before clipping | 🟡 paint parity |
 | [DOM events](dom-events.md), [callbacks](script-callbacks.md), [cookies](cookie-policy.md) and [network performance](network-performance.md) | Dispatch and navigation policies | Keep target state in DOM and cookie state in Networking | 🟡 host integration |
+| [Gopher](gopher.md) | Pinned RFC 1436, RFC 4266 and Gopher+ memo | Fetch over TCP, turn menus into documents, limit what a link can send | 🟢 protocol, 🟡 server practice |
+| [Gemini](gemini.md) | Pinned protocol and gemtext 0.24.1 | Share the Gopher transport, remember server certificates, hide sensitive answers | 🟢 protocol, 🟡 macOS transport |
 | [WPT](wpt.md) | Upstream assertions and reftests | Track supported and skipped cases separately | 🟢 |
 | [Chrome](chrome.md) | Versioned captures | Fixed viewport and assets, then live smoke | 🟢 capture, 🟡 live reproducibility |
 | [Shell](shell.md) and its [design kit](../design/shell-kit) | Tokens, component metrics and window layouts | Keep the interface kit, tab model and profile store out of the engine | 🟢 plan, 🟡 title bar behaviour |

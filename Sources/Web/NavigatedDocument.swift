@@ -27,6 +27,14 @@ enum NavigatedDocument {
     /// The document for a response that is not HTML, or nil when the response
     /// should be parsed as HTML.
     static func nonHTML(for response: Response) -> Node? {
+        if let address = GopherAddress(response.url) {
+            return GopherDocument.content(for: response, at: address)
+        }
+        if let visit = response.gemini,
+            let document = GeminiDocument.content(for: response, visit: visit)
+        {
+            return document
+        }
         guard let type = response.mimeType?.trimmingCharacters(in: .whitespaces).lowercased()
         else { return nil }
         if let xml = xmlContentType(type) {
@@ -47,7 +55,7 @@ enum NavigatedDocument {
             return document
         }
         if type.hasPrefix("image/") {
-            return imageDocument(response.url)
+            return imageDocument(response)
         }
         return nil
     }
@@ -106,7 +114,7 @@ enum NavigatedDocument {
         }
     }
 
-    private static func textDocument(_ text: String) -> Node {
+    static func textDocument(_ text: String) -> Node {
         let document = HTMLParser.parse(
             "<html><head><meta name=\"color-scheme\" content=\"light dark\"></head>"
                 + "<body><pre></pre></body></html>",
@@ -119,14 +127,31 @@ enum NavigatedDocument {
         return document
     }
 
-    private static func imageDocument(_ url: URL) -> Node {
+    /// A document made by the browser, whose own text is added as nodes.
+    static func generatedDocument(_ body: String, style: String = "", titled title: String) -> Node {
+        let document = HTMLParser.parse(
+            "<html><head><meta name=\"color-scheme\" content=\"light dark\"><title></title>"
+                + "<style>\(style)</style></head><body>\(body)</body></html>",
+            scriptingEnabled: false
+        )
+        document.quirksMode = false
+        document.descendants.first { $0.tag == "title" }?.append(Node(tag: "#text", data: title))
+        return document
+    }
+
+    static func imageDocument(_ response: Response) -> Node {
+        // Gopher and Gemini documents may not request the image again. Use the bytes that arrived.
+        let source =
+            response.url.isGopherAddress || response.url.isGeminiAddress
+            ? "data:\(response.mimeType ?? "");base64,\(response.data.base64EncodedString())"
+            : response.url.absoluteString
         let document = HTMLParser.parse(
             "<html><head></head><body><img></body></html>",
             scriptingEnabled: false
         )
         document.quirksMode = false
         document.descendants.first(where: { $0.tag == "img" })?
-            .setAttribute("src", value: url.absoluteString)
+            .setAttribute("src", value: source)
         return document
     }
 }

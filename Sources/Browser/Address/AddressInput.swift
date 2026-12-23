@@ -14,7 +14,8 @@ enum AddressInput {
 
     /// Resolves trimmed `text`:
     /// - `about:` addresses of internal pages open the page; any other `about:` address is invalid.
-    /// - An address with an `http` or `https` scheme opens as typed; every other scheme is invalid.
+    /// - An address with an `http`, `https`, `gopher` or `gemini` scheme opens as typed; every other
+    ///   scheme is invalid.
     /// - A bare host, with an optional port, path, query or fragment, opens over `https`. It counts as an
     ///   address when it has no spaces and no user name, and its host contains a dot, is `localhost` or
     ///   is an IPv6 literal.
@@ -29,7 +30,7 @@ enum AddressInput {
                 return URL(string: input).flatMap(InternalPage.init(url:)).map(Destination.internal)
                     ?? .invalid
             }
-            guard let url = URL(string: input), url.isWebAddress else { return .invalid }
+            guard let url = URL(string: input), url.isNavigable else { return .invalid }
             return .web(url)
         }
         let address = URL(string: "https://" + input).flatMap { $0.isWebAddress ? $0 : nil }

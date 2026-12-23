@@ -11,7 +11,8 @@ package struct HTTPOrigin: Equatable, Sendable {
         6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
     ]
 
-    var hasBlockedPort: Bool { Self.blockedPorts.contains(effectivePort) }
+    static func blocks(port: Int) -> Bool { blockedPorts.contains(port) }
+    var hasBlockedPort: Bool { Self.blocks(port: effectivePort) }
     let scheme: String
     package let hostname: String
     package let port: Int?

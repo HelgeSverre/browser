@@ -1,6 +1,7 @@
 import AppKit
 
-/// Making this application the one that opens web addresses.
+/// Making this application the one that opens web addresses, and separately Gopher and Gemini
+/// addresses.
 extension Browser: NSMenuItemValidation {
     /// Whether macOS sends addresses with `scheme` to this application. Launch Services remembers an
     /// identifier, so another copy of the same bundle counts.
@@ -18,9 +19,23 @@ extension Browser: NSMenuItemValidation {
     /// macOS asks the user to confirm and keeps the old browser when they decline, which it reports
     /// as an error. The menu item shows the outcome either way.
     @objc func setAsDefaultBrowser(_ sender: Any?) {
+        Self.requestAddresses(with: ["http", "https"])
+    }
+
+    /// Gopher and Gemini are choices of their own: another application may open those links for someone
+    /// who browses the web here, and declining one leaves the others as they are.
+    @objc func setAsDefaultGopherBrowser(_ sender: Any?) {
+        Self.requestAddresses(with: ["gopher"])
+    }
+
+    @objc func setAsDefaultGeminiBrowser(_ sender: Any?) {
+        Self.requestAddresses(with: ["gemini"])
+    }
+
+    private static func requestAddresses(with schemes: [String]) {
         Task {
             // Confirming one scheme can settle both, and a second request would ask again.
-            for scheme in ["http", "https"] where !Self.opensAddresses(with: scheme) {
+            for scheme in schemes where !opensAddresses(with: scheme) {
                 do {
                     try await NSWorkspace.shared.setDefaultApplication(
                         at: Bundle.main.bundleURL,
@@ -35,8 +50,13 @@ extension Browser: NSMenuItemValidation {
         if item.action == #selector(toggleJavaScriptFromAppleEvents(_:)) {
             item.state = profile.settings.value.allowsJavaScriptFromAppleEvents ? .on : .off
         }
-        guard item.action == #selector(setAsDefaultBrowser(_:)) else { return true }
-        let isDefault = Self.isDefaultBrowser
+        let isDefault: Bool
+        switch item.action {
+        case #selector(setAsDefaultBrowser(_:)): isDefault = Self.isDefaultBrowser
+        case #selector(setAsDefaultGopherBrowser(_:)): isDefault = Self.opensAddresses(with: "gopher")
+        case #selector(setAsDefaultGeminiBrowser(_:)): isDefault = Self.opensAddresses(with: "gemini")
+        default: return true
+        }
         item.state = isDefault ? .on : .off
         return !isDefault && Bundle.main.bundleIdentifier != nil
     }

@@ -10,6 +10,8 @@ package struct FormNavigation: Sendable, Equatable {
     let post: FormPost?
     let referrerPolicy: ReferrerPolicy
     let opaqueInitiator: Bool
+    /// The address holds an answer that the server asked the browser to hide.
+    package let isSensitive: Bool
     private let actions: [CSPSourceList]
 
     init(_ submission: FormSubmission, from page: Page, form: Node, policy: ScriptPolicy) {
@@ -17,13 +19,16 @@ package struct FormNavigation: Sendable, Equatable {
         source = page.url
         opaqueInitiator = page.sandboxedOrigin
         post = submission.post
+        isSensitive =
+            submission.url.isGeminiAddress
+            && form.descendants.contains { $0.tag == "input" && $0.inputType == "password" }
         actions = policy.formActions
         let relations = form["rel"]?.asciiLowercased.split { " \t\n\r\u{c}".contains($0) }
         referrerPolicy = relations?.contains("noreferrer") == true ? .noReferrer : policy.referrerPolicy
     }
 
     func allows(_ destination: URL) -> Bool {
-        destination.isWebAddress && destination.user == nil && destination.password == nil
+        destination.isNavigable && destination.user == nil && destination.password == nil
             && actions.allSatisfy { $0.allowsExternal(destination, documentURL: source) }
     }
 }

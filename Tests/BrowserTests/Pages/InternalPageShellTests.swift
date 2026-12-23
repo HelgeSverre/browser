@@ -197,7 +197,8 @@ extension ViewportTests {
         let app = try #require(MenuCommands.mainMenu().main.items.first?.submenu)
         #expect(
             app.items.map(\.title) == [
-                "About Browser", "", "Settings…", "Set as Default Browser…", "", "Quit Browser",
+                "About Browser", "", "Settings…", "Set as Default Browser…",
+                "Set as Default for Gopher Links…", "Set as Default for Gemini Links…", "", "Quit Browser",
             ]
         )
         let item = try #require(app.items.first { $0.title == "Settings…" })

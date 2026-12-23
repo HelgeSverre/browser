@@ -91,8 +91,34 @@ final class BrowserTab: Hashable {
         didSet { host?.tab(self, changed: .title) }
     }
     var committedWebPage: (url: URL, title: String)? {
-        guard let current, current.isWebAddress else { return nil }
+        guard let current = savedAddress, current.isNavigable else { return nil }
         return (current, committedTitle)
+    }
+
+    /// How the document shown arrived, if a Gemini server sent it.
+    private(set) var gemini: GeminiVisit?
+    /// What the user has to decide before the page can load. The window takes it when it asks.
+    private var serverQuestion: ServerQuestion?
+
+    func takeServerQuestion() -> ServerQuestion? {
+        defer { serverQuestion = nil }
+        return serverQuestion
+    }
+
+    private func ask(_ question: ServerQuestion) {
+        serverQuestion = question
+        host?.tabAsksAboutServer(self)
+    }
+
+    /// Addresses that hold the answer to a sensitive prompt, without fragments.
+    private var sensitiveAddresses: Set<Substring> = []
+    /// The address to keep after the tab closes. Like the address field, it leaves out a sensitive
+    /// answer, so opening it asks again.
+    var savedAddress: URL? { current.map(withoutAnswer) }
+
+    private func withoutAnswer(_ url: URL) -> URL {
+        guard sensitiveAddresses.contains(url.absoluteString.prefix { $0 != "#" }) else { return url }
+        return URL(string: String(url.absoluteString.prefix { $0 != "?" })) ?? url
     }
 
     var title: String {
@@ -291,8 +317,8 @@ final class BrowserTab: Hashable {
         if let snapshot = update.history {
             let previous = current
             history = snapshot
-            if let previous, addressText == Self.addressText(for: previous), let current {
-                addressText = Self.addressText(for: current)
+            if let previous, addressText == shownAddress(for: previous), let current {
+                addressText = shownAddress(for: current)
             }
             host?.tab(self, changed: .history)
         }
@@ -305,18 +331,21 @@ final class BrowserTab: Hashable {
         case .navigate(let url, let replace):
             navigate(url, action: .initiatedBy(current), replacing: replace ? history.current : nil)
         case .submit(let form):
+            if form.isSensitive {
+                sensitiveAddresses.insert(form.url.absoluteString.prefix { $0 != "#" })
+            }
             navigate(form.url, action: .submit(form))
         case .reload:
             navigate(current, action: .scriptReload, replacing: history.current)
         case .traverse(let target):
-            guard history.contains(target), target.url.isWebAddress else { return }
+            guard history.contains(target), target.url.isNavigable else { return }
             navigate(target.url, action: .initiatedBy(current), replacing: target)
         }
     }
 
     /// A link in a frame navigates on behalf of the frame's document, not the tab's.
     private func follow(_ url: URL, disposition: Viewport.LinkDisposition, from document: URL?) {
-        guard let current, url.isWebAddress else { return }
+        guard let current, url.isNavigable else { return }
         let source = document ?? current
         switch disposition {
         case .currentTab: navigate(url, action: .initiatedBy(source))
@@ -410,7 +439,7 @@ final class BrowserTab: Hashable {
         committedTitle = page.title
         host?.tab(self, changed: .history)
         load = .idle
-        addressText = Self.addressText(for: page.url)
+        addressText = shownAddress(for: page.url)
         // The page's view exists now. The window gives it the keyboard, or keeps the keyboard in the
         // address field when the page has nothing to focus.
         request(.page)
@@ -418,12 +447,12 @@ final class BrowserTab: Hashable {
 
     /// Drop the draft in the address field for the address of the page shown.
     func revertAddress() {
-        addressText = current.map(Self.addressText(for:)) ?? ""
+        addressText = current.map(shownAddress(for:)) ?? ""
     }
 
     /// What the address field shows for a committed address. The start page shows an empty field.
-    private static func addressText(for url: URL) -> String {
-        InternalPage(url: url) == .start ? "" : url.absoluteString
+    private func shownAddress(for url: URL) -> String {
+        InternalPage(url: url) == .start ? "" : withoutAnswer(url).absoluteString
     }
 
     private func updateProgress(_ stage: Page.LoadProgress) {
@@ -438,7 +467,8 @@ final class BrowserTab: Hashable {
     private func loadingPreview(for url: URL) -> Page.LoadingPreview? {
         guard page == .start || current == nil, host?.selectedTab === self else { return nil }
         return { [weak self] list, scale in
-            guard let self, !Task.isCancelled, addressText == url.absoluteString, host?.selectedTab === self
+            guard let self, !Task.isCancelled, addressText == shownAddress(for: url),
+                host?.selectedTab === self
             else { return }
             previewDraw = Task { [weak self, viewport] in
                 guard !Task.isCancelled else { return }
@@ -459,6 +489,7 @@ final class BrowserTab: Hashable {
 
     private func commit(_ document: Content.Navigation, requested: String?, focusPage: Bool = false) {
         history = document.history
+        gemini = document.gemini
         // Answers for one visit and granted outputs end when the tab leaves the origin. A navigation
         // within the document keeps what that document asked for.
         if document.console !== documentConsole {
@@ -474,9 +505,15 @@ final class BrowserTab: Hashable {
             document.title.isEmpty ? document.url.host ?? document.url.absoluteString : document.title
         host?.tab(self, changed: .history)
         load = .idle
-        if document.url.isWebAddress { profile.history.record(url: document.url, title: committedTitle) }
-        if addressText == requested { addressText = document.url.absoluteString }
+        if document.url.isNavigable {
+            profile.history.record(url: withoutAnswer(document.url), title: committedTitle)
+        }
+        if addressText == requested { addressText = shownAddress(for: document.url) }
         viewport.startPage()
+        // An identity goes to the server that asks, and never through a proxy.
+        if let gemini, gemini.reply.kind == .certificateNeeded, gemini.proxy == nil {
+            ask(.identity(IdentityRequest(url: document.url, message: gemini.reply.message)))
+        }
     }
 
     func beginAutomationNavigation(address: String) {
@@ -499,7 +536,7 @@ final class BrowserTab: Hashable {
         dismissPreview()
         if page == nil { viewport.resumePageTasks() }
         fail(error)
-        if let current { addressText = Self.addressText(for: current) }
+        if let current { addressText = shownAddress(for: current) }
     }
 
     /// Cancel the navigation that is loading and keep the page shown before it.
@@ -530,7 +567,7 @@ final class BrowserTab: Hashable {
         action: NavigationAction = .direct,
         replacing entry: NavigationHistory.Entry? = nil
     ) {
-        guard url.isWebAddress else {
+        guard url.isNavigable else {
             host?.tabRejectedInput(self)
             return
         }
@@ -540,12 +577,13 @@ final class BrowserTab: Hashable {
         if case .auxiliary(let request) = action {
             guard context?.isCurrent(request) == true else { return }
             // The opener can navigate this tab while its address field holds a draft.
-            pendingAddress = focus == .address ? nil : url.absoluteString
+            pendingAddress = focus == .address ? nil : shownAddress(for: url)
         } else {
             context?.cancelPendingNavigation()
-            pendingAddress = url.absoluteString
+            pendingAddress = shownAddress(for: url)
         }
         loading?.cancel()
+        serverQuestion = nil
         dismissPreview()
         awaitsRestoredLoad = false
         viewport.pausePageTasks()
@@ -607,8 +645,13 @@ final class BrowserTab: Hashable {
                 // The page that stays in place is a document unless an internal page is shown.
                 if self.page == nil { viewport.resumePageTasks() }
                 fail(error)
+                switch error {
+                case let change as ServerCertificateChanged: ask(.changedCertificate(change))
+                case let exposure as IdentityWouldBeExposed: ask(.exposedIdentity(exposure))
+                default: break
+                }
                 if let current, addressText == pendingAddress {
-                    addressText = Self.addressText(for: current)
+                    addressText = shownAddress(for: current)
                 }
             }
         }

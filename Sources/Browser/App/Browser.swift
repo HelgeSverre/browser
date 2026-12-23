@@ -31,6 +31,7 @@ final class Browser: NSObject, NSApplicationDelegate {
     private var addressesBeforeLaunch: [URL]? = []
     private var themeObservation: Profile.Observation?
     private var userAgentObservation: Profile.Observation?
+    private var geminiObservations: [Profile.Observation] = []
     private var reportedProfileProblems: Set<StoreFailure> = []
     /// How the user learns that the profile is not saving normally. Called once per kind of problem.
     var onProfileProblem: @MainActor (StoreFailure, NSWindow) -> Void = {
@@ -43,6 +44,16 @@ final class Browser: NSObject, NSApplicationDelegate {
             menu: .app,
             title: "Set as Default Browser…",
             action: #selector(setAsDefaultBrowser(_:))
+        ),
+        MenuCommand(
+            menu: .app,
+            title: "Set as Default for Gopher Links…",
+            action: #selector(setAsDefaultGopherBrowser(_:))
+        ),
+        MenuCommand(
+            menu: .app,
+            title: "Set as Default for Gemini Links…",
+            action: #selector(setAsDefaultGeminiBrowser(_:))
         ),
         .separator(in: .app),
         MenuCommand(menu: .file, title: "New Window", action: #selector(newBrowserWindow(_:)), key: "n"),
@@ -68,6 +79,7 @@ final class Browser: NSObject, NSApplicationDelegate {
             self?.windows.compactMap(\.window) ?? []
         }
         userAgentObservation = UserAgentSetting.follow(profile.settings)
+        geminiObservations = GeminiSetting.follow(profile, for: self.session)
     }
 
     deinit { auxiliaryCommands.continuation.finish() }
@@ -125,11 +137,14 @@ final class Browser: NSObject, NSApplicationDelegate {
 
     private static func makeSession(profile: UserProfile) -> BrowserSession {
         let snapshot = profile.openSnapshot("cookies", default: [Cookie]())
+        let servers = profile.openSnapshot("servers", default: KnownServers())
         return BrowserSession(
             storageDirectory: profile.storageDirectory,
             isReadOnly: profile.isReadOnly,
             savedCookies: snapshot.value,
-            writeCookies: snapshot.write
+            writeCookies: snapshot.write,
+            knownServers: servers.value,
+            writeKnownServers: servers.write
         )
     }
 
@@ -351,7 +366,7 @@ final class Browser: NSObject, NSApplicationDelegate {
     /// The system sends the links opened in other applications here, those that launched the browser
     /// before `applicationDidFinishLaunching`.
     func application(_ application: NSApplication, open urls: [URL]) {
-        let addresses = urls.filter(\.isWebAddress)
+        let addresses = urls.filter(\.isNavigable)
         if addressesBeforeLaunch == nil {
             open(addresses)
         } else {

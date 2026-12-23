@@ -39,7 +39,7 @@ enum BookmarkImport {
                 switch node.tag {
                 case "a":
                     if let href = node["href"]?.trimmingCharacters(in: .whitespacesAndNewlines),
-                        let url = URL(string: href), url.isWebAddress
+                        let url = URL(string: href), url.isNavigable
                     {
                         items.append(ImportedBookmark(title: title(of: node), url: url))
                     }

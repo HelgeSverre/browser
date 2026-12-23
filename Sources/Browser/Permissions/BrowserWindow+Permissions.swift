@@ -34,7 +34,11 @@ extension BrowserWindow {
     private func openChip(at index: Int) {
         guard let tab = shown, !permissionPanel.wasClosed(by: NSApp.currentEvent) else { return }
         let chips = PermissionCopy.chips(for: tab.permissions, site: tab.site)
-        guard chips.indices.contains(index) else { return }
+        guard chips.indices.contains(index) else {
+            let shown = serverChips(for: tab)
+            if shown.indices.contains(index - chips.count) { open(shown[index - chips.count], of: tab) }
+            return
+        }
         switch chips[index].target {
         case .site: permissionPanel.showSite(of: tab, under: address)
         case .request(let id):
@@ -62,7 +66,10 @@ extension BrowserWindow {
         }
         address.showsSite = tab.site != nil
         let chips = PermissionCopy.chips(for: tab.permissions, site: tab.site)
-        address.setChips(chips.map { ($0.icons, $0.title, $0.tone) })
+        address.setChips(
+            chips.map { ($0.icons, $0.title, $0.tone) }
+                + serverChips(for: tab).map { ([$0.icon], $0.title, .quiet) }
+        )
         for (chip, view) in zip(chips, address.chips) {
             switch (chip.target, permissionPanel.subject) {
             case (.site, .site): view.isOn = true

@@ -116,6 +116,30 @@ extension ViewportTests {
         #expect(tab.current?.absoluteString == "https://example.test/start")
     }
 
+    @Test func aGopherAddressSentDuringLaunchIsVisitedAndRestored() async throws {
+        let directory = profileDirectory("session")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let address = try #require(URL(string: "gopher://example.test/1/next"))
+        do {
+            let first = browser(in: directory)
+            first.application(NSApplication.shared, open: [address])
+            first.openInitialWindows(address: nil)
+            let tab = try #require(first.windows.first?.selectedTab)
+            await settle(tab)
+            #expect(tab.current == address)
+            #expect(tab.committedWebPage?.url == address)
+            quit(first)
+        }
+        await released(directory)
+
+        let second = launch(in: directory)
+        defer { quit(second) }
+        let tab = try #require(second.windows.first?.selectedTab)
+        await settle(tab)
+        #expect(tab.current == address)
+        #expect(second.profile.history.value.visits.contains { $0.url == address })
+    }
+
     @Test func anAddressSentDuringLaunchJoinsTheRestoredWindow() async throws {
         let directory = profileDirectory("session")
         defer { try? FileManager.default.removeItem(at: directory) }

@@ -15,6 +15,7 @@ extension ViewportTests {
         _ section: InternalPage.SettingsSection,
         settings store: Store<Settings>,
         permissions: Store<SitePermissions> = UserProfile().permissions,
+        identities: Store<ClientIdentities> = UserProfile().identities,
         width: CGFloat = 1280,
         show: @escaping @MainActor (InternalPage) -> Void = { _ in }
     ) throws -> (page: SettingsPage, window: NSWindow) {
@@ -33,6 +34,7 @@ extension ViewportTests {
             .settings(section),
             settings: store,
             permissions: permissions,
+            identities: identities,
             history: history,
             show: show
         )
@@ -52,6 +54,7 @@ extension ViewportTests {
             page,
             settings: store,
             permissions: UserProfile().permissions,
+            identities: UserProfile().identities,
             history: window.history
         ) { [weak tab] in
             tab?.show($0)
@@ -476,6 +479,10 @@ extension ViewportTests {
                     "      PopUpButton setting-user-agent 'User agent' = Browser (default)",
                     "    Group setting-user-agent-text-row 'User agent text'",
                     "      TextField setting-user-agent-text 'User agent text' = \(UserAgentIdentity.browser.userAgent)",
+                    "  StaticText settings-group-gemini-heading 'Gemini' = Gemini",
+                    "  Group settings-group-gemini 'Gemini'",
+                    "    Group setting-gemini-proxy-row 'Gemini proxy'",
+                    "      TextField setting-gemini-proxy 'Gemini proxy' = ",
                 ]
             case .history:
                 [
@@ -545,6 +552,7 @@ extension ViewportTests {
                     "setting-permission-camera", "setting-permission-microphone",
                     "setting-permission-location", "setting-permission-notifications",
                     "setting-permission-clipboard-read", "setting-user-agent", "setting-user-agent-text",
+                    "setting-gemini-proxy",
                 ]
             case .history: ["setting-clear-history"]
             case .downloads: ["setting-download-folder"]
@@ -713,6 +721,32 @@ extension ViewportTests {
         editor.doCommand(by: returnKey)
         #expect(store.value.userAgent == .browser && sent() == UserAgentIdentity.browser.userAgent)
         #expect(field.text == sent() && menu.selectedOption == "Browser (default)")
+    }
+
+    @Test func theGeminiProxyIsSavedOnlyWhenItIsAnAddress() throws {
+        let store = UserProfile().settings
+        let (page, window) = try hostedPage(.privacy, settings: store)
+        let field = try textField("setting-gemini-proxy", in: page)
+        for (text, saved) in [("proxy.test:1966", "proxy.test:1966"), ("a/b", "proxy.test:1966"), ("", nil)] {
+            try type(text, into: field, in: window).doCommand(by: returnKey)
+            #expect(store.value.geminiProxy == saved)
+            #expect((field.invalidMessage == nil) == (text != "a/b"))
+        }
+    }
+
+    @Test func anIdentityIsDeletedAfterConfirmation() throws {
+        let identities = UserProfile().identities
+        for name in ["First", "Second"] {
+            let identity = try ClientIdentity(named: name)
+            identities.update { $0.add(identity) }
+        }
+        let (page, _) = try hostedPage(.privacy, settings: UserProfile().settings, identities: identities)
+        for (confirms, left) in [(false, ["First", "Second"]), (true, ["Second"])] {
+            page.confirmDeletion = { _, _, answer in answer(confirms) }
+            try press("setting-identity-0", in: page)
+            #expect(identities.value.identities.map(\.name) == left)
+        }
+        #expect(!outline(of: page).contains { $0.contains("setting-identity-1") })
     }
 
     // MARK: Search
