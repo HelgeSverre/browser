@@ -29,7 +29,16 @@ let package = Package(
         .target(name: "DOM", dependencies: ["Platform"]),
         .target(name: "HTML", dependencies: ["DOM", "Platform"]),
         .target(name: "CSS", dependencies: ["DOM", "Platform"]),
-        .target(name: "JavaScript", dependencies: ["Platform"]),
+        .target(
+            name: "JavaScript",
+            dependencies: ["Platform"],
+            // The interpreter reads fields of script objects on every operation, and a run-time
+            // exclusivity check on each read costs a tenth of its time or more. Debug builds,
+            // which the tests use, keep the checks.
+            swiftSettings: [
+                .unsafeFlags(["-enforce-exclusivity=unchecked"], .when(configuration: .release))
+            ]
+        ),
         .target(name: "WebAssembly"),
         .target(name: "WebAssemblyBindings", dependencies: ["JavaScript", "WebAssembly"]),
         .target(
