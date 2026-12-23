@@ -13,11 +13,19 @@
             async throws
         {
             let capture = BrowserTestMediaCapture(testing: true)
-            #expect(capture.permissionState(for: .video, origin: "https://example.test") == "denied")
-            #expect(capture.permissionState(for: .video, origin: "https://127.example.test") == "denied")
-            #expect(capture.permissionState(for: .video, origin: "http://127.0.0.1:8081") == "granted")
+            func page(_ origin: String) -> ScriptMediaRequester { .init(site: origin, origin: origin) }
+            #expect(capture.permissionState(for: .video, requester: page("https://example.test")) == "denied")
+            #expect(
+                capture.permissionState(for: .video, requester: page("https://127.example.test")) == "denied"
+            )
+            #expect(
+                capture.permissionState(for: .video, requester: page("http://127.0.0.1:8081")) == "granted"
+            )
 
-            let devices = try capture.devices(for: [.audio, .video], origin: "http://localhost:8081")
+            let devices = try capture.devices(
+                for: [.audio, .video],
+                requester: page("http://localhost:8081")
+            )
             #expect(devices.filter { $0.kind == .video }.count == 2)
             #expect(devices.filter { $0.kind == .audio }.count == 2)
             #expect(devices.contains { $0.facingMode == .user })
@@ -34,7 +42,7 @@
             ]
             let streams = try capture.startCapture(
                 for: [.audio, .video],
-                origin: "http://localhost:8081",
+                requester: page("http://localhost:8081"),
                 selections: selections
             )
             defer { capture.revokeAll() }

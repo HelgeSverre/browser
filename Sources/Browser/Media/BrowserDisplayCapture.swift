@@ -19,7 +19,7 @@ final class BrowserDisplayCapture: @unchecked Sendable {
 
     private struct Request {
         let id: UUID
-        let origin: String
+        let site: String
         let completion: Completion
         var stage: RequestStage
     }
@@ -41,11 +41,11 @@ final class BrowserDisplayCapture: @unchecked Sendable {
         for source in live { source.stop() }
     }
 
-    func requestDisplayCapture(origin: String, completion: @escaping Completion) {
+    func requestDisplayCapture(site: String, completion: @escaping Completion) {
         let id = UUID()
         let accepted = lock.withLock { () -> Bool in
             guard request == nil else { return false }
-            request = Request(id: id, origin: origin, completion: completion, stage: .starting)
+            request = Request(id: id, site: site, completion: completion, stage: .starting)
             return true
         }
         guard accepted else {
@@ -123,19 +123,19 @@ final class BrowserDisplayCapture: @unchecked Sendable {
         if case .success(let capture) = result,
             let source = capture.source as? BrowserDisplayCaptureSource
         {
-            let origin = request.origin
-            permissions.began(.screen, origin: origin)
+            let site = request.site
+            permissions.began(.screen, origin: site)
             _ = source.addEndHandler { [weak self, weak source] in
                 guard let source else { return }
-                self?.remove(source, origin: origin)
+                self?.remove(source, site: site)
             }
         }
         request.completion(result)
     }
 
-    private func remove(_ source: BrowserDisplayCaptureSource, origin: String) {
+    private func remove(_ source: BrowserDisplayCaptureSource, site: String) {
         guard lock.withLock({ sources.removeValue(forKey: ObjectIdentifier(source)) }) != nil else { return }
-        permissions.ended(.screen, origin: origin)
+        permissions.ended(.screen, origin: site)
     }
 }
 

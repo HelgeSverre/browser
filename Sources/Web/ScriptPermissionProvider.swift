@@ -6,14 +6,14 @@ public enum ScriptPermissionState: String, Sendable { case granted, denied, prom
 public struct ScriptPermissionRequest: Sendable {
     /// Permissions API name: "geolocation", "notifications" or "clipboard-read".
     public let name: String
-    /// Serialized origin of the requesting document.
-    public let origin: String
+    /// Serialized origin of the top-level document. A frame asks in the name of the page it is on.
+    public let site: String
     /// Whether the document had transient activation when it asked.
     public let hasTransientActivation: Bool
 
-    public init(name: String, origin: String, hasTransientActivation: Bool) {
+    public init(name: String, site: String, hasTransientActivation: Bool) {
         self.name = name
-        self.origin = origin
+        self.site = site
         self.hasTransientActivation = hasTransientActivation
     }
 }
@@ -21,8 +21,8 @@ public struct ScriptPermissionRequest: Sendable {
 /// The embedding browser's answers for capabilities a page must be allowed to use.
 /// Calls arrive on the document's executor, not the main actor; replies may come from any thread.
 public protocol ScriptPermissionProvider: AnyObject, Sendable {
-    /// The current answer, or nil when the host has no opinion and the engine default applies.
-    func permissionState(for name: String, origin: String) -> ScriptPermissionState?
+    /// The current answer for a top-level site, or nil when the host has no opinion and the engine default applies.
+    func permissionState(for name: String, site: String) -> ScriptPermissionState?
     /// Asks the user. The completion is called exactly once with the resulting state
     /// (`.prompt` when the user dismissed without deciding).
     func requestPermission(
@@ -52,19 +52,19 @@ final class ScriptPermissionGate: ScriptMediaRequestQueue {
 
     /// The host request that is open for a name.
     private var waiting: [String: Waiting] = [:]
-    private let origin: () -> String
+    private let site: () -> String
     private let isAllowed: (String) -> Bool
     private let hasTransientActivation: () -> Bool
     private let now: @Sendable () -> ContinuousClock.Instant
 
     /// - Parameter isAllowed: Whether the document may ask for a permission at all, by its name.
     init(
-        origin: @escaping () -> String,
+        site: @escaping () -> String,
         isAllowed: @escaping (String) -> Bool = { _ in true },
         hasTransientActivation: @escaping () -> Bool,
         now: @escaping @Sendable () -> ContinuousClock.Instant
     ) {
-        self.origin = origin
+        self.site = site
         self.isAllowed = isAllowed
         self.hasTransientActivation = hasTransientActivation
         self.now = now
@@ -82,7 +82,7 @@ final class ScriptPermissionGate: ScriptMediaRequestQueue {
     /// The current answer: denied when the document may not ask, and nil when the engine default applies.
     func state(for name: String) -> ScriptPermissionState? {
         guard isAllowed(name) else { return .denied }
-        return provider?.permissionState(for: name, origin: origin())
+        return provider?.permissionState(for: name, site: site())
     }
 
     /// Returns a decided state, or nil when the engine default applies. When
@@ -110,7 +110,7 @@ final class ScriptPermissionGate: ScriptMediaRequestQueue {
         provider.requestPermission(
             ScriptPermissionRequest(
                 name: name,
-                origin: origin(),
+                site: site(),
                 hasTransientActivation: hasActivation
             )
         ) { [replies, now] state in

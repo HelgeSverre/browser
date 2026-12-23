@@ -2,7 +2,7 @@ import Foundation
 import Networking
 import Web
 
-/// The permission answers an automation client set, for one origin or for every origin.
+/// The permission answers an automation client set, for one top-level origin or for every origin.
 ///
 /// A client grants, denies or resets a permission instead of answering a prompt. A headless page asks
 /// this object directly, where a request nobody set an answer for stays unanswered. A browser with
@@ -30,8 +30,8 @@ public final class AutomationPermissions: ScriptPermissionProvider, @unchecked S
         lock.withLock { answers[Self.key(origin)]?[name] ?? answers[""]?[name] }
     }
 
-    public func permissionState(for name: String, origin: String) -> ScriptPermissionState? {
-        state(for: name, origin: origin)
+    public func permissionState(for name: String, site: String) -> ScriptPermissionState? {
+        state(for: name, origin: site)
     }
 
     /// No user can answer a headless page, so a request without a set answer is dismissed.
@@ -39,7 +39,7 @@ public final class AutomationPermissions: ScriptPermissionProvider, @unchecked S
         _ request: ScriptPermissionRequest,
         completion: @escaping @Sendable (ScriptPermissionState) -> Void
     ) {
-        completion(state(for: request.name, origin: request.origin) ?? .prompt)
+        completion(state(for: request.name, origin: request.site) ?? .prompt)
     }
 
     /// The Permissions API names a Chrome DevTools Protocol `PermissionType` covers.

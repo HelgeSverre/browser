@@ -400,8 +400,10 @@ struct AutomationLaunchTests {
             let adapter = BrowserAutomationAdapter(browser: browser)
             let targetId = tab.id.raw.uuidString
             #expect(
-                tab.automationMediaCapture.permissionState(for: .video, origin: "https://example.test")
-                    == "prompt"
+                tab.automationMediaCapture.permissionState(
+                    for: .video,
+                    requester: .init(site: "https://example.test", origin: "https://example.test")
+                ) == "prompt"
             )
 
             _ = try await adapter.navigate(

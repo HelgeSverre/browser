@@ -20,4 +20,12 @@ package enum WindowOrigin: Equatable, Sendable {
     }
 
     package var serialized: String { httpOrigin?.serialized ?? "null" }
+
+    /// Names the origin apart from every other one. All opaque origins serialize alike.
+    package var identity: String {
+        switch self {
+        case .tuple(let origin): origin.serialized
+        case .opaque(let id): "null \(id.uuidString)"
+        }
+    }
 }

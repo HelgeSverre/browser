@@ -142,19 +142,48 @@ public enum ScriptMediaCaptureError: Error, Sendable {
     case notReadable
 }
 
+/// The document a media request comes from. The user sees and answers for its site, while the
+/// identifiers a document receives stay with its own origin.
+public struct ScriptMediaRequester: Hashable, Sendable {
+    /// Serialized origin of the top-level document.
+    public let site: String
+    /// Origin of the requesting document. Each opaque origin has a name of its own.
+    public let origin: String
+
+    public init(site: String, origin: String) {
+        self.site = site
+        self.origin = origin
+    }
+}
+
+extension ScriptBridge {
+    var mediaRequester: ScriptMediaRequester {
+        ScriptMediaRequester(site: windowDocument.site, origin: windowDocument.origin.identity)
+    }
+
+    /// The answer for a capture device. The site's answer reaches a frame only where the page's policy
+    /// delegates the device to it.
+    func captureState(for kind: ScriptMediaCaptureKind) -> String {
+        let feature = kind == .audio ? "microphone" : "camera"
+        guard policy.network?.clientHints.policy?.allowsFeature(feature) ?? true else { return "denied" }
+        return mediaCapture?.permissionState(for: kind, requester: mediaRequester) ?? "denied"
+    }
+}
+
 public protocol ScriptMediaCaptureProvider: AnyObject, Sendable {
-    func permissionState(for kind: ScriptMediaCaptureKind, origin: String) -> String
-    func devices(for kinds: Set<ScriptMediaCaptureKind>, origin: String) throws -> [ScriptMediaDevice]
+    func permissionState(for kind: ScriptMediaCaptureKind, requester: ScriptMediaRequester) -> String
+    func devices(for kinds: Set<ScriptMediaCaptureKind>, requester: ScriptMediaRequester) throws
+        -> [ScriptMediaDevice]
     /// Requests a user decision for all requested inputs. The shell must never
-    /// call this as an implicit grant; a decision is scoped to `origin`.
+    /// call this as an implicit grant; a decision is scoped to the requester's site.
     func requestPermission(
         for kinds: Set<ScriptMediaCaptureKind>,
-        origin: String,
+        requester: ScriptMediaRequester,
         completion: @escaping (Bool) -> Void
     )
     func startCapture(
         for kinds: Set<ScriptMediaCaptureKind>,
-        origin: String,
+        requester: ScriptMediaRequester,
         selections: [ScriptMediaCaptureKind: ScriptCaptureSelection]
     ) throws -> [(
         kind: ScriptMediaCaptureKind, deviceID: String, label: String, source: (any ScriptMediaCaptureSource)?
@@ -760,10 +789,7 @@ enum ScriptMedia {
                 }
                 guard name == "camera" || name == "microphone" else { return nil }
                 let kind: ScriptMediaTrack.Kind = name == "camera" ? .video : .audio
-                return bridge.mediaCapture?.permissionState(
-                    for: kind,
-                    origin: bridge.windowDocument.origin.serialized
-                ) ?? "denied"
+                return bridge.captureState(for: kind)
             }
         }
     }
@@ -1191,9 +1217,9 @@ enum ScriptMedia {
             func devices(
                 from provider: any ScriptMediaCaptureProvider,
                 kinds: Set<ScriptMediaCaptureKind>,
-                origin: String
+                requester: ScriptMediaRequester
             ) throws -> [ScriptMediaDevice] {
-                try provider.devices(for: kinds, origin: origin).map { device in
+                try provider.devices(for: kinds, requester: requester).map { device in
                     let group = groups[device.groupID] ?? UUID().uuidString
                     groups[device.groupID] = group
                     return ScriptMediaDevice(
@@ -1257,13 +1283,13 @@ enum ScriptMedia {
                             try context.resolve(promise, with: try context.makeArray([]))
                             return
                         }
-                        let origin = bridge.windowDocument.origin.serialized
+                        let requester = bridge.mediaRequester
                         let allowed = Set(
                             ScriptMediaTrack.Kind.allCases.filter {
-                                provider.permissionState(for: $0, origin: origin) == "granted"
+                                bridge.captureState(for: $0) == "granted"
                             }
                         )
-                        let devices = try state.devices(from: provider, kinds: allowed, origin: origin)
+                        let devices = try state.devices(from: provider, kinds: allowed, requester: requester)
                         var values = devices.map { device -> JSValue in
                             let item = context.makeHostObject(prototype: devicePrototype)
                             item.hostState = ScriptMediaDeviceBox(device)
@@ -1273,7 +1299,7 @@ enum ScriptMedia {
                             bridge.policy.network?.clientHints.policy?.allowsFeature("speaker-selection")
                                 ?? true
                         {
-                            for output in outputs.audioOutputs(for: origin) {
+                            for output in outputs.audioOutputs(for: requester) {
                                 values.append(.object(try makeAudioOutputInfo(output, in: context)))
                             }
                         }
@@ -1318,14 +1344,14 @@ enum ScriptMedia {
                                 "Media capture has not been granted for this origin"
                             )
                         }
-                        let origin = bridge.windowDocument.origin.serialized
+                        let requester = bridge.mediaRequester
                         func capture() throws {
                             guard !bridge.isClosed else {
                                 throw JSHostException("InvalidStateError", "Document is no longer active")
                             }
                             guard
                                 kinds.allSatisfy({
-                                    provider.permissionState(for: $0, origin: origin) == "granted"
+                                    provider.permissionState(for: $0, requester: requester) == "granted"
                                 })
                             else {
                                 throw JSHostException(
@@ -1333,7 +1359,11 @@ enum ScriptMedia {
                                     "Media capture has not been granted for this origin"
                                 )
                             }
-                            let devices = try state.devices(from: provider, kinds: kinds, origin: origin)
+                            let devices = try state.devices(
+                                from: provider,
+                                kinds: kinds,
+                                requester: requester
+                            )
                             var selections: [ScriptMediaCaptureKind: ScriptCaptureSelection] = [:]
                             for (kind, request) in requests {
                                 selections[kind] = try request.select(
@@ -1342,7 +1372,7 @@ enum ScriptMedia {
                             }
                             let captures = try provider.startCapture(
                                 for: kinds,
-                                origin: origin,
+                                requester: requester,
                                 selections: selections
                             )
                             let tracks = captures.map { capture in
@@ -1367,7 +1397,9 @@ enum ScriptMedia {
                             try context.resolve(promise, with: .object(stream))
                         }
 
-                        if kinds.allSatisfy({ provider.permissionState(for: $0, origin: origin) == "granted" }
+                        if kinds.allSatisfy({
+                            provider.permissionState(for: $0, requester: requester) == "granted"
+                        }
                         ) {
                             try capture()
                         } else {
@@ -1393,7 +1425,7 @@ enum ScriptMedia {
                             }
                             let replies = bridge.mediaCapturePermissions
                             let now = bridge.timers.now
-                            provider.requestPermission(for: kinds, origin: origin) { granted in
+                            provider.requestPermission(for: kinds, requester: requester) { granted in
                                 replies.reply(granted, for: request, at: now())
                             }
                         }

@@ -281,7 +281,7 @@ struct NotificationsTests {
         // Only an undecided permission is asked for again.
         let requests = provider.requests
         #expect(requests.count == (reply == .prompt ? 2 : 1))
-        #expect(requests.allSatisfy { $0.name == "notifications" && $0.origin == "https://example.test" })
+        #expect(requests.allSatisfy { $0.name == "notifications" && $0.site == "https://example.test" })
         #expect(requests.allSatisfy { !$0.hasTransientActivation })
     }
 
