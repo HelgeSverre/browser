@@ -168,34 +168,15 @@ private struct FilterExtent {
         upper = rect.isNull ? SIMD2(repeating: -.infinity) : SIMD2(rect.maxX, rect.maxY)
     }
 
-    static func clamped(_ offset: CGSize) -> CGSize {
-        func clamp(_ value: Double) -> Double { max(-maximumDistance, min(maximumDistance, value)) }
-        return CGSize(width: clamp(offset.width), height: clamp(offset.height))
-    }
+    static func clamped(_ value: Double) -> Double { max(-maximumDistance, min(maximumDistance, value)) }
 
-    func after(_ filter: FilterOperation) -> FilterExtent {
-        switch filter {
-        case .colorMatrix: return self
-        case .blur(let sigma): return spread(sigma)
-        case .dropShadow, .shadows:
-            var result = FilterExtent(.null)
-            if case .dropShadow = filter { result = self }
-            for shadow in filter.castShadows {
-                let offset = Self.clamped(shadow.offset)
-                let distance = SIMD2(Double(offset.width), Double(offset.height))
-                let cast = spread(shadow.blur)
-                result.lower = simd_min(result.lower, cast.lower + distance)
-                result.upper = simd_max(result.upper, cast.upper + distance)
-            }
-            return result
+    func after(_ stage: FilterStage) -> FilterExtent {
+        var result = stage.keepsInput ? self : FilterExtent(.null)
+        for cast in stage.casts {
+            let spread = 3 * cast.sigma + 1
+            result.lower = simd_min(result.lower, lower + cast.offset - spread)
+            result.upper = simd_max(result.upper, upper + cast.offset + spread)
         }
-    }
-
-    private func spread(_ sigma: Double) -> FilterExtent {
-        let distance = 3 * max(0, min(sigma, Self.maximumDistance)) + 1
-        var result = self
-        result.lower -= distance
-        result.upper += distance
         return result
     }
 
@@ -208,135 +189,274 @@ private struct FilterExtent {
     }
 }
 
+/// One step of a filter list: what it does to its input, and the blurred and moved copies
+/// of the input that it draws beneath the result.
+private struct FilterStage {
+    struct Cast {
+        let offset: SIMD2<Double>
+        let sigma: Double
+        /// Replaces the colors of the copy, if set.
+        let color: Color?
+
+        init(offset: CGSize = .zero, sigma: Double, color: Color? = nil) {
+            self.offset = SIMD2(FilterExtent.clamped(offset.width), FilterExtent.clamped(offset.height))
+            self.sigma = max(0, FilterExtent.clamped(sigma))
+            self.color = color
+        }
+    }
+
+    var keepsInput = false
+    var matrix: simd_float4x4?
+    var casts: [Cast] = []
+
+    /// Consecutive blurs form one blur, because the variances of Gaussians add up.
+    static func list(_ filters: [FilterOperation]) -> [FilterStage] {
+        var stages: [FilterStage] = []
+        var sigma = 0.0
+        func finishBlur() {
+            if sigma > 0 { stages.append(FilterStage(casts: [Cast(sigma: sigma)])) }
+            sigma = 0
+        }
+        for filter in filters {
+            if case .blur(let next) = filter {
+                sigma = hypot(sigma, max(0, FilterExtent.clamped(next)))
+                continue
+            }
+            finishBlur()
+            var stage = FilterStage()
+            if case .colorMatrix(let matrix) = filter { stage.matrix = matrix }
+            if case .shadows = filter {} else { stage.keepsInput = true }
+            stage.casts = filter.castShadows.map {
+                Cast(offset: $0.offset, sigma: $0.blur, color: $0.color)
+            }
+            stages.append(stage)
+        }
+        finishBlur()
+        return stages
+    }
+}
+
+/// A rectangle of a stage's output that later stages read.
+private struct FilterPatch {
+    /// A blur removes detail finer than its deviation. Wider blurs run at a reduced
+    /// scale, which bounds the kernel.
+    private static let maximumSigma = 16.0
+
+    /// Whole pixels of a grid with `scale` pixels for each canvas pixel. Scales are powers
+    /// of two, so that patches share grids.
+    private(set) var bounds: CGRect
+    private(set) var scale = 1.0
+    /// The variance, in canvas pixels, of all the blurs that later stages apply to this patch.
+    private var variance = 0.0
+
+    init(bounds: CGRect) { self.bounds = bounds }
+
+    /// The pixels of the patch, plus a border that stands for the work each patch adds.
+    var cost: Double { (bounds.width + 64) * (bounds.height + 64) }
+
+    /// The input that a copy of the input needs to cover this patch. Its scale follows from
+    /// all the blurs after it, so a long list of small blurs is reduced like a wide one.
+    func caster(_ cast: FilterStage.Cast) -> FilterPatch {
+        let variance = variance + cast.sigma * cast.sigma
+        let excess = variance.squareRoot() / Self.maximumSigma
+        let scale = excess > 1 ? min(self.scale, exp2(-ceil(log2(excess)))) : self.scale
+        var result = self
+        result.bounds = casterBounds(cast, scale: scale)
+        result.scale = scale
+        result.variance = variance
+        return result
+    }
+
+    /// The pixels that such a copy reads at a scale no larger than that of this patch.
+    func casterBounds(_ cast: FilterStage.Cast, scale: Double) -> CGRect {
+        let offset = cast.offset * self.scale
+        // One more pixel on each side covers interpolation between samples.
+        let isAligned = scale == self.scale && offset == offset.rounded(.toNearestOrEven)
+        let margin = (cast.sigma > 0 ? ceil(3 * cast.sigma * scale) : 0) + (isAligned ? 0 : 1)
+        let ratio = scale / self.scale
+        return bounds.offsetBy(dx: -offset.x, dy: -offset.y)
+            .applying(CGAffineTransform(scaleX: ratio, y: ratio))
+            .insetBy(dx: -margin, dy: -margin)
+            .integral
+    }
+
+    func clipped(to extent: FilterExtent) -> FilterPatch? {
+        var result = self
+        result.bounds = extent.pixels(in: bounds, scale: scale)
+        return result.bounds.isEmpty ? nil : result
+    }
+
+    /// The smallest patch that serves the readers of both patches.
+    func union(_ other: FilterPatch) -> FilterPatch {
+        var result = reduced(to: other.scale)
+        result.bounds = result.bounds.union(other.reduced(to: scale).bounds)
+        result.variance = min(variance, other.variance)
+        return result
+    }
+
+    func reduced(toCost limit: Double) -> FilterPatch {
+        var result = self
+        while result.cost > limit { result = result.reduced(to: result.scale / 2) }
+        return result
+    }
+
+    private func reduced(to scale: Double) -> FilterPatch {
+        guard scale < self.scale else { return self }
+        var result = self
+        let ratio = scale / self.scale
+        result.bounds =
+            bounds.applying(CGAffineTransform(scaleX: ratio, y: ratio))
+            .insetBy(dx: -1, dy: -1)
+            .integral
+        result.scale = scale
+        return result
+    }
+}
+
+/// The parts of one stage's output that the next stage reads. Each pixel is evaluated once,
+/// however many readers it has.
+private struct FilterPlan {
+    private(set) var patches: [FilterPatch] = []
+    /// The patch that holds each request, or nil for a request that lies outside the drawing.
+    private(set) var owners: [Int?] = []
+
+    mutating func request(_ request: FilterPatch?) {
+        guard let request else { return owners.append(nil) }
+        for index in patches.indices where patches[index].scale == request.scale {
+            let union = patches[index].union(request)
+            if union.cost <= patches[index].cost + request.cost {
+                patches[index] = union
+                return owners.append(index)
+            }
+        }
+        owners.append(patches.count)
+        patches.append(request)
+    }
+
+    /// Distant shadows of shadows can double the number of patches at every stage. Beyond the
+    /// limit, the first patches keep their scale and one coarser patch replaces the others.
+    mutating func fit(_ limit: Double) {
+        guard patches.reduce(0, { $0 + $1.cost }) > limit else { return }
+        let first = patches[0].reduced(toCost: limit / 2)
+        var kept = [first]
+        var cost = first.cost
+        for patch in patches.dropFirst() {
+            cost += patch.cost
+            guard cost <= limit / 2 else { break }
+            kept.append(patch)
+        }
+        let others = patches.dropFirst(kept.count)
+        if let next = others.first {
+            let all = others.dropFirst().reduce(next) { $0.union($1) }
+            owners = owners.map { $0.map { min($0, kept.count) } }
+            kept.append(all.reduced(toCost: limit / 2))
+        }
+        patches = kept
+    }
+}
+
 /// Draws a shape or image through a filter list on an unbounded surface.
 ///
 /// Each stage is evaluated only for the pixels that the next one reads, so a shape
-/// outside the visible area still contributes its blur and its shadows.
+/// outside the visible area still contributes its blur and its shadows. A pass from the
+/// last stage to the first finds those pixels, then the stages run in order.
 struct FilterRenderer {
-    /// A blur removes detail finer than its deviation. Wider blurs run at a reduced
-    /// scale, which bounds the size of the intermediate surfaces and the kernel.
-    private static let maximumSigma = 16.0
-
     private let filters: [FilterOperation]
-    /// The drawn area before the first filter and after each one, in canvas pixels.
-    private let extents: [FilterExtent]
+    private let ink: CGRect
     private let drawing: (CGContext) -> Void
 
     init(filters: [FilterOperation], ink: CGRect, drawing: @escaping (CGContext) -> Void) {
         self.filters = filters
+        self.ink = ink
         self.drawing = drawing
-        var extents = [FilterExtent(ink)]
-        for filter in filters { extents.append(extents[extents.count - 1].after(filter)) }
-        self.extents = extents
     }
 
     /// The filtered drawing, for the part of `area` that it can reach.
     func surface(in area: CGRect) -> FilterSurface {
-        surface(after: filters.count, in: area, scale: 1)
+        surface(through: FilterStage.list(filters), in: area)
     }
 
     /// The shadow that the filtered drawing casts.
     func shadow(_ shadow: CastShadow, in area: CGRect) -> FilterSurface {
-        let area = extents[filters.count].after(.shadows([shadow])).pixels(in: area, scale: 1)
-        return cast(shadow, by: filters.count, in: area, scale: 1)
+        surface(through: FilterStage.list(filters + [.shadows([shadow])]), in: area)
     }
 
-    private func surface(after count: Int, in area: CGRect, scale: Double) -> FilterSurface {
-        let area = extents[count].pixels(in: area, scale: scale)
-        guard !area.isEmpty else { return FilterSurface(bounds: .zero) }
-        guard count > 0 else { return FilterSurface(bounds: area, scale: scale, drawing: drawing) }
-        let input = count - 1
-        switch filters[input] {
-        case .colorMatrix(let matrix):
-            var result = surface(after: input, in: area, scale: scale)
-            result.apply(matrix)
-            return result
-        case .blur(let sigma):
-            return blurred(input, sigma: sigma, offset: .zero, in: area, scale: scale)
-        case .dropShadow(let offset, let blur, let color):
-            // Evaluate the input once when its shadow is close to it.
-            let offset = FilterExtent.clamped(offset)
-            let caster = Self.casterArea(sigma: blur, offset: offset, in: area, scale: scale)
-            let both = area.union(caster.area)
-            var shared: FilterSurface?
-            if caster.scale == 1,
-                both.width * both.height
-                    <= area.width * area.height + caster.area.width * caster.area.height
-            {
-                shared = surface(after: input, in: both, scale: scale)
+    private func surface(through stages: [FilterStage], in area: CGRect) -> FilterSurface {
+        var extents = [FilterExtent(ink)]
+        for stage in stages { extents.append(extents[extents.count - 1].after(stage)) }
+        guard let result = FilterPatch(bounds: area).clipped(to: extents[stages.count]) else {
+            return FilterSurface(bounds: .zero)
+        }
+        // A few areas as large as the result always fit, and so do many small ones.
+        let limit = max(4 * result.cost, 0x1p21)
+        var plans: [FilterPlan] = []
+        var patches = [result]
+        for (stage, extent) in zip(stages, extents).reversed() {
+            var plan = FilterPlan()
+            for patch in patches {
+                if stage.keepsInput { plan.request(patch.clipped(to: extent)) }
+                for cast in stage.casts { plan.request(patch.caster(cast).clipped(to: extent)) }
             }
-            var result = (shared ?? surface(after: input, in: area, scale: scale)).cropped(to: area)
-            let shadow = CastShadow(offset: offset, blur: blur, color: color)
-            result.composite(over: cast(shadow, by: input, in: area, scale: scale, from: shared))
-            return result
-        case .shadows(let shadows):
-            var result = FilterSurface(bounds: area)
-            for shadow in shadows {
-                result.composite(over: cast(shadow, by: input, in: area, scale: scale))
+            plan.fit(limit)
+            plans.append(plan)
+            patches = plan.patches
+        }
+        var surfaces = patches.map {
+            FilterSurface(bounds: $0.bounds, scale: $0.scale, drawing: drawing)
+        }
+        for (index, stage) in stages.enumerated() {
+            let plan = plans[stages.count - 1 - index]
+            let isLast = index == stages.count - 1
+            let outputs = isLast ? [result] : plans[stages.count - 2 - index].patches
+            surfaces = Self.run(stage, for: outputs, from: plan, surfaces)
+        }
+        return surfaces[0]
+    }
+
+    private static func run(
+        _ stage: FilterStage,
+        for outputs: [FilterPatch],
+        from plan: FilterPlan,
+        _ inputs: [FilterSurface]
+    ) -> [FilterSurface] {
+        var owners = plan.owners.makeIterator()
+        return outputs.map { output in
+            var result: FilterSurface?
+            if stage.keepsInput {
+                var kept = FilterSurface(bounds: output.bounds)
+                if let owner = owners.next() ?? nil {
+                    let ratio = plan.patches[owner].scale / output.scale
+                    kept = inputs[owner].resampled(to: output.bounds, scale: ratio, offset: .zero)
+                }
+                if let matrix = stage.matrix { kept.apply(matrix) }
+                result = kept
             }
-            return result
+            for cast in stage.casts {
+                guard let owner = owners.next() ?? nil else { continue }
+                let copy = Self.copy(inputs[owner], scale: plan.patches[owner].scale, cast, to: output)
+                if result == nil { result = copy } else { result?.composite(over: copy) }
+            }
+            return result ?? FilterSurface(bounds: output.bounds)
         }
     }
 
-    private func cast(
-        _ shadow: CastShadow,
-        by count: Int,
-        in area: CGRect,
+    private static func copy(
+        _ input: FilterSurface,
         scale: Double,
-        from input: FilterSurface? = nil
+        _ cast: FilterStage.Cast,
+        to output: FilterPatch
     ) -> FilterSurface {
-        var result = blurred(
-            count,
-            sigma: shadow.blur,
-            offset: shadow.offset,
-            in: area,
-            scale: scale,
-            from: input
+        var source = input
+        if cast.sigma > 0 {
+            source = source.cropped(to: output.casterBounds(cast, scale: scale))
+            source.blur(sigma: cast.sigma * scale)
+        }
+        var result = source.resampled(
+            to: output.bounds,
+            scale: scale / output.scale,
+            offset: CGSize(width: cast.offset.x * output.scale, height: cast.offset.y * output.scale)
         )
-        result.tint(shadow.color)
+        if let color = cast.color { result.tint(color) }
         return result
-    }
-
-    /// The input pixels that a blurred and moved copy of the input needs to cover `area`.
-    private static func casterArea(
-        sigma: Double,
-        offset: CGSize,
-        in area: CGRect,
-        scale: Double
-    ) -> (area: CGRect, scale: Double, sigma: Double) {
-        let sigma = max(0, sigma) * scale
-        let reduction = sigma > maximumSigma ? maximumSigma / sigma : 1
-        let reduced = min(sigma, maximumSigma)
-        let margin = reduced > 0 ? ceil(3 * reduced) : 0
-        // One more pixel on each side covers interpolation between samples.
-        let source = area.offsetBy(dx: -offset.width * scale, dy: -offset.height * scale)
-            .applying(CGAffineTransform(scaleX: reduction, y: reduction))
-            .insetBy(dx: -margin - 1, dy: -margin - 1)
-            .integral
-        return (source, reduction, reduced)
-    }
-
-    private func blurred(
-        _ count: Int,
-        sigma: Double,
-        offset: CGSize,
-        in area: CGRect,
-        scale: Double,
-        from input: FilterSurface? = nil
-    ) -> FilterSurface {
-        guard !area.isEmpty else { return FilterSurface(bounds: .zero) }
-        let offset = FilterExtent.clamped(offset)
-        let caster = Self.casterArea(sigma: sigma, offset: offset, in: area, scale: scale)
-        var source = input ?? surface(after: count, in: caster.area, scale: scale * caster.scale)
-        guard !source.pixels.isEmpty else { return FilterSurface(bounds: area) }
-        if caster.sigma > 0 {
-            source = source.cropped(to: caster.area)
-            source.blur(sigma: caster.sigma)
-        }
-        return source.resampled(
-            to: area,
-            scale: caster.scale,
-            offset: CGSize(width: offset.width * scale, height: offset.height * scale)
-        )
     }
 }
