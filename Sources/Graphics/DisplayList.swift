@@ -72,7 +72,18 @@ public struct DisplayList: Sendable {
                     continue
                 case .group(_, let effects, let children):
                     // An animated opacity can rise later without another paint.
-                    if effects.opacity > 0 || effects.opacityEffect != nil { visit(children) }
+                    guard effects.opacity > 0 || effects.opacityEffect != nil else { continue }
+                    if let mask = effects.mask {
+                        guard !mask.commands.isEmpty else { continue }
+                        // A background clipped to text shows the text.
+                        visit(
+                            mask.commands.filter {
+                                if case .text = $0 { return true }
+                                return false
+                            }
+                        )
+                    }
+                    visit(children)
                 }
             }
         }
