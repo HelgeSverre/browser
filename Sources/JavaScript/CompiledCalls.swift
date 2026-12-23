@@ -308,12 +308,18 @@ extension JSInterpreter {
 
     /// The code of a function that takes its arguments in registers.
     @inline(__always)
-    private func directCode(for node: JSFunctionNode) -> Unmanaged<JSCompiledFunction>? {
-        guard node.kind == .normal else { return nil }
-        if node.compiledRaw == nil, compiledCode(for: node) == nil { return nil }
-        guard let raw = node.compiledRaw else { return nil }
-        let code = Unmanaged<JSCompiledFunction>.fromOpaque(raw)
-        return code._withUnsafeGuaranteedRef { $0.needsArguments } ? nil : code
+    func directCode(for node: JSFunctionNode) -> Unmanaged<JSCompiledFunction>? {
+        if let raw = node.directCodeRaw { return Unmanaged.fromOpaque(raw) }
+        return compiledDirectCode(for: node)
+    }
+
+    /// Compiles `node` on its first call.
+    @inline(never)
+    private func compiledDirectCode(for node: JSFunctionNode) -> Unmanaged<JSCompiledFunction>? {
+        guard node.kind == .normal, node.compiledRaw == nil, compiledCode(for: node) != nil else {
+            return nil
+        }
+        return node.directCodeRaw.map { Unmanaged.fromOpaque($0) }
     }
 
     /// Evaluates the arguments into the registers of the function they are for.
@@ -327,22 +333,30 @@ extension JSInterpreter {
         _ arguments: JSCompiledArguments,
         _ frame: JSFramePointer
     ) throws -> JSValue {
-        let registers = executionState.pointee.registerStack.reserve(code.registerCount)
-        defer { executionState.pointee.registerStack.release(registers, count: code.registerCount) }
-        for index in 0..<arguments.operands.count {
-            let value = try arguments.value(index, self, frame)
-            if index < code.parameterCount { (registers + index).initialize(to: value) }
+        let state = executionState
+        let count = code.registerCount
+        let registers = state.pointee.registerStack.reserve(count)
+        do {
+            for index in 0..<arguments.operands.count {
+                let value = try arguments.value(index, self, frame)
+                if index < code.parameterCount { (registers + index).initialize(to: value) }
+            }
+            let result = try enter(
+                code,
+                node: node,
+                registers: registers,
+                closure: closure,
+                function: function,
+                this: receiver,
+                arguments: nil,
+                newTarget: nil
+            )
+            state.pointee.registerStack.release(registers, count: count)
+            return result
+        } catch {
+            state.pointee.registerStack.release(registers, count: count)
+            throw error
         }
-        return try enter(
-            code,
-            node: node,
-            registers: registers,
-            closure: closure,
-            function: function,
-            this: receiver,
-            arguments: nil,
-            newTarget: nil
-        )
     }
 
     @inline(never)

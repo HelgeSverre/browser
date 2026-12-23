@@ -18,8 +18,10 @@ final class JSCompiledFunction {
     /// The register that receives `this`, or -1.
     let thisRegister: Int
     let environment: JSCompiledEnvironment
+    /// The call needs no receiver and no environment record of its own.
+    let entersPlainly: Bool
     /// Runs the parameter list and instantiates declarations.
-    let prologue: [JSCompiledStatement]
+    let prologue: JSNodeList<JSCompiledStatement>
     let body: JSCompiledStatement
     /// The value of a body that is one `return` statement.
     let result: JSCompiledExpression?
@@ -49,7 +51,12 @@ final class JSCompiledFunction {
         self.needsArguments = needsArguments
         self.thisRegister = thisRegister
         self.environment = environment
-        self.prologue = prologue
+        if case .none = environment {
+            entersPlainly = !needsReceiver && thisRegister < 0
+        } else {
+            entersPlainly = false
+        }
+        self.prologue = JSNodeList(prologue)
         self.body = body
         self.result = result
     }
@@ -272,7 +279,7 @@ struct JSRegisterStack {
 
     @inline(__always)
     mutating func reserve(_ count: Int) -> UnsafeMutablePointer<JSValue> {
-        if let start = top, let end, end - start >= count {
+        if let start = top, let end, start + count <= end {
             top = start + count
             start.initialize(repeating: .undefined, count: count)
             return start
@@ -342,17 +349,7 @@ extension JSInterpreter {
         arguments: UnsafePointer<[JSValue]>?,
         newTarget: JSObject?
     ) throws -> JSValue {
-        try checkStack()
         let state = executionState
-        let savedDepth = state.pointee.callDepth
-        guard savedDepth < limits.maximumCallDepth else { throw JSError.range("maximumCallDepth reached") }
-        let savedStrict = state.pointee.strict
-        state.pointee.callDepth = savedDepth + 1
-        state.pointee.strict = code.strict
-        defer {
-            state.pointee.callDepth = savedDepth
-            state.pointee.strict = savedStrict
-        }
         var frame = JSFrame(
             registers: registers,
             scope: Unmanaged.passUnretained(closure).toOpaque(),
@@ -363,9 +360,25 @@ extension JSInterpreter {
             sourceDepth: state.pointee.sourceDepth
         )
         return try withUnsafeMutablePointer(to: &frame) { frame in
+            // The frame is the newest value on the native stack.
+            guard UInt(bitPattern: frame) > state.pointee.stackLimit.lowerBound else {
+                throw JSError.range("native stack nesting is too deep")
+            }
+            let savedDepth = state.pointee.callDepth
+            guard savedDepth < limits.maximumCallDepth else {
+                throw JSError.range("maximumCallDepth reached")
+            }
+            let savedStrict = state.pointee.strict
+            state.pointee.callDepth = savedDepth + 1
+            state.pointee.strict = code.strict
             state.pointee.frame = frame
-            defer { state.pointee.frame = frame.pointee.caller }
+            defer {
+                state.pointee.frame = frame.pointee.caller
+                state.pointee.callDepth = savedDepth
+                state.pointee.strict = savedStrict
+            }
             do {
+                if code.entersPlainly { return try runBody(code, frame) }
                 return try run(
                     code,
                     node: node,
@@ -415,13 +428,21 @@ extension JSInterpreter {
 
     @inline(__always)
     private func runBody(_ code: JSCompiledFunction, _ frame: JSFramePointer) throws -> JSValue {
-        for index in 0..<code.prologue.count { _ = try code.prologue[index].run(self, frame) }
+        if code.prologue.count > 0 { try runPrologue(code, frame) }
         try step()
         if let result = code.result {
             return try result.value(self, frame)
         }
         guard try code.body.run(self, frame) == .returned else { return .undefined }
         return frame.pointee.result.pointee
+    }
+
+    @inline(never)
+    private func runPrologue(_ code: JSCompiledFunction, _ frame: JSFramePointer) throws {
+        let prologue = code.prologue
+        for index in 0..<prologue.count {
+            _ = try prologue.nodes[index]._withUnsafeGuaranteedRef { try $0.run(self, frame) }
+        }
     }
 
     @inline(never)

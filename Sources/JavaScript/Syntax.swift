@@ -115,10 +115,15 @@ final class JSFunctionNode {
     /// How the names of this function relate to the code around and inside it, once analyzed.
     var names: JSFunctionNames?
     var compiled: JSCompiledFunction? {
-        didSet { compiledRaw = compiled.map { Unmanaged.passUnretained($0).toOpaque() } }
+        didSet {
+            compiledRaw = compiled.map { Unmanaged.passUnretained($0).toOpaque() }
+            directCodeRaw = kind == .normal && compiled?.needsArguments == false ? compiledRaw : nil
+        }
     }
     /// Raw, non-owning pointer mirroring `compiled` so calls do not retain/release.
     private(set) var compiledRaw: UnsafeMutableRawPointer?
+    /// The compiled code when a call can evaluate its arguments into the registers of the function.
+    private(set) var directCodeRaw: UnsafeMutableRawPointer?
     /// Cleared when the syntax-tree evaluator has to run this function.
     var canCompile = true
     /// Cached call-shape flags computed when parsing finishes.
