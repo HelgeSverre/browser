@@ -197,39 +197,51 @@ final class JSFunctionCall: JSCompiledExpression {
     let function: JSCompiledExpression
     let arguments: JSCompiledArguments
     let site: JSSourceSite?
-    private let target: JSOperand
 
     init(_ callee: JSPlainCallee, _ arguments: JSCompiledArguments, site: JSSourceSite?) {
         self.callee = callee
         function = callee.function
         self.arguments = arguments
         self.site = site
-        target = JSOperand(callee.function)
     }
 
     override func value(_ interpreter: JSInterpreter, _ frame: JSFramePointer) throws -> JSValue {
         let caller = frame.pointee.site
         if let site { frame.pointee.site = Unmanaged.passUnretained(site) }
-        if let object = target.storage(interpreter, frame)?.unretainedObject {
-            // The call holds the function while its arguments and its body run.
-            let function = object.takeUnretainedValue()
+        // The call holds the function while its arguments and its body run. The function is
+        // read through its class: reading it in place makes this method too large for the
+        // entry below to be inlined, and a call then takes two native frames.
+        let function: JSObject
+        if let object = self.function.storage(interpreter, frame)?.unretainedObject {
+            function = object.takeUnretainedValue()
             // Reading the variable ran no code, so the step before it and the one after it
             // are taken together.
             try interpreter.stepTwice()
-            let result = try interpreter.call(
-                object: function,
-                .undefined,
-                arguments,
-                frame,
-                describedBy: callee
-            )
-            frame.pointee.site = caller
-            return result
+        } else {
+            try interpreter.step()
+            let value = try self.function.value(interpreter, frame)
+            try interpreter.step()
+            guard case .object(let object) = value else {
+                let result = try interpreter.callWithList(
+                    value,
+                    .undefined,
+                    arguments,
+                    frame,
+                    describedBy: callee
+                )
+                frame.pointee.site = caller
+                return result
+            }
+            function = object
         }
-        try interpreter.step()
-        let function = try function.value(interpreter, frame)
-        try interpreter.step()
-        let result = try interpreter.call(function, .undefined, arguments, frame, describedBy: callee)
+        // Both ways meet here, so that the entry into the function is in this frame once.
+        let result = try interpreter.call(
+            object: function,
+            .undefined,
+            arguments,
+            frame,
+            describedBy: callee
+        )
         frame.pointee.site = caller
         return result
     }
@@ -398,7 +410,7 @@ extension JSInterpreter {
     }
 
     @inline(never)
-    private func callWithList(
+    fileprivate func callWithList(
         _ function: JSValue,
         _ receiver: JSValue,
         _ arguments: JSCompiledArguments,

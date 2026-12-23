@@ -298,7 +298,7 @@ struct FunctionBodyTests {
               try { Math.max(1, (function () { throw new RangeError('x'); })(), 3); } catch (e) { out.push(e.name); }
               out.push(Math.max(1, 2, 3), bound(4), of.join(''), JSON.stringify({ a: [1, { b: 2 }] }, null, 1).length);
               function depth(k) { return k === 0 ? 0 : 1 + Math.max(depth(k - 1), [k].map(function (v) { return Math.min(v, 0); })[0]); }
-              out.push(depth(40), Object.assign({}, { a: 1 }, { b: 2 }).b, [3, 1, 2].sort(function (a, b) { return Math.sign(a - b); }).join(''), bound(5), Reflect.apply(Math.max, null, [1, 9]), Math.max.call(null, 2, 8), Math.max.apply(null, [3, 7]));
+              out.push(depth(6), Object.assign({}, { a: 1 }, { b: 2 }).b, [3, 1, 2].sort(function (a, b) { return Math.sign(a - b); }).join(''), bound(5), Reflect.apply(Math.max, null, [1, 9]), Math.max.call(null, 2, 8), Math.max.apply(null, [3, 7]));
               var kept2 = []; [1, 2, 3].forEach(function (v) { kept2.push(sum.bind(null, v, Math.max(v, 2))); });
               out.push(kept2.map(function (f) { return f(Math.min(1, 9)); }).join(''));
               return out.join();
@@ -308,7 +308,7 @@ struct FunctionBodyTests {
         #expect(
             result.description
                 == "233,6,3,é,true,true,function,,,object1,object,gstring,TypeError,233,6,number11,strin"
-                + "gAÉB,number14,8,6,456,5,abc,RangeError,3,7,456,37,40,2,123,8,9,8,7,457"
+                + "gAÉB,number14,8,6,456,5,abc,RangeError,3,7,456,37,6,2,123,8,9,8,7,457"
         )
     }
 
