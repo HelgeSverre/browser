@@ -92,6 +92,24 @@ struct SelectionStyleTests {
         #expect(nestedHighlight.colors(currentColor: green)?.foreground == nil)
     }
 
+    @Test func selectionRollsBackDeclaredAndSubstitutedKeywords() {
+        let sheet = StyleSheet(
+            """
+            p::selection { color: green; background: yellow; --tint: blue }
+            p::selection { color: red; color: revert-rule; background: var(--none, revert-rule) }
+            em::selection { color: var(--tint); --tint: green }
+            em::selection { color: env(none, revert-rule); --tint: var(--none, revert-rule) }
+            """,
+            viewportWidth: 320
+        )
+        let normal = SIMD4<Float>(0, 0, 0, 1)
+        let ruled = sheet.selectionStyle(for: Node(tag: "p"), originatingStyle: [:])
+        #expect(ruled.colors(currentColor: normal)?.foreground == parseColor("green"))
+        #expect(ruled.colors(currentColor: normal)?.background == parseColor("yellow"))
+        let substituted = sheet.selectionStyle(for: Node(tag: "em"), originatingStyle: [:])
+        #expect(substituted.colors(currentColor: normal)?.foreground == parseColor("green"))
+    }
+
     @Test func selectionDefaultsArePairedUnlessAColorIsSpecified() {
         let sheet = StyleSheet(
             """
