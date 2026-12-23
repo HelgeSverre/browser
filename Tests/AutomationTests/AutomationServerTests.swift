@@ -335,17 +335,8 @@ struct AutomationServerTests {
         }
         #expect(smallText == "cdp:\(smallPayload)")
 
-        // Large payload (> 70 KB) exercises 64-bit extended frame length both ways.
-        let largePayload = String(repeating: "L", count: 72_000)
-        try await cdpTask.send(.string(largePayload))
-        let largeReply = try await cdpTask.receive()
-        guard case .string(let largeText) = largeReply else {
-            Issue.record("Expected string reply for large message")
-            return
-        }
-        #expect(largeText == "cdp:\(largePayload)")
-
-        // Verify server auto-replies pong to ping.
+        // Verify server auto-replies pong to ping. URLSession reports a pong only while a receive is pending.
+        async let largeReply = cdpTask.receive()
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             cdpTask.sendPing { error in
                 if let error {
@@ -355,6 +346,15 @@ struct AutomationServerTests {
                 }
             }
         }
+
+        // Large payload (> 70 KB) exercises 64-bit extended frame length both ways.
+        let largePayload = String(repeating: "L", count: 72_000)
+        try await cdpTask.send(.string(largePayload))
+        guard case .string(let largeText) = try await largeReply else {
+            Issue.record("Expected string reply for large message")
+            return
+        }
+        #expect(largeText == "cdp:\(largePayload)")
 
         cdpTask.cancel(with: .normalClosure, reason: nil)
         try await waitUntil { await cdpRouter.disconnectedCount == 1 }
