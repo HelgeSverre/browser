@@ -90,6 +90,8 @@ public struct Response: Sendable {
     public func headerValues(for field: String) -> [String] {
         headers[field.lowercased()] ?? []
     }
+
+    package var lastModified: Date? { headerValues(for: "Last-Modified").first.flatMap(parseHTTPDate) }
 }
 
 /// The embedder decides which requests may leave and which responses may

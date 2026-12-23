@@ -209,6 +209,7 @@ final class ScriptBridge {
     let ruleInterfaces: RuleInterfaces
     lazy var styleDeclarationPrototype = installStyleDeclarationPrototype()
     lazy var sheetPrototype = installStyleSheets()
+    lazy var locationPrototype = context.installHostInterface("Location")
     let textEncoding: TextEncodingInstaller
     let webAssembly: WebAssemblyHost
     var styleSheetObjects:
@@ -410,7 +411,7 @@ final class ScriptBridge {
             )
         }
         installWindowNames()
-        location.install(document: host, window: window)
+        location.install(document: host, window: window, prototype: locationPrototype, in: context)
         history.install(in: self)
         installDocumentWrites(on: host)
         installDocumentFocus(on: host)

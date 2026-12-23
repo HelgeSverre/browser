@@ -1128,6 +1128,7 @@ public final class Page {
         page.permissions = environment.permissions
         if let windowMetrics = environment.windowMetrics { page.updateWindowMetrics(windowMetrics) }
         if let charset = content.charset { page.document.documentCharset = charset }
+        page.document.documentLastModified = response.lastModified?.timeIntervalSince1970
         var provisional = options.history
         provisional.commit(response.url, replacing: options.replacing, restoring: options.restoring)
         page.location.history = provisional

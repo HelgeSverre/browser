@@ -1209,6 +1209,32 @@ struct FramePolicyTests {
         for path in expected.keys { #expect(referrers[path] == embedder.absoluteString, "\(path)") }
     }
 
+    @Test func lastModifiedIsTheResponseTimeInLocalTime() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <iframe src="/data.xml"></iframe>
+                <script>
+                document.querySelector('iframe').onload = event => {
+                  const text = event.target.contentDocument.lastModified;
+                  const format = /^\\d{2}\\/\\d{2}\\/\\d{4} \\d{2}:\\d{2}:\\d{2}$/;
+                  document.title = [
+                    new Date(text).getTime() === Date.UTC(2024, 0, 2, 3, 4, 5),
+                    format.test(text), format.test(document.lastModified),
+                    Math.abs(new Date(document.lastModified) - Date.now()) < 5000
+                  ].join();
+                };
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        try await waitUntil { !page.title.isEmpty }
+        #expect(page.title == "true,true,true,true")
+    }
+
     @Test func embeddedDocumentsAndImageFallback() async throws {
         FramePolicyProtocol.reset()
         let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
@@ -1831,7 +1857,11 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
         case ("embedder.example.test", "/vector.svg"):
             response = makeResponse(url, 200, ["Content-Type": "image/svg+xml"])
         case ("embedder.example.test", "/data.xml"), ("embedder.example.test", "/broken.xml"):
-            response = makeResponse(url, 200, ["Content-Type": "application/xml"])
+            response = makeResponse(
+                url,
+                200,
+                ["Content-Type": "application/xml", "Last-Modified": "Tue, 02 Jan 2024 03:04:05 GMT"]
+            )
         case ("embedder.example.test", "/custom.xml"):
             response = makeResponse(url, 200, ["Content-Type": "text/vnd.example+xml"])
         case (_, "/child.css"), (_, "/parent.css"):

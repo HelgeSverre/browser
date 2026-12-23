@@ -290,12 +290,16 @@ extension JSStructuredCloneNode: Codable {
         case byteLength = "bl"
         case mapEntries = "me"
         case setValues = "sv"
+        case name = "n"
+        case message = "m"
+        case stack = "st"
     }
 
     private enum Kind: String, Codable {
         case array
         case object
         case date
+        case error
         case regExp
         case arrayBuffer
         case hostObject
@@ -316,6 +320,12 @@ extension JSStructuredCloneNode: Codable {
             self = .object(properties: properties)
         case .date:
             self = .date(try container.decode(EncodedDouble.self, forKey: .time).value)
+        case .error:
+            self = .error(
+                name: try container.decode(String.self, forKey: .name),
+                message: try container.decodeIfPresent(EncodedJSString.self, forKey: .message)?.value,
+                stack: try container.decodeIfPresent(EncodedJSString.self, forKey: .stack)?.value
+            )
         case .regExp:
             let source = try container.decode(EncodedJSString.self, forKey: .source).value
             let flags = try container.decode(String.self, forKey: .flags)
@@ -364,6 +374,11 @@ extension JSStructuredCloneNode: Codable {
         case .date(let time):
             try container.encode(Kind.date, forKey: .kind)
             try container.encode(EncodedDouble(time), forKey: .time)
+        case .error(let name, let message, let stack):
+            try container.encode(Kind.error, forKey: .kind)
+            try container.encode(name, forKey: .name)
+            try container.encodeIfPresent(message.map(EncodedJSString.init), forKey: .message)
+            try container.encodeIfPresent(stack.map(EncodedJSString.init), forKey: .stack)
         case .regExp(let source, let flags):
             try container.encode(Kind.regExp, forKey: .kind)
             try container.encode(EncodedJSString(source), forKey: .source)
