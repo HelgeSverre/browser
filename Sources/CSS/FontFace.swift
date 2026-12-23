@@ -183,6 +183,8 @@ package struct FontMetricOverrides: Sendable, Equatable {
     package var ascent: Double?
     package var descent: Double?
     package var lineGap: Double?
+
+    package init() {}
 }
 
 /// Splits a CSS family list while preserving commas inside quoted names.

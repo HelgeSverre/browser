@@ -33,6 +33,12 @@ final class StylePropertyMapState {
         return property
     }
 
+    /// The property that the first argument names.
+    static func property(in arguments: [JSValue], _ context: JSContext) throws -> String {
+        guard let name = arguments.first else { throw JSError.type("Missing property name") }
+        return try property(context.string(name))
+    }
+
     /// The properties in the order of iteration: standard ones, then prefixed and custom ones.
     var names: [String] {
         let names: [String]
@@ -73,16 +79,12 @@ final class StylePropertyMapState {
 extension ScriptBridge {
     /// `prototype` is the interface that also changes the declarations.
     func installStylePropertyMaps() -> (readOnly: JSObject, prototype: JSObject) {
-        func property(_ context: JSContext, _ arguments: [JSValue]) throws -> String {
-            guard let name = arguments.first else { throw JSError.type("Missing property name") }
-            return try StylePropertyMapState.property(context.string(name))
-        }
         let readOnly = context.installHostInterface("StylePropertyMapReadOnly") { interface in
             for name in ["get", "getAll", "has"] {
                 interface.method(name, length: 1) { [weak self] receiver, arguments in
                     let state = try StylePropertyMapState.from(receiver)
                     guard let self else { return .undefined }
-                    let property = try property(context, arguments)
+                    let property = try StylePropertyMapState.property(in: arguments, context)
                     let values = state.values(for: property)
                     switch name {
                     case "has": return .boolean(!values.isEmpty)
@@ -114,7 +116,7 @@ extension ScriptBridge {
                 interface.method(name, length: 1) { [weak self] receiver, arguments in
                     let binding = try StylePropertyMapState.writable(receiver)
                     guard let self else { return .undefined }
-                    let property = try property(context, arguments)
+                    let property = try StylePropertyMapState.property(in: arguments, context)
                     let values = Array(arguments.dropFirst())
                     let current = binding.read()
                     let text = try declaration(
@@ -136,7 +138,7 @@ extension ScriptBridge {
             interface.method("delete", length: 1) { [weak self] receiver, arguments in
                 let binding = try StylePropertyMapState.writable(receiver)
                 guard let self else { return .undefined }
-                let property = try property(context, arguments)
+                let property = try StylePropertyMapState.property(in: arguments, context)
                 let current = binding.read()
                 if current.propertyNames.contains(property) {
                     binding.write(current.removing(property: property))
@@ -230,10 +232,10 @@ extension ScriptBridge {
     ) {
         let cache = JSHostSlot(name)
         interface.getter(name) { [weak self] receiver in
-            let binding = try binding(receiver)
+            let declarations = try binding(receiver)
             guard let self, case .object(let object) = receiver else { return .undefined }
             if let map = cache[object] { return map }
-            let map = JSValue.object(makeStylePropertyMap(.specified(binding)))
+            let map = JSValue.object(makeStylePropertyMap(.specified(declarations)))
             cache[object] = map
             return map
         }

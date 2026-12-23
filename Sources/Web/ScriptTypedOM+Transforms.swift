@@ -247,7 +247,9 @@ extension TypedOMInterfaces {
             }
             return ([values[0], values[1], depth], false)
         }
-        let rotation = [("x", Argument.number), ("y", .number), ("z", .number), ("angle", .angle)]
+        let rotation: [(name: String, type: Argument)] = [
+            ("x", .number), ("y", .number), ("z", .number), ("angle", .angle),
+        ]
         installComponent(.rotate, rotation, required: 1) { interfaces, values in
             if values.count >= 4 { return (Array(values.prefix(4)), false) }
             guard values.count == 1 else { throw JSError.type("CSSRotate takes 1 or 4 arguments") }

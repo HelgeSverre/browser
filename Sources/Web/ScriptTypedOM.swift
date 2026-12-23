@@ -307,18 +307,20 @@ final class TypedOMInterfaces {
         on object: JSObject,
         set: ((Int, JSValue) throws -> Void)? = nil
     ) {
+        var setIndex: ((Int, JSValue) throws -> Void)?
+        if let set {
+            setIndex = { [weak state] index, value in
+                guard let state else { return }
+                guard index <= state.items.count else {
+                    throw JSError.range("The index is past the end of the CSS value")
+                }
+                try set(index, value)
+            }
+        }
         object.defineLiveProperties(
             writable: set != nil,
             indexed: true,
-            setIndex: set.map { set in
-                { [weak state] index, value in
-                    guard let state else { return }
-                    guard index <= state.items.count else {
-                        throw JSError.range("The index is past the end of the CSS value")
-                    }
-                    try set(index, value)
-                }
-            },
+            setIndex: setIndex,
             keys: { [weak state] in state?.items.indices.map(String.init) ?? [] },
             value: { [weak state] key in
                 guard let state, let index = Int(key), String(index) == key,
@@ -485,7 +487,7 @@ final class TypedOMInterfaces {
             interface.method("to", length: 1) { [weak self] receiver, arguments in
                 let state: NumericStyleValue = try Self.state(receiver, .numeric)
                 guard let self, let argument = arguments.first else { throw JSError.type("Missing unit") }
-                let unit = try unit(argument, error: "SyntaxError")
+                let unit = try self.unit(argument, error: "SyntaxError")
                 guard let value = state.number.converted(to: unit) else {
                     throw JSError.type("Cannot convert the value to \(unit)")
                 }
@@ -595,7 +597,7 @@ final class TypedOMInterfaces {
             }
             context.installValueIterable(on: interface.prototype)
         }
-        func state(_ receiver: JSValue, _ operation: CSSMathOperator) throws -> MathStyleValue {
+        func mathState(_ receiver: JSValue, _ operation: CSSMathOperator) throws -> MathStyleValue {
             let state: MathStyleValue = try Self.state(receiver, Kind(operation))
             guard state.kind == operation else {
                 throw JSError.type("Expected a \(Kind(operation).rawValue)")
@@ -612,7 +614,7 @@ final class TypedOMInterfaces {
                 return try interfaces.calculation(operation, operands)
             }
             interface.getter("values") { [weak self] receiver in
-                let state = try state(receiver, operation)
+                let state = try mathState(receiver, operation)
                 guard let self, case .object(let object) = receiver else { return .undefined }
                 if let list = lists[object] { return list }
                 let list = context.makeHostObject(prototype: prototypes[.numericArray]!)
@@ -627,13 +629,13 @@ final class TypedOMInterfaces {
             let interface = install(Kind(operation), inheriting: .math, length: 1) { interfaces, arguments in
                 try interfaces.calculation(operation, [interfaces.numeric(arguments[0])])
             }
-            interface.getter("value") { .object(try state($0, operation).operands[0]) }
+            interface.getter("value") { .object(try mathState($0, operation).operands[0]) }
         }
         let clamp = install(.clamp, inheriting: .math, length: 3) { interfaces, arguments in
             try interfaces.calculation(.clamp, arguments.prefix(3).map(interfaces.numeric))
         }
         for (index, name) in ["lower", "value", "upper"].enumerated() {
-            clamp.getter(name) { .object(try state($0, .clamp).operands[index]) }
+            clamp.getter(name) { .object(try mathState($0, .clamp).operands[index]) }
         }
     }
 
