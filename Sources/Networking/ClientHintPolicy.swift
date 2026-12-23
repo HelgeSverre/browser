@@ -28,6 +28,7 @@ package struct ClientHintPolicy: Sendable {
             "camera": false,
             "autoplay": false,
             "fullscreen": false,
+            "gamepad": false,
             "clipboard-read": false,
             "clipboard-write": false,
             "microphone": false,

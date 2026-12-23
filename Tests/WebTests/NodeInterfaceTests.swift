@@ -638,7 +638,9 @@ import Web
                     getPropertyValue: getComputedStyle(p), matches: matchMedia("all"),
                     oldValue: observer.takeRecords()[0], terminate: worker, toggle: p.classList,
                     currentNode: document.createTreeWalker(p), referenceNode: document.createNodeIterator(p),
-                    onloading: document.fonts,
+                    onloading: document.fonts, mapping: navigator.getGamepads()[0],
+                    pressed: navigator.getGamepads()[0].buttons[0],
+                    gamepad: new GamepadEvent("a", { gamepad: navigator.getGamepads()[0] }),
                   };
                   const failures = [];
                   for (const [member, object] of Object.entries(samples)) {
@@ -660,6 +662,16 @@ import Web
                 </script>
                 """,
             url: url
+        )
+        page.gamepads = GamepadDevices()
+        page.gamepads.update(
+            GamepadReading(
+                device: 1,
+                name: "Pad",
+                isStandard: false,
+                buttons: [.init(isPressed: true)],
+                axes: []
+            )
         )
         try await page.prepare(session: BrowserSession())
         #expect(page.diagnostics.isEmpty)

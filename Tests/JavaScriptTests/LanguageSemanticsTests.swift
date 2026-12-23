@@ -827,10 +827,10 @@ struct LanguageSemanticsTests {
             function report() { return new Problem("low"); }
             const plain = {};
             Error.captureStackTrace(plain);
-            const stack = report().stack;
+            const trace = report().stack;
             let rejected = false;
             try { Error.captureStackTrace(Object.freeze({})); } catch (e) { rejected = e instanceof TypeError; }
-            [stack.startsWith("Problem: low\\n    at report (capture.js:6:"), plain.stack.startsWith("Error\\n"),
+            [trace.startsWith("Problem: low\\n    at report (capture.js:6:"), plain.stack.startsWith("Error\\n"),
              Object.keys(plain).length, rejected].join();
             """,
             sourceName: "capture.js"
