@@ -749,6 +749,11 @@ public final class Page {
         }
     }
 
+    /// CSS Font Loading §4.3. The faces that scripts add follow the ones of the style sheets.
+    private func fontSources(for sheet: StyleSheet) -> [FontSource] {
+        (documentFonts?.sources(for: sheet.fontFaces) ?? []) + (scripts?.documentFontFaces?.sources ?? [])
+    }
+
     private func layoutTree(for viewport: LayoutViewport) -> PreparedLayout {
         let sheet = styleSheet
         defer { preparedLayout = nil }
@@ -762,7 +767,7 @@ public final class Page {
             sheet: sheet,
             viewport: viewport.size,
             images: images,
-            fontSources: documentFonts?.sources(for: sheet.fontFaces) ?? [],
+            fontSources: fontSources(for: sheet),
             scale: viewport.scale,
             scrollbarStyle: viewport.scrollbarStyle,
             scrollOffsets: scrollOffsets,
@@ -2694,7 +2699,7 @@ public final class Page {
                 document,
                 sheet: sheet,
                 viewport: target.size,
-                fontSources: fonts.sources(for: sheet.fontFaces),
+                fontSources: fontSources(for: sheet),
                 scale: target.scale,
                 scrollbarStyle: target.scrollbarStyle,
                 scrollOffsets: scrollOffsets,
@@ -2762,7 +2767,7 @@ public final class Page {
             let loaded = try await fonts.load(paths)
             guard documentFonts === fonts else { throw CancellationError() }
             if !loaded { record(.resourceLoadFailure) }
-            tree.updateFonts(fonts.sources(for: sheet.fontFaces))
+            tree.updateFonts(fontSources(for: sheet))
             clientGeometry?.invalidate()
             paths = tree.requestedFonts()
         }

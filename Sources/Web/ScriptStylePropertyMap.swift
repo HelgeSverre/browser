@@ -40,10 +40,10 @@ final class StylePropertyMapState {
     }
 
     /// The properties in the order of iteration: standard ones, then prefixed and custom ones.
-    var names: [String] {
+    func names(in declarations: CSSStyleDeclaration?) -> [String] {
         let names: [String]
         switch source {
-        case .specified(let binding): names = binding.read().longhands.propertyNames
+        case .specified: names = declarations?.longhands.propertyNames ?? []
         case .computed(let reader):
             names = Set(reader.names().map(canonicalCSSProperty)).filter {
                 !StyleSheet.isShorthand($0) && !reader.value($0).isEmpty
@@ -56,11 +56,17 @@ final class StylePropertyMapState {
         }
     }
 
+    /// The current declarations. A computed map has none.
+    func declarations() -> CSSStyleDeclaration? {
+        guard case .specified(let binding) = source else { return nil }
+        return binding.read()
+    }
+
     /// The typed items of a property, which are none if it is not declared.
-    func values(for property: String) -> [CSSTypedValue] {
+    func values(for property: String, in declarations: CSSStyleDeclaration?) -> [CSSTypedValue] {
         switch source {
-        case .specified(let binding):
-            let declarations = binding.read()
+        case .specified:
+            guard let declarations else { return [] }
             // A later shorthand replaces the value of an earlier longhand.
             var text = StyleSheet.isShorthand(property) ? "" : declarations.longhands.value(for: property)
             if text.isEmpty { text = declarations.value(for: property) }
@@ -76,6 +82,11 @@ final class StylePropertyMapState {
     }
 }
 
+private enum StyleValueArgument {
+    case value(StyleValueState)
+    case text(String)
+}
+
 extension ScriptBridge {
     /// `prototype` is the interface that also changes the declarations.
     func installStylePropertyMaps() -> (readOnly: JSObject, prototype: JSObject) {
@@ -85,7 +96,7 @@ extension ScriptBridge {
                     let state = try StylePropertyMapState.from(receiver)
                     guard let self else { return .undefined }
                     let property = try StylePropertyMapState.property(in: arguments, context)
-                    let values = state.values(for: property)
+                    let values = state.values(for: property, in: state.declarations())
                     switch name {
                     case "has": return .boolean(!values.isEmpty)
                     case "get":
@@ -95,15 +106,22 @@ extension ScriptBridge {
                     }
                 }
             }
-            interface.getter("size") { .number(Double(try StylePropertyMapState.from($0).names.count)) }
+            interface.getter("size") {
+                let state = try StylePropertyMapState.from($0)
+                return .number(Double(state.names(in: state.declarations()).count))
+            }
             context.installPairIteration(
                 "StylePropertyMap",
                 on: interface,
-                require: StylePropertyMapState.from
-            ) { [weak self] state, index in
-                let names = state.names
+                require: StylePropertyMapState.from,
+                snapshot: { state in
+                    let declarations = state.declarations()?.longhands
+                    return (names: state.names(in: declarations), declarations: declarations)
+                }
+            ) { [weak self] state, snapshot, index in
+                let names = snapshot.names
                 guard let self, names.indices.contains(index) else { return nil }
-                let values = state.values(for: names[index])
+                let values = state.values(for: names[index], in: snapshot.declarations)
                 guard let list = try? typedArray(values, property: names[index]) else { return nil }
                 return (names[index], list)
             }
@@ -116,8 +134,12 @@ extension ScriptBridge {
                 interface.method(name, length: 1) { [weak self] receiver, arguments in
                     let binding = try StylePropertyMapState.writable(receiver)
                     guard let self else { return .undefined }
-                    let property = try StylePropertyMapState.property(in: arguments, context)
-                    let values = Array(arguments.dropFirst())
+                    guard let first = arguments.first else { throw JSError.type("Missing property name") }
+                    // Web IDL converts every argument first. That can run scripts that change the
+                    // declarations.
+                    let propertyName = try context.string(first)
+                    let values = try arguments.dropFirst().map(styleValue)
+                    let property = try StylePropertyMapState.property(propertyName)
                     let current = binding.read()
                     let text = try declaration(
                         values,
@@ -160,9 +182,17 @@ extension ScriptBridge {
         try context.makeArray(values.map { .object(typedOM.make($0, property: property)) })
     }
 
+    /// Web IDL `(CSSStyleValue or USVString)`. Nothing after this conversion runs scripts.
+    private func styleValue(_ value: JSValue) throws -> StyleValueArgument {
+        if case .object(let object) = value, let state = object.hostState as? StyleValueState {
+            return .value(state)
+        }
+        return .text(try context.string(value))
+    }
+
     /// CSS Typed OM 1 §3.2. The text of a declaration with these values.
     private func declaration(
-        _ values: [JSValue],
+        _ values: [StyleValueArgument],
         for property: String,
         appendingTo current: CSSStyleDeclaration?
     ) throws -> String {
@@ -182,35 +212,29 @@ extension ScriptBridge {
             }
         }
         for value in values {
-            guard case .object(let object) = value, let state = object.hostState as? StyleValueState else {
-                texts.append(try context.string(value))
-                continue
-            }
-            switch state {
-            case let state as OpaqueStyleValue:
-                guard state.property == property else {
-                    throw JSError.type("The value belongs to \(state.property)")
-                }
-                texts.append(state.source)
-            case let state as NumericStyleValue:
-                guard let text = CSSTypedValue.text(state.number, for: property) else {
-                    throw JSError.type("\(property) does not accept the number")
-                }
-                texts.append(text)
-            case is UnparsedStyleValue:
-                guard values.count == 1, current == nil else {
-                    throw JSError.type("An unparsed value must be the only one")
-                }
-                texts.append(try state.text())
-            case is TransformStyleValue:
-                guard property == "transform" else {
-                    throw JSError.type("\(property) does not accept a transform")
-                }
-                texts.append(try state.text())
-            default: texts.append(try state.text())
+            switch value {
+            case .text(let text): texts.append(text)
+            case .value(is UnparsedStyleValue) where values.count > 1 || current != nil:
+                throw JSError.type("An unparsed value must be the only one")
+            case .value(let state): texts.append(try self.text(of: state, for: property))
             }
         }
         return texts.joined(separator: ", ")
+    }
+
+    private func text(of value: StyleValueState, for property: String) throws -> String {
+        switch value {
+        case let value as OpaqueStyleValue where value.property != property:
+            throw JSError.type("The value belongs to \(value.property)")
+        case is TransformStyleValue where property != "transform":
+            throw JSError.type("\(property) does not accept a transform")
+        case let value as NumericStyleValue:
+            guard let number = CSSTypedValue.adapted(try value.number(context), to: property) else {
+                throw JSError.type("\(property) does not accept the number")
+            }
+            return try context.text(of: number.textGraph)
+        default: return try value.text(context)
+        }
     }
 
     func makeStylePropertyMap(_ source: StylePropertyMapState.Source) -> JSObject {

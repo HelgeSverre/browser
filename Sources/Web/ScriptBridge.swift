@@ -210,6 +210,8 @@ final class ScriptBridge {
     lazy var ruleInterfaces = RuleInterfaces(self)
     lazy var styleDeclarationPrototype = installStyleDeclarationPrototype()
     lazy var sheetPrototype = installStyleSheets()
+    /// The `document.fonts` of the document that this window shows, once a script has read it.
+    weak var documentFontFaces: ScriptFontFaceSet?
     lazy var typedOM = TypedOMInterfaces(self)
     lazy var stylePropertyMaps = installStylePropertyMaps()
     lazy var tokenListPrototype = installTokenListPrototype()

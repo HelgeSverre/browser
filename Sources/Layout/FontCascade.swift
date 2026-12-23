@@ -39,6 +39,8 @@ package struct FontSource {
 package final class FontFile {
     package let data: Data
     let descriptors: [CTFontDescriptor]
+    /// Whether the data contains a font.
+    package var isValid: Bool { !descriptors.isEmpty }
 
     package init(_ data: Data) {
         self.data = data

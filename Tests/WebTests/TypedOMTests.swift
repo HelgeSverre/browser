@@ -1,7 +1,10 @@
 import Foundation
+import JavaScript
 import Networking
+import Synchronization
 import Testing
-import Web
+
+@testable import Web
 
 @Suite struct TypedOMTests {
     /// Evaluates each JavaScript expression in a page and returns the results as text. An exception
@@ -99,6 +102,66 @@ import Web
         )
     }
 
+    private static let nesting = """
+        const nest = (count, value, next) => {
+          for (let index = 0; index < count; index++) value = next(value);
+          return value;
+        };
+        const reference = value => new CSSVariableReferenceValue('--a', value);
+        """
+
+    @Test func nestedValuesDoNotRecurse() async throws {
+        try await check(
+            [
+                ("deep().to('px')", "1px"),
+                ("deep().toString().length", "150007"),
+                ("deep().equals(deep())", "true"),
+                ("shared.to('px')", "1099511627776px"),
+                ("JSON.stringify(shared.type())", "{\"length\":1}"),
+                ("shared.equals(shared)", "true"),
+                ("shared.toString()", "RangeError"),
+                ("nest(40, CSS.px(1), value => new CSSMathProduct(value, value))", "TypeError"),
+                (
+                    """
+                    nest(50000, new CSSUnparsedValue(['b']),
+                      value => new CSSUnparsedValue([reference(value)])).toString().length
+                    """, "450001"
+                ),
+                (
+                    """
+                    nest(40, new CSSUnparsedValue(['b']),
+                      value => new CSSUnparsedValue([reference(value), reference(value)])).toString()
+                    """, "RangeError"
+                ),
+            ],
+            setup: Self.nesting + """
+                const deep = () => nest(50000, CSS.px(1), value => new CSSMathNegate(value));
+                const shared = nest(40, CSS.px(1), value => new CSSMathSum(value, value));
+                """
+        )
+    }
+
+    @Test func serializationCanBeInterrupted() async throws {
+        final class Polls: Sendable { let count = Mutex(0) }
+        let page = Page(html: "<script></script>", url: URL(string: "https://example.test/")!)
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        let context = try #require(page.scripts?.context)
+        _ = try context.evaluate(
+            Self.nesting + "const value = nest(16, CSS.px(1), value => new CSSMathSum(value, value));"
+        )
+        let polls = Polls()
+        let result = context.withInterruptionCheck({
+            polls.count.withLock {
+                $0 += 1
+                return $0 > 3
+            }
+        }) {
+            Result { try context.evaluate("value.toString()") }
+        }
+        #expect(throws: JSError.self) { try result.get() }
+    }
+
     @Test func propertyValuesHaveTheirInterface() async throws {
         func name(_ property: String, _ value: String) -> String {
             "(value => value.constructor.name + ' ' + value)(CSSStyleValue.parse('\(property)', '\(value)'))"
@@ -188,8 +251,23 @@ import Web
                 ("map.get('color')", "undefined"),
                 ("map === p.attributeStyleMap", "true"),
                 ("(map.clear(), map.size + p.style.length)", "0"),
+                (
+                    """
+                    (map.set('width', { toString() { p.style.color = 'red'; return '7px' } }),
+                      p.style.color + p.style.width)
+                    """, "red7px"
+                ),
                 ("(p.style = '--b: 1; top: 1px; --a: 2; left: 2px', [...map.keys()])", "left,top,--a,--b"),
                 ("[...map].map(([name, values]) => name + values.length)", "left1,top1,--a1,--b1"),
+                (
+                    """
+                    (names => {
+                      p.style = 'top: 1px; left: 2px';
+                      for (const [name] of map) { names.push(name); p.style.bottom = '3px' }
+                      return names;
+                    })([])
+                    """, "left,top"
+                ),
                 ("(rule.styleMap.set('width', CSS.px(33)), getComputedStyle(p).width)", "33px"),
             ],
             body: "<style>p { width: 1px }</style><p style='width: 10px; margin: 2px'></p>",
@@ -212,6 +290,7 @@ import Web
                 ("map.get('display')", "block"),
                 ("map.get('--size')", "2em"),
                 ("map.has('margin') || map.set", "undefined"),
+                ("[...map.keys()].length === map.size", "true"),
                 ("map.get('unknown')", "TypeError"),
                 ("getComputedStyle(p).fontSize + ' ' + getComputedStyle(p.firstChild).fontSize", "20px 20px"),
                 ("(p.style.width = '3px', map.get('width'))", "3px"),

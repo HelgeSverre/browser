@@ -6,8 +6,8 @@ import JavaScript
 class TypedValueState: JSReferenceHolder {
     func visitReferences(_ graph: inout JSReferenceGraph) {}
 
-    /// CSS Typed OM 1 §6. `active` holds the values that are being serialized.
-    func text(in active: [TypedValueState] = []) throws -> String { "" }
+    /// CSS Typed OM 1 §6.
+    func text(_ context: JSContext) throws -> String { "" }
 }
 
 /// The state of a `CSSStyleValue`, as opposed to a part of one.
@@ -23,20 +23,54 @@ final class OpaqueStyleValue: StyleValueState {
         self.property = property
     }
 
-    override func text(in active: [TypedValueState]) throws -> String { source }
+    override func text(_ context: JSContext) throws -> String { source }
 }
 
 final class KeywordStyleValue: StyleValueState {
     var value: String
     init(_ value: String) { self.value = value }
-    override func text(in active: [TypedValueState]) throws -> String {
+    override func text(_ context: JSContext) throws -> String {
         serializedCSSIdentifier(JSString(value)).text
     }
 }
 
 class NumericStyleValue: StyleValueState {
-    var number: CSSTypedNumber { .number(0) }
-    override final func text(in active: [TypedValueState]) throws -> String { number.cssText }
+    /// Scripts can change a number but never its unit, so the type is fixed. Nil if the operands of a
+    /// calculation cannot be combined.
+    let type: CSSNumericType?
+
+    fileprivate init(type: CSSNumericType?) { self.type = type }
+
+    override final func text(_ context: JSContext) throws -> String {
+        try context.text(of: number(context).textGraph)
+    }
+
+    /// The current value. An operand that occurs more than once is read once.
+    final func number(_ context: JSContext) throws -> CSSTypedNumber {
+        var steps: [CSSTypedNumber.Step] = []
+        var positions: [ObjectIdentifier: Int] = [:]
+        var stack: [NumericStyleValue] = [self]
+        while let state = stack.last {
+            try context.hostIterationStep()
+            if positions[ObjectIdentifier(state)] == nil {
+                switch state {
+                case let state as UnitStyleValue: steps.append(.unit(state.value, state.unit))
+                case let state as MathStyleValue:
+                    let operands = state.operands.compactMap(\.numericState)
+                    let pending = operands.filter { positions[ObjectIdentifier($0)] == nil }
+                    guard pending.isEmpty else {
+                        stack += pending.reversed()
+                        continue
+                    }
+                    steps.append(.math(state.kind, operands.map { positions[ObjectIdentifier($0)]! }))
+                default: break
+                }
+                positions[ObjectIdentifier(state)] = steps.count - 1
+            }
+            stack.removeLast()
+        }
+        return CSSTypedNumber(steps: steps)
+    }
 }
 
 final class UnitStyleValue: NumericStyleValue {
@@ -46,21 +80,20 @@ final class UnitStyleValue: NumericStyleValue {
     init(_ value: Double, _ unit: String) {
         self.value = value
         self.unit = unit
+        super.init(type: CSSNumericType(unit: unit))
     }
-
-    override var number: CSSTypedNumber { .unit(value, unit) }
 }
 
 final class MathStyleValue: NumericStyleValue {
     let kind: CSSMathOperator
+    /// `CSSNumericValue` objects.
     private(set) var operands: [JSObject]
 
     init(_ kind: CSSMathOperator, _ operands: [JSObject]) {
         self.kind = kind
         self.operands = operands
+        super.init(type: CSSNumericType(kind, operands.map { $0.numericState?.type }))
     }
-
-    override var number: CSSTypedNumber { .math(kind, operands.map(\.typedNumber)) }
 
     override func visitReferences(_ graph: inout JSReferenceGraph) {
         operands.claimStorage()
@@ -93,23 +126,50 @@ final class UnparsedStyleValue: StyleValueState, TypedValueList {
         for item in items { graph.visit(item) }
     }
 
-    override func text(in active: [TypedValueState]) throws -> String {
-        // A fallback can contain the reference it belongs to.
-        guard !active.contains(where: { $0 === self }) else {
-            throw JSError.type("A CSS value cannot contain itself")
-        }
-        return try items.map { item in
-            switch item {
-            case .object(let object): try object.typedValue()?.text(in: active + [self]) ?? ""
-            case .string(let text): text.text
-            default: ""
+    override func text(_ context: JSContext) throws -> String {
+        var graph = CSSTextGraph()
+        var positions: [ObjectIdentifier: Int] = [:]
+        var active = Set<ObjectIdentifier>()
+        var stack = [self]
+        while let value = stack.last {
+            try context.hostIterationStep()
+            let id = ObjectIdentifier(value)
+            if positions[id] == nil {
+                let variables = value.items.map { $0.variableReference }
+                let pending = variables.compactMap { $0?.fallbackState }
+                    .filter { positions[ObjectIdentifier($0)] == nil }
+                guard pending.isEmpty else {
+                    active.insert(id)
+                    // A fallback can contain the reference it belongs to.
+                    guard !pending.contains(where: { active.contains(ObjectIdentifier($0)) }) else {
+                        throw JSError.type("A CSS value cannot contain itself")
+                    }
+                    stack += pending.reversed()
+                    continue
+                }
+                var parts: [CSSTextGraph.Part] = []
+                for (item, variable) in zip(value.items, variables) {
+                    if case .string(let text) = item { parts.append(.text(text.text)) }
+                    guard let variable else { continue }
+                    parts.append(.text("var(" + variable.variable))
+                    if let fallback = variable.fallbackState {
+                        parts += [.text(","), .node(positions[ObjectIdentifier(fallback)]!)]
+                    }
+                    parts.append(.text(")"))
+                }
+                graph.append(parts)
+                positions[id] = positions.count
+                active.remove(id)
             }
-        }.joined()
+            stack.removeLast()
+        }
+        return try context.text(of: graph)
     }
 }
 
 private final class VariableReferenceState: TypedValueState {
     var variable: String
+    /// A `CSSUnparsedValue` object.
     private(set) var fallback: JSObject?
 
     init(_ variable: String, fallback: JSObject?) {
@@ -117,13 +177,10 @@ private final class VariableReferenceState: TypedValueState {
         self.fallback = fallback
     }
 
+    var fallbackState: UnparsedStyleValue? { fallback?.hostState as? UnparsedStyleValue }
+
     override func visitReferences(_ graph: inout JSReferenceGraph) {
         graph.visit(fallback.map(JSValue.object))
-    }
-
-    override func text(in active: [TypedValueState]) throws -> String {
-        guard let fallback = try fallback?.typedValue()?.text(in: active) else { return "var(\(variable))" }
-        return "var(\(variable),\(fallback))"
     }
 }
 
@@ -137,16 +194,33 @@ final class TransformStyleValue: StyleValueState, TypedValueList {
         for item in items { graph.visit(item) }
     }
 
-    override func text(in active: [TypedValueState]) throws -> String {
-        try items.map { try TransformComponentState.from($0).text() }.joined(separator: " ")
+    override func text(_ context: JSContext) throws -> String {
+        try items.map { try TransformComponentState.from($0).text(context) }.joined(separator: " ")
     }
 }
 
 extension JSObject {
     func typedValue() -> TypedValueState? { hostState as? TypedValueState }
 
-    /// The current number of an object that is known to be a `CSSNumericValue`.
-    var typedNumber: CSSTypedNumber { (hostState as? NumericStyleValue)?.number ?? .number(0) }
+    /// The state of a `CSSNumericValue`.
+    var numericState: NumericStyleValue? { hostState as? NumericStyleValue }
+}
+
+extension JSValue {
+    fileprivate var variableReference: VariableReferenceState? {
+        guard case .object(let object) = self else { return nil }
+        return object.hostState as? VariableReferenceState
+    }
+}
+
+extension JSContext {
+    /// Values that share parts can have a text far larger than themselves.
+    func text(of graph: CSSTextGraph) throws -> String {
+        guard let text = try graph.text(limit: maximumStringSize, checkpoint: hostIterationStep) else {
+            throw JSError.range("invalid string length")
+        }
+        return text
+    }
 }
 
 /// CSS Typed OM 1. The interfaces of typed CSS values in a window.
@@ -332,11 +406,15 @@ final class TypedOMInterfaces {
     }
 
     func make(_ number: CSSTypedNumber) -> JSObject {
-        switch number {
-        case .unit(let value, let unit): make(.unit, UnitStyleValue(value, unit))
-        case .math(let kind, let operands):
-            make(Kind(kind), MathStyleValue(kind, operands.map { make($0) }))
+        var objects: [JSObject] = []
+        for step in number.steps {
+            switch step {
+            case .unit(let value, let unit): objects.append(make(.unit, UnitStyleValue(value, unit)))
+            case .math(let kind, let operands):
+                objects.append(make(Kind(kind), MathStyleValue(kind, operands.map { objects[$0] })))
+            }
         }
+        return objects[objects.count - 1]
     }
 
     func make(_ value: CSSTypedValue, property: String) -> JSObject {
@@ -387,9 +465,10 @@ final class TypedOMInterfaces {
 
     private func installStyleValue() {
         let prototype = install(.styleValue) { interface in
-            interface.method("toString", length: 0) { receiver, _ in
+            interface.method("toString", length: 0) { [weak self] receiver, _ in
                 let state: StyleValueState = try Self.state(receiver, .styleValue)
-                return .string(try state.text())
+                guard let self else { throw JSError.host("Context closed") }
+                return .string(try state.text(context))
             }
         }
         for name in ["parse", "parseAll"] {
@@ -439,16 +518,18 @@ final class TypedOMInterfaces {
         let prototype = install(.numeric, inheriting: .styleValue) { interface in
             func method(
                 _ name: String,
-                _ body: @escaping (TypedOMInterfaces, JSObject, [JSValue]) throws -> JSValue
+                length: Int = 0,
+                _ body:
+                    @escaping (TypedOMInterfaces, JSObject, NumericStyleValue, [JSValue]) throws -> JSValue
             ) {
-                interface.method(name, length: 0) { [weak self] receiver, arguments in
-                    let _: NumericStyleValue = try Self.state(receiver, .numeric)
+                interface.method(name, length: length) { [weak self] receiver, arguments in
+                    let state: NumericStyleValue = try Self.state(receiver, .numeric)
                     guard let self, case .object(let object) = receiver else { return .undefined }
-                    return try body(self, object, arguments)
+                    return try body(self, object, state, arguments)
                 }
             }
             func operation(_ name: String, _ kind: CSSMathOperator, opposite: Bool = false) {
-                method(name) { interfaces, object, arguments in
+                method(name) { interfaces, object, _, arguments in
                     var operands = try arguments.map(interfaces.numeric)
                     if opposite {
                         operands = try operands.map {
@@ -464,34 +545,45 @@ final class TypedOMInterfaces {
             operation("div", .product, opposite: true)
             operation("min", .min)
             operation("max", .max)
-            method("equals") { interfaces, object, arguments in
-                let numbers = try arguments.map { try interfaces.numeric($0).typedNumber }
-                return .boolean(numbers.allSatisfy { $0 == object.typedNumber })
+            method("equals") { interfaces, _, state, arguments in
+                let context = interfaces.context
+                let others = try arguments.map { try interfaces.numeric($0) }
+                let number = try state.number(context)
+                for other in others {
+                    guard let other = try other.numericState?.number(context),
+                        try number.equals(other, checkpoint: context.hostIterationStep)
+                    else { return .boolean(false) }
+                }
+                return .boolean(true)
             }
-            method("toSum") { interfaces, object, arguments in
+            method("toSum") { interfaces, _, state, arguments in
+                let context = interfaces.context
                 let units = try arguments.map { try interfaces.unit($0, error: "SyntaxError") }
-                guard let addends = object.typedNumber.addends(in: units) else {
+                let number = try state.number(context)
+                guard let addends = try number.addends(in: units, checkpoint: context.hostIterationStep)
+                else {
                     throw JSError.type("The value has other units")
                 }
                 return .object(interfaces.make(.math(.sum, addends)))
             }
-            method("type") { interfaces, object, _ in
+            method("type") { interfaces, _, state, _ in
                 let result = try interfaces.context.makeObject()
-                guard let type = object.typedNumber.type else { return .object(result) }
+                guard let type = state.type else { return .object(result) }
                 var entries = type.powers.map { ($0.key.rawValue, JSValue.number(Double($0.value))) }
                 if let hint = type.percentHint { entries.append(("percentHint", .string(hint.rawValue))) }
                 // Web IDL §3.2.17 orders the members of a dictionary by name.
                 for (name, value) in entries.sorted(by: { $0.0 < $1.0 }) { result[name] = value }
                 return .object(result)
             }
-            interface.method("to", length: 1) { [weak self] receiver, arguments in
-                let state: NumericStyleValue = try Self.state(receiver, .numeric)
-                guard let self, let argument = arguments.first else { throw JSError.type("Missing unit") }
-                let unit = try self.unit(argument, error: "SyntaxError")
-                guard let value = state.number.converted(to: unit) else {
+            method("to", length: 1) { interfaces, _, state, arguments in
+                let context = interfaces.context
+                guard let argument = arguments.first else { throw JSError.type("Missing unit") }
+                let unit = try interfaces.unit(argument, error: "SyntaxError")
+                let number = try state.number(context)
+                guard let value = try number.converted(to: unit, checkpoint: context.hostIterationStep) else {
                     throw JSError.type("Cannot convert the value to \(unit)")
                 }
-                return .object(make(.unit(value, unit)))
+                return .object(interfaces.make(.unit(value, unit)))
             }
         }
         installStatic("parse", on: prototype, length: 1) { interfaces, arguments in
@@ -577,7 +669,7 @@ final class TypedOMInterfaces {
 
     private func calculation(_ kind: CSSMathOperator, _ operands: [JSObject]) throws -> MathStyleValue {
         let state = MathStyleValue(kind, operands)
-        guard state.number.type != nil else { throw JSError.type("The CSS units cannot be combined") }
+        guard state.type != nil else { throw JSError.type("The CSS units cannot be combined") }
         return state
     }
 

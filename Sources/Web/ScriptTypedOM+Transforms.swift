@@ -49,15 +49,15 @@ final class TransformComponentState: TypedValueState {
         try GeometrySnapshot<DOMMatrixValue>.from(.object(arguments[0].value))
     }
 
-    override func text(in active: [TypedValueState] = []) throws -> String {
+    override func text(_ context: JSContext) throws -> String {
         if kind == .matrix {
             var matrix = try matrixArgument()
             matrix.is2D = is2D
             return try matrix.serialized()
         }
         var name = kind.functionName
-        var texts = try arguments.map { try $0.value.typedValue()?.text() ?? "" }
-        let numbers = arguments.map(\.value.typedNumber)
+        var texts = try arguments.map { try $0.value.typedValue()?.text(context) ?? "" }
+        func unit(_ index: Int) -> UnitStyleValue? { arguments[index].value.hostState as? UnitStyleValue }
         switch kind {
         case .translate, .rotate, .scale:
             if !is2D {
@@ -69,13 +69,11 @@ final class TransformComponentState: TypedValueState {
                 if kind == .scale, texts[0] == texts[1] { texts.removeLast() }
             }
         case .skew:
-            if case .unit(0, _) = numbers[1] { texts.removeLast() }
+            if unit(1)?.value == 0 { texts.removeLast() }
         case .perspective:
             // The function does not accept a negative length.
-            if case .unit(let value, let unit) = numbers[0], value < 0,
-                arguments[0].value.hostState is NumericStyleValue
-            {
-                texts = [CSSTypedNumber.math(.sum, [.unit(value, unit)]).cssText]
+            if let length = unit(0), length.value < 0 {
+                texts = [CSSTypedNumber.math(.sum, [.unit(length.value, length.unit)]).cssText]
             }
         default: break
         }
@@ -83,9 +81,10 @@ final class TransformComponentState: TypedValueState {
     }
 
     /// CSS Typed OM 1 §4.4. Throws if a length depends on something other than its unit.
-    func matrix() throws -> DOMMatrixValue {
+    func matrix(_ context: JSContext) throws -> DOMMatrixValue {
         func number(_ index: Int, _ unit: String) throws -> Double {
-            guard let value = arguments[index].value.typedNumber.converted(to: unit) else {
+            let number = try arguments[index].value.numericState?.number(context)
+            guard let value = try number?.converted(to: unit, checkpoint: context.hostIterationStep) else {
                 throw JSError.type("The transform has no matrix without a layout")
             }
             return value
@@ -197,7 +196,7 @@ extension TypedOMInterfaces {
             return make(.keyword, KeywordStyleValue("none"))
         }
         let object = try numeric(value)
-        guard let type = object.typedNumber.type else { throw JSError.type("Invalid number") }
+        guard let type = object.numericState?.type else { throw JSError.type("Invalid number") }
         let matches =
             switch kind {
             case .length, .perspective: type.matches(.length)
@@ -212,12 +211,15 @@ extension TypedOMInterfaces {
     func installTransforms() {
         installTransformValue()
         install(.component) { interface in
-            interface.method("toString", length: 0) { receiver, _ in
-                .string(try TransformComponentState.from(receiver).text())
+            interface.method("toString", length: 0) { [weak self] receiver, _ in
+                let state = try TransformComponentState.from(receiver)
+                guard let self else { throw JSError.host("Context closed") }
+                return .string(try state.text(context))
             }
             interface.method("toMatrix", length: 0) { [weak self] receiver, _ in
-                let matrix = try TransformComponentState.from(receiver).matrix()
-                return self.map { .object($0.make(matrix)) } ?? .undefined
+                let state = try TransformComponentState.from(receiver)
+                guard let self else { throw JSError.host("Context closed") }
+                return .object(make(try state.matrix(context)))
             }
             interface.accessor(
                 "is2D",
@@ -337,9 +339,11 @@ extension TypedOMInterfaces {
         interface.getter("length") { .number(Double(try components($0).count)) }
         interface.getter("is2D") { .boolean(try components($0).allSatisfy(\.is2D)) }
         interface.method("toMatrix", length: 0) { [weak self] receiver, _ in
+            let components = try components(receiver)
+            guard let self else { throw JSError.host("Context closed") }
             var result = DOMMatrixValue()
-            for component in try components(receiver) { result.multiply(try component.matrix()) }
-            return self.map { .object($0.make(result)) } ?? .undefined
+            for component in components { result.multiply(try component.matrix(context)) }
+            return .object(make(result))
         }
         context.installValueIterable(on: interface.prototype)
     }
