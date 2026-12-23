@@ -35,7 +35,7 @@ struct UIEventFields {
         if let keyboard = event.keyboard {
             legacyWhich = keyboard.keyCode
         } else if let mouse = event.mouse {
-            if ["mousedown", "mouseup", "click", "dblclick", "auxclick"].contains(event.type)
+            if ["mousedown", "mouseup", "click", "dblclick", "auxclick", "contextmenu"].contains(event.type)
                 || mouse.buttons != 0
             {
                 legacyWhich = UInt32(max(0, mouse.button + 1))

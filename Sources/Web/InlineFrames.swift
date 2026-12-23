@@ -678,7 +678,19 @@ extension Page {
     }
 
     package func inputRegions(in result: LayoutResult) -> [DocumentHitRegion] {
-        interactionRegions(in: result, origin: .zero, clip: result.displayList.size.rect)
+        // CSSOM View §6. The root element takes every point that no box covers.
+        let viewport = result.displayList.size.rect
+        let root = DocumentHitRegion(
+            documentID: ObjectIdentifier(document),
+            nodeID: rootElementID,
+            focusID: nil,
+            rect: viewport,
+            viewportOrigin: .zero,
+            linkBase: nil,
+            boundary: nil,
+            containingFrameBoundaries: []
+        )
+        return [root] + interactionRegions(in: result, origin: .zero, clip: viewport)
     }
 
     package func documentViewports(in result: LayoutResult) -> [DocumentViewport] {
@@ -778,6 +790,13 @@ extension Page {
         return nil
     }
 
+    private var rootElementID: ObjectIdentifier? {
+        guard let root = document.children.first(where: \.isElement), !root.excludedFromInteraction else {
+            return nil
+        }
+        return ObjectIdentifier(root)
+    }
+
     private func interactionRegions(
         in result: LayoutResult,
         origin: CGPoint,
@@ -812,7 +831,7 @@ extension Page {
             regions.append(
                 DocumentHitRegion(
                     documentID: ObjectIdentifier(frame.page.document),
-                    nodeID: nil,
+                    nodeID: frame.page.rootElementID,
                     focusID: nil,
                     rect: rect,
                     viewportOrigin: childOrigin,

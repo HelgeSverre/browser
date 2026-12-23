@@ -1451,6 +1451,71 @@ import Testing
         )
     }
 
+    /// UI Events §3.5 and Pointer Events §4.2. Only the primary button clicks, and a
+    /// Control-click asks for a menu instead.
+    @Test func doubleAndMenuClicksFireTheirOwnEvents() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <a href="/next" oncontextmenu="log.push('handler')">Next</a><script>
+                  const log = [];
+                  for (const type of ["mousedown", "mouseup", "click", "auxclick", "dblclick", "contextmenu"])
+                    addEventListener(type, e =>
+                      log.push([type, e.constructor.name[0], e.button, e.which, e.detail, e.cancelable].join(":")));
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        let link = ObjectIdentifier(try #require(page.document.descendants.first { $0.tag == "a" }))
+        func click(button: Int = 0, count: Int = 1, control: Bool = false) async throws -> (String, Bool) {
+            _ = try await page.evaluateConsole("log.length = 0", in: page.console, session: session)
+            var followed = false
+            for phase in [DocumentInput.PointerPhase.down, .up] {
+                var mouse = MouseEventDetails()
+                mouse.button = button
+                mouse.buttons = phase == .down ? (button == 2 ? 2 : 1) : 0
+                mouse.detail = count
+                mouse.modifiers.ctrlKey = control
+                let input = DocumentInput(
+                    documentID: ObjectIdentifier(page.document),
+                    action: .pointer(phase, target: link, focus: nil, mouse: mouse)
+                )
+                let update = try await page.runDueTask(session: session, input: input)
+                followed = followed || update?.link != nil
+            }
+            _ = try await page.evaluateConsole(
+                "document.title = log.join(' ')",
+                in: page.console,
+                session: session
+            )
+            return (page.title, followed)
+        }
+        #expect(
+            try await click(count: 2) == (
+                "mousedown:M:0:1:2:true mouseup:M:0:1:2:true click:P:0:1:2:true dblclick:M:0:1:2:true", true
+            )
+        )
+        #expect(
+            try await click(count: 3) == (
+                "mousedown:M:0:1:3:true mouseup:M:0:1:3:true click:P:0:1:3:true", true
+            )
+        )
+        #expect(
+            try await click(button: 2) == (
+                "mousedown:M:2:3:1:true handler contextmenu:P:2:3:0:true mouseup:M:2:3:1:true auxclick:P:2:3:1:true",
+                false
+            )
+        )
+        #expect(
+            try await click(control: true) == (
+                "mousedown:M:0:1:1:true handler contextmenu:P:0:1:0:true mouseup:M:0:1:1:true", false
+            )
+        )
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func animationAndTransitionEventsExposeReadOnlyFieldsAndGlobalHandlers() async throws {
         let worker = DedicatedWorkerRuntime()
         let workerHidden = await worker.run(

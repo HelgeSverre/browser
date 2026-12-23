@@ -906,6 +906,14 @@ final class Viewport: NSView, NSMenuItemValidation {
 
     override func mouseUp(with event: NSEvent) { track(event, phase: .up) }
 
+    override func rightMouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        track(event, phase: .down)
+    }
+
+    override func rightMouseDragged(with event: NSEvent) { track(event, phase: .move) }
+    override func rightMouseUp(with event: NSEvent) { track(event, phase: .up) }
+
     override func otherMouseDown(with event: NSEvent) {
         guard event.buttonNumber == 2 else {
             super.otherMouseDown(with: event)
