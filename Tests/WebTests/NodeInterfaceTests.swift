@@ -644,11 +644,14 @@ import Web
                     oldValue: observer.takeRecords()[0], terminate: worker, toggle: p.classList,
                     currentNode: document.createTreeWalker(p), referenceNode: document.createNodeIterator(p),
                     onloading: document.fonts,
+                    newState: new ToggleEvent("toggle"), command: new CommandEvent("command"),
                   };
                   const failures = [];
                   for (const [member, object] of Object.entries(samples)) {
                     const own = Object.getOwnPropertyNames(object).filter(name => !/^\\d+$/.test(name));
-                    if (own.join() !== (object instanceof Document ? "location" : ""))
+                    const unforgeable =
+                      object instanceof Document ? "location" : object instanceof Event ? "isTrusted" : "";
+                    if (own.join() !== unforgeable)
                       failures.push(member + " owns " + own.slice(0, 5));
                     let holder = object;
                     while (holder && !Object.hasOwn(holder, member)) holder = Object.getPrototypeOf(holder);
