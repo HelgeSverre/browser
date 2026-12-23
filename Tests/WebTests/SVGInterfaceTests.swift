@@ -124,7 +124,7 @@ struct SVGInterfaceTests {
             <svg style="display: block; margin-left: 10px" width="100" height="100" viewBox="0 0 50 50">
               <g transform="translate(5 6)"><rect width="1" height="1" transform="scale(3)"/></g>
               <svg x="10" y="20" width="20" height="20" viewBox="0 0 10 10"><circle r="1"/></svg>
-              <path display="none" d="M0 0"/>
+              <ellipse transform="skewX(45)"/><path display="none" d="M0 0"/>
             </svg></body>
             """,
             """
@@ -135,6 +135,7 @@ struct SVGInterfaceTests {
             near("screen", list(rect.getScreenCTM()), [6, 0, 0, 6, 20, 32]);
             near("nested", list(circle.getCTM()), [2, 0, 0, 2, 10, 20]);
             near("nested screen", list(circle.getScreenCTM()), [4, 0, 0, 4, 30, 60]);
+            near("skew", list(find("ellipse").getCTM()), [2, 0, 2, 2, 0, 0]);
             near("root", list(root.getScreenCTM()), [2, 0, 0, 2, 10, 20]);
             same("hidden", [find("path").getCTM(), make("rect").getScreenCTM()], ",");
             const point = root.createSVGPoint();
