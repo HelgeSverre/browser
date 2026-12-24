@@ -1569,6 +1569,71 @@ struct FramePolicyTests {
         #expect(child == nil)
     }
 
+    /// Frames that a script removes after both documents saved each other's objects.
+    private static let entangled = """
+        const enter = () => {
+          const frame = document.createElement('iframe');
+          document.body.append(frame);
+          const inner = frame.contentWindow, own = { list: inner.Array.of(1) };
+          own.window = () => inner;
+          own.read = inner.Function('own', 'this.saved = own; return () => saved').call(inner, own);
+          frame.remove();
+          return own;
+        };
+        """
+
+    @Test func collectingFreesOnlyRemovedFramesThatNoScriptCanReach() async throws {
+        let page = Page(
+            html: "<body><script>\(Self.entangled) enter(); let kept = enter(); enter();</script>",
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        let context = try #require(page.scripts?.context)
+        func removedFrames() -> Int { autoreleasepool { page.detachedFrames.allObjects.count } }
+        autoreleasepool { _ = context.collectCycles() }
+        #expect(removedFrames() == 1)
+        let works = try autoreleasepool {
+            try context.evaluate(
+                "kept.read() === kept && kept.list[0] === 1 && kept.window().Array.of(2)[0] === 2 && kept.window().closed"
+            )
+        }
+        guard case .boolean(true) = works else {
+            Issue.record("The kept frame no longer works")
+            return
+        }
+        try autoreleasepool { _ = try context.evaluate("kept = null") }
+        autoreleasepool { _ = context.collectCycles() }
+        #expect(removedFrames() == 0)
+    }
+
+    @Test(arguments: [
+        "document.querySelector('iframe').remove()", "document.querySelector('iframe').srcdoc = 'x'",
+    ])
+    func replacingAnEmbedderFreesTheFramesItRemoved(action: String) async throws {
+        let page = Page(
+            html: """
+                <iframe srcdoc="<body><script>\(Self.entangled) enter(); enter();</script>"></iframe><script></script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        weak var middle: Page?
+        weak var child: Page?
+        autoreleasepool {
+            middle = page.inlineFrames.values.first?.page
+            child = middle?.detachedFrames.allObjects.first
+        }
+        #expect(middle != nil && child != nil)
+        let context = try #require(page.scripts?.context)
+        try autoreleasepool { _ = try context.evaluate(action) }
+        try await page.prepare(session: BrowserSession())
+        autoreleasepool { _ = context.collectCycles() }
+        #expect(child == nil)
+        #expect(middle == nil)
+    }
+
     @Test func aBlankFrameMeasuresItsWindowBeforeThePagePaints() async throws {
         let page = Page(
             html: """

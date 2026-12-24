@@ -650,6 +650,7 @@ extension Page {
         for view in views { view.hold = hold }
         parent?.detachedFrames.add(self)
         detach()
+        parent?.windowRealm?.context.countAllocations(of: realm.context)
     }
 
     /// Regular moves disconnect frames, even when reinserted in the same task.
