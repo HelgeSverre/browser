@@ -49,20 +49,7 @@ extension ScriptBridge {
             guard let self else { return .undefined }
             let dialog = try wrappedElement(receiver, as: .webHTMLDialogElement)
             guard dialog["open"] == nil else { return .undefined }
-            let root = dialog.root(composed: true)
-            if root === document {
-                dialog.setDialogPreviouslyFocused(focus.focused)
-            } else if let page = activeFramePage(for: root) {
-                dialog.setDialogPreviouslyFocused(page.interaction.focus.focused)
-            }
-            changeAttribute(QualifiedName("open"), on: dialog, to: "")
-            needsLayout = true
-            if root === document {
-                focus.focusDialog(dialog)
-            } else if let page = activeFramePage(for: root) {
-                page.scripts?.needsLayout = true
-                page.interaction.focus.focusDialog(dialog)
-            }
+            showDialog(dialog, modal: false)
             return .undefined
         }
         prototype.method("showModal", length: 0) { [weak self] receiver, _ in
@@ -82,20 +69,10 @@ extension ScriptBridge {
             guard isActiveDocument(root) else {
                 throw JSHostException("InvalidStateError", "Dialog document is not active")
             }
-            if root === document {
-                dialog.setDialogPreviouslyFocused(focus.focused)
-            } else if let page = activeFramePage(for: root) {
-                dialog.setDialogPreviouslyFocused(page.interaction.focus.focused)
+            guard !dialog.isPopoverOpen else {
+                throw JSHostException("InvalidStateError", "Dialog is already open as a popover")
             }
-            changeAttribute(QualifiedName("open"), on: dialog, to: "")
-            dialog.setModalDialog(true)
-            needsLayout = true
-            if root === document {
-                focus.focusDialog(dialog)
-            } else if let page = activeFramePage(for: root) {
-                page.scripts?.needsLayout = true
-                page.interaction.focus.focusDialog(dialog)
-            }
+            showDialog(dialog, modal: true)
             return .undefined
         }
         prototype.method("close", length: 0) { [weak self] receiver, arguments in
@@ -132,16 +109,33 @@ extension ScriptBridge {
         return try context.domString(first)
     }
 
-    func requestCloseDialog(_ dialog: Node, returnValue: DOMString?) throws {
+    func showDialog(_ dialog: Node, modal: Bool, source: Node? = nil) {
+        let root = dialog.root(composed: true)
+        let page = activeFramePage(for: root)
+        performDialogShow(
+            dialog,
+            modal: modal,
+            source: source,
+            focus: root === document ? focus : page?.interaction.focus,
+            setOpenAttribute: {
+                changeAttribute(QualifiedName("open"), on: $0, to: "")
+                needsLayout = true
+                page?.scripts?.needsLayout = true
+            }
+        )
+    }
+
+    func requestCloseDialog(_ dialog: Node, returnValue: DOMString?, source: Node? = nil) throws {
         try performDialogRequestClose(dialog) {
-            closeDialog(dialog, returnValue: returnValue)
+            closeDialog(dialog, returnValue: returnValue, source: source)
         }
     }
 
-    func closeDialog(_ dialog: Node, returnValue: DOMString?) {
+    func closeDialog(_ dialog: Node, returnValue: DOMString?, source: Node? = nil) {
         performDialogClose(
             dialog,
             returnValue: returnValue,
+            source: source,
             removeOpenAttribute: { changeAttribute(QualifiedName("open"), on: $0, to: nil) },
             restoreFocus: { dialog, previous in
                 let root = dialog.root(composed: true)
@@ -167,6 +161,29 @@ extension ScriptBridge {
     }
 }
 
+/// HTML §4.11.4. The common steps of show() and showModal(), after their checks.
+func performDialogShow(
+    _ dialog: Node,
+    modal: Bool,
+    source: Node?,
+    focus: DocumentFocus?,
+    setOpenAttribute: (Node) -> Void
+) {
+    guard dialog.sendBeforeToggle(opening: true, source: source), dialog["open"] == nil else { return }
+    // The listener may have removed the dialog or shown it as a popover.
+    if modal, dialog.isPopoverOpen || dialog.root(composed: true).tag != "#document" { return }
+    dialog.nodeDocument?.queueToggleEvent?(
+        dialog,
+        .dialog,
+        ToggleEventDetails(oldState: "closed", newState: "open", source: source)
+    )
+    dialog.setDialogPreviouslyFocused(focus?.focused)
+    setOpenAttribute(dialog)
+    if modal { dialog.setModalDialog(true) }
+    dialog.closePopoversForDialog()
+    focus?.focusDialog(dialog)
+}
+
 func performDialogRequestClose(_ dialog: Node, close: () -> Void) throws {
     guard dialog.isHTMLDialog, dialog["open"] != nil else { return }
     let cancelEvent = DOMEvent(type: "cancel", bubbles: false, cancelable: true)
@@ -177,12 +194,20 @@ func performDialogRequestClose(_ dialog: Node, close: () -> Void) throws {
 func performDialogClose(
     _ dialog: Node,
     returnValue: DOMString?,
+    source: Node?,
     removeOpenAttribute: (Node) -> Void,
     restoreFocus: (Node, Node?) -> Void,
     markLayoutDirty: () -> Void,
     dispatchClose: (@escaping () throws -> Void) -> Void
 ) {
     guard dialog.isHTMLDialog, dialog["open"] != nil else { return }
+    dialog.sendBeforeToggle(opening: false, source: source)
+    guard dialog["open"] != nil else { return }
+    dialog.nodeDocument?.queueToggleEvent?(
+        dialog,
+        .dialog,
+        ToggleEventDetails(oldState: "open", newState: "closed", source: source)
+    )
     let previous = dialog.takeDialogPreviouslyFocused()
     // Removing `open` via `Node.updateAttribute` also clears modal state.
     removeOpenAttribute(dialog)
@@ -191,5 +216,30 @@ func performDialogClose(
     markLayoutDirty()
     dispatchClose {
         _ = try dialog.dispatchEvent(DOMEvent(type: "close", bubbles: false, cancelable: false))
+    }
+}
+
+extension Page {
+    /// HTML §4.10.6. The built-in dialog commands of a button.
+    func performDialogCommand(_ command: ButtonCommand, on dialog: Node, button: Node) {
+        let value = button.attributeList[dom: QualifiedName("value")]
+        switch command {
+        case .showModal:
+            guard dialog["open"] == nil, !dialog.isPopoverOpen else { return }
+            if let scripts {
+                scripts.showDialog(dialog, modal: true, source: button)
+                return
+            }
+            performDialogShow(
+                dialog,
+                modal: true,
+                source: button,
+                focus: interaction.focus,
+                setOpenAttribute: { $0.setAttribute("open", value: "") }
+            )
+        case .close: closeDialog(dialog, returnValue: value, source: button)
+        case .requestClose: try? requestCloseDialog(dialog, returnValue: value, source: button)
+        case .togglePopover, .showPopover, .hidePopover: break
+        }
     }
 }

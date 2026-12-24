@@ -15,7 +15,7 @@ package func canonicalCSSProperty(_ property: String) -> String {
 package struct CSSRule: Sendable {
     package enum Kind: Sendable {
         case style, `import`, media, container, fontFace, page, keyframes, keyframe, supports,
-            nestedDeclarations, other
+            nestedDeclarations, layerBlock, layerStatement, property
 
         /// Modern at-rules and nested declarations have no legacy CSSRule.type.
         package var type: Int {
@@ -28,12 +28,22 @@ package struct CSSRule: Sendable {
             case .keyframes: 7
             case .keyframe: 8
             case .supports: 12
-            case .container, .nestedDeclarations, .other: 0
+            case .container, .nestedDeclarations, .layerBlock, .layerStatement, .property: 0
+            }
+        }
+
+        /// Whether the rule holds other rules without a selector of its own.
+        package var isGroup: Bool {
+            switch self {
+            case .media, .container, .supports, .layerBlock: true
+            default: false
             }
         }
     }
 
     package let kind: Kind
+    /// The part of the prelude after the at-keyword, which is the condition of `@supports`, the name
+    /// of a layer block and the page selector of `@page`.
     package var selectorText: String
     package var style: CSSStyleDeclaration?
     package var children: [CSSRule] = []
@@ -41,11 +51,14 @@ package struct CSSRule: Sendable {
     package var containerName: String = ""
     package var containerQuery: String = ""
     package var keyframesRule: CSSKeyframesRule? = nil
+    /// The names of an `@layer` statement.
+    package var layerNames: [String] = []
+    package var propertyRule: CSSPropertyRuleValue? = nil
     package private(set) var importRule: StyleSheetImport? = nil
 
     package var mediaText: String { mediaQueries.joined(separator: ", ") }
     package var conditionText: String {
-        kind == .container ? selectorText : mediaText
+        kind == .media ? mediaText : selectorText
     }
 
     /// Invalid alternatives serialize independently. A syntactically valid
@@ -87,17 +100,22 @@ package struct CSSRule: Sendable {
             let text = style?.cssText ?? ""
             return selectorText + (text.isEmpty ? " { }" : " { " + text + " }")
         }
-        guard style != nil || kind == .media || kind == .container else { return selectorText }
+        if kind == .layerStatement { return "@layer " + layerNames.joined(separator: ", ") + ";" }
+        if let propertyRule { return propertyRule.cssText }
         let prelude: String
         switch kind {
         case .media: prelude = "@media " + mediaText
         case .container: prelude = "@container " + selectorText
+        case .supports: prelude = "@supports " + selectorText
+        case .layerBlock: prelude = selectorText.isEmpty ? "@layer" : "@layer " + selectorText
+        case .page: prelude = selectorText.isEmpty ? "@page" : "@page " + selectorText
+        case .fontFace: prelude = "@font-face"
         default: prelude = selectorText
         }
         let text = style?.cssText ?? ""
         if kind == .nestedDeclarations { return text }
         if children.isEmpty {
-            if kind == .media || kind == .container { return prelude + " {\n}" }
+            if kind.isGroup { return prelude + " {\n}" }
             return prelude + (text.isEmpty ? " { }" : " { " + text + " }")
         }
         var parts = text.isEmpty ? [] : [text]
@@ -106,15 +124,13 @@ package struct CSSRule: Sendable {
         return prelude + " {\n  " + body + "\n}"
     }
 
-    private var isLayerStatement: Bool { kind == .other && selectorText.hasSuffix(";") }
-
     /// CSS Cascade 5 §2. Only `@layer` statements can precede the imports of a sheet, and nothing
     /// can stand between them.
     package static func canContainImports(_ rules: [CSSRule]) -> Bool {
         guard let first = rules.firstIndex(where: { $0.kind == .import }),
             let last = rules.lastIndex(where: { $0.kind == .import })
         else { return true }
-        return rules[..<first].allSatisfy(\.isLayerStatement)
+        return rules[..<first].allSatisfy { $0.kind == .layerStatement }
             && rules[first...last].allSatisfy { $0.kind == .import }
     }
 }
@@ -124,6 +140,42 @@ extension CSSRule {
         self.init(kind: .import, selectorText: "", style: nil)
         mediaQueries = Self.parseMediaQueries(rule.media)
         importRule = rule
+    }
+}
+
+/// CSS Properties and Values 1 §6.1. The descriptors of a valid `@property` rule.
+package struct CSSPropertyRuleValue: Sendable, Equatable {
+    package let name: String
+    /// The syntax string without its quotes.
+    package let syntax: String
+    package let inherits: Bool
+    package let initialValue: String?
+
+    var cssText: String {
+        var text = "@property \(name) { syntax: \(serializedCSSString(syntax)); inherits: \(inherits); "
+        if let initialValue { text += "initial-value: \(initialValue); " }
+        return text + "}"
+    }
+}
+
+extension CSSRule {
+    /// CSS Paged Media 3 §4.2. Returns the serialized page selector list, or nil if it is invalid.
+    package static func parsePageSelectors(_ input: String) -> String? {
+        let text = CSSComponentScanner.strippingComments(CSSInput.preprocess(input)).trimmingCSSWhitespace()
+        guard !text.isEmpty else { return "" }
+        var selectors: [String] = []
+        for part in CSSComponentScanner.splitTopLevel(text, separator: ",", keepEmptyLast: true) {
+            var parts = part.trimmingCSSWhitespace().split(separator: ":", omittingEmptySubsequences: false)
+            guard let name = parts.first, !(name.isEmpty && parts.count == 1),
+                name.isEmpty
+                    || PropertySyntax.isCustomIdent(String(name)) && String(name).asciiLowercased != "auto"
+            else { return nil }
+            parts.removeFirst()
+            let pseudos = parts.map { String($0).asciiLowercased }
+            guard pseudos.allSatisfy(["left", "right", "first", "blank"].contains) else { return nil }
+            selectors.append(pseudos.reduce(String(name)) { $0 + ":" + $1 })
+        }
+        return selectors.joined(separator: ", ")
     }
 }
 
@@ -137,6 +189,7 @@ package struct CSSSpecifiedDeclaration: Sendable, Equatable {
 /// Specified declaration values shared by style rules and inline styles.
 package struct CSSStyleDeclaration: Sendable, Equatable {
     private let declarations: [CSSSpecifiedDeclaration]
+    var specified: [CSSSpecifiedDeclaration] { declarations }
     private let indices: [String: Int]
 
     init(_ input: [CSSSpecifiedDeclaration]) {

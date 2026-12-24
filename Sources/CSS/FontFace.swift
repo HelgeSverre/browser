@@ -14,17 +14,41 @@ package struct FontFaceRule: Sendable {
     package private(set) var width: ClosedRange<Double>?
     package var matchingWidth: ClosedRange<Double> { width ?? CSSFontWidth.normal...CSSFontWidth.normal }
     package private(set) var italic = false
+    package private(set) var metrics = FontMetricOverrides()
+    /// CSS Fonts 5 §5.2. The percentage by which the font's glyphs and metrics are scaled.
+    package private(set) var sizeAdjust = 100.0
 
     init?(body: String, media: MediaQuery?) {
         var family: String?
         var source: String?
-        for (name, value) in cssDescriptors(in: body) {
+        let descriptors = cssDescriptors(in: body)
+        for (name, value) in descriptors {
             switch name {
             case "font-family":
                 let names = cssFontFamilies(value)
                 if names.count == 1 { family = names[0] }
             case "src":
                 if let url = cssResourceURLs(in: value).first { source = url.value }
+            default: continue
+            }
+        }
+        guard let family, let source else { return nil }
+        self.family = family
+        self.source = source
+        self.media = media
+        apply(descriptors)
+    }
+
+    /// The rule for a font that a script supplies. Invalid descriptors have no effect.
+    package init(family: String, descriptors: [(name: String, value: String)]) {
+        self.family = family
+        source = ""
+        apply(descriptors)
+    }
+
+    private mutating func apply(_ descriptors: [(name: String, value: String)]) {
+        for (name, value) in descriptors {
+            switch name {
             case "unicode-range":
                 if let parsed = Self.parseUnicodeRanges(value) { unicodeRange = parsed.ranges }
             case "font-weight", "font-width":
@@ -48,16 +72,29 @@ package struct FontFaceRule: Sendable {
                 case "normal": italic = false
                 default: break
                 }
+            case "ascent-override", "descent-override", "line-gap-override":
+                guard let text = Self.descriptor(value, named: name) else { continue }
+                let override = Self.percentage(text)
+                switch name {
+                case "ascent-override": metrics.ascent = override
+                case "descent-override": metrics.descent = override
+                default: metrics.lineGap = override
+                }
+            case "size-adjust":
+                if let percentage = Self.percentage(value) { sizeAdjust = percentage }
             default: continue
             }
         }
-        guard let family, let source else { return nil }
-        self.family = family
-        self.source = source
-        self.media = media
     }
 
-    static func descriptor(_ value: String, named name: String) -> String? {
+    /// A `<percentage [0,∞]>`.
+    private static func percentage(_ value: String) -> Double? {
+        guard let number = CSSLength.calculatedPercentage(value), number >= 0 else { return nil }
+        return number
+    }
+
+    /// Returns the serialized value of a descriptor, or nil if the value is invalid.
+    package static func descriptor(_ value: String, named name: String) -> String? {
         if name == "unicode-range" { return serializedUnicodeRange(value) }
         switch name {
         case "font-width":
@@ -67,9 +104,14 @@ package struct FontFaceRule: Sendable {
             guard (1...2).contains(tokens.count), widths.count == tokens.count else { return nil }
             return widths.joined(separator: " ")
         case "font-family", "src", "font-style", "font-weight", "font-display",
-            "font-feature-settings", "font-variation-settings", "font-named-instance", "size-adjust",
-            "ascent-override", "descent-override", "line-gap-override":
+            "font-feature-settings", "font-variation-settings", "font-named-instance":
             return value.isEmpty ? nil : value
+        case "ascent-override", "descent-override", "line-gap-override", "size-adjust":
+            let text = value.trimmingCSSWhitespace()
+            if name != "size-adjust", text.asciiLowercased == "normal" { return "normal" }
+            guard percentage(text) != nil else { return nil }
+            return CSSPropertyValue.primitive(text).map { CSSPropertyValue.serialize($0.number) + "%" }
+                ?? text
         default:
             return nil
         }
@@ -151,6 +193,15 @@ package struct FontFaceRule: Sendable {
         return scalar
     }
 
+}
+
+/// CSS Fonts 4 §11.6. The metrics that a face replaces, as percentages of the used font size.
+package struct FontMetricOverrides: Sendable, Equatable {
+    package var ascent: Double?
+    package var descent: Double?
+    package var lineGap: Double?
+
+    package init() {}
 }
 
 /// Splits a CSS family list while preserving commas inside quoted names.

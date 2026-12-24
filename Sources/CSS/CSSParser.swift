@@ -160,10 +160,9 @@ final class CSSParser {
                 if isLayer {
                     if let names = Self.layerNames(String(suffix)) {
                         if purpose == .cssOM {
-                            let statement = "@layer " + names.joined(separator: ", ") + ";"
-                            parsed.styleRules.append(
-                                CSSRule(kind: .other, selectorText: statement, style: nil)
-                            )
+                            var statement = CSSRule(kind: .layerStatement, selectorText: "", style: nil)
+                            statement.layerNames = names
+                            parsed.styleRules.append(statement)
                         } else {
                             for name in names { _ = layers.resolve(name, in: frame.layer) }
                         }
@@ -303,7 +302,7 @@ final class CSSParser {
         into parsed: inout ParsedStyleSheet
     ) {
         guard var rule = Self.declarationRule(prelude: prelude, body: String(body)) else { return }
-        if rule.kind == .media || rule.kind == .container {
+        if rule.kind.isGroup {
             var nested = ParsedStyleSheet()
             parseRules(
                 body,
@@ -481,7 +480,9 @@ final class CSSParser {
         return name
     }
 
-    private static func propertyRegistration(in body: Substring) -> PropertyRegistration? {
+    private static func propertyDescriptors(in body: Substring)
+        -> (syntax: String, inherits: Bool, initialValue: String?)?
+    {
         var syntax: String?
         var inherits: Bool?
         var initialValue: String?
@@ -502,7 +503,26 @@ final class CSSParser {
             }
         }
         guard let syntax, let inherits else { return nil }
-        return PropertyRegistration(syntax: syntax, inherits: inherits, initialValue: initialValue)
+        return (syntax, inherits, initialValue)
+    }
+
+    private static func propertyRegistration(in body: Substring) -> PropertyRegistration? {
+        propertyDescriptors(in: body).flatMap {
+            PropertyRegistration(syntax: $0.syntax, inherits: $0.inherits, initialValue: $0.initialValue)
+        }
+    }
+
+    /// The descriptors as written, for a rule whose registration is valid.
+    private static func propertyDefinition(named name: String, in body: Substring) -> CSSPropertyRuleValue? {
+        guard let descriptors = propertyDescriptors(in: body), propertyRegistration(in: body) != nil else {
+            return nil
+        }
+        return CSSPropertyRuleValue(
+            name: name,
+            syntax: String(descriptors.syntax.dropFirst().dropLast()),
+            inherits: descriptors.inherits,
+            initialValue: descriptors.initialValue
+        )
     }
 
     static func declarations(_ text: String) -> [Declaration] {
@@ -527,14 +547,25 @@ final class CSSParser {
 
     static func declarationRule(prelude: String, body: String, depth: Int = 0) -> CSSRule? {
         guard NativeStackLimit().hasSpace else { return nil }
-        let kind: CSSRule.Kind
-        let selector: String
         if prelude.hasPrefix("@") {
             let name = prelude.prefix { $0.isLetter || $0 == "-" || $0 == "@" }.lowercased()
             if depth > 0 && !["@media", "@container", "@supports", "@layer"].contains(name) { return nil }
             switch name {
-            case "@font-face" where name == prelude.lowercased(): kind = .fontFace
-            case "@page": kind = .page
+            case "@font-face" where name == prelude.lowercased():
+                return CSSRule(
+                    kind: .fontFace,
+                    selectorText: "",
+                    style: StyleSheet.inlineStyle(body, in: .fontFace)
+                )
+            case "@page":
+                guard let pages = CSSRule.parsePageSelectors(String(prelude.dropFirst(name.count))) else {
+                    return nil
+                }
+                return CSSRule(
+                    kind: .page,
+                    selectorText: pages,
+                    style: StyleSheet.inlineStyle(body, in: .page)
+                )
             case "@media":
                 var rule = CSSRule(kind: .media, selectorText: "", style: nil)
                 rule.mediaQueries = CSSRule.parseMediaQueries(String(prelude.dropFirst(name.count)))
@@ -548,11 +579,25 @@ final class CSSParser {
                 rule.containerQuery = query.queryText
                 if depth > 0 { parseStyleBlock(body, into: &rule, depth: depth) }
                 return rule
-            case "@supports": kind = .supports
-            case "@layer": kind = .other
-            case "@property"
-            where registeredPropertyName(in: prelude) != nil && propertyRegistration(in: body[...]) != nil:
-                kind = .other
+            case "@supports":
+                let condition = String(prelude.dropFirst(name.count)).trimmingCSSWhitespace()
+                guard StyleSheet.supportsCondition(condition) != nil else { return nil }
+                var rule = CSSRule(kind: .supports, selectorText: condition, style: nil)
+                if depth > 0 { parseStyleBlock(body, into: &rule, depth: depth) }
+                return rule
+            case "@layer":
+                let layer = String(prelude.dropFirst(name.count)).trimmingCSSWhitespace()
+                guard layer.isEmpty || LayerRegistry.validName(layer) else { return nil }
+                var rule = CSSRule(kind: .layerBlock, selectorText: layer, style: nil)
+                if depth > 0 { parseStyleBlock(body, into: &rule, depth: depth) }
+                return rule
+            case "@property":
+                guard let property = registeredPropertyName(in: prelude),
+                    let definition = propertyDefinition(named: property, in: body[...])
+                else { return nil }
+                var rule = CSSRule(kind: .property, selectorText: "", style: nil)
+                rule.propertyRule = definition
+                return rule
             case "@keyframes", "@-webkit-keyframes":
                 guard let kfName = KeyframesRule.name(in: prelude) else { return nil }
                 let kfRule = CSSKeyframesRule(name: kfName, body: body)
@@ -568,23 +613,13 @@ final class CSSParser {
                 return rule
             default: return nil
             }
-            if kind != .fontFace && kind != .page {
-                return CSSRule(kind: kind, selectorText: prelude + " {" + body + "}", style: nil)
-            }
-            selector = prelude
-        } else {
-            let serialized =
-                depth == 0 ? ElementSelector.serialized(prelude) : ElementSelector.serializedNested(prelude)
-            guard let serialized else { return nil }
-            var rule = CSSRule(kind: .style, selectorText: serialized, style: nil)
-            parseStyleBlock(body, into: &rule, depth: depth + 1)
-            return rule
         }
-        return CSSRule(
-            kind: kind,
-            selectorText: selector,
-            style: StyleSheet.inlineStyle(body, in: kind)
-        )
+        let serialized =
+            depth == 0 ? ElementSelector.serialized(prelude) : ElementSelector.serializedNested(prelude)
+        guard let serialized else { return nil }
+        var rule = CSSRule(kind: .style, selectorText: serialized, style: nil)
+        parseStyleBlock(body, into: &rule, depth: depth + 1)
+        return rule
     }
 
     private static func parseStyleBlock(_ body: String, into rule: inout CSSRule, depth: Int) {

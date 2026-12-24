@@ -124,8 +124,10 @@ final class LiveDialogCoordinator: Sendable {
         eventBus.emit(.dialogOpening(targetId: targetId, dialog: dialog))
 
         guard eventBus.hasSubscribers else {
-            let fallback = PageDialogResponse(accept: false, promptText: nil)
-            eventBus.emit(.dialogClosed(targetId: targetId, accepted: false, userInput: nil))
+            // A document that nobody answers for must not block its own navigation.
+            let accepted = request.kind == .beforeunload
+            let fallback = PageDialogResponse(accept: accepted, promptText: nil)
+            eventBus.emit(.dialogClosed(targetId: targetId, accepted: accepted, userInput: nil))
             return fallback
         }
 
@@ -145,7 +147,7 @@ final class LiveDialogCoordinator: Sendable {
                 map.removeValue(forKey: targetId)
             }
         }
-        let response = box.takeResult() ?? PageDialogResponse(accept: false, promptText: nil)
+        let response = box.takeResult() ?? PageDialogResponse(accept: request.kind == .beforeunload)
         eventBus.emit(
             .dialogClosed(
                 targetId: targetId,
@@ -537,7 +539,7 @@ actor BrowserAutomationAdapter: AutomationBackend {
 
         let snapshot = try await resolveSnapshot(for: targetId)
         if let page = InternalPage(url: url) {
-            let result = await snapshot.content.automationShow(
+            let result = try await snapshot.content.automationShow(
                 page,
                 snapshot: snapshot,
                 historyMode: historyMode,
@@ -1626,6 +1628,10 @@ extension Content {
             case .complete: .windowLoad(timeout: .seconds(30))
             }
 
+        guard page?.confirmUnload(session: session) != false else {
+            state.currentLoaderID = previousLoaderID
+            throw CancellationError()
+        }
         let loadedPage: Page
         do {
             loadedPage = try await Page.loadAutomationPage(
@@ -1828,16 +1834,20 @@ extension Content {
         snapshot: LiveViewportSnapshot,
         historyMode: LiveHistoryUpdateMode,
         eventBus: LiveAutomationEventBus
-    ) async -> AutomationNavigateResult {
+    ) async throws -> AutomationNavigateResult {
         let state = automation
         let targetId = snapshot.targetId
         let url = internalPage.url.absoluteString
+        guard page?.confirmUnload(session: session) != false else {
+            throw AutomationError.navigationFailed("Navigation canceled")
+        }
         let loaderId = automationLeave(for: internalPage, targetId: targetId, eventBus: eventBus)
+        // The tab also closes the document, in a task of its own. The document has agreed to go, so
+        // close it first: the tab would ask it again.
+        closeDocument()
         await MainActor.run {
             if snapshot.tab.page != internalPage { snapshot.tab.show(internalPage) }
         }
-        // The tab closes the document in a task of its own. Close it before the client goes on.
-        close()
         recordHistory(url: url, title: internalPage.title, mode: historyMode, in: state)
 
         announceInternalPage(url, loaderId: loaderId, targetId: targetId, eventBus: eventBus)

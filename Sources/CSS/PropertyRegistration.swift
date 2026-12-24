@@ -147,7 +147,7 @@ enum PropertySyntax: Sendable, Equatable {
         return Component(kind: kind, multiplier: multiplier)
     }
 
-    fileprivate static func isCustomIdent(_ text: String) -> Bool {
+    static func isCustomIdent(_ text: String) -> Bool {
         let lower = text.lowercased()
         guard !text.isEmpty,
             lower != "default",

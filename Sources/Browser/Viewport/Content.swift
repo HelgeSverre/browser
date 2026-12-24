@@ -303,6 +303,7 @@ actor Content {
             case .auxiliary(let request): .initiatedBy(request.source)
             case .userReload: .userReload(page?.navigationContext ?? .sameSite)
             }
+        guard page?.confirmUnload(session: session) != false else { throw CancellationError() }
         var hostEnvironment = environment
         hostEnvironment.visibility = visibility
         hostEnvironment.clipboard = clipboard
@@ -334,6 +335,7 @@ actor Content {
     }
 
     private func install(_ loaded: Page) -> Navigation {
+        page?.unload(session: session)
         page?.close()
         page = loaded
         layout = nil
@@ -353,8 +355,15 @@ actor Content {
     }
 
     func close() {
+        _ = page?.confirmUnload(session: session, prompting: false)
+        closeDocument()
+    }
+
+    /// Close a document that has already had its `beforeunload` event.
+    func closeDocument() {
         automationDocumentLeft()
         automationState?.close()
+        page?.unload(session: session)
         page?.close()
         page = nil
         layout = nil

@@ -242,6 +242,33 @@ package struct MediaQueryListEventDetails: Sendable {
     }
 }
 
+/// The separate toggle state machines an element can take part in.
+package enum ToggleKind { case details, dialog, popover }
+
+/// HTML §6.12.1. The change a ToggleEvent reports and the element that caused it.
+package struct ToggleEventDetails {
+    package var oldState: String
+    package var newState: String
+    package var source: Node?
+
+    package init(oldState: String = "", newState: String = "", source: Node? = nil) {
+        self.oldState = oldState
+        self.newState = newState
+        self.source = source
+    }
+}
+
+/// HTML §4.10.6. The request that a button sends to its command target.
+package struct CommandEventDetails {
+    package var command: DOMString
+    package var source: Node?
+
+    package init(command: DOMString = "", source: Node? = nil) {
+        self.command = command
+        self.source = source
+    }
+}
+
 /// A mutable event object. It is deliberately independent of JavaScript and
 /// rendering so host bindings can adapt it without retaining a script realm.
 public final class DOMEvent {
@@ -267,6 +294,8 @@ public final class DOMEvent {
     package var transition: TransitionEventDetails?
     package var animationPlayback: AnimationPlaybackEventDetails?
     package var mediaQueryList: MediaQueryListEventDetails?
+    package var toggle: ToggleEventDetails?
+    package var command: CommandEventDetails?
     package var isFocusEvent = false
     package var relatedTarget: DOMEventTarget?
     package weak var submitter: Node?
@@ -545,7 +574,7 @@ public class DOMEventTarget {
             } else if control.tag == "summary" {
                 control.activateDisclosureSummary()
             } else {
-                try control.activateFormButton()
+                try control.activateFormButton(from: self as? Node)
             }
         }
         return !event.defaultPrevented

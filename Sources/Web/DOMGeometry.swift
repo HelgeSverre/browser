@@ -8,6 +8,30 @@ extension GeometryValue {
     var serializedGeometry: Self { self }
 }
 
+/// Some geometry objects are live views of another object, such as a reflected attribute.
+protocol GeometrySource: AnyObject {
+    /// Brings the coordinates up to date before a read.
+    func refresh(_ object: JSObject)
+    /// Throws when the represented value is read-only.
+    func prepareChange() throws
+    func changed(_ object: JSObject)
+}
+
+private let geometrySourceSlot = JSHostSlot("geometry source")
+
+extension JSObject {
+    var geometrySource: (any GeometrySource)? {
+        guard case .object(let holder)? = geometrySourceSlot[self] else { return nil }
+        return holder.hostState as? any GeometrySource
+    }
+
+    func setGeometrySource(_ source: any GeometrySource) {
+        let holder = JSObject(prototype: nil)
+        holder.hostState = source
+        geometrySourceSlot[self] = .object(holder)
+    }
+}
+
 /// Geometry interfaces pair a read-only interface with a mutable subclass.
 /// Each setter replaces the snapshot on one wrapper. Serialized values and
 /// wrappers in other realms keep their original coordinates.
@@ -23,10 +47,19 @@ final class GeometrySnapshot<Value: GeometryValue>: JSImmutableClone {
     }
 
     static func from(_ receiver: JSValue, mutable: Bool = false) throws -> Value {
+        if case .object(let object) = receiver { object.geometrySource?.refresh(object) }
         guard case .object(let object) = receiver, let snapshot = object.hostState as? GeometrySnapshot,
             !mutable || !snapshot.readOnly
         else { throw JSError.type("Incompatible geometry receiver") }
         return snapshot.value
+    }
+
+    /// Replaces the coordinates of a mutable object, and of the object it represents.
+    static func store(_ value: Value, in object: JSObject) throws {
+        let source = object.geometrySource
+        try source?.prepareChange()
+        object.hostState = Self(value, readOnly: false)
+        source?.changed(object)
     }
 
     static func dictionary(
@@ -119,7 +152,7 @@ final class GeometrySnapshot<Value: GeometryValue>: JSImmutableClone {
                     let number = try context.number(value)
                     var updated = try Self.from(receiver)
                     updated[keyPath: field] = number
-                    object.hostState = Self(updated, readOnly: false)
+                    try Self.store(updated, in: object)
                 }
             )
         }

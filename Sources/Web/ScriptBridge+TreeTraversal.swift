@@ -66,11 +66,16 @@ private let traversalRoot = JSHostSlot("root")
 
 extension ScriptBridge {
     func installTreeTraversal(on prototype: JSHostInterface) {
-        let nodeFilter = JSObject()
+        // DOM §6.3. A callback interface with constants gets an object that cannot be called.
+        let nodeFilter = context.makeHostFunction("NodeFilter", length: 0) { _ in
+            throw JSError.type("NodeFilter is not a constructor")
+        }
         for (name, value) in nodeFilterConstants {
             nodeFilter.defineConstant(name, value: .number(Double(value)))
         }
-        window["NodeFilter"] = .object(nodeFilter)
+        let holder = JSObject()
+        holder["constructor"] = .object(nodeFilter)
+        context.installGlobalAlias("NodeFilter", for: holder)
 
         let iteratorPrototype = context.installHostInterface("NodeIterator") { interface in
             typealias State = TraversalState<DOMNodeIterator>

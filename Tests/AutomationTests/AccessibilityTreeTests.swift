@@ -1,7 +1,11 @@
 import Automation
 import DOM
+import Foundation
 import HTML
+import Networking
 import Testing
+
+@testable import Web
 
 @Suite("Accessibility tree builder")
 struct AccessibilityTreeTests {
@@ -565,6 +569,48 @@ struct AccessibilityTreeTests {
         )
         #expect(images.count == 1)
         #expect(images[0].role == "image")
+    }
+
+    /// Internals supply defaults, and content attributes override them.
+    @Test func reflectsScriptedPropertiesAndInternalsDefaults() async throws {
+        let page = Page(
+            html: """
+                <b>Volume</b><i id="text">Loud</i><div tabindex="0"></div>
+                <x-switch></x-switch><x-switch role="button" aria-label="Own"></x-switch><script>
+                  const div = document.querySelector("div");
+                  div.role = "slider";
+                  div.ariaValueNow = "5";
+                  div.ariaLabelledByElements = [document.querySelector("b")];
+                  div.ariaDescribedByElements = [document.querySelector("i")];
+                  customElements.define("x-switch", class extends HTMLElement {
+                    constructor() {
+                      super();
+                      const internals = this.attachInternals();
+                      internals.role = "switch";
+                      internals.ariaLabel = "Default";
+                      internals.ariaChecked = "true";
+                    }
+                  });
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        let tree = AccessibilityTreeBuilder.buildFullTree(
+            document: page.document,
+            frameId: "frame-1",
+            registry: NodeRegistry()
+        )
+        let slider = try #require(tree.first { $0.role == "slider" })
+        #expect(slider.name == "Volume")
+        #expect(slider.description == "Loud")
+        #expect(property("valuenow", on: slider)?.value == .double(5))
+        let control = try #require(tree.first { $0.role == "switch" })
+        #expect(control.name == "Default")
+        #expect(property("checked", on: control)?.value == .string("true"))
+        #expect(tree.first { $0.role == "button" }?.name == "Own")
     }
 
     @Test func respectsMaxDepth() throws {

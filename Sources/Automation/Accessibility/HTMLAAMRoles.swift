@@ -105,8 +105,10 @@ enum HTMLAAM {
 
     /// Resolves the explicit `role` attribute to its first valid non-abstract token.
     static func explicitRole(of node: Node) -> String? {
-        guard isElement(node), let raw = node["role"] else { return nil }
-        for token in splitASCIIWhitespace(raw) {
+        guard isElement(node) else { return nil }
+        // A role attribute without a known token leaves the internals default in place.
+        let roles = [node["role"], node.customElementState?.ariaDefaults["role"]?.text].compactMap(\.self)
+        for token in roles.flatMap({ splitASCIIWhitespace($0) }) {
             let lowered = asciiLowercased(token)
             if validRoles.contains(lowered) {
                 return lowered == "img" ? "image" : lowered
@@ -544,7 +546,7 @@ enum HTMLAAM {
         if context.ariaHidden {
             return HiddenCheck(reasons: [reason("ariaHiddenSubtree")], suppressesSubtree: true)
         }
-        if isElement(node), node["aria-hidden"].map(asciiLowercased) == "true" {
+        if isElement(node), node.ariaValue("aria-hidden").map(asciiLowercased) == "true" {
             return HiddenCheck(reasons: [reason("ariaHiddenElement")], suppressesSubtree: true)
         }
         if context.inert {
@@ -610,7 +612,7 @@ enum HTMLAAM {
         var next = parent
         if isElement(node) {
             let tag = asciiLowercased(node.tag)
-            if node["aria-hidden"].map(asciiLowercased) == "true" { next.ariaHidden = true }
+            if node.ariaValue("aria-hidden").map(asciiLowercased) == "true" { next.ariaHidden = true }
             if node["inert"] != nil { next.inert = true }
             if node["hidden"] != nil { next.hiddenAttribute = true }
             if isDisplayNone(style) { next.displayNone = true }
@@ -713,7 +715,10 @@ enum HTMLAAM {
     static func isDisabledFormControl(_ node: Node) -> Bool {
         guard isElement(node), node.namespace == .html else { return false }
         let tag = asciiLowercased(node.tag)
-        guard ["button", "input", "select", "textarea", "option", "optgroup"].contains(tag) else {
+        guard
+            ["button", "input", "select", "textarea", "option", "optgroup"].contains(tag)
+                || node.isFormAssociatedCustomElement
+        else {
             return false
         }
         if node["disabled"] != nil { return true }
@@ -755,13 +760,18 @@ enum HTMLAAM {
             if globalARIAAttributes.contains(lowered) {
                 if (lowered == "aria-label" || lowered == "aria-labelledby")
                     && collapseASCIIWhitespace(value).isEmpty
+                    && node.ariaReferenceOverride(lowered)?.isEmpty != false
                 {
                     continue
                 }
                 return true
             }
         }
-        return false
+        guard node.customElementState != nil else { return false }
+        return globalARIAAttributes.contains { name in
+            node.ariaValue(name).map { !collapseASCIIWhitespace($0).isEmpty }
+                ?? (node.ariaReferenceOverride(name)?.isEmpty == false)
+        }
     }
 
     static func isLabelable(_ node: Node) -> Bool {
@@ -772,7 +782,7 @@ enum HTMLAAM {
         case "input":
             return inputType(of: node) != "hidden"
         default:
-            return false
+            return node.isFormAssociatedCustomElement
         }
     }
 
@@ -807,7 +817,7 @@ enum HTMLAAM {
     }
 
     static func isOptionSelected(_ option: Node, in select: Node?) -> Bool {
-        if let aria = option["aria-selected"].map(asciiLowercased) {
+        if let aria = option.ariaValue("aria-selected").map(asciiLowercased) {
             if aria == "true" { return true }
             if aria == "false" { return false }
         }

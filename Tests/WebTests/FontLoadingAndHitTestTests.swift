@@ -39,8 +39,14 @@ struct FontLoadingAndHitTestTests {
                     unicodeRange: "u+0041-005a",
                     variant: "small-caps",
                     featureSettings: '"liga" 1',
-                    display: "swap"
+                    display: "swap",
+                    ascentOverride: "90%",
+                    sizeAdjust: "120%"
                   });
+                  const invalid = [["lineGapOverride", "-1%"], ["sizeAdjust", "normal"]].map(([name, value]) => {
+                    try { face[name] = value } catch (error) { return error.name }
+                  });
+                  face.descentOverride = "20.0%";
                   const bad = new FontFace("BadFont", new Uint8Array([0, 1, 2, 3]));
                   const dataFace = new FontFace("DataFont", "url(data:font/ttf;base64,\(base64))");
                   const initialStatus = face.status;
@@ -63,6 +69,8 @@ struct FontLoadingAndHitTestTests {
                       face.variant,
                       face.featureSettings,
                       face.display,
+                      [face.ascentOverride, face.descentOverride, face.lineGapOverride, face.sizeAdjust],
+                      invalid,
                       dataFace.status,
                       dataResolved === dataFace,
                       bad.status,
@@ -81,8 +89,53 @@ struct FontLoadingAndHitTestTests {
         #expect(page.diagnostics.isEmpty)
         #expect(
             page.title
-                == "unloaded|loaded|true|true|TestFont|italic|700|condensed|U+41-5A|small-caps|\"liga\" 1|swap|loaded|true|error|SyntaxError"
+                == "unloaded|loaded|true|true|TestFont|italic|700|condensed|U+41-5A|small-caps|\"liga\" 1|swap|90%,20%,normal,120%|SyntaxError,SyntaxError|loaded|true|error|SyntaxError"
         )
+    }
+
+    @Test func addedFontFacesChangeLayoutWithTheirDescriptors() async throws {
+        let base64 = try Self.systemFontBytes().base64EncodedString()
+        let page = Page(
+            html: """
+                <p style="font: 10px Sample">a</p>
+                <script>
+                  const face = new FontFace("Sample", "url(data:font/ttf;base64,\(base64))", {
+                    ascentOverride: "100%", descentOverride: "50%", lineGapOverride: "0%"
+                  });
+                  const height = () => document.querySelector("p").offsetHeight;
+                  const fallback = height();
+                  const heights = [];
+                  document.fonts.add(face);
+                  heights.push(height() === fallback);
+                  face.load().then(() => {
+                    heights.push(height());
+                    face.sizeAdjust = "200%";
+                    heights.push(height());
+                    face.ascentOverride = "150%";
+                    heights.push(height());
+                    face.family = "Other";
+                    heights.push(height() === fallback);
+                    face.family = "Sample";
+                    heights.push(height());
+                    document.fonts.delete(face);
+                    heights.push(height() === fallback);
+                    document.fonts.add(face);
+                    heights.push(height());
+                    document.fonts.clear();
+                    heights.push(height() === fallback);
+                    document.title = heights.join();
+                  });
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 200, height: 200))
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true,15,30,40,true,40,true,40,true")
     }
 
     @Test func fontFaceWrappersSurviveCollectionOnlyWhileReachable() async throws {
