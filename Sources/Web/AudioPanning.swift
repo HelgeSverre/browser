@@ -55,10 +55,17 @@ struct AudioListenerPosition: AudioEffect {
     }
 }
 
-/// Places a source in space with the equal-power panning model.
+/// Places a source in space. Panning always uses the equal-power model, because the
+/// engine has no measured impulse responses for the head-related one.
 struct AudioPanner: AudioEffect {
     enum DistanceModel: String, Sendable { case linear, inverse, exponential }
+    enum PanningModel: String, Sendable {
+        case equalPower = "equalpower"
+        case headRelated = "HRTF"
+    }
 
+    /// The model that script asked for, which it can read back.
+    var panningModel = PanningModel.equalPower
     var distanceModel = DistanceModel.inverse
     var refDistance = 1.0
     var maxDistance = 10_000.0

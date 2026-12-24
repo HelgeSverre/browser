@@ -476,10 +476,6 @@ extension ScriptAudioNodes {
         state.updateEffect(AudioPanner.self) { $0[keyPath: keyPath] = value }
     }
 
-    /// Head-related panning needs measured impulse responses, which the engine
-    /// does not have, so a panner knows the equal-power model only.
-    private static let panningModel = "equalpower"
-
     private static func applyPannerOptions(
         _ options: ScriptAudioOptions,
         to state: ScriptAudioNodeState
@@ -490,28 +486,18 @@ extension ScriptAudioNodes {
         if let model = try options.enumeration("distanceModel", AudioPanner.DistanceModel.self) {
             state.updateEffect(AudioPanner.self) { $0.distanceModel = model }
         }
-        if let model = try options.member("panningModel").map(options.context.string), model != panningModel {
-            throw JSError.type("'\(model)' is not a supported panning model")
+        if let model = try options.enumeration("panningModel", AudioPanner.PanningModel.self) {
+            state.updateEffect(AudioPanner.self) { $0.panningModel = model }
         }
     }
 
     private static func installPanner(on interface: JSHostInterface, in context: JSContext) {
         installParams(of: .panner, on: interface)
         enumeration("distanceModel", \AudioPanner.distanceModel, of: .panner, on: interface, in: context)
+        enumeration("panningModel", \AudioPanner.panningModel, of: .panner, on: interface, in: context)
         func require(_ receiver: JSValue) throws -> ScriptAudioNodeState {
             try ScriptAudioNodeState.require(receiver, where: { $0 == .panner }).state
         }
-        interface.accessor(
-            "panningModel",
-            get: { receiver in
-                _ = try require(receiver)
-                return .string(panningModel)
-            },
-            set: { [weak context] receiver, value in
-                _ = try require(receiver)
-                _ = try context?.string(value)
-            }
-        )
         for (name, keyPath, _) in pannerNumbers {
             interface.accessor(
                 name,
