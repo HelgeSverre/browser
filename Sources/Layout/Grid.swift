@@ -1382,11 +1382,8 @@ extension Engine {
     }
 
     fileprivate func gridAreas(_ template: String) -> [String: GridPlacement] {
-        let rows = template.split(separator: "\"").filter {
-            !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
         var cells: [String: [GridCell]] = [:]
-        for (row, text) in rows.enumerated() {
+        for (row, text) in cssStrings(in: template).enumerated() {
             for (column, name) in text.split(whereSeparator: \.isWhitespace)
                 .enumerated() where name != "."
             {

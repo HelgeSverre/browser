@@ -174,6 +174,41 @@ struct GridTests {
         #expect(frame("foot") == CGRect(x: 0, y: 10, width: 80, height: 10))
     }
 
+    @Test(
+        "Area rows are strings with either quote character",
+        arguments: [
+            #"'main side' 'foot foot'"#,
+            #""main side"'foot foot'"#,
+            #"'main side' /* 'x' "y" */ 'foot foot'"#,
+            #"'m\61in side' 'foot foot'"#,
+        ]
+    )
+    func gridAreaStrings(areas: String) {
+        let engine = makeEngine()
+        let grid = box(
+            "div",
+            style: [
+                "display": "grid", "grid-template-columns": "25% 1fr", "grid-auto-rows": "10px",
+                "grid-template-areas": areas,
+            ],
+            engine: engine
+        )
+        let children = ["side", "foot", "main"].map {
+            box("div", style: ["grid-area": $0], engine: engine, parent: grid)
+        }
+        grid.children = children
+
+        _ = engine.grid(grid, width: 80, height: nil)
+
+        #expect(
+            children.map(\.frame) == [
+                CGRect(x: 20, y: 0, width: 60, height: 10),
+                CGRect(x: 0, y: 10, width: 80, height: 10),
+                CGRect(x: 0, y: 0, width: 20, height: 10),
+            ]
+        )
+    }
+
     @Test("automatic placement fills explicit columns before implicit rows")
     func automaticPlacementCreatesRows() {
         let engine = makeEngine()
