@@ -4,7 +4,7 @@ import Platform
 final class JSParser {
     enum Goal { case script, module }
     let goal: Goal
-    let sourceReferrer: JSDynamicImportReferrer
+    let sourceReferrer: JSDynamicImportReferrer?
 
     /// Declaration and control-flow state of the function, or script, that is being parsed.
     final class FunctionState {
@@ -19,7 +19,6 @@ final class JSParser {
         var usesDirectEval = false
         var usesThis = false
         var usesFunctionObject = false
-        var usesDynamicImport = false
         /// The body has its own `"use strict"` directive.
         var hasStrictDirective = false
         /// `super.name` is valid in methods and in arrow functions inside them.
@@ -185,13 +184,14 @@ final class JSParser {
     var moduleRequests: [JSModuleRequest] = []
     let privateNames: PrivateNames
 
-    /// What the code around a direct `eval` allows the evaluated source to refer to.
+    /// What the code around a source, such as that of a direct `eval`, allows it to refer to.
     struct EvalContext {
         var allowsSuperProperty = false
         var allowsSuperCall = false
         var allowsNewTarget = false
         var forbidsArguments = false
         var privateNames: Set<JSString> = []
+        /// Nil when no script or module is active.
         var dynamicImportReferrer: JSDynamicImportReferrer?
     }
 
@@ -200,14 +200,17 @@ final class JSParser {
         strict: Bool = false,
         goal: Goal = .script,
         sourceName: String? = nil,
-        context: EvalContext = EvalContext()
+        context: EvalContext? = nil
     ) {
         self.stackLimit = NativeStackLimit()
         self.tokens = tokens
         self.goal = goal
-        self.sourceReferrer =
-            context.dynamicImportReferrer
-            ?? (goal == .module ? .module(sourceName) : .script(sourceName))
+        if let context {
+            self.sourceReferrer = context.dynamicImportReferrer
+        } else {
+            self.sourceReferrer = goal == .module ? .module(sourceName) : .script(sourceName)
+        }
+        let context = context ?? EvalContext()
         self.state = FunctionState(strict: strict || goal == .module, isFunction: false)
         self.state.allowsAwait = goal == .module
         self.state.allowsSuperProperty = context.allowsSuperProperty
@@ -291,6 +294,7 @@ final class JSParser {
         body: String,
         isAsync: Bool,
         isGenerator: Bool,
+        referrer: JSDynamicImportReferrer?,
         limits: JSExecutionLimits
     ) throws -> JSFunctionNode {
         let head = "(\(parameters)\n)"
@@ -298,7 +302,12 @@ final class JSParser {
         guard head.utf8.count + block.utf8.count <= limits.maximumSourceLength else {
             throw JSError.budgetExceeded("source is larger than maximumSourceLength")
         }
-        let parser = JSParser(tokens: JSLexer(source: head, maximumTokens: limits.maximumTokens))
+        var context = EvalContext()
+        context.dynamicImportReferrer = referrer
+        let parser = JSParser(
+            tokens: JSLexer(source: head, maximumTokens: limits.maximumTokens),
+            context: context
+        )
         do {
             let node = try parser.function(
                 name: "anonymous",

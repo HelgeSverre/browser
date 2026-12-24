@@ -115,11 +115,18 @@ final class ModuleMap {
         }
     }
 
-    func beginImport(_ request: JSDynamicImportRequest, policy: ReferrerPolicy) throws -> DynamicImport {
+    /// `clientBase` is the API base URL, which HTML's HostLoadImportedModule uses when no script is
+    /// active, as in an event handler attribute.
+    func beginImport(
+        _ request: JSDynamicImportRequest,
+        clientBase: URL?,
+        policy: ReferrerPolicy
+    ) throws -> DynamicImport {
         let parent: Referrer
         switch request.referrer {
         case .script(let name, let hostDefined):
-            guard let name, let base = URL(string: name) else {
+            let base: URL? = name.map { URL(string: $0) } ?? clientBase
+            guard let base else {
                 throw JSError.type("Dynamic import has no source URL")
             }
             parent = Referrer(

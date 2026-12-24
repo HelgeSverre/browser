@@ -374,7 +374,11 @@ final class ScriptBridge {
             guard let ref = self?.documentReferrer, !ref.isEmpty else { return nil }
             return ref
         }
-        loader.installModules(modules) { [weak self] in self?.policy.referrerPolicy ?? .noReferrer }
+        loader.installModules(
+            modules,
+            baseURL: { [weak self] in self?.documentBaseURL.flatMap { URL(string: $0.href) } },
+            referrerPolicy: { [weak self] in self?.policy.referrerPolicy ?? .noReferrer }
+        )
         fetches.reporting?.document = document
         if let timing = policy.network?.timing {
             performance.recordNavigation(timing)

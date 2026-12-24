@@ -43,11 +43,15 @@ final class DocumentLoader {
     private var waiting: [ObjectIdentifier: DocumentInbox<Reply>.Entry] = [:]
     var resources: Resources?
 
-    func installModules(_ modules: DocumentModules, referrerPolicy: @escaping () -> ReferrerPolicy) {
+    func installModules(
+        _ modules: DocumentModules,
+        baseURL: @escaping () -> URL?,
+        referrerPolicy: @escaping () -> ReferrerPolicy
+    ) {
         map = modules.map
         modules.map.context.setDynamicImportHandler { [weak self] request in
             guard let self, let map = self.map else { throw JSError.type("Document module loader is closed") }
-            let job = try map.beginImport(request, policy: referrerPolicy())
+            let job = try map.beginImport(request, clientBase: baseURL(), policy: referrerPolicy())
             self.dynamicImports.append(job)
             return job.value
         }

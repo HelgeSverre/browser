@@ -37,6 +37,8 @@ extension JSContext {
                     body: body,
                     isAsync: false,
                     isGenerator: false,
+                    // HTML §8.1.8.1 gives an event handler no script or module.
+                    referrer: nil,
                     limits: limits
                 )
                 node.name = name

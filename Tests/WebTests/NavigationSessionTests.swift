@@ -22,6 +22,14 @@ private let insertedText = """
     document.head.append(s);
     """
 private let strictSelf = "'self' 'strict-dynamic'"
+private let eval = " 'unsafe-eval'"
+/// Runs what follows after a script with other fetch options has run.
+private let afterInsertedScript = """
+    const s = document.createElement('script');
+    s.src = 'data:text/javascript,0';
+    document.head.append(s);
+    s.onload = () =>
+    """ + " "
 
 @Suite("Page navigation session")
 struct NavigationSessionTests {
@@ -374,6 +382,29 @@ struct NavigationSessionTests {
             document.head.append(s);
             """,
             strictSelf, "", true
+        ),
+        ("", afterInsertedScript + "(0, eval)(`import('/allowed.js')`)", strictSelf + eval, "", false),
+        ("", afterInsertedScript + "(0, eval)(`import('/allowed.js')`)", "'self' data:" + eval, "", true),
+        (
+            "",
+            """
+            const s = document.createElement('script');
+            s.text = "setTimeout(() => (0, eval)(`import('/allowed.js')`))";
+            document.head.append(s);
+            """,
+            strictSelf + eval, "", true
+        ),
+        ("", "new Function(`import('/allowed.js')`)()", strictSelf + eval, "", false),
+        ("", "new Function(`import('/allowed.js')`)()", "'self'" + eval, "", true),
+        (
+            "",
+            """
+            const s = document.createElement('script');
+            s.src = 'data:text/javascript,0';
+            s.setAttribute('onload', "import('/allowed.js')");
+            document.head.append(s);
+            """,
+            strictSelf + "; script-src-attr 'unsafe-inline'", "", true
         ),
     ])
     func strictDynamicTrustsScriptsAddedByScriptsButNotByTheParser(

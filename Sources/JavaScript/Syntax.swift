@@ -104,7 +104,6 @@ final class JSFunctionNode {
     /// (`new.target`, `super`, direct `eval` or `arguments`).
     var usesFunctionObject = false
     /// The body contains a dynamic `import()` expression.
-    var usesDynamicImport = false
     /// Annex B.3.3: a sloppy block-level declaration that also assigns the `var` of its function.
     var hoistsToVarScope = false
     var varNames: [String] = []
