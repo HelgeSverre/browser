@@ -283,6 +283,43 @@ struct ContentBlockingPageTests {
         try await loading
         #expect(FilteredPages.requests == ["https://page.example/"])
     }
+
+    @Test func stepsHideWhatCSSCannotSelect() async throws {
+        let (page, _) = try await load(
+            """
+            <style>p, div { height: 10px; margin: 0; display: block !important }</style>
+            <div id=a><p>One</p><p>Sponsored</p></div>
+            <div id=b><span>Promoted</span></div>
+            <div id=c class="x keep"><i>Other</i></div>
+            <div id=d onclick="x()"></div><p id=e>gone</p>
+            <script>
+            const show = () => document.title = [
+                ...[...'abcd'].map(id => document.getElementById(id).offsetHeight),
+                document.querySelector('#a p:last-child').offsetHeight,
+                document.getElementById('c').className, document.getElementById('d').attributes.length,
+                document.getElementById('e')
+            ].join()
+            onload = () => {
+                show()
+                document.querySelector('#b span').firstChild.data = 'Text'
+                document.querySelector('#c i').textContent = 'Promoted'
+            }
+            </script>
+            """,
+            rules: "page.example##p:has-text(/^spons/i)",
+            "page.example##div:has(> *:has-text(Promoted))",
+            "page.example##div:remove-attr(onclick)",
+            "page.example##div:remove-class(x)",
+            "page.example##p:has-text(gone):remove()",
+            "page.example##p:has-text(One):upward(9)",
+            "page.example##p:has-text(One):upward(body)"
+        )
+        #expect(page.title == "10,0,10,10,0,keep,1,")
+        _ = page.makeLayout(viewport: CGSize(width: 400, height: 300))
+        let bridge = try #require(page.scripts)
+        _ = try bridge.evaluate("show()", sourceName: "test")
+        #expect(page.title == "10,10,0,10,0,keep,1,")
+    }
 }
 
 /// Serves any host, so that rules can tell sites apart.

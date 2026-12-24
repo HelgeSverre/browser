@@ -105,6 +105,7 @@ import Testing
         ("##^script", .responseFilter),
         ("a.example#$#body { x: y }", .otherSyntax),
         ("##.a:has(> .b:has-text(x))", .procedural),
+        ("a.example##.a:matches-prop(x)", .procedural),
         ("a.example##div:style(background: url(x))", .unsafeStyle),
         ("##div:style(color: red)", .invalidOption("style")),
     ])

@@ -104,6 +104,8 @@ struct CosmeticRule: Equatable, Sendable {
         case hide
         /// Declarations for the element, from `:style()`.
         case style(String)
+        /// The selector is a `ProceduralSelector`.
+        case steps
     }
 
     var isException = false

@@ -307,8 +307,23 @@ import Testing
         let exempt = rules.hidingRules(for: URL(string: "https://exempt.example/")!)
         #expect(!exempt.usesGenericSelectors)
         #expect(exempt.selectors == [".kept", ".x"])
-        #expect(rules.hidingRules(for: URL(string: "https://exempt.example/shop")!).isEmpty)
-        #expect(rules.hidingRules(for: URL(string: "https://off.example/")!).isEmpty)
+        #expect(rules.hidingRules(for: URL(string: "https://exempt.example/shop")!).hasNoStyles)
+        #expect(rules.hidingRules(for: URL(string: "https://off.example/")!).hasNoStyles)
+    }
+
+    @Test func proceduralRules() {
+        let rules = engine(
+            "page.example#?#.a:has-text(x)",
+            "page.example##.b:upward(2)",
+            "page.example#@#.b:upward(2)",
+            "page.example##.plain",
+            "~page.example##.c:has-text(x)"
+        )
+        let page = rules.hidingRules(for: URL(string: "https://page.example/")!)
+        #expect(page.procedural == [".a:has-text(x)"])
+        #expect(page.selectors == [".plain"])
+        #expect(rules.hidingRules(for: URL(string: "https://other.example/")!).procedural.isEmpty)
+        #expect(rules.summaries["test"]?.skipped == [.procedural: 1])
     }
 
     @Test func skippedRulesAreCounted() {

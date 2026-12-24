@@ -2,10 +2,12 @@ import Foundation
 
 /// Which selectors hide on which sites.
 struct CosmeticRules: Sendable {
+    private enum Kind { case selector, style, steps }
+
     private struct Rule: Sendable {
         var key: UInt32
         var isException: Bool
-        var isStyle: Bool
+        var kind: Kind
         var sites: HostCheck?
     }
 
@@ -22,12 +24,15 @@ struct CosmeticRules: Sendable {
     private var excludedEverywhere: Set<UInt32> = []
 
     mutating func add(_ rule: CosmeticRule) {
-        var isStyle = false
+        var kind = Kind.selector
         let key: UInt32
-        if case .style(let declarations) = rule.action {
-            isStyle = true
+        switch rule.action {
+        case .hide: key = keys.insert(rule.selector)
+        case .style(let declarations):
+            kind = .style
             key = keys.insert((Array(rule.selector) + [0] + Array(declarations.utf8))[...])
-        } else {
+        case .steps:
+            kind = .steps
             key = keys.insert(rule.selector)
         }
         let sites = HostCheck(rule.sites)
@@ -42,7 +47,7 @@ struct CosmeticRules: Sendable {
             return
         }
         let number = UInt32(rules.count)
-        rules.append(Rule(key: key, isException: rule.isException, isStyle: isStyle, sites: sites))
+        rules.append(Rule(key: key, isException: rule.isException, kind: kind, sites: sites))
         if rule.sites.hasIncluded, rule.sites.includedPatterns.isEmpty {
             for site in rule.sites.included { bySite[site, default: []].append(number) }
         } else {
@@ -57,6 +62,7 @@ struct CosmeticRules: Sendable {
     func apply(to hiding: inout HidingRules, host: String, numbers: [UInt32], specific: Bool) {
         var hidden: Set<UInt32> = []
         var styles: Set<UInt32> = []
+        var steps: Set<UInt32> = []
         var exceptions: Set<UInt32> = []
         let page = FilterHost(Array(host.utf8)[...])
         for number in numbers.flatMap({ bySite[$0] ?? [] }) + unindexed {
@@ -64,10 +70,12 @@ struct CosmeticRules: Sendable {
             guard rule.sites?.contains(numbers, host: page) ?? true else { continue }
             if rule.isException {
                 exceptions.insert(rule.key)
-            } else if rule.isStyle {
-                styles.insert(rule.key)
             } else {
-                hidden.insert(rule.key)
+                switch rule.kind {
+                case .selector: hidden.insert(rule.key)
+                case .style: styles.insert(rule.key)
+                case .steps: steps.insert(rule.key)
+                }
             }
         }
         if hiding.usesGenericSelectors {
@@ -82,6 +90,7 @@ struct CosmeticRules: Sendable {
         guard specific else { return }
         exceptions.formUnion(excludedEverywhere)
         hiding.selectors = hidden.subtracting(exceptions).map { keys[$0].text }.sorted()
+        hiding.procedural = steps.subtracting(exceptions).map { keys[$0].text }.sorted()
         hiding.styles = styles.subtracting(exceptions).sorted().map { key in
             let parts = keys[key].split(separator: 0, maxSplits: 1)
             return HidingRules.Style(selector: parts[0].text, declarations: parts[1].text)

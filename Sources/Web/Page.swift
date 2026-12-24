@@ -118,6 +118,7 @@ public final class Page {
     package var isFullscreenDisplayMode: Bool { fullscreenDisplayMode }
     /// What the content blocker hides here. Known before the first paint, so that nothing moves later.
     private var userStyles: UserStyles?
+    private var proceduralHiding: ProceduralHiding?
     private var composedSheet: (inputs: [SheetCacheKey], sheet: StyleSheet)?
     private var shadowSheets: [[StyleSheetContent]: StyleSheet] = [:]
     package private(set) var authorSheetParseCount = 0
@@ -663,6 +664,7 @@ public final class Page {
                 viewport: LayoutViewport(size: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
             )
         }
+        runProceduralHiding()
         synchronizeDocument()
         let layout = buildLayout(viewport: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
         // The first observer (or script realm) can appear after the first paint.
@@ -1258,7 +1260,9 @@ public final class Page {
         filtered.filter = network.filter ?? FilterContext(tab: url)
         let network = filtered
         documentNetwork = network
-        userStyles = await ElementHiding.styles(for: filtered.filter, in: session)
+        let hiding = await ElementHiding.rules(for: filtered.filter, in: session)
+        userStyles = hiding?.styles
+        proceduralHiding = hiding.flatMap { ProceduralHiding($0.procedural) }
         documentReferrer = policies.referrer
         // Headless renders use the initial output canvas as a fixed virtual display.
         screenMetrics = screen ?? ScreenMetrics(size: viewport?.size ?? .zero)
@@ -1623,6 +1627,7 @@ public final class Page {
         }
         if pendingFrameScripts.isEmpty { try await runTask(using: bridge, session: session, domReady) }
         await progress(.domReady)
+        runProceduralHiding()
         // Frame load events are observable by the embedding document and must
         // precede its final load event. Meta CSP above has already updated the
         // policy supplied to each child loader.
@@ -2938,11 +2943,29 @@ public final class Page {
 
     /// Takes the space of an element away when a filter list blocked what it shows.
     func collapse(_ element: Node, _ isCollapsed: Bool = true) -> Bool {
-        guard element.isCollapsed != isCollapsed else { return false }
-        element.isCollapsed = isCollapsed
+        let reasons = element.hidingReasons
+        if isCollapsed {
+            element.hidingReasons.insert(.blockedContent)
+        } else {
+            element.hidingReasons.remove(.blockedContent)
+        }
+        guard element.hidingReasons != reasons else { return false }
         preparedLayout = nil
         clientGeometry?.invalidate()
         return true
+    }
+
+    /// Applies the rules that CSS cannot express. Call this outside scripts, and before a layout.
+    private func runProceduralHiding() {
+        guard proceduralHiding?.run(in: self) == true else { return }
+        preparedLayout = nil
+        clientGeometry?.invalidate()
+    }
+
+    /// Removes an element for a rule, with the same effects as a removal by a script.
+    func removeFiltered(_ node: Node) -> Bool {
+        if let scripts { return (try? scripts.removeNode(node)) != nil }
+        return node.parent?.remove(node) == true
     }
 
     private func finishImage(_ node: Node, result: Result<Response, Error>, needsLayout: inout Bool)

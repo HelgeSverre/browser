@@ -522,30 +522,6 @@ struct LineParser {
         }
     }
 
-    /// Pseudo-classes that need more than CSS to evaluate.
-    private static let procedural: Set<String> = [
-        "has-text", "matches-attr", "matches-css", "matches-css-before", "matches-css-after", "matches-media",
-        "matches-path", "matches-prop", "min-text-length", "others", "upward", "watch-attr", "watch-attrs",
-        "xpath", "remove", "remove-attr", "remove-class", "-abp-contains", "-abp-properties", "contains",
-        "nth-ancestor", "if", "if-not", "shadow",
-    ]
-
-    private static func isProcedural(_ selector: Bytes) -> Bool {
-        var index = selector.startIndex
-        while index < selector.endIndex {
-            defer { index += 1 }
-            if selector[index] == .character("["), selector[index...].starts(withText: "[-") { return true }
-            guard selector[index] == .character(":") else { continue }
-            let name = selector[(index + 1)...].prefix { $0.isASCIILetter || $0 == .character("-") }
-            if name.endIndex < selector.endIndex, selector[name.endIndex] == .character("("),
-                procedural.contains(name.text)
-            {
-                return true
-            }
-        }
-        return false
-    }
-
     private mutating func parseCosmetic(_ line: Bytes, _ separator: CosmeticSeparator) -> ParsedLine {
         guard !separator.isOtherSyntax else { return .skipped(.otherSyntax) }
         let body = line[separator.end...].trimmed
@@ -571,7 +547,15 @@ struct LineParser {
         }
         var selector = body
         if selector.position(of: "-abp-has") != nil { selector = Self.modernized(selector) }
-        guard !Self.isProcedural(selector) else { return .skipped(.procedural) }
+        if ProceduralSelector.isProcedural(selector) {
+            // Steps cost time on every page change, so a list must name the sites that need them.
+            guard rule.sites.hasIncluded || rule.isException, ProceduralSelector(selector.text) != nil else {
+                return .skipped(.procedural)
+            }
+            rule.selector = selector
+            rule.action = .steps
+            return .cosmetic(rule)
+        }
         guard !selector.contains(.character("{")), !selector.contains(.character("}")) else {
             return .skipped(.invalidSelector)
         }

@@ -393,9 +393,19 @@ public final class Node: DOMEventTarget {
     // Local images continue through the ordinary image loader.
     package enum ObjectRepresentation { case local, pending, fallback, image, document }
     package var objectRepresentation: ObjectRepresentation = .local
-    /// The user's side blocked what this element shows, so the element takes no space.
-    package var isCollapsed = false {
-        didSet { if isCollapsed != oldValue { nodeDocument?.selectorRevision &+= 1 } }
+    package struct HidingReasons: OptionSet, Sendable {
+        package let rawValue: UInt8
+        package init(rawValue: UInt8) { self.rawValue = rawValue }
+
+        /// What the element would show was not loaded.
+        package static let blockedContent = HidingReasons(rawValue: 1)
+        /// A rule outside the style sheets selected the element.
+        package static let rule = HidingReasons(rawValue: 2)
+    }
+
+    /// Why the user's side hides this element, whatever the page's styles say.
+    package var hidingReasons: HidingReasons = [] {
+        didSet { if hidingReasons != oldValue { nodeDocument?.selectorRevision &+= 1 } }
     }
     private var objectImageSource: String? {
         guard objectRepresentation == .local, let data = self["data"] else { return nil }

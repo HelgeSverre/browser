@@ -36,10 +36,13 @@ package struct HidingRules: Equatable, Sendable {
     package var excludedGenericSelectors: Set<String> = []
     package var selectors: [String] = []
     package var styles: [Style] = []
+    /// Each one is a `ProceduralSelector`.
+    package var procedural: [String] = []
 
     package init() {}
 
-    package var isEmpty: Bool { !usesGenericSelectors && selectors.isEmpty && styles.isEmpty }
+    /// Whether no style sheet is needed.
+    package var hasNoStyles: Bool { !usesGenericSelectors && selectors.isEmpty && styles.isEmpty }
 }
 
 /// The compiled rules of every enabled list. Immutable, and shared by all pages.

@@ -682,7 +682,7 @@ public struct StyleSheet: Sendable {
             inline: pseudoElement == nil ? node.attributeList["style"].map(CSSParser.declarations) ?? [] : [],
             presentation: node.namespace == .svg && pseudoElement == nil ? svgPresentation(node) : []
         )
-        if node.isCollapsed {
+        if !node.hidingReasons.isEmpty {
             result.isHidden = pseudoElement == nil
         } else if !inShadow, let userStyles {
             result.isHidden = userStyles.hides(node, pseudoElement: pseudoElement)
