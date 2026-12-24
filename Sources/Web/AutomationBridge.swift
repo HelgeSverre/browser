@@ -1466,7 +1466,7 @@ extension Page {
 
     // MARK: - Computed Style, Geometry & Hit Testing
 
-    package func automationComputedStyle(for node: Node, pseudoElement: String? = nil) -> [String: String] {
+    package func automationComputedStyle(for node: Node, pseudoElement: String? = nil) -> ComputedStyle {
         computedStyle(for: node, pseudoElement: pseudoElement)
     }
 

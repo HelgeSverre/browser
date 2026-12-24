@@ -773,15 +773,15 @@ final class Box {
             sample: @Sendable (ContinuousClock.Instant, CGSize) -> TransformFrame,
             release: ContinuousClock.Instant?
         )?
-    var cascadedStyle: [String: String]
-    var style: [String: String]
+    var cascadedStyle: ComputedStyle
+    var style: ComputedStyle
     /// Original `style` values displaced by active main-thread animations, so
     /// `cascadedStyle` stays unanimated and finished animations restore cleanly.
     var animatedBaseStyle: [String: String?] = [:]
     /// Original `style` values displaced by an ancestor's active inherited
     /// main-thread animation, kept separate from this box's own `animatedBaseStyle`.
     var inheritedAnimatedBaseStyle: [String: String?] = [:]
-    var unanimatedStyle: [String: String] {
+    var unanimatedStyle: ComputedStyle {
         guard !animatedBaseStyle.isEmpty || !inheritedAnimatedBaseStyle.isEmpty else { return style }
         var base = style
         for (key, value) in inheritedAnimatedBaseStyle {
@@ -1031,7 +1031,7 @@ final class Box {
 
     init(
         node: Node,
-        style: [String: String],
+        style: ComputedStyle,
         parent: Box?,
         engine: Engine,
         isGenerated: Bool = false,
@@ -1173,7 +1173,7 @@ final class Box {
         }
     }
 
-    static func cascade(style: [String: String], size fontSize: Double, fonts: FontBook)
+    static func cascade(style: ComputedStyle, size fontSize: Double, fonts: FontBook)
         -> FontCascade
     {
         fonts.cascade(
@@ -1516,7 +1516,7 @@ final class Engine {
         }
     }
 
-    func originatingStyle(for node: Node, inheriting parent: [String: String]) -> [String: String] {
+    func originatingStyle(for node: Node, inheriting parent: ComputedStyle) -> ComputedStyle {
         let rules = matched[ObjectIdentifier(node)] ?? sheet.match(node)
         return sheet.style(for: rules, inheriting: parent)
     }
@@ -1581,7 +1581,7 @@ final class Engine {
     }
 
     final class SiblingStyles {
-        var previous: (rules: StyleSheet.MatchedRules, values: [String: String])?
+        var previous: (rules: StyleSheet.MatchedRules, values: ComputedStyle)?
     }
 
     func build(_ node: Node, parent: Box? = nil, siblings: SiblingStyles? = nil) -> Box {
@@ -1762,7 +1762,7 @@ final class Engine {
         if box.display != "contents" { fixupTableChildren(of: box) }
     }
 
-    private func hasViewportTypography(_ cascaded: [String: String]) -> Bool {
+    private func hasViewportTypography(_ cascaded: ComputedStyle) -> Bool {
         ["font-size", "line-height", "letter-spacing", "word-spacing"].contains { key in
             guard let value = cascaded[key]?.lowercased() else { return false }
             // Skip substring searches for absolute and font-relative lengths.
@@ -1831,10 +1831,10 @@ final class Engine {
         parent: Box?,
         pseudoElement: String? = nil,
         siblings: SiblingStyles? = nil
-    ) -> [String: String] {
+    ) -> ComputedStyle {
         if node.tag == "#text" {
             let inherited = parent?.unanimatedStyle ?? [:]
-            var style: [String: String] = [:]
+            var style: ComputedStyle = [:]
             for property in Self.textInheritedProperties {
                 style[property] = inherited[property]
             }
@@ -1858,8 +1858,8 @@ final class Engine {
         parent: Box?,
         rules: StyleSheet.MatchedRules,
         siblings: SiblingStyles? = nil
-    ) -> [String: String] {
-        var style: [String: String]
+    ) -> ComputedStyle {
+        var style: ComputedStyle
         if let previous = siblings?.previous, rules.matchesSameRules(as: previous.rules) {
             style = previous.values
         } else {
@@ -1891,7 +1891,7 @@ final class Engine {
         return style
     }
 
-    func resolvedFontSize(in original: [String: String], parent: Box?) -> [String: String] {
+    func resolvedFontSize(in original: ComputedStyle, parent: Box?) -> ComputedStyle {
         var style = original
         let containers = parent?.childContainers ?? []
         if let size = style["font-size"],
@@ -1919,7 +1919,7 @@ final class Engine {
         var changedBoxes: [(box: Box, parent: Box?)] = []
         var previous:
             [(
-                box: Box, style: [String: String], cascaded: [String: String],
+                box: Box, style: ComputedStyle, cascaded: ComputedStyle,
                 animatedBase: [String: String?], inheritedAnimatedBase: [String: String?], color: Color
             )] = []
 
@@ -1994,9 +1994,7 @@ final class Engine {
             let updated = box.isGenerated ? cascaded : resolvedFontSize(in: cascaded, parent: parent)
             if updated != box.cascadedStyle {
                 styleChanged = true
-                let changed = Set(box.cascadedStyle.keys).union(updated.keys).filter {
-                    box.cascadedStyle[$0] != updated[$0]
-                }
+                let changed = updated.changedNames(from: box.cascadedStyle)
                 guard changed.allSatisfy({ Self.paintOnlyProperties.contains($0) }) else { return false }
                 // Adding or removing a filter can change the containing block.
                 if changed.contains("filter"), hasAbsoluteBoxes || update.attributesChanged { return false }

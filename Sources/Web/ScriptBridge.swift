@@ -245,7 +245,7 @@ final class ScriptBridge {
     let focus: DocumentFocus
     let clipboard: ClipboardBackend
     var viewportWidth: Double { Double(clientGeometry?.viewport?.size.width ?? 0) }
-    let computedStyle: (Node, String?) -> [String: String]
+    let computedStyle: (Node, String?) -> ComputedStyle
     var cookies: CookieView? {
         didSet { if let cookies { latestCookies = cookies } }
     }
@@ -275,7 +275,7 @@ final class ScriptBridge {
         screen: ScreenMetrics = ScreenMetrics(size: .zero),
         windowMetrics: WindowMetrics = WindowMetrics(),
         timeline: DocumentTimeline? = nil,
-        computedStyle: @escaping (Node, String?) -> [String: String],
+        computedStyle: @escaping (Node, String?) -> ComputedStyle,
         workerScriptLoader: WorkerScriptLoader? = nil,
         navigatorOverrides: NavigatorOverrides? = nil
     ) {

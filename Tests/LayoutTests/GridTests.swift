@@ -739,7 +739,7 @@ struct GridTests {
             ],
             engine: engine
         )
-        func item(_ style: [String: String], content: String = "49px") -> Box {
+        func item(_ style: ComputedStyle, content: String = "49px") -> Box {
             let item = box("div", style: style, engine: engine, parent: grid)
             item.children = [
                 box(
@@ -1243,8 +1243,7 @@ struct GridTests {
         )
     }
 
-    private func box(_ tag: String, style: [String: String] = [:], engine: Engine, parent: Box? = nil) -> Box
-    {
+    private func box(_ tag: String, style: ComputedStyle = [:], engine: Engine, parent: Box? = nil) -> Box {
         Box(node: Node(tag: tag), style: style, parent: parent, engine: engine)
     }
 }

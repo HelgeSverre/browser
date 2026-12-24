@@ -80,7 +80,7 @@ package enum SVGImage {
         scale: Double = 1,
         currentColor: Color,
         sheet: StyleSheet,
-        rootStyle: [String: String]? = nil,
+        rootStyle: ComputedStyle? = nil,
         fallbackSize: CGSize? = nil
     ) -> CGImage? {
         guard node.tag == "svg",
@@ -309,7 +309,7 @@ struct SVGViewBox {
 }
 
 private struct PaintStyle {
-    var properties: [String: String]
+    var properties: ComputedStyle
     var currentColor: Color
     var fill: Color?
     var stroke: Color?
@@ -339,7 +339,7 @@ private struct PaintStyle {
         visible = true
     }
 
-    func applying(_ properties: [String: String]) -> PaintStyle {
+    func applying(_ properties: ComputedStyle) -> PaintStyle {
         var output = self
         output.properties = properties
         if let color = paintColor(properties["color"], currentColor: currentColor) {

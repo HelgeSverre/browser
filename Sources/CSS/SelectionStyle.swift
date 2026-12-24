@@ -44,7 +44,7 @@ package struct SelectionStyle: Sendable, Equatable {
 
     init(
         declarations: [String: Declaration],
-        originatingStyle: [String: String],
+        originatingStyle: ComputedStyle,
         inheriting parent: SelectionStyle,
         registrations: [String: PropertyRegistration],
         rollBack: @escaping (String, CSSWideKeyword) -> Declaration?
@@ -60,7 +60,7 @@ package struct SelectionStyle: Sendable, Equatable {
         if [color, backgroundColor].contains(where: { $0?.hasSubstitution == true }) {
             // Highlights inherit custom properties from their originating
             // element, including registrations that opt out of inheritance.
-            var values = originatingStyle.filter { $0.key.hasPrefix("--") }
+            var values = originatingStyle.customProperties
             for (name, declaration) in declarations where name.hasPrefix("--") {
                 let keyword = declaration.value.lowercased()
                 if keyword == "initial" || (keyword == "unset" && registrations[name]?.inherits == false) {
@@ -71,7 +71,7 @@ package struct SelectionStyle: Sendable, Equatable {
             }
             resolver = CustomPropertyResolver(
                 values: values,
-                inherited: originatingStyle,
+                inherited: originatingStyle.customProperties,
                 registrations: registrations,
                 rollBack: rollBack
             )

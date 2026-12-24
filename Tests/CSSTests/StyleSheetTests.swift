@@ -378,8 +378,10 @@ struct StyleSheetTests {
 
     @Test func inlineAllUsesParentValuesAndRejectsInvalidKeywords() {
         let sheet = StyleSheet("i { color: red !important; display: block }", viewportWidth: 320)
-        let parent = ["color": "purple", "display": "flex", "width": "12px", "letter-spacing": "2px"]
-        func style(_ value: String) -> [String: String] {
+        let parent: ComputedStyle = [
+            "color": "purple", "display": "flex", "width": "12px", "letter-spacing": "2px",
+        ]
+        func style(_ value: String) -> ComputedStyle {
             sheet.style(for: Node(tag: "i", attributes: ["style": "all: " + value]), inheriting: parent)
         }
         let inherited = style("inherit")
@@ -407,7 +409,7 @@ struct StyleSheetTests {
             userAgent: "a { color: purple; padding: 4px }",
             viewportWidth: 320
         )
-        func style(_ inline: String) -> [String: String] {
+        func style(_ inline: String) -> ComputedStyle {
             sheet.style(for: Node(tag: "a", attributes: ["style": inline]))
         }
         #expect(style("")["color"] == "green")
@@ -429,7 +431,7 @@ struct StyleSheetTests {
             ("549.75", "100", "700"), ("550", "400", "900"), ("749.75", "400", "900"),
             ("750", "700", "900"), ("926.5", "700", "926.5"),
         ] {
-            let parent = ["font-weight": weight]
+            let parent: ComputedStyle = ["font-weight": weight]
             #expect(sheet.style(for: Node(tag: "i"), inheriting: parent)["font-weight"] == lighter)
             #expect(sheet.style(for: Node(tag: "span"), inheriting: parent)["font-weight"] == bolder)
         }
@@ -848,8 +850,7 @@ struct StyleSheetTests {
 
     @Test("Imported rules take the layer, conditions and position of their import")
     func importedRulesFollowTheirImport() throws {
-        func style(_ css: String, _ sheets: [String: String], width: Double = 320) throws -> [String: String]
-        {
+        func style(_ css: String, _ sheets: [String: String], width: Double = 320) throws -> ComputedStyle {
             try importing(css, sheets, width: width).style(for: Node(tag: "p"))
         }
         let red = "p { color: red }"
@@ -1330,7 +1331,7 @@ struct StyleSheetTests {
         ] as [(String, String?, String?, String?)]
     )
     func substitutedWideKeywords(keyword: String, color: String?, padding: String?, custom: String?) {
-        let parent = ["color": "teal", "padding-top": "8px", "--text": "outer"]
+        let parent: ComputedStyle = ["color": "teal", "padding-top": "8px", "--text": "outer"]
         // Use a var() fallback, an env() fallback and a custom property chain.
         for value in [
             "var(--none, \(keyword))", "env(none, \(keyword) )", "var(--none, var(--none, \(keyword)))",
@@ -1438,6 +1439,25 @@ struct StyleSheetTests {
         #expect(inlineStyle["color"] == "green")
         #expect(inlineStyle["background-color"] == nil)
         #expect(inlineStyle["margin-top"] == nil)
+    }
+
+    /// The bound is far from both sides: copying the values to each element takes about 100 times longer.
+    @Test func inheritedCustomPropertiesCostTheSameInAnyNumber() {
+        let sheet = StyleSheet(":root { color: teal } p { margin-top: 1px }", viewportWidth: 320)
+        let child = Node(tag: "p")
+        func cost(count: Int) -> Duration {
+            var css = ":root { color: teal;"
+            for index in 0..<count { css += "--size-\(index): \(index)px;" }
+            let root = Node(tag: "html")
+            let document = Node(tag: "#document")
+            document.append(root)
+            let parent = StyleSheet(css + "}", viewportWidth: 320).style(for: root)
+            #expect(sheet.style(for: child, inheriting: parent)["--size-1"] == "1px")
+            return (0..<5).map { _ in
+                ContinuousClock().measure { _ = sheet.style(for: child, inheriting: parent) }
+            }.min()!
+        }
+        #expect(cost(count: 5000) < cost(count: 5) * 10)
     }
 }
 

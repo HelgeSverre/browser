@@ -1,3 +1,4 @@
+import CSS
 import DOM
 import Foundation
 
@@ -125,7 +126,7 @@ enum HTMLAAM {
     static func resolve(
         node: Node,
         context: InheritedContext,
-        style: [String: String],
+        style: ComputedStyle,
         hasAccessibleNameFromLabelOrTitle: () -> Bool
     ) -> RoleResolution {
         if node.tag == "#document" {
@@ -320,7 +321,7 @@ enum HTMLAAM {
     static func effectiveRole(
         for node: Node,
         context: InheritedContext,
-        style: [String: String],
+        style: ComputedStyle,
         hasAccessibleNameFromLabelOrTitle: () -> Bool
     ) -> String {
         if node.tag == "#document" { return "RootWebArea" }
@@ -353,7 +354,7 @@ enum HTMLAAM {
     static func implicitRole(
         for node: Node,
         context: InheritedContext,
-        style: [String: String],
+        style: ComputedStyle,
         hasAccessibleNameFromLabelOrTitle: () -> Bool
     ) -> String {
         guard isElement(node) else {
@@ -540,7 +541,7 @@ enum HTMLAAM {
     static func subtreeIgnoredReasons(
         for node: Node,
         context: InheritedContext,
-        style: [String: String],
+        style: ComputedStyle,
         includeSelfVisibility: Bool
     ) -> HiddenCheck? {
         if context.ariaHidden {
@@ -583,7 +584,7 @@ enum HTMLAAM {
         return nil
     }
 
-    static func resolvedVisibilityHidden(style: [String: String], inheritedHidden: Bool) -> Bool {
+    static func resolvedVisibilityHidden(style: ComputedStyle, inheritedHidden: Bool) -> Bool {
         if let raw = styleValue(style, key: "visibility") {
             let value = asciiLowercased(collapseASCIIWhitespace(raw))
             if value == "hidden" || value == "collapse" { return true }
@@ -592,12 +593,12 @@ enum HTMLAAM {
         return inheritedHidden
     }
 
-    static func isDisplayNone(_ style: [String: String]) -> Bool {
+    static func isDisplayNone(_ style: ComputedStyle) -> Bool {
         guard let raw = styleValue(style, key: "display") else { return false }
         return asciiLowercased(collapseASCIIWhitespace(raw)) == "none"
     }
 
-    static func isPreformattedStyle(_ style: [String: String]) -> Bool {
+    static func isPreformattedStyle(_ style: ComputedStyle) -> Bool {
         guard let raw = styleValue(style, key: "white-space") else { return false }
         let value = asciiLowercased(collapseASCIIWhitespace(raw))
         return value.hasPrefix("pre") || value == "break-spaces"
@@ -606,7 +607,7 @@ enum HTMLAAM {
     static func childContext(
         from parent: InheritedContext,
         node: Node,
-        style: [String: String],
+        style: ComputedStyle,
         resolvedRole: String?
     ) -> InheritedContext {
         var next = parent
@@ -655,7 +656,7 @@ enum HTMLAAM {
     static func isFocusable(
         _ node: Node,
         context: InheritedContext,
-        style: [String: String]
+        style: ComputedStyle
     ) -> Bool {
         guard isElement(node) else { return false }
         if context.ariaHidden || context.inert || context.hiddenAttribute || context.displayNone
@@ -932,9 +933,9 @@ enum HTMLAAM {
         return value
     }
 
-    static func styleValue(_ style: [String: String], key: String) -> String? {
+    static func styleValue(_ style: ComputedStyle, key: String) -> String? {
         if let exact = style[key] { return exact }
-        for (k, v) in style where asciiLowercased(k) == key {
+        for (k, v) in style.properties where asciiLowercased(k) == key {
             return v
         }
         return nil

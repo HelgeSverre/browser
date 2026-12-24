@@ -48,7 +48,7 @@ struct CSSAnimationEngineTests {
             viewportWidth: 800
         )
         let node = Node(tag: "div", attributes: ["class": "box"])
-        let parentStyle = ["color": "rgb(10, 20, 30)"]
+        let parentStyle: ComputedStyle = ["color": "rgb(10, 20, 30)"]
         let style = sheet.style(for: node, inheriting: parentStyle)
         let (rules, important) = sheet.cssAnimations(for: node, style: style, parentStyle: parentStyle)
 

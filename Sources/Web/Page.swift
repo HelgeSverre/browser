@@ -141,7 +141,7 @@ public final class Page {
     private var computedStyleInputs: (selectors: UInt64, sheets: UInt64, width: Double, height: Double?) = (
         0, 0, 0, nil
     )
-    private var computedStyles: [DocumentTimeline.Target: [String: String]] = [:]
+    private var computedStyles: [DocumentTimeline.Target: ComputedStyle] = [:]
     private var hiddenStyleRoots = Set<ObjectIdentifier>()
     private let scrollOffsets = ElementScrollOffsets()
     package var workerScriptLoader: WorkerScriptLoader?
@@ -304,7 +304,7 @@ public final class Page {
     /// Resolves the element's author and user-agent cascade at the current
     /// viewport. Script-visible computed style reads the same cascade that
     /// layout will use for its next paint.
-    func computedStyle(for node: Node, pseudoElement: String? = nil) -> [String: String] {
+    func computedStyle(for node: Node, pseudoElement: String? = nil) -> ComputedStyle {
         // An iframe's media queries depend on its box size in the embedding document.
         if let frame = embeddingFrame, let parent = frame.parent,
             let box = parent.clientGeometry?.frameViewports()[ObjectIdentifier(frame.element)]?.size,
@@ -323,8 +323,8 @@ public final class Page {
         if let cached = computedStyles[id] {
             return timeline.computedStyle(for: node, pseudo: pseudoElement, base: cached)
         }
-        var inherited: [String: String] = [:]
-        var parentStyle: [String: String]?
+        var inherited: ComputedStyle = [:]
+        var parentStyle: ComputedStyle?
         let sheet = styleSheet
         var hiddenRoot: Node?
         if let pseudoElement {
@@ -568,7 +568,7 @@ public final class Page {
     /// A script may focus an element before first paint or immediately after
     /// a mutation. Only its ancestor chain needs up-to-date computed styles.
     private func isRendered(_ node: Node) -> Bool {
-        var style: [String: String] = [:]
+        var style: ComputedStyle = [:]
         let sheet = styleSheet
         for element in node.flatTreeElementAncestors.reversed() {
             style = sheet.style(for: element, inheriting: style)

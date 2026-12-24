@@ -89,7 +89,7 @@ extension ScriptBridge {
         let names = { [weak self, weak node] () -> [String] in
             guard let self, let node else { return [] }
             // Loops over a style read the names once per index, so only the element's own are sorted.
-            let others = computedStyle(node, pseudo).keys.filter { !Self.commonComputedNames.contains($0) }
+            let others = computedStyle(node, pseudo).names.filter { !Self.commonComputedNames.contains($0) }
             return Self.sortedCommonNames + others.sorted()
         }
         return ComputedStyleReader(names: names, value: read)
@@ -112,7 +112,7 @@ extension ScriptBridge {
         return declaration
     }
 
-    private func cssOMValue(_ property: String, in style: [String: String]) -> String {
+    private func cssOMValue(_ property: String, in style: ComputedStyle) -> String {
         if property == "overflow" {
             let x = cssOMValue("overflow-x", in: style)
             let y = cssOMValue("overflow-y", in: style)
