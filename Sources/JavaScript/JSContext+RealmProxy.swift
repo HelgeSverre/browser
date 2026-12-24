@@ -112,6 +112,8 @@ extension JSContext {
         interpreter.method(handler, "preventExtensions", 1) { _, _, _, _ in
             try remote { .boolean(try $0.preventExtensions(object)) }
         }
-        return try interpreter.makeProxy(.object(target), .object(handler), isView: true)
+        let view = try interpreter.makeProxy(.object(target), .object(handler), isView: true)
+        view.proxy?.viewed = object
+        return view
     }
 }

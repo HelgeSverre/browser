@@ -1457,6 +1457,9 @@ struct FramePolicyTests {
                     array: list[0] === item && list[1] === marker && Array.isArray(list),
                     exception: thrown === marker,
                     constructor: new w.Array() instanceof w.Array,
+                    buffers: w.crypto.getRandomValues(new Uint8Array(3)).length === 3 &&
+                      new w.TextDecoder().decode(new TextEncoder().encode("ab")) === "ab" &&
+                      new TextDecoder().decode(run("new Uint8Array([99]).buffer")) === "c",
                     symbols: w.Symbol.iterator === Symbol.iterator && w.Symbol.for("a") === Symbol.for("a") &&
                       w.Symbol.keyFor(Symbol.for("a")) === "a" && w.Symbol("a") !== Symbol("a"),
                     iteration: [...run("[1, 2]")].join() === "1,2" && new w.Map([[1, 2]]).get(1) === 2,
@@ -1519,6 +1522,12 @@ struct FramePolicyTests {
                     location: () => w.location.href === "about:blank",
                     document: () => w.document === d && d.defaultView === null && d.createElement("p").tagName === "P",
                     builtIns: () => w.Array.prototype.slice.call([1, 2]).length === 2 && new w.Map([[1, 2]]).get(1) === 2,
+                    events: () => {
+                      let count = 0;
+                      w.addEventListener("example", e => { if (e.target === w) count++; });
+                      w.dispatchEvent(new w.Event("example"));
+                      return count === 1;
+                    },
                     identity: () => w.list[0] === mine && mine.count === 2 && w.list instanceof w.Array,
                     detached: () => frame.contentWindow === null && window.length === 0
                   })) {

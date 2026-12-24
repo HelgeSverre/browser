@@ -5,6 +5,8 @@ final class JSProxy {
     /// The host shows an object of another realm. That object keeps the invariants itself, and the
     /// target is a placeholder.
     let isView: Bool
+    /// The object of another realm behind a view. Built-ins find its internal slots here.
+    var viewed: JSObject?
 
     init(target: JSObject, handler: JSObject, isView: Bool = false) {
         self.target = target

@@ -83,8 +83,8 @@ extension ScriptBridge {
             throw JSHostException("SecurityError", "Inactive frame document")
         }
         if object === source.window { return try proxy(for: source.windowDocument.window) }
-        for case let window as WindowIdentity in source.windowProxies.keyEnumerator()
-        where source.windowProxies.object(forKey: window) === object {
+        for case let window as WindowIdentity in source.windowViews.keyEnumerator()
+        where source.windowViews.object(forKey: window)?.object === object {
             return try proxy(for: window)
         }
         if let view = object.hostState as? FrameObject, let owner = view.owner {
