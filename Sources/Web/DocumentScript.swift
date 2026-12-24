@@ -107,7 +107,7 @@ struct DocumentScript {
     }
 
     let kind: ScriptKind
-    let source: Source
+    private(set) var source: Source
     let sourceStart: (line: Int, column: Int)?
     let deferred: Bool
     let integrity: String
@@ -134,12 +134,14 @@ struct DocumentScript {
         }
     }
 
-    /// Whether preparation reaches a fetch or an inline source. An external
-    /// import map, an empty source and an invalid URL fail before that.
-    func canFetch(from base: URL) -> Bool {
+    /// Fix the address before a later script changes the base URL. An external
+    /// import map, an empty source and an invalid URL fail without a fetch.
+    mutating func resolveAddress(against base: URL) -> Bool {
         guard case .external(let path) = source else { return true }
         if case .importMap = kind { return false }
-        return !path.isEmpty && Resources.resolve(path, relativeTo: base) != nil
+        guard !path.isEmpty, let url = Resources.resolve(path, relativeTo: base) else { return false }
+        source = .external(url.absoluteString)
+        return true
     }
 }
 

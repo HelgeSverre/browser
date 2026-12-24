@@ -195,6 +195,32 @@ struct ResourceLoadingTests {
         )
     }
 
+    @Test("A parser-inserted script resolves its source against the base URL in effect when it is parsed")
+    func parserScriptBaseURL() async throws {
+        let session = moduleSession()
+        let url = "https://example.test/dir/page"
+        let page = Page(
+            html: #"""
+                <script src=a.js></script><script defer src=b.js></script><script type=module src=c.js></script>
+                <base href=/one/>
+                <script src=d.js></script><script defer src=e.js></script><script async src=f.js></script>
+                <script type=module src=g.js></script>
+                <script>document.write('<script src=h.js><\/script>')</script>
+                <base href=/three/>
+                <script>document.querySelector('base').href = '/two/'</script><script src=i.js></script>
+                <script>document.querySelector('base').remove()</script><script src=j.js></script>
+                """#,
+            url: URL(string: url)!
+        )
+        try await page.prepare(session: session)
+        let expected = [
+            "/dir/a.js", "/dir/b.js", "/dir/c.js", "/one/d.js", "/one/e.js", "/one/f.js", "/one/g.js",
+            "/one/h.js", "/two/i.js", "/three/j.js",
+        ]
+        #expect(ModuleLoadingProtocol.paths.sorted() == expected.sorted())
+        #expect(expected.allSatisfy { ModuleLoadingProtocol.referrer(of: $0) == url })
+    }
+
     @Test("Only a script that could not be fetched fires an error, and only an external one fires load")
     func moduleGraphAndInlineScriptEvents() async throws {
         let session = moduleSession()
