@@ -114,6 +114,7 @@ struct DocumentScript {
     let nonce: String?
     let referrerPolicy: ReferrerPolicy?
     var moduleEntry: Result<String, Error>?
+    var isExternal: Bool { if case .external = source { true } else { false } }
 
     init?(_ node: Node) {
         guard let kind = node.scriptKind else { return nil }
@@ -131,6 +132,14 @@ struct DocumentScript {
         case .importMap:
             deferred = false
         }
+    }
+
+    /// Whether preparation reaches a fetch or an inline source. An external
+    /// import map, an empty source and an invalid URL fail before that.
+    func canFetch(from base: URL) -> Bool {
+        guard case .external(let path) = source else { return true }
+        if case .importMap = kind { return false }
+        return !path.isEmpty && Resources.resolve(path, relativeTo: base) != nil
     }
 }
 
