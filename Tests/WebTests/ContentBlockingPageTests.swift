@@ -154,6 +154,65 @@ struct ContentBlockingPageTests {
         #expect(requests == ["https://ok.example/script.js?id=1", "https://page.example/"])
     }
 
+    @Test func rulesHideElementsThatThePageCannotShowAgain() async throws {
+        let html = """
+            <style>div { display: block !important }</style>
+            <div id=everywhere class=promo></div><div id=here class=banner></div>
+            <div id=spared class=kept></div><div id=styled></div><div id=late></div>
+            <script>
+            const display = id => getComputedStyle(document.getElementById(id)).display
+            document.getElementById('here').style.setProperty('display', 'flex', 'important')
+            document.getElementById('late').className = 'promo'
+            document.title = ['everywhere', 'here', 'spared', 'styled', 'late'].map(display).join(' ')
+                + ' ' + getComputedStyle(styled).height
+            </script>
+            """
+        let rules = """
+            ##.promo
+            ##.kept
+            page.example#@#.kept
+            page.example##.banner
+            other.example###spared
+            page.example###styled:style(height: 7px !important)
+            """
+        let (page, _) = try await load(html, rules: rules)
+        defer { page.close() }
+        #expect(page.title == "none none block block none 7px")
+        let (excluded, _) = try await load(html, rules: rules, excluding: ["page.example"])
+        defer { excluded.close() }
+        #expect(excluded.title == "block flex block block block auto")
+    }
+
+    @Test func aListCanTurnHidingOffForASite() async throws {
+        let html = """
+            <div id=a class=promo></div><div id=b class=banner></div>
+            <script>document.title = [a, b].map(e => getComputedStyle(e).display).join(' ')</script>
+            """
+        let rules = "##.promo\npage.example##.banner\n"
+        for (exception, expected) in [
+            ("generichide", "block none"), ("specifichide", "none block"), ("elemhide", "block block"),
+        ] {
+            let (page, _) = try await load(html, rules: rules + "@@||page.example^$" + exception)
+            defer { page.close() }
+            #expect(page.title == expected, "\(exception)")
+        }
+    }
+
+    /// The rules of a frame are those of its own address, or of its parent when it has none.
+    @Test func framesHideByTheirOwnAddress() async throws {
+        let (page, _) = try await load(
+            """
+            <script>addEventListener('message', event => { document.title = event.data })</script>
+            <iframe srcdoc="<p class=banner></p><script>
+            parent.postMessage(getComputedStyle(document.querySelector('p')).display, '*')</script>"></iframe>
+            """,
+            rules: "page.example##.banner",
+            until: { $0.title == "none" }
+        )
+        defer { page.close() }
+        #expect(page.title == "none")
+    }
+
     @Test func theDeveloperPanelNamesTheRule() async throws {
         let log = NetworkLog()
         log.isRecording = true

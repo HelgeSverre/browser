@@ -116,6 +116,8 @@ public final class Page {
         (displayPreferences?.mediaPreferences ?? .init()).withFullscreen(fullscreenDisplayMode)
     }
     package var isFullscreenDisplayMode: Bool { fullscreenDisplayMode }
+    /// What the content blocker hides here. Known before the first paint, so that nothing moves later.
+    private var userStyles: UserStyles?
     private var composedSheet: (inputs: [SheetCacheKey], sheet: StyleSheet)?
     private var shadowSheets: [[StyleSheetContent]: StyleSheet] = [:]
     package private(set) var authorSheetParseCount = 0
@@ -282,6 +284,7 @@ public final class Page {
         }
         let sheet = LayoutEngine.styleSheet(
             authorSheets: bound,
+            user: userStyles,
             scriptingEnabled: scriptingEnabled,
             viewportWidth: viewportWidth,
             viewportHeight: viewportHeight
@@ -1254,6 +1257,7 @@ public final class Page {
         filtered.filter = network.filter ?? FilterContext(tab: url)
         let network = filtered
         documentNetwork = network
+        userStyles = await ElementHiding.styles(for: filtered.filter, in: session)
         documentReferrer = policies.referrer
         // Headless renders use the initial output canvas as a fixed virtual display.
         screenMetrics = screen ?? ScreenMetrics(size: viewport?.size ?? .zero)

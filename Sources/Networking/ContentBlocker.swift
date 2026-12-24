@@ -45,9 +45,10 @@ package struct FilterContext: Sendable {
         self.blocked = blocked
     }
 
+    /// A document without a host, such as `about:srcdoc`, follows the rules of the one that made it.
     package func nested(_ document: URL) -> Self {
         var copy = self
-        copy.document = document
+        if document.host(percentEncoded: false)?.isEmpty == false { copy.document = document }
         copy.types = nil
         return copy
     }

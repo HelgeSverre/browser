@@ -26,6 +26,7 @@ public struct StyleSheet: Sendable {
     private var viewportWidth: Double
     private var viewportHeight: Double?
     private var shadowSheets: [ObjectIdentifier: StyleSheet] = [:]
+    private let userStyles: UserStyles?
 
     /// Include inactive media rules and relative selectors. A later viewport
     /// or interaction change may activate them without replacing the sheet.
@@ -48,6 +49,7 @@ public struct StyleSheet: Sendable {
             }
         }
         for shadow in shadowSheets.values { names.formUnion(shadow.attributeSelectorNames) }
+        if let index = userStyles?.index { names.formUnion(index.attributeNames) }
         return names
     }
 
@@ -147,6 +149,7 @@ public struct StyleSheet: Sendable {
     public init(_ css: String, viewportWidth: Double, viewportHeight: Double?) {
         self.viewportWidth = viewportWidth
         self.viewportHeight = viewportHeight
+        userStyles = nil
         let parsed = CSSParser(css, viewportWidth: viewportWidth).parse()
         fontFaces = parsed.fontFaces
         registrationRules = parsed.registrations
@@ -193,6 +196,7 @@ public struct StyleSheet: Sendable {
     package init(
         authorSheets: [ParsedAuthorStyleSheet],
         userAgent userAgentCSS: String,
+        user: UserStyles? = nil,
         viewportWidth: Double,
         viewportHeight: Double? = nil
     ) {
@@ -202,6 +206,7 @@ public struct StyleSheet: Sendable {
         self.init(
             author: author,
             userAgent: userAgentCSS,
+            user: user,
             viewportWidth: viewportWidth,
             viewportHeight: viewportHeight
         )
@@ -221,11 +226,13 @@ public struct StyleSheet: Sendable {
     private init(
         author: ParsedStyleSheet,
         userAgent userAgentCSS: String,
+        user: UserStyles? = nil,
         viewportWidth: Double,
         viewportHeight: Double?
     ) {
         self.viewportWidth = viewportWidth
         self.viewportHeight = viewportHeight
+        userStyles = user
         let ua = Self.parsedUserAgent(userAgentCSS)
         fontFaces = ua.fontFaces + author.fontFaces
         registrationRules = ua.registrations + author.registrations
@@ -236,7 +243,8 @@ public struct StyleSheet: Sendable {
             at: viewportWidth,
             height: viewportHeight
         )
-        let indexed = Self.index(ua.rules + author.rules, actions: &userActions)
+        let indexed = Self.index(ua.rules + (user?.rules ?? []) + author.rules, actions: &userActions)
+        if let index = user?.index { userActions.formUnion(index.userActions) }
         rules = indexed.ordinary
         pseudoElementRules = indexed.pseudo
         slottedRules = indexed.slotted
@@ -598,14 +606,17 @@ public struct StyleSheet: Sendable {
         fileprivate var scopedRules: [ScopedRules] = []
         fileprivate let inline: [Declaration]
         fileprivate let presentation: [Declaration]
+        /// The shared index hides the element. Its rules have no number among those of the sheet.
+        fileprivate var isHidden = false
         package var isEmpty: Bool {
-            rules.isEmpty && scopedRules.isEmpty && inline.isEmpty && presentation.isEmpty
+            !isHidden && rules.isEmpty && scopedRules.isEmpty && inline.isEmpty && presentation.isEmpty
         }
 
         /// Source order uniquely identifies a selector within one indexed sheet.
         /// Element-specific declarations and additional scopes need their own cascade.
         package func matchesSameRules(as other: MatchedRules) -> Bool {
-            scope == other.scope && scopedRules.isEmpty && other.scopedRules.isEmpty
+            scope == other.scope && isHidden == other.isHidden && scopedRules.isEmpty
+                && other.scopedRules.isEmpty
                 && inline.isEmpty && other.inline.isEmpty
                 && presentation.isEmpty && other.presentation.isEmpty
                 && rules.count == other.rules.count
@@ -670,6 +681,9 @@ public struct StyleSheet: Sendable {
             inline: pseudoElement == nil ? node.attributeList["style"].map(CSSParser.declarations) ?? [] : [],
             presentation: node.namespace == .svg && pseudoElement == nil ? svgPresentation(node) : []
         )
+        if !inShadow, let userStyles {
+            result.isHidden = userStyles.hides(node, pseudoElement: pseudoElement)
+        }
         // A nested component is both an element in its parent's tree and
         // the host in its own. Each tree contributes rules independently.
         if let shadow = node.shadowRoot, let inner = shadowSheets[ObjectIdentifier(shadow)] {
@@ -878,9 +892,12 @@ public struct StyleSheet: Sendable {
         including includes: (Declaration) -> Bool = { _ in true }
     ) -> [String: [Candidate]] {
         var candidates: [String: [Candidate]] = [:]
+        if matched.isHidden, includes(Candidate.hiding.declaration) {
+            candidates["display"] = [.hiding]
+        }
         // SVG 2 §6.6. Presentation attributes precede every author rule, including layered rules.
         for declaration in matched.presentation where includes(declaration) {
-            candidates[declaration.name] = [
+            candidates[declaration.name, default: []].append(
                 Candidate(
                     declaration: declaration,
                     layer: .unlayered,
@@ -889,7 +906,7 @@ public struct StyleSheet: Sendable {
                     specificity: 0,
                     order: 0
                 )
-            ]
+            )
         }
         var sourceOrder = 0
         func appendRules(_ rules: [SelectorRule], contextOrder: Int, fromHost: Bool) {
@@ -995,6 +1012,7 @@ public struct StyleSheet: Sendable {
             }
         }
 
+        if matched.isHidden { record(.hiding) }
         // SVG 2 §6.6. Presentation attributes precede every author rule, including layered rules.
         for declaration in matched.presentation {
             record(
@@ -1303,6 +1321,10 @@ public struct StyleSheet: Sendable {
                     else { return }
                     candidates.append(.init(node: element, selector: rule.selector, host: host))
                 }
+                sheet.userStyles?.forEachCandidate(for: element) { rule in
+                    guard !rule.selector.userActions.isEmpty else { return }
+                    candidates.append(.init(node: element, selector: rule.selector, host: nil))
+                }
                 if element.isElement {
                     var slot = element.assignedSlot
                     while let currentSlot = slot {
@@ -1472,7 +1494,7 @@ public struct StyleSheet: Sendable {
     }
 }
 
-private struct RuleBuckets: Sendable {
+struct RuleBuckets: Sendable {
     var universal: [SelectorRule] = []
     var byID: [String: [SelectorRule]] = [:]
     var byClass: [String: [SelectorRule]] = [:]
@@ -1865,7 +1887,7 @@ package struct ParsedAuthorStyleSheet: Sendable {
     }
 }
 
-private struct SelectorRule: Sendable {
+struct SelectorRule: Sendable {
     let selector: Selector
     let declarations: [Declaration]
     let layer: Layer
@@ -1885,7 +1907,7 @@ private struct SelectorRule: Sendable {
     }
 }
 
-enum Origin: Int, Sendable { case userAgent, presentation, author }
+enum Origin: Int, Sendable { case userAgent, user, presentation, author }
 private struct Candidate {
     var declaration: Declaration
     var important: Bool { declaration.important }
@@ -1900,6 +1922,16 @@ private struct Candidate {
     var contextOrder = 0
     var fromHost = false
 
+    /// What a match in the shared index of user styles declares.
+    static let hiding = Candidate(
+        declaration: UserStyles.hiding,
+        layer: .unlayered,
+        inline: false,
+        origin: .user,
+        specificity: 0,
+        order: -1
+    )
+
     static func winner(_ candidates: [Candidate]) -> Candidate? {
         guard let first = candidates.max(by: { $0.precedes($1) }) else { return nil }
         guard first.declaration.wideKeyword?.rollsBack == true else { return first }
@@ -1912,7 +1944,7 @@ private struct Candidate {
         switch keyword {
         case .revert:
             // CSS Cascade 5 §6.5. Only for this keyword, presentational hints belong to the author origin.
-            return other.origin == .userAgent && origin != .userAgent
+            return other.origin.rawValue < min(origin.rawValue, Origin.presentation.rawValue)
         case .revertLayer:
             if other.origin != origin { return other.origin.rawValue < origin.rawValue }
             // The outer context falls between the inner context's

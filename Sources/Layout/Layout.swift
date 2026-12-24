@@ -178,6 +178,7 @@ public final class LayoutEngine {
 
     package static func styleSheet(
         authorSheets: [ParsedAuthorStyleSheet],
+        user: UserStyles? = nil,
         scriptingEnabled: Bool,
         viewportWidth: Double,
         viewportHeight: Double? = nil
@@ -187,6 +188,7 @@ public final class LayoutEngine {
         return StyleSheet(
             authorSheets: authorSheets,
             userAgent: defaults,
+            user: user,
             viewportWidth: viewportWidth,
             viewportHeight: viewportHeight
         )
