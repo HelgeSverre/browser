@@ -19,7 +19,7 @@ package struct SVGTextContent {
     package private(set) var sources: [(node: Node, offset: Int)] = []
     private(set) var runs: [Run] = []
     /// Elements after their descendants, each with the characters it contains.
-    private(set) var elements: [(element: Node, range: Range<Int>)] = []
+    private(set) var elements: [(element: Node, style: [String: String], range: Range<Int>)] = []
     private var endsWithCollapsibleSpace = true
 
     /// Without styles this assumes the initial value of every property.
@@ -28,7 +28,7 @@ package struct SVGTextContent {
         style: [String: String] = [:],
         childStyle: (Node, [String: String]) -> [String: String] = { _, _ in [:] }
     ) {
-        collect(text, style: style, preserving: false, childStyle: childStyle)
+        collect(text, style: style, childStyle: childStyle)
         guard endsWithCollapsibleSpace, !units.isEmpty else { return }
         units.removeLast()
         sources.removeLast()
@@ -42,27 +42,56 @@ package struct SVGTextContent {
         elements.first { $0.element === element }?.range ?? 0..<0
     }
 
+    /// An element whose children are not all collected yet.
+    private struct OpenElement {
+        let element: Node
+        let style: [String: String]
+        /// Whether `xml:space`, which descendants inherit, preserves white space.
+        let preservesByAttribute: Bool
+        let preserves: Bool
+        let start: Int
+        var children: IndexingIterator<[Node]>
+
+        init(_ element: Node, style: [String: String], preserving inherited: Bool, start: Int) {
+            self.element = element
+            self.style = style
+            self.start = start
+            let space = element.attributeList[QualifiedName("space", namespace: QualifiedName.xml)]
+            preservesByAttribute = space.map { $0 == "preserve" } ?? inherited
+            preserves =
+                preservesByAttribute
+                || ["preserve", "break-spaces"].contains(style["white-space-collapse"] ?? "collapse")
+            children = element.children.makeIterator()
+        }
+    }
+
     private mutating func collect(
-        _ element: Node,
+        _ text: Node,
         style: [String: String],
-        preserving inherited: Bool,
         childStyle: (Node, [String: String]) -> [String: String]
     ) {
-        let start = units.count
-        let space = element.attributeList[QualifiedName("space", namespace: QualifiedName.xml)]
-        let attribute = space.map { $0 == "preserve" } ?? inherited
-        let preserves =
-            attribute || ["preserve", "break-spaces"].contains(style["white-space-collapse"] ?? "collapse")
-        for child in element.children {
+        var open = [OpenElement(text, style: style, preserving: false, start: 0)]
+        while let parent = open.last {
+            guard let child = open[open.count - 1].children.next() else {
+                elements.append((parent.element, parent.style, parent.start..<units.count))
+                open.removeLast()
+                continue
+            }
             if child.tag == "#text" || child.tag == "#cdata-section" {
-                append(child, of: element, style: style, preserving: preserves)
+                append(child, of: parent.element, style: parent.style, preserving: parent.preserves)
             } else if child.namespace == .svg, ["tspan", "textPath", "textpath", "a"].contains(child.tag) {
-                let childProperties = childStyle(child, style)
-                guard childProperties["display"] != "none" else { continue }
-                collect(child, style: childProperties, preserving: attribute, childStyle: childStyle)
+                let style = childStyle(child, parent.style)
+                guard style["display"] != "none" else { continue }
+                open.append(
+                    OpenElement(
+                        child,
+                        style: style,
+                        preserving: parent.preservesByAttribute,
+                        start: units.count
+                    )
+                )
             }
         }
-        elements.append((element, start..<units.count))
     }
 
     private mutating func append(
@@ -232,7 +261,7 @@ package struct SVGTextLayout {
         var dy = x
         var paths: [(range: Range<Int>, element: Node)] = []
         // Ancestors come first, so a descendant overrides their values.
-        for (element, range) in content.elements.reversed() where !range.isEmpty {
+        for (element, style, range) in content.elements.reversed() where !range.isEmpty {
             if ["textPath", "textpath"].contains(element.tag) {
                 for index in range {
                     x[index] = nil
@@ -244,8 +273,7 @@ package struct SVGTextLayout {
                 continue
             }
             guard element.tag != "a" else { continue }
-            let style = content.runs.first { $0.element === element }?.style ?? fragment.style(of: element)
-            let lengths = fragment.lengths(of: element, style: style ?? fragment.rootStyle)
+            lazy var lengths = fragment.lengths(of: element, style: style)
             func assign(_ name: String, _ axis: SVGAxis, to values: inout [Double?]) {
                 for (index, token) in zip(range, svgListTokens(element[name])) {
                     values[index] = lengths.value(token, axis)
@@ -292,11 +320,10 @@ package struct SVGTextLayout {
     /// SVG 2 §11.5.1 "resolve text length". Nested adjusted elements move as one unit.
     private mutating func fitTextLengths(in fragment: SVGBounds) {
         var resolved: [Range<Int>] = []
-        for (element, range) in content.elements where !range.isEmpty {
-            let style = content.runs.first { $0.element === element }?.style ?? fragment.style(of: element)
+        for (element, style, range) in content.elements where !range.isEmpty {
             guard let text = element["textLength"],
-                let target = fragment.lengths(of: element, style: style ?? fragment.rootStyle)
-                    .value(text, .horizontal), target >= 0
+                let target = fragment.lengths(of: element, style: style).value(text, .horizontal),
+                target >= 0
             else { continue }
             let clusters = clusters(in: range)
             let (left, right) = edges(of: clusters)
