@@ -46,7 +46,17 @@ let package = Package(
             dependencies: ["JavaScript"],
             resources: [.copy("harness.js")]
         ),
-        .target(name: "Networking", dependencies: ["Platform"], resources: [.embedInCode("../../VERSION")]),
+        .target(
+            // Compiling a hundred thousand filter rules is too slow for a debug browser without this.
+            name: "ContentBlocking",
+            dependencies: ["Platform"],
+            swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))]
+        ),
+        .target(
+            name: "Networking",
+            dependencies: ["ContentBlocking", "Platform"],
+            resources: [.embedInCode("../../VERSION")]
+        ),
         .target(
             name: "CWebRTCDTLS",
             cSettings: [.unsafeFlags(["-I", webRTCOpenSSL + "/include"])],
@@ -155,6 +165,7 @@ let package = Package(
             name: "WebAssemblyBindingsTests",
             dependencies: ["WebAssemblyBindings", "WebAssembly", "JavaScript"]
         ),
+        .testTarget(name: "ContentBlockingTests", dependencies: ["ContentBlocking"]),
         .testTarget(name: "NetworkingTests", dependencies: ["Networking", "ConformanceSupport"]),
         .testTarget(name: "WebRTCTests", dependencies: ["WebRTC", "Platform", "VP8"]),
         .testTarget(name: "RenderingTests", dependencies: ["Rendering", "Graphics", "Layout", "HTML"]),

@@ -16,9 +16,9 @@ Regenerate the runtime table from the repository root.
 ```sh
 swift agent/specs/public-suffix/generate.swift \
   --input agent/specs/public-suffix/public_suffix_list.dat \
-  --output Sources/Networking/PublicSuffixRules.generated.swift
+  --output Sources/Platform/PublicSuffixRules.generated.swift
 
 swift agent/specs/public-suffix/generate.swift \
   --input agent/specs/public-suffix/public_suffix_list.dat \
-  --output Sources/Networking/PublicSuffixRules.generated.swift --check
+  --output Sources/Platform/PublicSuffixRules.generated.swift --check
 ```

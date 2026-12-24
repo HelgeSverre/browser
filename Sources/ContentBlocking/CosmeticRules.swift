@@ -1,0 +1,90 @@
+import Foundation
+
+/// Which selectors hide on which sites.
+struct CosmeticRules: Sendable {
+    private struct Rule: Sendable {
+        var key: UInt32
+        var isException: Bool
+        var isStyle: Bool
+        var sites: HostCheck?
+    }
+
+    /// Selectors, and styles as `selector NUL declarations`.
+    private var keys = ByteTable()
+    private var rules: [Rule] = []
+    private var bySite: [UInt32: [UInt32]] = [:]
+    /// Rules with a pattern for the site, or an exception with only negated sites.
+    private var unindexed: [UInt32] = []
+    /// Selectors for every page.
+    private var generic: Set<UInt32> = []
+    /// Selectors for every page except the given sites.
+    private var conditional: [UInt32: [HostCheck]] = [:]
+    private var excludedEverywhere: Set<UInt32> = []
+
+    mutating func add(_ rule: CosmeticRule) {
+        var isStyle = false
+        let key: UInt32
+        if case .style(let declarations) = rule.action {
+            isStyle = true
+            key = keys.insert((Array(rule.selector) + [0] + Array(declarations.utf8))[...])
+        } else {
+            key = keys.insert(rule.selector)
+        }
+        let sites = HostCheck(rule.sites)
+        guard rule.sites.hasIncluded || (rule.isException && sites != nil) else {
+            if rule.isException {
+                excludedEverywhere.insert(key)
+            } else if let sites {
+                conditional[key, default: []].append(sites)
+            } else {
+                generic.insert(key)
+            }
+            return
+        }
+        let number = UInt32(rules.count)
+        rules.append(Rule(key: key, isException: rule.isException, isStyle: isStyle, sites: sites))
+        if rule.sites.hasIncluded, rule.sites.includedPatterns.isEmpty {
+            for site in rule.sites.included { bySite[site, default: []].append(number) }
+        } else {
+            unindexed.append(number)
+        }
+    }
+
+    var genericSelectors: [String] {
+        generic.union(conditional.keys).subtracting(excludedEverywhere).map { keys[$0].text }
+    }
+
+    func apply(to hiding: inout HidingRules, host: String, numbers: [UInt32], specific: Bool) {
+        var hidden: Set<UInt32> = []
+        var styles: Set<UInt32> = []
+        var exceptions: Set<UInt32> = []
+        let page = FilterHost(Array(host.utf8)[...])
+        for number in numbers.flatMap({ bySite[$0] ?? [] }) + unindexed {
+            let rule = rules[Int(number)]
+            guard rule.sites?.contains(numbers, host: page) ?? true else { continue }
+            if rule.isException {
+                exceptions.insert(rule.key)
+            } else if rule.isStyle {
+                styles.insert(rule.key)
+            } else {
+                hidden.insert(rule.key)
+            }
+        }
+        if hiding.usesGenericSelectors {
+            for (key, checks) in conditional
+            where !generic.contains(key) && !checks.contains(where: { $0.contains(numbers, host: page) }) {
+                hiding.excludedGenericSelectors.insert(keys[key].text)
+            }
+            for key in exceptions where generic.contains(key) || conditional[key] != nil {
+                hiding.excludedGenericSelectors.insert(keys[key].text)
+            }
+        }
+        guard specific else { return }
+        exceptions.formUnion(excludedEverywhere)
+        hiding.selectors = hidden.subtracting(exceptions).map { keys[$0].text }.sorted()
+        hiding.styles = styles.subtracting(exceptions).sorted().map { key in
+            let parts = keys[key].split(separator: 0, maxSplits: 1)
+            return HidingRules.Style(selector: parts[0].text, declarations: parts[1].text)
+        }
+    }
+}
