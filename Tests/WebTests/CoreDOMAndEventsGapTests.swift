@@ -14,8 +14,13 @@ import Testing
         arguments: [
             (
                 "",
-                "[Object.prototype.toString.call(location), location instanceof Location, HTMLDocument === Document]",
-                "[object Location],true,true"
+                """
+                [Object.prototype.toString.call(location), location instanceof Location,
+                  Object.prototype.toString.call(document), new Document() instanceof HTMLDocument,
+                  new DOMParser().parseFromString("<a/>", "text/xml") instanceof HTMLDocument,
+                  Object.getPrototypeOf(HTMLDocument) === Document]
+                """,
+                "[object Location],true,[object HTMLDocument],false,false,true"
             ),
             (
                 """
@@ -24,6 +29,36 @@ import Testing
                 """,
                 "copies.map(e => [e instanceof Error, Object.getPrototypeOf(e).name, e.name, e.message, e.extra].join(':'))",
                 "true:RangeError:RangeError:a:,true:Error:Error:b:,true:Error:Error::"
+            ),
+            (
+                "const names = Object.getPrototypeOf(Window.prototype);",
+                """
+                [Object.getPrototypeOf(window) === Window.prototype, Object.prototype.toString.call(names),
+                  Object.getPrototypeOf(names) === EventTarget.prototype]
+                """,
+                "true,[object WindowProperties],true"
+            ),
+            (
+                """
+                const input = (type, value, extra = {}) =>
+                  Object.assign(document.createElement('input'), {type, ...extra, value});
+                const read = (type, value) => input(type, value).valueAsNumber;
+                const write = (type, number) =>
+                  { const node = input(type, ''); node.valueAsNumber = number; return node.value; };
+                const day = input('date', '2024-02-28'); day.stepUp(2);
+                const clock = input('time', '10:00', {step: '90'}); clock.stepDown();
+                const dated = input('week', ''); dated.valueAsDate = new Date(Date.UTC(2021, 0, 3));
+                const count = input('number', '5', {min: '0', max: '9', step: '3'}); count.stepUp(); count.stepUp();
+                """,
+                """
+                [read('date', '1970-01-02'), read('month', '1971-02'), read('week', '1970-W01'),
+                  read('time', '00:01:00.5'), read('datetime-local', '1970-01-01T01:00'), read('date', ''),
+                  write('date', 951782400000), write('month', -1), write('time', 3661000), write('date', NaN),
+                  day.value, clock.value, dated.value, count.value, day.valueAsDate.toISOString(),
+                  input('datetime-local', '2020-01-01T00:00').valueAsDate].join('|')
+                """,
+                "86400000|13|-259200000|60500|3600000|NaN|2000-02-29|1969-12|01:01:01||2024-03-01|09:58:30|"
+                    + "2020-W53|9|2024-03-01T00:00:00.000Z|"
             ),
             (
                 """

@@ -108,7 +108,7 @@ extension ScriptBridge {
                 window.defineThrowingAccessor(
                     name,
                     getter: { [weak clientGeometry] in
-                        .number(clientGeometry?.viewport.map(value) ?? fallback)
+                        .number(clientGeometry?.resolveViewport().map(value) ?? fallback)
                     },
                     setter: { [weak context] value in context?.setGlobal(name, value: value) }
                 )

@@ -11,6 +11,8 @@ final class NodeInterfaces {
     private let shadowRoot: JSObject
     private let document: JSObject
     private let xmlDocument: JSObject
+    /// Engines keep the older interface for HTML documents. HTML §3.1.1 makes it an alias.
+    private let htmlDocument: JSObject
     private let element: JSObject
     let html: JSObject
     let unknownHTML: JSObject
@@ -93,8 +95,7 @@ final class NodeInterfaces {
             )
         }
         document = documentInterface.prototype
-        // HTML §3.1.1 keeps the older name for the same interface.
-        context.installGlobalAlias("HTMLDocument", for: document)
+        htmlDocument = context.installHostInterface("HTMLDocument", inheriting: document)
         bridge.installDocumentForms(documentInterface)
         bridge.installDocumentScripts(documentInterface)
         bridge.installDocumentPrototype(documentInterface)
@@ -283,7 +284,8 @@ final class NodeInterfaces {
 
     func prototype(for node: Node, htmlInterface: WebInterface?) -> JSObject {
         switch node.tag {
-        case "#document": node.usesXMLDocumentInterface ? xmlDocument : document
+        case "#document":
+            node.usesXMLDocumentInterface ? xmlDocument : node.isHTMLDocument ? htmlDocument : document
         case "#doctype": documentType
         case "#document-fragment": node.shadowOptions == nil ? documentFragment : shadowRoot
         case "#text": text

@@ -20,10 +20,12 @@ private final class InitialWindowEvents: ScriptEventTarget {
 
 /// A local view is never a reference to the other interpreter's global. Recheck
 /// access on every operation, including calls through a previously saved method.
-private final class WindowProxy {
+final class WindowProxy {
     private weak var bridge: ScriptBridge?
     private weak var target: WindowIdentity?
-    private weak var object: JSObject?
+    private(set) weak var object: JSObject?
+    /// Set once the frame is gone, when its last same-origin document stays readable.
+    var hold: RealmHold?
     private weak var lastDocument: WindowDocument?
     private var exceptions: JSHostExceptionType?
     private weak var fetchDocument: WindowDocument?
@@ -63,9 +65,20 @@ private final class WindowProxy {
     }
 
     private var accessibleDocument: WindowDocument? {
-        guard let bridge, let document = destination, document.origin == bridge.windowDocument.origin
+        guard let bridge, let document = destination ?? hold?.page?.windowDocument,
+            document.origin == bridge.windowDocument.origin
         else { return nil }
         return document
+    }
+
+    private func page(showing document: WindowDocument) -> Page? {
+        if let page = hold?.page, page.windowDocument === document { return page }
+        return bridge?.frames?.resolve(document)
+    }
+
+    private func realm(of document: WindowDocument) throws -> ScriptBridge? {
+        if let page = hold?.page, page.windowDocument === document { return page.windowRealm }
+        return try bridge?.frames?.realm(for: document)
     }
 
     private func fetchMethod(for document: WindowDocument, in bridge: ScriptBridge) -> JSObject {
@@ -94,6 +107,8 @@ private final class WindowProxy {
         guard let bridge, accessibleDocument === document else {
             throw JSHostException("SecurityError", "Inactive window location")
         }
+        // HTML §7.2.4. The location of a removed frame has no document to navigate.
+        guard destination != nil else { return }
         let address = try bridge.context.string(value)
         guard let url = try WindowOpenRequest.resolve(address, from: bridge) else { return }
         // String conversion can detach or navigate the window.
@@ -108,9 +123,15 @@ private final class WindowProxy {
         let context = bridge.context
         let object = context.makeHostObject(prototype: bridge.locationPrototype)
         let current: () throws -> LocationComponents = { [weak self, weak document] in
-            guard let self, let document, accessibleDocument === document,
-                let url = document.currentURL
-            else { throw JSHostException("SecurityError", "Inactive window location") }
+            guard let self, let document, accessibleDocument === document else {
+                throw JSHostException("SecurityError", "Inactive window location")
+            }
+            guard destination != nil else {
+                return LocationComponents(URL(string: "about:blank")!, initialHref: "about:blank")
+            }
+            guard let url = document.currentURL else {
+                throw JSHostException("SecurityError", "Inactive window location")
+            }
             return LocationComponents(url, initialHref: document.initialHref)
         }
         let change: (JSValue, Bool) throws -> Void = { [weak self, weak document] value, replace in
@@ -128,7 +149,7 @@ private final class WindowProxy {
             object.defineThrowingAccessor(name) { .string(try current()[keyPath: field]) }
         }
         let ancestors = bridge.stringLists.make(
-            { [weak document] in document?.ancestorOrigins ?? [] },
+            { [weak self, weak document] in self?.destination == nil ? [] : document?.ancestorOrigins ?? [] },
             in: context
         )
         object.defineThrowingAccessor("ancestorOrigins") {
@@ -181,9 +202,9 @@ private final class WindowProxy {
                 guard let document = self.accessibleDocument else { return keys }
                 keys += local
                 if self.object?.hostState is InitialWindowEvents { keys += initial }
-                if let frames = self.bridge?.frames, frames.resolve(document) != nil {
+                if self.page(showing: document) != nil {
                     keys += ["document", "frameElement"]
-                    if let source = try frames.realm(for: document) {
+                    if let source = try self.realm(of: document) {
                         keys += source.context.globalPropertyNames
                     }
                 }
@@ -206,9 +227,9 @@ private final class WindowProxy {
                 {
                     return true
                 }
-                guard let frames = self.bridge?.frames, frames.resolve(document) != nil else { return false }
+                guard self.page(showing: document) != nil else { return false }
                 if key == "document" || key == "frameElement" { return true }
-                guard let source = try frames.realm(for: document) else { return false }
+                guard let source = try self.realm(of: document) else { return false }
                 return try source.context.hasProperty(key, of: .object(source.window))
             },
             read: { key in
@@ -243,9 +264,9 @@ private final class WindowProxy {
                     switch key {
                     case "location": return .object(self.locationObject(for: document, in: bridge))
                     case "document":
-                        guard let page = bridge.frames?.resolve(document) else { return nil }
+                        guard let page = self.page(showing: document) else { return nil }
                         return bridge.wrapFrameDocument(page)
-                    case "frameElement": return bridge.wrap(bridge.frames?.resolve(document)?.frameElement)
+                    case "frameElement": return bridge.wrap(self.page(showing: document)?.frameElement)
                     case _ where self.object?.hostState is InitialWindowEvents && initial.contains(key):
                         guard let events = self.object?.hostState as? InitialWindowEvents else { return nil }
                         if key == "onload" { return events.listeners.handler("load", on: events.target) }
@@ -255,7 +276,7 @@ private final class WindowProxy {
                         return self.exceptionType(for: document).map { .object($0.constructor) }
                     case "origin": return .string(document.origin.serialized)
                     default:
-                        guard let source = try bridge.frames?.realm(for: document) else { return nil }
+                        guard let source = try self.realm(of: document) else { return nil }
                         return try bridge.readGlobal(key, from: source)
                     }
                 }
@@ -276,12 +297,24 @@ private final class WindowProxy {
                     "frameElement":
                     return false
                 default:
-                    guard let bridge, let source = try bridge.frames?.realm(for: document) else {
+                    guard let bridge, let source = try realm(of: document) else {
                         return false
                     }
                     return try bridge.writeGlobal(key, to: source, value: value)
                 }
                 return true
+            },
+            base: { [self] key in
+                if let key,
+                    shared.contains(key) || local.contains(key) || JSObject.arrayIndex(key) != nil
+                        || ["document", "frameElement"].contains(key)
+                        || (object?.hostState is InitialWindowEvents && initial.contains(key))
+                {
+                    return nil
+                }
+                guard let bridge, let document = accessibleDocument, let source = try realm(of: document)
+                else { return nil }
+                return try bridge.globalView(of: source)
             }
         )
         if let bridge, accessibleDocument?.initialHref != nil {
@@ -315,10 +348,19 @@ extension ScriptBridge {
     func proxy(for identity: WindowIdentity) throws -> JSValue {
         if identity === windowDocument.window { return .object(window) }
         if let cached = windowProxies.object(forKey: identity) { return .object(cached) }
-        let object = try WindowProxy(bridge: self, target: identity).make(in: context)
+        if let object = windowViews.object(forKey: identity)?.object { return .object(object) }
+        let view = WindowProxy(bridge: self, target: identity)
+        let object = try view.make(in: context)
+        windowViews.setObject(view, forKey: identity)
         Self.windowProxyMarker[object] = .boolean(true)
         windowProxies.setObject(object, forKey: identity)
         return .object(object)
+    }
+
+    /// Forgets the window of a removed frame, and returns its proxy if a script still has it.
+    func releaseProxy(for identity: WindowIdentity) -> WindowProxy? {
+        windowProxies.removeObject(forKey: identity)
+        return windowViews.object(forKey: identity)
     }
 
     static func isWindowProxy(_ object: JSObject) -> Bool {

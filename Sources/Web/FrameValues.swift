@@ -1,20 +1,28 @@
 import DOM
 import JavaScript
 
+/// Keeps the document of a removed frame alive for the scripts that still refer to it.
+/// Every view of a realm shares one hold, so losing the last view releases the document.
+final class RealmHold {
+    var page: Page?
+}
+
 /// A view belongs to one document, even when its WindowProxy survives a navigation.
 private final class FrameObject {
     weak var owner: ScriptBridge?
     weak var local: ScriptBridge?
     let value: JSObject
+    private let hold: RealmHold
 
     init(_ value: JSObject, in owner: ScriptBridge, viewedBy local: ScriptBridge) {
         self.owner = owner
         self.local = local
         self.value = value
+        hold = owner.shareHold()
     }
 
     func realms() throws -> (local: ScriptBridge, owner: ScriptBridge) {
-        guard let local, let owner, local.frames?.resolve(owner.windowDocument)?.windowRealm === owner
+        guard let local, let owner, local.canReach(owner)
         else { throw JSHostException("SecurityError", "Inactive frame document") }
         return (local, owner)
     }
@@ -30,6 +38,23 @@ extension ScriptTrustedTypes {
 }
 
 extension ScriptBridge {
+    func shareHold() -> RealmHold {
+        if let hold { return hold }
+        let hold = RealmHold()
+        self.hold = hold
+        return hold
+    }
+
+    /// Whether scripts here can use the objects of another realm. The two belong to one frame
+    /// tree, or a removed frame separated them after they had access to each other.
+    fileprivate func canReach(_ other: ScriptBridge) -> Bool {
+        guard isDetached || other.isDetached else {
+            return frames?.resolve(other.windowDocument)?.windowRealm === other
+        }
+        return windowDocument.origin == other.windowDocument.origin
+            && [self, other].allSatisfy { $0.isDetached || !$0.isClosed }
+    }
+
     func readGlobal(_ key: String, from source: ScriptBridge) throws -> JSValue? {
         let context = source.context
         let global = JSValue.object(source.window)
@@ -54,7 +79,7 @@ extension ScriptBridge {
     /// wrappers, and forward ordinary objects without copying or moving them.
     private func importValue(_ value: JSValue, from source: ScriptBridge) throws -> JSValue {
         guard case .object(let object) = value, source !== self else { return value }
-        guard frames?.resolve(source.windowDocument)?.windowRealm === source else {
+        guard canReach(source) else {
             throw JSHostException("SecurityError", "Inactive frame document")
         }
         if object === source.window { return try proxy(for: source.windowDocument.window) }
@@ -71,7 +96,16 @@ extension ScriptBridge {
             }
             return wrap(node)
         }
-        if let cached = frameObjects.object(forKey: object) { return .object(cached) }
+        return .object(try view(of: object, in: source))
+    }
+
+    /// The global object itself. Scripts see its WindowProxy instead.
+    func globalView(of source: ScriptBridge) throws -> JSObject {
+        try view(of: source.window, in: source)
+    }
+
+    private func view(of object: JSObject, in source: ScriptBridge) throws -> JSObject {
+        if let cached = frameObjects.object(forKey: object) { return cached }
         let view = FrameObject(object, in: source, viewedBy: self)
         let proxy = try context.makeRealmProxy(
             for: object,
@@ -87,6 +121,6 @@ extension ScriptBridge {
         )
         proxy.hostState = view
         frameObjects.setObject(proxy, forKey: object)
-        return .object(proxy)
+        return proxy
     }
 }
