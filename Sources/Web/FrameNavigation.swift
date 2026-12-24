@@ -71,6 +71,8 @@ final class FrameNavigation {
         enum Transfer: Sendable {
             case download(Download)
             case blocked
+            /// A filter list blocked the document.
+            case filtered
         }
 
         let image: Response?
@@ -170,6 +172,12 @@ final class FrameNavigation {
                     src: declaredSource,
                     sandboxed: context.sandboxedOrigin
                 )
+                var network = DocumentNetwork(
+                    navigation: policy.network?.navigation,
+                    hints: hints,
+                    parentConsole: policy.network?.console
+                )
+                network.filter = policy.network?.filter?.nested(response.url)
                 try await child.prepare(
                     response: response,
                     inheritedPolicy: inheritedPolicy,
@@ -177,11 +185,7 @@ final class FrameNavigation {
                     session: session,
                     viewport: viewport,
                     screen: screen,
-                    network: DocumentNetwork(
-                        navigation: policy.network?.navigation,
-                        hints: hints,
-                        parentConsole: policy.network?.console
-                    ),
+                    network: network,
                     timeOrigin: timeOrigin,
                     now: now
                 )
@@ -283,6 +287,8 @@ final class FrameNavigation {
             }
             do {
                 prepared = try await load()
+            } catch is ContentBlocked where !policy.followsLink {
+                prepared = Prepared(transfer: .filtered)
             } catch {
                 prepared =
                     policy.followsLink && !Task.isCancelled ? try? await errorDocument(for: error) : nil

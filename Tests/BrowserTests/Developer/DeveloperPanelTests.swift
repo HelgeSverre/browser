@@ -1004,7 +1004,7 @@ extension ViewportTests {
                 == [
                     "Full Screen Video", "", "Show Console", "Dock Console at the Side", "Clear Console",
                     "Allow JavaScript from Apple Events",
-                    "", "Site Settings…", "Zoom In", "Zoom Out",
+                    "", "Site Settings…", "Block Ads on This Site", "Zoom In", "Zoom Out",
                     "Actual Size",
                 ]
         )

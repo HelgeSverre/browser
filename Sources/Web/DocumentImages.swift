@@ -387,6 +387,7 @@ final class DocumentImages {
         }
         selection.displayed = nil
         selection.state = success ? .available : .broken
+        if success { selection.node.hidingReasons.remove(.blockedContent) }
         if notify { deliveries.append(.event(selection, success ? "load" : "error")) }
         settlePendingDecodes(for: id, matching: selection, success: success)
         return selection

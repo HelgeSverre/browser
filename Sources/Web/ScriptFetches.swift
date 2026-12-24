@@ -466,7 +466,7 @@ final class ScriptFetches {
                 cacheMode: .default,
                 fetchMode: nil,
                 credentials: .include,
-                policy: policy.connectionPolicy(sameOriginOnly: false),
+                policy: policy.connectionPolicy(sameOriginOnly: false, type: .ping),
                 clientHints: policy.network?.clientHints,
                 inspector: inspector,
                 notifyChunks: false,

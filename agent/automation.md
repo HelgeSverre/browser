@@ -9,6 +9,7 @@ Browser exposes a zero-dependency, loopback-only automation server implementing 
 | `--remote-debugging-port=<port>` | Starts the loopback HTTP + WebSocket server on `<port>` (`0` selects an ephemeral port). Also accepts space-separated `--remote-debugging-port <port>`. |
 | `--remote-debugging-address=<host>` | Loopback bind address (`127.0.0.1`, `localhost`, or `::1`; non-loopback addresses are rejected). |
 | `--headless` / `--headless=new` | Runs `HeadlessBrowserHost` without creating AppKit windows or activating the app. |
+| `--ad-blocker[=on\|off]` | Turns the adblocker on or off for this launch. Without it the adblocker is off with `--headless`, with `--remote-debugging-port` and in a profile kept in memory, so that scripts see pages unchanged. `Page.setAdBlockingEnabled` changes it for every tab until Browser quits. |
 | `--window-size=<w>,<h>` | Sets the initial viewport dimensions in headless mode. |
 
 When started with `--remote-debugging-port`, Browser immediately prints and flushes both WebSocket endpoints to `stderr`:

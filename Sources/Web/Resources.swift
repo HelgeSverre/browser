@@ -1,5 +1,6 @@
 import Foundation
 import Networking
+import Synchronization
 
 /// Image aliases share a transfer only when they request the same variant.
 struct ImageResource<Address: Hashable & Sendable>: Hashable, Sendable {
@@ -68,16 +69,21 @@ struct Resources: Sendable {
     func fetchImages(
         _ references: Set<ImageResource<String>>,
         policy: ScriptPolicy
-    ) async throws -> [ImageResource<String>: Response] {
-        try await fetch(
-            references,
-            resolving: { source in
-                Self.resolve(source.address, relativeTo: base).map(source.resolved)
-            },
-            using: { [self] target in
-                try await image(target.address, policy: policy, imageWidth: target.width)
+    ) async throws -> (files: [ImageResource<String>: Response], blocked: Set<ImageResource<String>>) {
+        func resolve(_ source: ImageResource<String>) -> ImageResource<URL>? {
+            Self.resolve(source.address, relativeTo: base).map(source.resolved)
+        }
+        let blocked = Mutex<Set<ImageResource<URL>>>([])
+        let files = try await fetch(references, resolving: resolve) { [self] (target: ImageResource<URL>) in
+            do {
+                return try await image(target.address, policy: policy, imageWidth: target.width)
+            } catch let error as ContentBlocked {
+                blocked.withLock { _ = $0.insert(target) }
+                throw error
             }
-        )
+        }
+        let targets = blocked.withLock { $0 }
+        return (files, references.filter { resolve($0).map(targets.contains) == true })
     }
 
     private func fetch<Reference: Hashable & Comparable, Target: Hashable & Sendable>(

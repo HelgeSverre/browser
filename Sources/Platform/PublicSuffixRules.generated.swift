@@ -3,7 +3,7 @@
 // SHA-256: be3c5efd9195a1085de3e1520363d0bce8908752a69790d561fd90a7833f78c6
 // Generator: agent/specs/public-suffix/generate.swift
 
-enum PublicSuffixRules {
+package enum PublicSuffixRules {
     private static func ruleSet(_ source: String) -> Set<String> {
         Set(source.split(separator: "\n").map(String.init))
     }

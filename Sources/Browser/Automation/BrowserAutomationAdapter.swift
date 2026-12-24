@@ -1230,6 +1230,10 @@ actor BrowserAutomationAdapter: AutomationBackend {
         }
     }
 
+    func setAdBlockingEnabled(_ isEnabled: Bool) async throws {
+        await MainActor.run { [browser] in browser?.adBlocker.setOverride(isEnabled) }
+    }
+
     func cancelDownload(_ id: String) async throws {
         try await MainActor.run { [browser] in
             guard let id = UUID(uuidString: id), let downloads = browser?.downloads,

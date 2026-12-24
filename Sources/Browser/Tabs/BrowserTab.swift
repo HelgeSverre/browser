@@ -101,6 +101,8 @@ final class BrowserTab: Hashable {
 
     /// How the document shown arrived, if a Gemini server sent it.
     private(set) var gemini: GeminiVisit?
+    /// What the adblocker stopped on the document shown.
+    private(set) var blockedRequests: BlockedRequests?
     /// What the user has to decide before the page can load. The window takes it when it asks.
     private var serverQuestion: ServerQuestion?
 
@@ -496,6 +498,7 @@ final class BrowserTab: Hashable {
     private func commit(_ document: Content.Navigation, requested: String?, focusPage: Bool = false) {
         history = document.history
         gemini = document.gemini
+        blockedRequests = document.blockedRequests
         // Answers for one visit and granted outputs end when the tab leaves the origin. A navigation
         // within the document keeps what that document asked for.
         if document.console !== documentConsole {
@@ -663,11 +666,17 @@ final class BrowserTab: Hashable {
                 if addressText == pendingAddress { revertAddress() }
             } catch {
                 guard let self, !Task.isCancelled else { return }
+                if let blocked = error as? ContentBlocked, blocked.closesWindow {
+                    dismissPreview()
+                    host?.close(self)
+                    return
+                }
                 keepPage(after: error)
                 switch error {
                 case let change as ServerCertificateChanged: ask(.changedCertificate(change))
                 case let exposure as IdentityWouldBeExposed: ask(.exposedIdentity(exposure))
                 case let request as LoginRequired: ask(.login(request))
+                case let blocked as ContentBlocked: ask(.blocked(blocked))
                 default: break
                 }
                 if let current, addressText == pendingAddress {

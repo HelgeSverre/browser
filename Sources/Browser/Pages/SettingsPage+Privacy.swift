@@ -65,7 +65,7 @@ extension SettingsPage {
                 name,
                 help: title,
                 identifier: "setting-remembered-\(index)",
-                control: RememberedControls(menu, forget),
+                control: RemovableControl(menu, remove: forget),
                 keyView: menu,
                 also: [forget]
             ) { [permissions] _ in
@@ -77,45 +77,51 @@ extension SettingsPage {
     }
 }
 
-/// The answer selector and the forget button of one remembered site. Assistive technology meets the
-/// two controls, and the selector carries the row's identifier.
+/// The control of a row that can be removed, and the button that removes it. Assistive technology meets
+/// the two controls, and the first carries the row's identifier.
 @MainActor
-private final class RememberedControls: NSView {
-    private let answer: Dropdown
-    private let forget: IconButton
+final class RemovableControl: NSView {
+    private let control: NSView
+    private let remove: IconButton
 
-    init(_ menu: Dropdown, _ forget: IconButton) {
-        answer = menu
-        self.forget = forget
+    init(_ control: NSView, remove: IconButton) {
+        self.control = control
+        self.remove = remove
         super.init(frame: .zero)
-        addSubview(answer)
-        addSubview(forget)
+        addSubview(control)
+        addSubview(remove)
     }
 
     required init?(coder: NSCoder) { nil }
 
     override var isFlipped: Bool { true }
     override var intrinsicContentSize: NSSize {
-        let menu = answer.intrinsicContentSize
-        let side = forget.intrinsicContentSize.width
-        return NSSize(width: menu.width + Space.x8 + side, height: max(menu.height, side))
+        let first = control.intrinsicContentSize
+        let side = remove.intrinsicContentSize.width
+        return NSSize(width: first.width + Space.x8 + side, height: max(first.height, side))
     }
     override var fittingSize: NSSize { intrinsicContentSize }
 
     override func layout() {
         super.layout()
-        let size = forget.intrinsicContentSize
-        forget.frame = NSRect(
+        let size = remove.intrinsicContentSize
+        remove.frame = NSRect(
             x: bounds.width - size.width,
             y: ((bounds.height - size.height) / 2).rounded(),
             width: size.width,
             height: size.height
         )
-        answer.frame = NSRect(x: 0, y: 0, width: forget.frame.minX - Space.x8, height: bounds.height)
+        let height = control.intrinsicContentSize.height
+        control.frame = NSRect(
+            x: 0,
+            y: ((bounds.height - height) / 2).rounded(),
+            width: remove.frame.minX - Space.x8,
+            height: height
+        )
     }
 
     override func setAccessibilityIdentifier(_ identifier: String?) {
-        answer.setAccessibilityIdentifier(identifier)
+        control.setAccessibilityIdentifier(identifier)
     }
-    override func accessibilityIdentifier() -> String { answer.accessibilityIdentifier() }
+    override func accessibilityIdentifier() -> String { control.accessibilityIdentifier() }
 }

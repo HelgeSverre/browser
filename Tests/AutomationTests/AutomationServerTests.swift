@@ -455,6 +455,8 @@ private actor MockAutomationBackend: AutomationBackend {
         self.targets = initialTargets
     }
 
+    func setAdBlockingEnabled(_ isEnabled: Bool) async throws {}
+
     func setDownloadBehavior(_ behavior: AutomationDownloadBehavior?, userContextId: String?) async throws {}
 
     func cancelDownload(_ id: String) async throws {}

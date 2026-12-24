@@ -8,6 +8,7 @@ enum MenuCommands {
         about + Browser.commands + BrowserWindow.commands + BrowserWindow.videoCommands
         + BrowserWindow.developerCommands + Browser.scriptingCommands
         + BrowserWindow.permissionCommands
+        + BrowserWindow.adBlockerCommands
         + BrowserWindow.bookmarkCommands
         + BrowserWindow.favoriteCommands
         + BrowserWindow.tabCommands

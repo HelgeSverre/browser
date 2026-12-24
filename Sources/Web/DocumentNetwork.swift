@@ -9,6 +9,8 @@ struct DocumentNetwork: Sendable {
     let navigation: NetworkLog.Navigation?
     var timing: NavigationTiming?
     let console: PageConsole
+    /// How the content blocker sees this document's requests.
+    var filter: FilterContext?
     private final class Settings: Sendable {
         let hints: Mutex<ClientHintContext>
         init(_ hints: ClientHintContext) { self.hints = Mutex(hints) }
@@ -32,6 +34,7 @@ struct DocumentNetwork: Sendable {
     func nested() -> Self {
         var copy = Self(navigation: navigation, hints: clientHints, parentConsole: console)
         copy.timing = timing
+        copy.filter = filter
         return copy
     }
 

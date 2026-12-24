@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import ConformanceSupport
 import Interface
 import Networking
 import Profile
@@ -16,6 +17,19 @@ extension ViewportTests {
         settings store: Store<Settings>,
         permissions: Store<SitePermissions> = UserProfile().permissions,
         credentials: any CredentialStoreBackend = UserProfile().credentials,
+        adBlocker: AdBlocker = AdBlocker(
+            profile: UserProfile(),
+            catalogue: [
+                CatalogueList("first", "First", "Ads", "https://lists.example/first.txt"),
+                CatalogueList(
+                    "second",
+                    "Second",
+                    "Trackers",
+                    "https://lists.example/second.txt",
+                    isOnByDefault: false
+                ),
+            ]
+        ),
         links: LinkHandler = LinkHandler(opens: { _ in false }, request: { _ in }, isAvailable: true),
         width: CGFloat = 1280,
         show: @escaping @MainActor (InternalPage) -> Void = { _ in }
@@ -37,6 +51,7 @@ extension ViewportTests {
             permissions: permissions,
             credentials: credentials,
             history: history,
+            adBlocker: adBlocker,
             show: show
         )
         let page = try #require(made as? SettingsPage)
@@ -57,7 +72,8 @@ extension ViewportTests {
             settings: store,
             permissions: UserProfile().permissions,
             credentials: UserProfile().credentials,
-            history: window.history
+            history: window.history,
+            adBlocker: window.adBlocker
         ) { [weak tab] in
             tab?.show($0)
         }
@@ -342,7 +358,8 @@ extension ViewportTests {
             (.tabs, kVK_RightArrow, .bookmarks), (.bookmarks, kVK_DownArrow, .search),
             (.bookmarks, kVK_RightArrow, .search), (.search, kVK_UpArrow, .bookmarks),
             (.search, kVK_DownArrow, .privacy), (.privacy, kVK_UpArrow, .search),
-            (.privacy, kVK_RightArrow, .history), (.history, kVK_UpArrow, .privacy),
+            (.privacy, kVK_RightArrow, .adBlocker), (.adBlocker, kVK_UpArrow, .privacy),
+            (.adBlocker, kVK_RightArrow, .history), (.history, kVK_UpArrow, .adBlocker),
             (.history, kVK_RightArrow, .downloads), (.downloads, kVK_LeftArrow, .history),
             (.downloads, kVK_RightArrow, .advanced), (.advanced, kVK_UpArrow, .downloads),
             (.advanced, kVK_RightArrow, nil), (.advanced, kVK_DownArrow, nil),
@@ -384,6 +401,71 @@ extension ViewportTests {
         #expect(try value("setting-group-labels", in: page) == "0")
     }
 
+    @Test func listsAndSitesAreChosenOnThePage() async throws {
+        let adBlocker = AdBlocker(
+            profile: UserProfile(),
+            catalogue: [CatalogueList("first", "First", "Ads", "https://lists.example/first.txt")]
+        )
+        let (page, window) = try hostedPage(
+            .adBlocker,
+            settings: UserProfile().settings,
+            adBlocker: adBlocker
+        )
+        try press("setting-filter-list-first", in: page)
+        #expect(adBlocker.choices.value.lists == ["first": false])
+        try press("setting-filter-list-first", in: page)
+        #expect(adBlocker.choices.value.lists.isEmpty)
+        try press("setting-ad-blocker", in: page)
+        #expect(!adBlocker.choices.value.isEnabled)
+
+        #expect(adBlocker.add("http://lists.example/own.txt") != nil)
+        #expect(adBlocker.add("https://lists.example/first.txt") != nil)
+        #expect(adBlocker.add("https://lists.example/own.txt") == nil)
+        #expect(adBlocker.add("https://lists.example/own.txt") != nil)
+        page.layoutSubtreeIfNeeded()
+        let added = try #require(adBlocker.choices.value.addedLists.first)
+        try press("setting-added-list-0", in: page)
+        #expect(!adBlocker.isUsed(added))
+        #expect(adBlocker.choices.value.addedLists == [added])
+        try press("setting-added-list-0-remove", in: page)
+        #expect(adBlocker.choices.value.addedLists.isEmpty)
+        #expect(adBlocker.add(added.absoluteString) == nil)
+        #expect(adBlocker.isUsed(added), "A list added again starts on")
+        adBlocker.remove(added)
+
+        adBlocker.setBlocks(false, on: "site.example")
+        try press("setting-allowed-site-0", in: page)
+        #expect(adBlocker.choices.value.allowedSites.isEmpty)
+
+        page.editFilters = { rules, _, answer in answer(rules + "||own.example^") }
+        try press("setting-my-filters", in: page)
+        let help = { (row: String) in (try self.element(row, in: page) as? SettingsRow)?.help }
+        await eventually { (try? help("setting-my-filters-row")) == "1 rule of your own." }
+        #expect(try help("setting-my-filters-row") == "1 rule of your own.")
+        #expect(await adBlocker.userRules == "||own.example^")
+        withExtendedLifetime(window) {}
+    }
+
+    @Test func anAddedListTakesItsNameOnceItIsDownloaded() async throws {
+        try await withLoopbackServer(reply: { _, _, _ in
+            ("200 OK\r\nContent-Type: text/plain", "! Title: Example list\n||ads.example^")
+        }) { server in
+            let adBlocker = AdBlocker(profile: UserProfile(), catalogue: [])
+            let (page, window) = try hostedPage(
+                .adBlocker,
+                settings: UserProfile().settings,
+                adBlocker: adBlocker
+            )
+            #expect(adBlocker.add(server.absoluteString) == nil)
+            let title = { (try? self.element("setting-added-list-0-row", in: page) as? SettingsRow)?.title }
+            #expect(title() == server.absoluteString)
+            adBlocker.start()
+            await eventually { title() == "Example list" }
+            #expect(title() == "Example list")
+            withExtendedLifetime(window) {}
+        }
+    }
+
     @Test(arguments: InternalPage.SettingsSection.allCases)
     func assistiveTechnologyMeetsTheSectionsThenEachSettingUnderItsGroup(
         section: InternalPage.SettingsSection
@@ -397,9 +479,10 @@ extension ViewportTests {
             "  RadioButton settings-nav-bookmarks 'Bookmarks' = \(selected[2])",
             "  RadioButton settings-nav-search 'Search' = \(selected[3])",
             "  RadioButton settings-nav-privacy 'Privacy' = \(selected[4])",
-            "  RadioButton settings-nav-history 'History' = \(selected[5])",
-            "  RadioButton settings-nav-downloads 'Downloads' = \(selected[6])",
-            "  RadioButton settings-nav-advanced 'Advanced' = \(selected[7])",
+            "  RadioButton settings-nav-ad-blocker 'Adblocker' = \(selected[5])",
+            "  RadioButton settings-nav-history 'History' = \(selected[6])",
+            "  RadioButton settings-nav-downloads 'Downloads' = \(selected[7])",
+            "  RadioButton settings-nav-advanced 'Advanced' = \(selected[8])",
             "ScrollArea settings-content '\(section.title)'",
             "  StaticText settings-title = \(section.title)",
         ]
@@ -490,6 +573,31 @@ extension ViewportTests {
                     // The section is taller than the window.
                     "  ScrollBar settings-scroll-bar 'Vertical scroll bar' = 0",
                 ]
+            case .adBlocker:
+                [
+                    "  StaticText settings-group-blocking-heading 'Blocking' = Blocking",
+                    "  Group settings-group-blocking 'Blocking'",
+                    "    Group setting-ad-blocker-row 'Block ads and trackers'",
+                    "      CheckBox/Switch setting-ad-blocker 'Block ads and trackers' = 1",
+                    "    Group setting-ad-blocker-update-row 'Updates'",
+                    "      Button setting-ad-blocker-update 'Update Now'",
+                    "  StaticText settings-group-filter-lists-heading 'Filter lists' = Filter lists",
+                    "  Group settings-group-filter-lists 'Filter lists'",
+                    "    Group setting-filter-list-first-row 'First'",
+                    "      CheckBox/Switch setting-filter-list-first 'First' = 1",
+                    "    Group setting-filter-list-second-row 'Second'",
+                    "      CheckBox/Switch setting-filter-list-second 'Second' = 0",
+                    "    Group setting-add-filter-list-row 'Add a list'",
+                    "      TextField setting-add-filter-list 'Add a list' = ",
+                    "  StaticText settings-group-my-filters-heading 'My filters' = My filters",
+                    "  Group settings-group-my-filters 'My filters'",
+                    "    Group setting-my-filters-row 'Rules'",
+                    "      Button setting-my-filters 'Edit…'",
+                    "  StaticText settings-group-sites-where-ads-are-allowed-heading "
+                        + "'Sites where ads are allowed' = Sites where ads are allowed",
+                    "  Group settings-group-sites-where-ads-are-allowed 'Sites where ads are allowed'",
+                    "    Group setting-allowed-site-none-row 'No sites'",
+                ]
             case .history:
                 [
                     "  StaticText settings-group-saved-visits-heading 'Saved visits' = Saved visits",
@@ -571,6 +679,12 @@ extension ViewportTests {
                     "setting-permission-location", "setting-permission-notifications",
                     "setting-permission-clipboard-read", "setting-user-agent", "setting-user-agent-text",
                     "setting-gemini-proxy",
+                ]
+            case .adBlocker:
+                // Nothing can be updated while the ad blocker is not running.
+                [
+                    "setting-ad-blocker", "setting-filter-list-first", "setting-filter-list-second",
+                    "setting-add-filter-list", "setting-my-filters",
                 ]
             case .history: ["setting-clear-history"]
             case .downloads: ["setting-download-folder"]
