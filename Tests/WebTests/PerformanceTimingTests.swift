@@ -109,7 +109,11 @@ import Testing
                 fields.every(name => Number.isInteger(timing[name]) &&
                   ((nav[name] === 0 && timing[name] === 0) || timing[name] === epoch(nav[name]))) &&
                 fields.every(name => snapshot[name] === timing[name]) &&
-                snapshot.navigationStart === timing.navigationStart && timingBrand)
+                snapshot.navigationStart === timing.navigationStart && timingBrand &&
+                performance.navigation instanceof PerformanceNavigation &&
+                performance.navigation === performance.navigation &&
+                performance.navigation.type === PerformanceNavigation.TYPE_NAVIGATE &&
+                performance.navigation.toJSON().redirectCount === nav.redirectCount)
               document.title = "legacy-timing";
             """,
             in: page.console,
