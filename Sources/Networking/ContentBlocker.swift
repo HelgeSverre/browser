@@ -1,4 +1,4 @@
-package import ContentBlocking
+import ContentBlocking
 import Foundation
 import Platform
 import Synchronization

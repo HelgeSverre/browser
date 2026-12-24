@@ -166,7 +166,10 @@ let package = Package(
             dependencies: ["WebAssemblyBindings", "WebAssembly", "JavaScript"]
         ),
         .testTarget(name: "ContentBlockingTests", dependencies: ["ContentBlocking"]),
-        .testTarget(name: "NetworkingTests", dependencies: ["Networking", "ConformanceSupport"]),
+        .testTarget(
+            name: "NetworkingTests",
+            dependencies: ["Networking", "ContentBlocking", "ConformanceSupport"]
+        ),
         .testTarget(name: "WebRTCTests", dependencies: ["WebRTC", "Platform", "VP8"]),
         .testTarget(name: "RenderingTests", dependencies: ["Rendering", "Graphics", "Layout", "HTML"]),
         .testTarget(name: "LayoutTests", dependencies: ["Layout", "Graphics", "CSS", "HTML", "DOM"]),
