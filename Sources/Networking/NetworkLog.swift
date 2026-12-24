@@ -294,6 +294,8 @@ public final class NetworkLog: Sendable {
                 case BrowserSessionError.policyRejected where url.user != nil || url.password != nil:
                     .blocked("URL credentials")
                 case BrowserSessionError.policyRejected: .blocked(policy)
+                case BrowserSessionError.contentBlocked(let rule):
+                    .blocked("Content blocker: \(rule.text) (\(rule.list))")
                 case BrowserSessionError.unsupportedScheme: .blocked("Unsupported scheme")
                 case BrowserSessionError.tooManyRedirects: .failed("Too many redirects")
                 case BrowserSessionError.responseTooLarge: .failed("Response too large")

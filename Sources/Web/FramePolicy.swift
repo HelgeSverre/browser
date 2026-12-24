@@ -154,7 +154,8 @@ struct FramePolicy: Sendable {
     var requestPolicy: ResourceRequestPolicy {
         ResourceRequestPolicy(
             checkRequest: { allowsNavigation(to: $0) },
-            checkResponse: { allowsNavigation(to: $0.url) && allowsEmbedding($0) }
+            checkResponse: { allowsNavigation(to: $0.url) && allowsEmbedding($0) },
+            filter: network?.filter
         )
     }
 

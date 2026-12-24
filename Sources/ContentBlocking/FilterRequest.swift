@@ -27,8 +27,10 @@ package struct FilterRequest: Sendable {
         self.method = method.lowercased()
         hostRange = range
         let isPage = !types.isDisjoint(with: FilterTypes.hiding.union(.document))
-        self.source = isPage ? FilterHost(bytes[range]) : source.flatMap(FilterHost.init)
-        self.top = isPage ? self.source : top.flatMap(FilterHost.init) ?? self.source
+        let tab = isPage ? FilterHost(bytes[range]) : top.flatMap(FilterHost.init)
+        // A document without a host, such as `about:blank`, belongs to its tab.
+        self.source = isPage ? tab : source.flatMap(FilterHost.init) ?? tab
+        self.top = tab ?? self.source
     }
 
     static func hostRange(in bytes: [UInt8]) -> Range<Int>? {

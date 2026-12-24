@@ -1,3 +1,4 @@
+import ContentBlocking
 import CryptoKit
 import DOM
 import Foundation
@@ -191,7 +192,8 @@ struct ScriptPolicy: Sendable {
                     $0.matchesNonce(nonce) || $0.allowsExternal(url, documentURL: documentURL)
                 }
             },
-            checkResponse: { cors || matchesCSPOrigin($0.url, documentURL) || allowsEmbedding($0) }
+            checkResponse: { cors || matchesCSPOrigin($0.url, documentURL) || allowsEmbedding($0) },
+            filter: network?.filter
         )
     }
 
@@ -229,7 +231,8 @@ struct ScriptPolicy: Sendable {
                 guard let type = response.mimeType else { return false }
                 return isVideo ? type.hasPrefix("video/") : type.hasPrefix("audio/")
             },
-            documentURL: documentURL
+            documentURL: documentURL,
+            filter: network?.filter
         )
     }
 
@@ -263,24 +266,31 @@ struct ScriptPolicy: Sendable {
                     }
                 }
                 return Self.javaScriptTypes.contains(response.mimeType ?? "")
-            }
+            },
+            filter: network?.filter
         )
     }
 
+    /// - Parameter type: How filter lists see the request. A beacon looks like any other fetch.
     func connectionPolicy(
         sameOriginOnly: Bool,
         webSocket: Bool = false,
-        noCORS: Bool = false
+        noCORS: Bool = false,
+        type: FilterTypes = .xmlhttprequest
     ) -> ResourceRequestPolicy {
         if noCORS && !opaqueOrigin {
             return resourcePolicy(connectionLists, cors: false)
         }
-        return ResourceRequestPolicy { url in
-            // Fetch derives the CORS client from a URL. Only the WebSocket
-            // transport can supply a separate opaque Origin at present.
-            (!opaqueOrigin || webSocket) && (!sameOriginOnly || matchesCSPOrigin(url, documentURL))
-                && connectionLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL) }
-        }
+        return ResourceRequestPolicy(
+            checkRequest: { url in
+                // Fetch derives the CORS client from a URL. Only the WebSocket
+                // transport can supply a separate opaque Origin at present.
+                (!opaqueOrigin || webSocket) && (!sameOriginOnly || matchesCSPOrigin(url, documentURL))
+                    && connectionLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL) }
+            },
+            checkResponse: { _ in true },
+            filter: network?.filter?.requesting(type)
+        )
     }
 
     func violatedConnectionPolicy(for url: URL, resolvedBlob: Bool = false) -> (
@@ -354,7 +364,8 @@ struct ScriptPolicy: Sendable {
                 guard !opaque || allowsEmbedding(response) else { return false }
                 guard (200..<300).contains(response.status) else { return true }
                 return Self.allowsScriptType(response, opaque: opaque)
-            }
+            },
+            filter: network?.filter
         )
     }
 

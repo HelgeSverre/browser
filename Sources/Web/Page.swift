@@ -1095,12 +1095,15 @@ public final class Page {
                 throw error
             }
         } else {
+            var requestPolicy =
+                options.auxiliary?.requestPolicy
+                ?? options.submission.map { submission in ResourceRequestPolicy { submission.allows($0) } }
+                ?? ResourceRequestPolicy { _ in true }
+            requestPolicy.filter = FilterContext(tab: url)
             response = try await session.navigate(
                 to: url,
                 source: source,
-                requestPolicy: options.auxiliary?.requestPolicy
-                    ?? options.submission.map { submission in ResourceRequestPolicy { submission.allows($0) }
-                    },
+                requestPolicy: requestPolicy,
                 downloadFolder: environment.downloadFolder,
                 inspector: inspector,
                 referrerPolicy: options.auxiliary?.referrerPolicy ?? options.submission?.referrerPolicy,
@@ -1245,6 +1248,9 @@ public final class Page {
     ) async throws {
         close()
         if windowDocument.window.embedder != nil { audio.muteUntilAttached() }
+        var filtered = network
+        filtered.filter = network.filter ?? FilterContext(tab: url)
+        let network = filtered
         documentNetwork = network
         documentReferrer = policies.referrer
         // Headless renders use the initial output canvas as a fixed virtual display.

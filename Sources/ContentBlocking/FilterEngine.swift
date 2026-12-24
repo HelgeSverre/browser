@@ -278,7 +278,11 @@ package final class FilterEngine: Sendable {
     }
 
     private func matches(_ rule: CompiledRule, _ match: inout RequestMatch) -> Bool {
-        guard !rule.types.isDisjoint(with: match.request.types) else { return false }
+        if rule.types.isDisjoint(with: match.request.types) {
+            // A rule for a whole host covers its pages too, although it names no type.
+            guard match.request.types == .document, rule.kind == .host, rule.types == .subresources
+            else { return false }
+        }
         if rule.party != .any, !match.hasParty(rule.party) { return false }
         guard rule.options >= 0 else { return matchesPattern(rule, nil, &match) }
         let options = options[Int(rule.options)]

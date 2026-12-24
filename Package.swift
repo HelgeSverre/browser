@@ -94,8 +94,8 @@ let package = Package(
         .target(
             name: "Web",
             dependencies: [
-                "DOM", "HTML", "CSS", "JavaScript", "WebAssemblyBindings", "Networking", "Layout", "Graphics",
-                "Platform", "WebRTC",
+                "DOM", "HTML", "CSS", "JavaScript", "WebAssemblyBindings", "ContentBlocking", "Networking",
+                "Layout", "Graphics", "Platform", "WebRTC",
             ]
         ),
         .target(
@@ -172,7 +172,10 @@ let package = Package(
         .testTarget(name: "LayoutTests", dependencies: ["Layout", "Graphics", "CSS", "HTML", "DOM"]),
         .testTarget(
             name: "WebTests",
-            dependencies: ["Web", "Layout", "Graphics", "HTML", "DOM", "Networking", "ConformanceSupport"]
+            dependencies: [
+                "Web", "ContentBlocking", "Layout", "Graphics", "HTML", "DOM", "Networking",
+                "ConformanceSupport",
+            ]
         ),
         .testTarget(name: "PixelTestTests", dependencies: ["PixelTest"]),
         // Reads the sources as text. Without dependencies it runs before anything else is built.
