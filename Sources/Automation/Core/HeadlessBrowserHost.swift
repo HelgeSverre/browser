@@ -268,7 +268,7 @@ public actor HeadlessBrowserHost: AutomationBackend {
     ) async throws -> AutomationTargetInfo {
         let contextId = userContextId ?? "default"
         guard let session = userContexts[contextId] else {
-            throw AutomationError.invalidParams("Unknown user context: \(contextId)")
+            throw AutomationError.userContextNotFound(contextId)
         }
         let targetId = "target-\(nextTargetID)"
         nextTargetID += 1
@@ -343,9 +343,10 @@ public actor HeadlessBrowserHost: AutomationBackend {
             throw AutomationError.invalidParams("Cannot remove default user context")
         }
         guard userContexts.removeValue(forKey: id) != nil else {
-            throw AutomationError.invalidParams("Unknown user context: \(id)")
+            throw AutomationError.userContextNotFound(id)
         }
         userContextOrder.removeAll { $0 == id }
+        try await downloads.setBehavior(nil, for: id)
         let ownedTargets = targetOrder.filter { targets[$0]?.userContextId == id }
         for targetId in ownedTargets {
             try? await closeTarget(targetId)
@@ -369,8 +370,14 @@ public actor HeadlessBrowserHost: AutomationBackend {
 
     // MARK: - Downloads
 
-    public func setDownloadBehavior(_ behavior: AutomationDownloadBehavior) async throws {
-        try await downloads.setBehavior(behavior)
+    public func setDownloadBehavior(
+        _ behavior: AutomationDownloadBehavior?,
+        userContextId: String?
+    ) async throws {
+        if let userContextId, behavior != nil, userContexts[userContextId] == nil {
+            throw AutomationError.userContextNotFound(userContextId)
+        }
+        try await downloads.setBehavior(behavior, for: userContextId)
     }
 
     public func cancelDownload(_ id: String) async throws { try await downloads.cancel(id) }
@@ -918,8 +925,8 @@ public actor HeadlessBrowserHost: AutomationBackend {
 
     private func resolveSession(for targetId: String?) throws -> BrowserSession {
         if let targetId {
-            let target = try requireTarget(targetId)
-            return target.session
+            if let context = userContexts[targetId] { return context }
+            return try requireTarget(targetId).session
         }
         if let defaultSession = userContexts["default"] {
             return defaultSession
@@ -990,11 +997,12 @@ private actor HeadlessTarget {
     private var scrollOffset: Double = 0
     private var windowBounds: AutomationWindowBounds
 
-    private var preferences = ClientHintPreferences(
+    private static let standardPreferences = ClientHintPreferences(
         dark: false,
         reducedMotion: false,
         reducedTransparency: false
     )
+    private var preferences = standardPreferences
     private var emulatedMediaType: String?
     private var userAgentOverride: String?
     private var acceptLanguageOverride: String?
@@ -1014,6 +1022,10 @@ private actor HeadlessTarget {
     private var nextChildFrameID = 1
 
     private var activeLoadTask: Task<Void, Error>?
+    private var arrivedPage: Page?
+    /// Navigations and a close that wait for their turn. A script must not hold them up with a
+    /// promise that never settles.
+    private var pendingReplacements = 0
     private var consoleTask: Task<Void, Never>?
     private var networkTask: Task<Void, Never>?
     /// Keeps documents live after automation has committed a navigation. A
@@ -1078,9 +1090,9 @@ private actor HeadlessTarget {
 
     func close() async {
         stopDocumentTaskPump()
-        await beginDocumentTask()
-        defer { endDocumentTask() }
         activeLoadTask?.cancel()
+        await beginReplacement()
+        defer { endDocumentTask() }
         activeLoadTask = nil
         consoleTask?.cancel()
         consoleTask = nil
@@ -1116,13 +1128,13 @@ private actor HeadlessTarget {
         }
 
         stopDocumentTaskPump()
-        await beginDocumentTask()
+        activeLoadTask?.cancel()
+        await beginReplacement()
         defer {
             endDocumentTask()
             signalDocumentTaskPump()
         }
         documentTaskPreloads = globalPreloads
-        activeLoadTask?.cancel()
         let loaderId = "loader-\(nextLoaderID)"
         nextLoaderID += 1
         eventBus.emit(
@@ -1145,7 +1157,7 @@ private actor HeadlessTarget {
             }
         let layoutViewport = LayoutViewport(size: viewport, scale: scale)
 
-        let downloadFolder = await downloads.folder
+        let downloadFolder = await downloads.folder(in: userContextId)
         func load(_ url: URL) async throws -> Page {
             try await Page.loadAutomationPage(
                 url,
@@ -1164,9 +1176,26 @@ private actor HeadlessTarget {
         }
         let loadedPage: Page
         do {
-            loadedPage = try await load(url)
+            let task = Task { arrivedPage = try await load(url) }
+            activeLoadTask = task
+            defer {
+                activeLoadTask = nil
+                arrivedPage = nil
+            }
+            try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: {
+                task.cancel()
+            }
+            guard let arrivedPage else { throw CancellationError() }
+            loadedPage = arrivedPage
         } catch let transfer as Page.DownloadStarted {
-            await downloads.add(transfer.download, from: targetId)
+            await downloads.add(
+                transfer.download,
+                from: targetId,
+                in: userContextId,
+                navigationId: loaderId
+            )
             // A new target has no document to keep.
             if page == nil, let blank = URL(string: "about:blank") {
                 commitLoadedPage(try await load(blank), loaderId: loaderId, historyMode: .push)
@@ -1324,6 +1353,29 @@ private actor HeadlessTarget {
         runsDocumentTask = true
     }
 
+    private func beginReplacement() async {
+        pendingReplacements += 1
+        page?.automationEndWaits()
+        await beginDocumentTask()
+        pendingReplacements -= 1
+        if pendingReplacements == 0 { page?.automationAllowWaits() }
+    }
+
+    /// The page that a script runs in, once it is the script's turn.
+    private func beginScript(in frameId: String?) async throws -> Page {
+        await beginDocumentTask()
+        do {
+            guard pendingReplacements == 0 else {
+                throw AutomationError.evaluationFailed("Execution context was destroyed.")
+            }
+            return try resolveFramePage(frameId)
+        } catch {
+            endDocumentTask()
+            signalDocumentTaskPump()
+            throw error
+        }
+    }
+
     private func endDocumentTask() {
         if documentTaskWaiters.isEmpty {
             runsDocumentTask = false
@@ -1388,6 +1440,8 @@ private actor HeadlessTarget {
                     }
                     endDocumentTask()
                     wake.yield()
+                    // The transfer has started, so track it even if a new document replaced this one.
+                    if let download = update?.download { await track([download]) }
                     guard let update, page === current, generation == documentTaskPumpGeneration else {
                         continue
                     }
@@ -1439,7 +1493,6 @@ private actor HeadlessTarget {
 
     func stopLoading() {
         activeLoadTask?.cancel()
-        activeLoadTask = nil
     }
 
     func navigationHistory() -> AutomationNavigationHistory {
@@ -1611,6 +1664,32 @@ private actor HeadlessTarget {
 
     // MARK: - Runtime & Preload Scripts
 
+    /// Runs a script and tracks the files that began to arrive while it waited for a promise.
+    private func trackingDownloads<Value>(
+        of page: Page,
+        _ run: () async throws -> Value
+    ) async throws -> Value {
+        do {
+            let value = try await run()
+            await track(page.takeUntrackedDownloads())
+            return value
+        } catch {
+            await track(page.takeUntrackedDownloads())
+            throw error
+        }
+    }
+
+    private func track(_ files: [Page.FrameDownload]) async {
+        for file in files {
+            await downloads.add(
+                file.transfer,
+                from: targetId,
+                in: userContextId,
+                frameId: childFrameIDs[file.frame]
+            )
+        }
+    }
+
     func evaluate(
         frameId: String?,
         expression: String,
@@ -1618,20 +1697,21 @@ private actor HeadlessTarget {
         returnByValue: Bool,
         objectGroup: String?
     ) async throws -> AutomationEvalResult {
-        let targetPage = try resolveFramePage(frameId)
-        await beginDocumentTask()
+        let targetPage = try await beginScript(in: frameId)
         defer {
             endDocumentTask()
             signalDocumentTaskPump()
         }
         do {
-            let result = try await targetPage.automationEvaluate(
-                expression: expression,
-                awaitPromise: awaitPromise,
-                returnByValue: returnByValue,
-                objectGroup: objectGroup,
-                session: session
-            )
+            let result = try await trackingDownloads(of: targetPage) {
+                try await targetPage.automationEvaluate(
+                    expression: expression,
+                    awaitPromise: awaitPromise,
+                    returnByValue: returnByValue,
+                    objectGroup: objectGroup,
+                    session: session
+                )
+            }
             return Self.mapEvalResult(result)
         } catch let error as WebAutomationError {
             throw Self.mapWebError(error)
@@ -1647,23 +1727,24 @@ private actor HeadlessTarget {
         returnByValue: Bool,
         objectGroup: String?
     ) async throws -> AutomationEvalResult {
-        let targetPage = try resolveFramePage(frameId)
-        await beginDocumentTask()
+        let targetPage = try await beginScript(in: frameId)
         defer {
             endDocumentTask()
             signalDocumentTaskPump()
         }
         let webArgs = arguments.map(Self.mapCallArgument)
         do {
-            let result = try await targetPage.automationCallFunctionOn(
-                functionDeclaration: functionDeclaration,
-                objectId: objectId,
-                arguments: webArgs,
-                awaitPromise: awaitPromise,
-                returnByValue: returnByValue,
-                objectGroup: objectGroup,
-                session: session
-            )
+            let result = try await trackingDownloads(of: targetPage) {
+                try await targetPage.automationCallFunctionOn(
+                    functionDeclaration: functionDeclaration,
+                    objectId: objectId,
+                    arguments: webArgs,
+                    awaitPromise: awaitPromise,
+                    returnByValue: returnByValue,
+                    objectGroup: objectGroup,
+                    session: session
+                )
+            }
             return Self.mapEvalResult(result)
         } catch let error as WebAutomationError {
             throw Self.mapWebError(error)
@@ -2175,6 +2256,7 @@ private actor HeadlessTarget {
                     viewport: viewport,
                     scroll: scrollOffset,
                     scale: scale,
+                    downloadFolder: await downloads.folder(in: userContextId),
                     session: session
                 )
             }
@@ -2208,6 +2290,7 @@ private actor HeadlessTarget {
                 windowsVirtualKeyCode: event.windowsVirtualKeyCode,
                 modifiers: Self.domModifiers(from: event.modifiers),
                 isRepeat: event.isRepeat,
+                downloadFolder: await downloads.folder(in: userContextId),
                 session: session
             )
         } catch {
@@ -2299,17 +2382,18 @@ private actor HeadlessTarget {
 
     func setEmulatedMedia(_ media: AutomationEmulatedMedia) {
         emulatedMediaType = media.media
+        let base = Self.standardPreferences
         let dark =
-            media.features["prefers-color-scheme"].map { $0.lowercased() == "dark" } ?? preferences.dark
+            media.features["prefers-color-scheme"].map { $0.lowercased() == "dark" } ?? base.dark
         let reducedMotion =
             media.features["prefers-reduced-motion"].map { $0.lowercased() == "reduce" }
-            ?? preferences.reducedMotion
+            ?? base.reducedMotion
         let reducedTransparency =
             media.features["prefers-reduced-transparency"].map { $0.lowercased() == "reduce" }
-            ?? preferences.reducedTransparency
+            ?? base.reducedTransparency
         let increasedContrast =
             media.features["prefers-contrast"].map { $0.lowercased() == "more" }
-            ?? preferences.increasedContrast
+            ?? base.increasedContrast
         preferences = ClientHintPreferences(
             dark: dark,
             reducedMotion: reducedMotion,
@@ -2363,7 +2447,9 @@ private actor HeadlessTarget {
     }
 
     func getResponseBody(requestId: String) throws -> (body: Data, base64Encoded: Bool) {
-        guard let numericId = UInt64(requestId), let body = networkLog.body(for: numericId) else {
+        guard let numericId = AutomationNetworkRecord.number(requestId),
+            let body = networkLog.body(for: numericId)
+        else {
             throw AutomationError.invalidParams("No response body available for requestId: \(requestId)")
         }
         let isText = Self.isTextMediaType(body.mediaType)
@@ -2613,7 +2699,7 @@ private actor HeadlessTarget {
                 for record in networkLog.snapshot where record.isReadyForRequestEvent {
                     var state = tracked[record.id] ?? Progress()
                     let timestamp = Date().timeIntervalSince1970
-                    let requestId = String(record.id)
+                    let requestId = "\(targetId).\(record.id)"
                     let autoRecord = AutomationNetworkRecord(
                         requestId: requestId,
                         frameId: targetId,

@@ -823,6 +823,12 @@ extension Page {
         return bridge
     }
 
+    /// The files that began to arrive while a script waited for its promise.
+    package func takeUntrackedDownloads() -> [FrameDownload] {
+        defer { untrackedDownloads = [] }
+        return untrackedDownloads
+    }
+
     // MARK: - Evaluation & Object Handles
 
     package func automationEvaluate(
@@ -995,6 +1001,22 @@ extension Page {
         }
     }
 
+    /// Whether the `load` event has fired, or no script could see it.
+    package var automationHasLoaded: Bool { scripts.map { $0.readyState == .complete } ?? true }
+
+    /// Fails the scripts that wait for a promise here or in a frame, because the page is about to go.
+    package func automationEndWaits() {
+        endsAutomationWaits = true
+        scripts?.endAutomationWaits()
+        for frame in inlineFrames.values { frame.page.automationEndWaits() }
+    }
+
+    /// The document stays after all.
+    package func automationAllowWaits() {
+        endsAutomationWaits = false
+        for frame in inlineFrames.values { frame.page.automationAllowWaits() }
+    }
+
     private func finalizeEvalValue(
         _ value: JSValue,
         using bridge: ScriptBridge,
@@ -1018,14 +1040,26 @@ extension Page {
 
             let deadlineLimit = timeout.map { ContinuousClock.now + $0 }
             let (signals, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-            defer { wake.finish() }
+            let waitID = UUID()
+            bridge.automationWaits[waitID] = wake
+            defer {
+                bridge.automationWaits[waitID] = nil
+                wake.finish()
+            }
+            func ended() -> any Error {
+                Task.isCancelled
+                    ? CancellationError()
+                    : WebAutomationError.evaluationFailed("Execution context was destroyed.")
+            }
             var ranObserverPaint = false
             try await withTaskCancellationHandler(
                 operation: {
                     var iterator = signals.makeAsyncIterator()
                     while settlement.result == nil {
                         try Task.checkCancellation()
-                        guard !bridge.isClosed, scripts === bridge else { throw CancellationError() }
+                        guard !endsAutomationWaits, !bridge.isClosed, scripts === bridge else {
+                            throw ended()
+                        }
                         if (!ranObserverPaint || bridge.needsLayout)
                             && (bridge.intersectionObservers.hasTargets
                                 || bridge.resizeObservers.hasTargets)
@@ -1051,7 +1085,8 @@ extension Page {
                             nextDeadline = min(nextDeadline ?? deadlineLimit, deadlineLimit)
                         }
                         if let nextDeadline, nextDeadline <= frameClock() {
-                            _ = try await runDueTask(session: session, isolation: isolation)
+                            let update = try await runDueTask(session: session, isolation: isolation)
+                            if let download = update?.download { untrackedDownloads.append(download) }
                             bridge.checkpoint()
                             continue
                         }
@@ -1066,7 +1101,7 @@ extension Page {
                             }
                         }
                         defer { alarm?.cancel() }
-                        guard await iterator.next() != nil else { throw CancellationError() }
+                        guard await iterator.next() != nil else { throw ended() }
                     }
                 },
                 onCancel: { wake.finish() },
@@ -1224,6 +1259,7 @@ extension Page {
         viewport: CGSize,
         scroll: Double = 0,
         scale: Double = 1,
+        downloadFolder: URL? = nil,
         session: BrowserSession,
         isolation: isolated (any Actor)? = #isolation
     ) async throws -> TaskUpdate? {
@@ -1265,6 +1301,7 @@ extension Page {
                 )
             )
             input.presentedScroll = scroll
+            input.downloadFolder = downloadFolder
             return try await runDueTask(session: session, input: input, isolation: isolation)
         }
     }
@@ -1333,6 +1370,7 @@ extension Page {
         windowsVirtualKeyCode: Int = 0,
         modifiers: DOMEventModifiers = DOMEventModifiers(),
         isRepeat: Bool = false,
+        downloadFolder: URL? = nil,
         session: BrowserSession,
         isolation: isolated (any Actor)? = #isolation
     ) async throws -> TaskUpdate? {
@@ -1359,6 +1397,7 @@ extension Page {
             if down, effectiveKey == "Tab", !modifiers.ctrlKey, !modifiers.altKey, !modifiers.metaKey {
                 input.tabTraversal = modifiers.shiftKey ? .backward : .forward
             }
+            input.downloadFolder = downloadFolder
             // When CDP sends rawKeyDown followed by a separate char event, suppress
             // duplicate text insertion on rawKeyDown when text is empty and key is printable.
             if kind == .rawKeyDown && text.isEmpty && effectiveKey.count == 1,

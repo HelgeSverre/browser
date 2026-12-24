@@ -26,6 +26,7 @@ public enum WebSocketCodecError: Error, Sendable, Equatable {
     case invalidClosePayload
     case invalidUTF8
     case lengthOverflow
+    case messageTooLarge
 }
 
 /// A single decoded or outgoing RFC 6455 frame.
@@ -222,17 +223,24 @@ public enum WebSocketCodec {
 }
 
 /// Incremental streaming RFC 6455 frame decoder with continuation-frame reassembly.
-/// Imposes no arbitrary payload size limit so large payloads (e.g. screenshots) decode intact.
 public struct WebSocketDecoder: Sendable {
+    /// Large enough for screenshots, file contents and long scripts.
+    public static let defaultMaximumMessageBytes = 100 << 20
+
     public let requireMasked: Bool
+    public let maximumMessageBytes: Int
 
     private var buffer: [UInt8] = []
     private var readOffset: Int = 0
     private var fragmentOpcode: WebSocketOpcode?
     private var fragmentPayload: [UInt8] = []
 
-    public init(requireMasked: Bool = false) {
+    public init(
+        requireMasked: Bool = false,
+        maximumMessageBytes: Int = Self.defaultMaximumMessageBytes
+    ) {
         self.requireMasked = requireMasked
+        self.maximumMessageBytes = maximumMessageBytes
     }
 
     /// Appends newly received bytes from the transport.
@@ -306,6 +314,9 @@ public struct WebSocketDecoder: Sendable {
 
         guard let payloadLength = Int(exactly: payloadLengthU64) else {
             throw WebSocketCodecError.lengthOverflow
+        }
+        guard payloadLength <= maximumMessageBytes - (opcode.isControl ? 0 : fragmentPayload.count) else {
+            throw WebSocketCodecError.messageTooLarge
         }
 
         let maskLength = masked ? 4 : 0

@@ -193,7 +193,9 @@ final class BrowserTab: Hashable {
             self?.follow(url, disposition: disposition, from: source)
         }
         viewport.downloadFolder = { [weak self] in self?.downloadFolder }
-        viewport.onDownload = { [downloads, id] in downloads.add($0, from: id) }
+        viewport.onDownload = { [downloads, id] in
+            downloads.add($0.transfer, from: id, frameID: $0.automationID)
+        }
         permissions.onChange = { [weak self] in
             guard let self else { return }
             host?.tab(self, changed: .permissions)
@@ -541,16 +543,16 @@ final class BrowserTab: Hashable {
         if let current { addressText = shownAddress(for: current) }
     }
 
-    func finishAutomationNavigation(as download: Download) {
-        finishNavigation(as: download)
+    func finishAutomationNavigation(as download: Download, id: String) {
+        finishNavigation(as: download, id: id)
         revertAddress()
     }
 
     var downloadFolder: URL { downloads.folder(for: profile) }
 
     /// The response was a file, so the page shown before it stays.
-    private func finishNavigation(as download: Download) {
-        downloads.add(download, from: id)
+    private func finishNavigation(as download: Download, id navigationID: String? = nil) {
+        downloads.add(download, from: id, navigationID: navigationID)
         keepPage()
     }
 

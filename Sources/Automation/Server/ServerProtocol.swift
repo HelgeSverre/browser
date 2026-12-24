@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 /// A single WebSocket client connection passed from `AutomationServer` to a protocol handler.
 public protocol WebSocketClient: Sendable {
@@ -46,6 +47,17 @@ public struct AutomationHTTPRequest: Sendable, Equatable {
     public func header(_ name: String) -> String? {
         let lower = name.lowercased()
         return headers.first { $0.key.lowercased() == lower }?.value
+    }
+
+    /// Whether a page in a browser made this request. Browsers name the page in `Origin` or
+    /// `Sec-Fetch-Site`. A page whose own host name resolves to this Mac shows that name in `Host`.
+    var comesFromAWebPage: Bool {
+        if header("Origin") != nil { return true }
+        if let site = header("Sec-Fetch-Site"), site.lowercased() != "none" { return true }
+        guard let host = header("Host")?.lowercased() else { return false }
+        if host.hasPrefix("[") { return false }
+        let name = host.prefix { $0 != ":" }
+        return name != "localhost" && IPv4Address(String(name)) == nil
     }
 }
 

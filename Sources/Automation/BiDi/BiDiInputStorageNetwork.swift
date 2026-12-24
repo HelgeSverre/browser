@@ -403,7 +403,10 @@ extension BiDiRouter {
 
     // MARK: - network.*
 
-    func handleNetworkSetCacheBehavior(params: [String: JSONValue]) async throws -> JSONValue {
+    func handleNetworkSetCacheBehavior(
+        params: [String: JSONValue],
+        owner: AutomationOverrideClients.Owner
+    ) async throws -> JSONValue {
         let behavior = try Self.requireString(params, key: "cacheBehavior")
         guard behavior == "default" || behavior == "bypass" else {
             throw AutomationError.invalidParams("Parameter 'cacheBehavior' must be 'default' or 'bypass'")
@@ -412,7 +415,9 @@ extension BiDiRouter {
         let contexts = try Self.optionalStringArray(params, key: "contexts")
         let targetIDs = try await resolveTargetIDs(for: contexts)
         for targetId in targetIDs {
-            try await backend.setCacheDisabled(targetId: targetId, disabled: disabled)
+            try await overrideClients.set(.cache, on: targetId, for: owner) { [backend] in
+                try await backend.setCacheDisabled(targetId: targetId, disabled: disabled)
+            }
         }
         return [:]
     }
@@ -498,7 +503,10 @@ extension BiDiRouter {
 
     // MARK: - emulation.*
 
-    func handleEmulationSetGeolocationOverride(params: [String: JSONValue]) async throws -> JSONValue {
+    func handleEmulationSetGeolocationOverride(
+        params: [String: JSONValue],
+        owner: AutomationOverrideClients.Owner
+    ) async throws -> JSONValue {
         let geolocation: AutomationGeolocation?
         if let rawCoords = params["coordinates"], !rawCoords.isNull {
             guard case .object(let coords) = rawCoords,
@@ -518,12 +526,17 @@ extension BiDiRouter {
         let contexts = try Self.optionalStringArray(params, key: "contexts")
         let targetIDs = try await resolveTargetIDs(for: contexts)
         for targetId in targetIDs {
-            try await backend.setGeolocation(targetId: targetId, geolocation: geolocation)
+            try await overrideClients.set(.geolocation, on: targetId, for: owner) { [backend] in
+                try await backend.setGeolocation(targetId: targetId, geolocation: geolocation)
+            }
         }
         return [:]
     }
 
-    func handleEmulationSetMediaFeaturesOverride(params: [String: JSONValue]) async throws -> JSONValue {
+    func handleEmulationSetMediaFeaturesOverride(
+        params: [String: JSONValue],
+        owner: AutomationOverrideClients.Owner
+    ) async throws -> JSONValue {
         let contexts = try Self.optionalStringArray(params, key: "contexts")
         let targetIDs = try await resolveTargetIDs(for: contexts)
         let mediaType = params["media"]?.stringValue
@@ -543,41 +556,48 @@ extension BiDiRouter {
             }
         }
 
+        let updates = featureUpdates
         for targetId in targetIDs {
-            var current = emulatedMediaByTarget[targetId] ?? AutomationEmulatedMedia()
-            if let mediaType {
-                current.media = mediaType
+            try await changeMedia(of: targetId, owner: owner) {
+                if let mediaType { $0.media = mediaType }
+                $0.features.merge(updates) { $1 }
             }
-            for (name, value) in featureUpdates {
-                current.features[name] = value
-            }
-            emulatedMediaByTarget[targetId] = current
-            try await backend.setEmulatedMedia(targetId: targetId, media: current)
         }
         return [:]
     }
 
-    func handleEmulationSetColorSchemeOverride(params: [String: JSONValue]) async throws -> JSONValue {
+    func handleEmulationSetColorSchemeOverride(
+        params: [String: JSONValue],
+        owner: AutomationOverrideClients.Owner
+    ) async throws -> JSONValue {
         let value = params["colorScheme"]?.stringValue
         try await updateMediaFeature(
             name: "prefers-color-scheme",
             value: value,
-            contexts: try Self.optionalStringArray(params, key: "contexts")
+            contexts: try Self.optionalStringArray(params, key: "contexts"),
+            owner: owner
         )
         return [:]
     }
 
-    func handleEmulationSetReducedMotionOverride(params: [String: JSONValue]) async throws -> JSONValue {
+    func handleEmulationSetReducedMotionOverride(
+        params: [String: JSONValue],
+        owner: AutomationOverrideClients.Owner
+    ) async throws -> JSONValue {
         let value = params["reducedMotion"]?.stringValue
         try await updateMediaFeature(
             name: "prefers-reduced-motion",
             value: value,
-            contexts: try Self.optionalStringArray(params, key: "contexts")
+            contexts: try Self.optionalStringArray(params, key: "contexts"),
+            owner: owner
         )
         return [:]
     }
 
-    func handleEmulationSetNetworkConditions(params: [String: JSONValue]) async throws -> JSONValue {
+    func handleEmulationSetNetworkConditions(
+        params: [String: JSONValue],
+        owner: AutomationOverrideClients.Owner
+    ) async throws -> JSONValue {
         let offline: Bool
         if let conditions = params["networkConditions"], !conditions.isNull {
             offline = conditions["type"]?.stringValue == "offline"
@@ -587,22 +607,29 @@ extension BiDiRouter {
         let contexts = try Self.optionalStringArray(params, key: "contexts")
         let targetIDs = try await resolveTargetIDs(for: contexts)
         for targetId in targetIDs {
-            try await backend.setOffline(targetId: targetId, offline: offline)
+            try await overrideClients.set(.offline, on: targetId, for: owner) { [backend] in
+                try await backend.setOffline(targetId: targetId, offline: offline)
+            }
         }
         return [:]
     }
 
-    func handleEmulationSetUserAgentOverride(params: [String: JSONValue]) async throws -> JSONValue {
+    func handleEmulationSetUserAgentOverride(
+        params: [String: JSONValue],
+        owner: AutomationOverrideClients.Owner
+    ) async throws -> JSONValue {
         let userAgent = params["userAgent"]?.stringValue ?? backend.userAgent
         let contexts = try Self.optionalStringArray(params, key: "contexts")
         let targetIDs = try await resolveTargetIDs(for: contexts)
         for targetId in targetIDs {
-            try await backend.setUserAgent(
-                targetId: targetId,
-                userAgent: userAgent,
-                acceptLanguage: nil,
-                platform: nil
-            )
+            try await overrideClients.set(.userAgent, on: targetId, for: owner) { [backend] in
+                try await backend.setUserAgent(
+                    targetId: targetId,
+                    userAgent: userAgent,
+                    acceptLanguage: nil,
+                    platform: nil
+                )
+            }
         }
         return [:]
     }
@@ -610,18 +637,53 @@ extension BiDiRouter {
     private func updateMediaFeature(
         name: String,
         value: String?,
-        contexts: [String]?
+        contexts: [String]?,
+        owner: AutomationOverrideClients.Owner
     ) async throws {
         let targetIDs = try await resolveTargetIDs(for: contexts)
         for targetId in targetIDs {
-            var current = emulatedMediaByTarget[targetId] ?? AutomationEmulatedMedia()
-            if let value {
-                current.features[name] = value
-            } else {
-                current.features.removeValue(forKey: name)
+            try await changeMedia(of: targetId, owner: owner) { $0.features[name] = value }
+        }
+    }
+
+    /// Changes the media that one client emulates on a page. The page gets what all clients chose, and
+    /// of two choices for one feature the later one.
+    private func changeMedia(
+        of targetId: String,
+        owner: AutomationOverrideClients.Owner,
+        _ change: (inout AutomationEmulatedMedia) -> Void
+    ) async throws {
+        try Task.checkCancellation()
+        var all = emulatedMedia[targetId] ?? []
+        let own = all.firstIndex { $0.client == owner.client }.map { all.remove(at: $0).media }
+        var media = own ?? AutomationEmulatedMedia()
+        change(&media)
+        all.append((owner.client, media))
+        emulatedMedia[targetId] = all
+        try await applyMedia(to: targetId, for: owner)
+    }
+
+    private func applyMedia(to targetId: String, for owner: AutomationOverrideClients.Owner) async throws {
+        var merged = AutomationEmulatedMedia()
+        for (_, media) in emulatedMedia[targetId] ?? [] {
+            merged.media = media.media ?? merged.media
+            merged.features.merge(media.features) { $1 }
+        }
+        try await overrideClients.set(.media, on: targetId, for: owner) { [backend, merged] in
+            try await backend.setEmulatedMedia(targetId: targetId, media: merged)
+        }
+    }
+
+    /// Ends the media of a client that left and keeps what the others chose.
+    func releaseMedia(of client: UUID) async {
+        let targets = emulatedMedia.filter { $0.value.contains { $0.client == client } }.keys
+        for targetId in targets {
+            emulatedMedia[targetId]?.removeAll { $0.client == client }
+            guard let last = emulatedMedia[targetId]?.last else {
+                emulatedMedia[targetId] = nil
+                continue
             }
-            emulatedMediaByTarget[targetId] = current
-            try await backend.setEmulatedMedia(targetId: targetId, media: current)
+            try? await applyMedia(to: targetId, for: .init(client: last.client))
         }
     }
 
@@ -956,7 +1018,7 @@ extension BiDiRouter {
             "sameSite": .string(cookie.sameSite?.lowercased() ?? "none"),
         ]
         if !cookie.session && cookie.expires >= 0 {
-            dict["expiry"] = .int(Int(cookie.expires.rounded()))
+            dict["expiry"] = .int(Int(exactly: cookie.expires.rounded()) ?? .max)
         }
         return .object(dict)
     }

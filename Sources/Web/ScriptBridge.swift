@@ -57,6 +57,12 @@ final class ScriptBridge {
     let animationFrames: ScriptAnimationFrames
     let idleCallbacks: ScriptIdleCallback
     private(set) var isClosed = false
+    /// Ends each remote control command that waits for a promise of this document.
+    var automationWaits: [UUID: AsyncStream<Void>.Continuation] = [:]
+
+    func endAutomationWaits() {
+        for wait in automationWaits.values { wait.finish() }
+    }
     let performance: PerformanceTimeline
     let trustedTypes: ScriptTrustedTypes
     let stringLists: DOMStringLists
@@ -883,6 +889,7 @@ final class ScriptBridge {
 
     func close() {
         isClosed = true
+        endAutomationWaits()
         video.close()
         mediaSources.close()
         pendingScrolls.removeAll()

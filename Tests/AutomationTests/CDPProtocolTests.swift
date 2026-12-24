@@ -1,8 +1,9 @@
-import Automation
 import CoreGraphics
 import Foundation
 import Testing
 import Web
+
+@testable import Automation
 
 // MARK: - Test Doubles
 
@@ -93,7 +94,7 @@ private actor MockAutomationBackend: AutomationBackend {
     var lastTouchEnabled: Bool?
     var lastGeolocation: AutomationGeolocation?
     var permissions: [String] = []
-    var downloadBehaviors: [AutomationDownloadBehavior] = []
+    var downloadBehaviors: [ChosenDownloadBehavior] = []
     var cancelledDownloads: [String] = []
     var navigationBecomesDownload = false
     var lastMouseEvent: (targetId: String, event: AutomationMouseEvent)?
@@ -253,8 +254,8 @@ private actor MockAutomationBackend: AutomationBackend {
 
     func turnNavigationIntoDownload() { navigationBecomesDownload = true }
 
-    func setDownloadBehavior(_ behavior: AutomationDownloadBehavior) async throws {
-        downloadBehaviors.append(behavior)
+    func setDownloadBehavior(_ behavior: AutomationDownloadBehavior?, userContextId: String?) async throws {
+        downloadBehaviors.append(ChosenDownloadBehavior(behavior: behavior, context: userContextId))
     }
 
     func cancelDownload(_ id: String) async throws { cancelledDownloads.append(id) }
@@ -766,6 +767,294 @@ struct CDPProtocolTests {
         #expect(await backend.permissions == ["geolocation=granted@*", "reset"])
     }
 
+    @Test(arguments: [true, false])
+    func overridesAndPreloadScriptsEndWithTheirClient(byDetaching detaches: Bool) async throws {
+        let backend = MockAutomationBackend()
+        let router = CDPRouter(backend: backend)
+        let setter = MockWebSocketClient(path: "/devtools/browser/default")
+        let bystander = MockWebSocketClient(path: "/devtools/browser/default")
+        for client in [setter, bystander] { await router.clientConnected(client) }
+        let attached = try await sendCommand(
+            router,
+            client: setter,
+            id: 1,
+            method: "Target.attachToTarget",
+            params: ["targetId": "page-1", "flatten": true]
+        )
+        let session = try #require(attached["result"]?["sessionId"]?.stringValue)
+        let commands: [(String, [String: JSONValue])] = [
+            (
+                "Emulation.setDeviceMetricsOverride",
+                ["width": 300, "height": 200, "deviceScaleFactor": 1, "mobile": false]
+            ),
+            ("Emulation.setEmulatedMedia", ["media": "print"]),
+            ("Emulation.setUserAgentOverride", ["userAgent": "Test"]),
+            ("Emulation.setTouchEmulationEnabled", ["enabled": true]),
+            ("Emulation.setGeolocationOverride", ["latitude": 1, "longitude": 2]),
+            ("Network.emulateNetworkConditions", ["offline": true]),
+            ("Network.setCacheDisabled", ["cacheDisabled": true]),
+            ("Network.setExtraHTTPHeaders", ["headers": ["X-Test": "1"]]),
+            ("Network.setBlockedURLs", ["urls": ["*.png"]]),
+            ("Page.addScriptToEvaluateOnNewDocument", ["source": "window.left = 1"]),
+        ]
+        for (index, (method, params)) in commands.enumerated() {
+            let reply = try await sendCommand(
+                router,
+                client: setter,
+                id: 10 + index,
+                method: method,
+                params: params,
+                sessionId: session
+            )
+            #expect(reply["error"] == nil, "\(method)")
+        }
+        await router.clientDisconnected(bystander.id)
+        #expect(await backend.lastUserAgent?.userAgent == "Test")
+        #expect(await backend.lastViewport?.override != nil)
+        if detaches {
+            _ = try await sendCommand(
+                router,
+                client: setter,
+                id: 2,
+                method: "Target.detachFromTarget",
+                params: ["sessionId": .string(session)]
+            )
+        } else {
+            await router.clientDisconnected(setter.id)
+        }
+        #expect(await backend.lastViewport?.override == nil)
+        #expect(await backend.lastEmulatedMedia?.media == AutomationEmulatedMedia())
+        #expect(await backend.lastUserAgent?.userAgent == "")
+        #expect(await backend.lastTouchEnabled == false)
+        #expect(await backend.lastGeolocation == nil)
+        #expect(await backend.lastOffline == false)
+        #expect(await backend.lastCacheDisabled == false)
+        #expect(await backend.lastExtraHeaders == [:])
+        #expect(await backend.lastBlockedURLs == [])
+        #expect(await backend.preloadScripts.isEmpty)
+    }
+
+    private func twoPages() -> MockAutomationBackend {
+        MockAutomationBackend(
+            targets: ["page-1", "page-2"].map {
+                AutomationTargetInfo(id: $0, type: "page", title: "", url: "about:blank")
+            }
+        )
+    }
+
+    /// All pages of a browser context send the same headers.
+    @Test func aSharedOverrideStaysWithTheClientThatSetItLast() async throws {
+        let backend = twoPages()
+        let router = CDPRouter(backend: backend)
+        let clients = ["page-1", "page-2"].map { MockWebSocketClient(path: "/devtools/page/\($0)") }
+        for (index, client) in clients.enumerated() {
+            await router.clientConnected(client)
+            _ = try await sendCommand(
+                router,
+                client: client,
+                id: 1,
+                method: "Network.setExtraHTTPHeaders",
+                params: ["headers": ["X-Client": .string("\(index)")]]
+            )
+        }
+        await router.clientDisconnected(clients[0].id)
+        #expect(await backend.lastExtraHeaders == ["X-Client": "1"])
+        await router.clientDisconnected(clients[1].id)
+        #expect(await backend.lastExtraHeaders == [:])
+    }
+
+    @Test func aSharedOverrideEndsWithThePageItWasSetThrough() async throws {
+        let backend = twoPages()
+        let router = CDPRouter(backend: backend)
+        let client = MockWebSocketClient(path: "/devtools/browser/default")
+        await router.clientConnected(client)
+        let attached = try await sendCommand(
+            router,
+            client: client,
+            id: 1,
+            method: "Target.attachToTarget",
+            params: ["targetId": "page-1", "flatten": true]
+        )
+        _ = try await sendCommand(
+            router,
+            client: client,
+            id: 2,
+            method: "Network.emulateNetworkConditions",
+            params: ["offline": true],
+            sessionId: attached["result"]?["sessionId"]?.stringValue
+        )
+        #expect(await backend.lastOffline == true)
+        try await backend.closeTarget("page-1")
+        await backend.emit(.targetDestroyed(targetId: "page-1"))
+        try await waitUntil { await backend.lastOffline == false }
+    }
+
+    @Test func theSizeOfANewPageEndsWithTheClientThatChoseIt() async throws {
+        let backend = MockAutomationBackend()
+        let router = CDPRouter(backend: backend)
+        let client = MockWebSocketClient(path: "/devtools/browser/default")
+        await router.clientConnected(client)
+        let created = try await sendCommand(
+            router,
+            client: client,
+            id: 1,
+            method: "Target.createTarget",
+            params: ["url": "about:blank", "width": 400, "height": 300]
+        )
+        await router.clientDisconnected(client.id)
+        let last = await backend.lastViewport
+        #expect(last?.targetId == created["result"]?["targetId"]?.stringValue && last?.override == nil)
+    }
+
+    @Test func aCommandThatStartsAfterItsSessionEndedChangesNothing() async throws {
+        let backend = MockAutomationBackend()
+        let overrides = AutomationOverrideClients(backend)
+        let owner = AutomationOverrideClients.Owner(client: UUID(), session: "ended")
+        await overrides.release(owner.client, session: owner.session)
+        await #expect(throws: AutomationError.self) {
+            _ = try await overrides.addScript("1", to: "page-1", for: owner)
+        }
+        #expect(await backend.preloadScripts.isEmpty)
+    }
+
+    @Test func aNewPageEndsTheWorldsOfItsFrames() async throws {
+        let backend = MockAutomationBackend()
+        let router = CDPRouter(backend: backend)
+        let client = MockWebSocketClient(path: "/devtools/page/page-1")
+        await router.clientConnected(client)
+        _ = try await sendCommand(router, client: client, id: 1, method: "Runtime.enable")
+        let made = try await sendCommand(
+            router,
+            client: client,
+            id: 2,
+            method: "Page.createIsolatedWorld",
+            params: ["frameId": "child-frame"]
+        )
+        let world = try #require(made["result"]?["executionContextId"]?.intValue)
+        await backend.emit(
+            .executionContextCreated(
+                targetId: "page-1",
+                contextId: 1,
+                frameId: "page-1",
+                origin: "",
+                name: ""
+            )
+        )
+        try await waitUntil {
+            await client.events(named: "Runtime.executionContextDestroyed").contains {
+                $0["params"]?["executionContextId"]?.intValue == world
+            }
+        }
+    }
+
+    @Test func executionContextsBelongToOnePageAndEndWithItsDocument() async throws {
+        let backend = MockAutomationBackend()
+        let router = CDPRouter(backend: backend)
+        let clients = ["page-1", "page-2"].map { MockWebSocketClient(path: "/devtools/page/\($0)") }
+        for client in clients {
+            await router.clientConnected(client)
+            _ = try await sendCommand(router, client: client, id: 1, method: "Runtime.enable")
+        }
+        func ids(_ client: MockWebSocketClient, _ name: String) async -> [Int] {
+            await client.events(named: "Runtime.executionContext\(name)").compactMap {
+                ($0["params"]?["context"]?["id"] ?? $0["params"]?["executionContextId"])?.intValue
+            }
+        }
+        // Each page numbers its own contexts from 1.
+        for page in ["page-1", "page-2"] {
+            await backend.emit(
+                .executionContextCreated(targetId: page, contextId: 1, frameId: page, origin: "", name: "")
+            )
+        }
+        for client in clients {
+            try await waitUntil { await ids(client, "Created").count == 2 }
+        }
+        let first = await ids(clients[0], "Created")
+        let second = await ids(clients[1], "Created")
+        #expect(Set(first + second).count == 4)
+        func evaluate(in context: Int, _ client: MockWebSocketClient, id: Int) async throws -> JSONValue {
+            try await sendCommand(
+                router,
+                client: client,
+                id: id,
+                method: "Runtime.evaluate",
+                params: ["expression": "1", "contextId": .int(context)]
+            )
+        }
+        #expect(try await evaluate(in: first[1], clients[0], id: 2)["error"] == nil)
+        #expect(try await evaluate(in: second[1], clients[1], id: 2)["error"] == nil)
+        #expect(try await evaluate(in: second[1], clients[0], id: 3)["error"] != nil)
+
+        await backend.emit(.executionContextDestroyed(targetId: "page-1", contextId: 1))
+        try await waitUntil { await ids(clients[0], "Destroyed").contains(first[1]) }
+        #expect(await ids(clients[1], "Destroyed").contains(second[1]) == false)
+        let stale = try await evaluate(in: first[1], clients[0], id: 4)
+        #expect(stale["error"]?["message"]?.stringValue == "Cannot find context with specified id")
+    }
+
+    /// Playwright and Puppeteer wait for their own world after every navigation.
+    @Test func anIsolatedWorldComesBackInEveryNewDocument() async throws {
+        let backend = MockAutomationBackend()
+        let router = CDPRouter(backend: backend)
+        let client = MockWebSocketClient(path: "/devtools/page/page-1")
+        await router.clientConnected(client)
+        _ = try await sendCommand(router, client: client, id: 1, method: "Runtime.enable")
+        let added = try await sendCommand(
+            router,
+            client: client,
+            id: 2,
+            method: "Page.addScriptToEvaluateOnNewDocument",
+            params: ["source": "", "worldName": "utility"]
+        )
+        func contexts() async -> [Int] {
+            await client.events(named: "Runtime.executionContextCreated").compactMap {
+                guard $0["params"]?["context"]?["name"]?.stringValue == "utility" else { return nil }
+                return $0["params"]?["context"]?["id"]?.intValue
+            }
+        }
+        for document in 1...2 {
+            await backend.emit(
+                .executionContextCreated(
+                    targetId: "page-1",
+                    contextId: document,
+                    frameId: "page-1",
+                    origin: "",
+                    name: ""
+                )
+            )
+            try await waitUntil { await contexts().count == document }
+        }
+        let ids = await contexts()
+        let destroyed = await client.events(named: "Runtime.executionContextDestroyed").compactMap {
+            $0["params"]?["executionContextId"]?.intValue
+        }
+        #expect(destroyed.contains(ids[0]) && !destroyed.contains(ids[1]))
+
+        let identifier = try #require(added["result"]?["identifier"])
+        _ = try await sendCommand(
+            router,
+            client: client,
+            id: 3,
+            method: "Page.removeScriptToEvaluateOnNewDocument",
+            params: ["identifier": identifier]
+        )
+        await backend.emit(
+            .executionContextCreated(
+                targetId: "page-1",
+                contextId: 3,
+                frameId: "page-1",
+                origin: "",
+                name: ""
+            )
+        )
+        try await waitUntil {
+            await client.events(named: "Runtime.executionContextDestroyed").contains {
+                $0["params"]?["executionContextId"]?.intValue == ids[1]
+            }
+        }
+        #expect(await contexts().count == 2)
+    }
+
     @Test func downloadBehaviorIsCheckedAndEndsWithTheClientThatChoseIt() async throws {
         let backend = MockAutomationBackend()
         let router = CDPRouter(backend: backend)
@@ -775,23 +1064,22 @@ struct CDPProtocolTests {
         let accepted: [(MockWebSocketClient, String, [String: JSONValue])] = [
             (first, "Browser", ["behavior": "deny", "browserContextId": "default"]),
             (first, "Browser", ["behavior": "allowAndName", "downloadPath": "/files"]),
-            (second, "Page", ["behavior": "allow", "downloadPath": "/files"]),
+            (second, "Page", ["behavior": "allowAndName", "downloadPath": "/files"]),
         ]
         for (id, (client, domain, params)) in accepted.enumerated() {
             let method = "\(domain).setDownloadBehavior"
             let reply = try await sendCommand(router, client: client, id: id, method: method, params: params)
             #expect(reply["error"] == nil)
         }
-        let chosen: [AutomationDownloadBehavior] = [
-            .deny, .allow(folder: "/files", namedByID: true), .allow(folder: "/files", namedByID: false),
-        ]
+        let named = AutomationDownloadBehavior.allow(folder: "/files", namedByID: true)
+        let chosen = [.deny, named, named].map { ChosenDownloadBehavior(behavior: $0, context: "default") }
         #expect(await backend.downloadBehaviors == chosen)
 
         let refused: [(String, [String: JSONValue])] = [
             ("Browser", [:]), ("Browser", ["behavior": "sometimes"]), ("Browser", ["behavior": "allow"]),
             ("Browser", ["behavior": "allow", "downloadPath": "files"]),
             ("Browser", ["behavior": "deny", "browserContextId": "missing"]),
-            ("Page", ["behavior": "allowAndName", "downloadPath": "/files"]),
+            ("Page", ["behavior": "allowAndName"]),
         ]
         for (index, (domain, params)) in refused.enumerated() {
             let method = "\(domain).setDownloadBehavior"
@@ -809,7 +1097,10 @@ struct CDPProtocolTests {
         await router.clientDisconnected(first.id)
         #expect(await backend.downloadBehaviors == chosen)
         await router.clientDisconnected(second.id)
-        #expect(await backend.downloadBehaviors == chosen + [.standard])
+        #expect(
+            await backend.downloadBehaviors
+                == chosen + [ChosenDownloadBehavior(behavior: nil, context: "default")]
+        )
     }
 
     @Test func downloadEventsReachOnlyTheClientsThatAskedForThem() async throws {
@@ -835,7 +1126,14 @@ struct CDPProtocolTests {
             sessionId: session
         )
         await backend.emit(
-            .downloadStarted(targetId: "page-1", id: "a", url: "https://example.test/f", filename: "f.bin")
+            .downloadStarted(
+                targetId: "page-1",
+                frameId: "frame-1",
+                navigationId: nil,
+                id: "a",
+                url: "https://example.test/f",
+                filename: "f.bin"
+            )
         )
         await backend.emit(
             .downloadChanged(AutomationDownload(id: "a", received: 1, total: nil, state: .inProgress))
@@ -856,7 +1154,7 @@ struct CDPProtocolTests {
         #expect(
             await watcher.events(named: "Browser.downloadWillBegin").map { $0["params"] } == [
                 [
-                    "frameId": "page-1", "guid": "a", "url": "https://example.test/f",
+                    "frameId": "frame-1", "guid": "a", "url": "https://example.test/f",
                     "suggestedFilename": "f.bin",
                 ]
             ]

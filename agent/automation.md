@@ -95,27 +95,94 @@ try {
 
 ## Endpoints
 
-- **HTTP discovery:** `GET /json/version`, `GET /json`, `GET /json/list`, `PUT|GET /json/new?<url>`, `GET /json/activate/<id>`, `GET /json/close/<id>`, `GET /json/protocol`, `GET /status`
+- **HTTP discovery:** `GET /json/version`, `GET /json`, `GET /json/list`, `PUT /json/new?<url>` (as in Chrome, `GET` does not open a tab), `GET /json/activate/<id>`, `GET /json/close/<id>`, `GET /json/protocol`, `GET /status`
 - **CDP WebSockets:** `/devtools/browser/<browserId>` (flat `sessionId` multiplexing) and `/devtools/page/<targetId>` (direct page attach)
 - **WebDriver BiDi WebSocket:** `/session` (and `/session/<id>`)
 
+## Access and limits
+
+A normal launch opens no socket and writes no port file. With `--remote-debugging-port`:
+
+- **Port file:** with a profile folder, `DevToolsActivePort` in it holds the port and the path of the browser socket. Only the user can read it, and it goes away when Browser quits. A second instance with the same profile opens it read-only and writes no port file.
+- **Web pages are refused** with `403`: every request with an `Origin` header, with a `Sec-Fetch-Site` other than `none`, or with a `Host` that is a name other than `localhost`. Tools send none of these. Any program on this Mac can still connect, so use a separate profile.
+- **Limits:** 100 connections, 64 KiB for an HTTP head and for a body, 10 seconds for a request, 100 MiB for a message (close code 1009), 100 MiB of commands in progress, where each also counts as 1 KiB (close code 1008). A client with more than 64 MiB of unread output is disconnected when it reads nothing for 5 seconds, and in any case above 1 GiB.
+
+Attaching and enabling domains change nothing that the page can see. What a client sets ends when it disconnects, detaches or ends its session: viewport, media, user agent, touch, geolocation, offline, cache, headers, blocked URLs, permissions, download choices and preload scripts.
+
 ## Supported protocol surface
 
-- **CDP 1.3 (`Sources/Automation/CDP/`):** `Browser`, `Target`, `Page`, `Runtime`, `DOM`, `Accessibility` (HTML-AAM 1.0 + AccName 1.2 with live form control state and `backendDOMNodeId`), `Input`, `Emulation`, `Network`, `Storage`, `Log`, plus compatibility stubs (`Security`, `Debugger`, `CSS`, `Overlay`, `Fetch.disable`, `ServiceWorker`, `Inspector`).
-- **W3C WebDriver BiDi (`Sources/Automation/BiDi/`):** `session`, `browser`, `browsingContext`, `script`, `input`, `storage`, `network`, `log`, `emulation`, and module/event/context-filtered subscriptions.
+### CDP 1.3 (`Sources/Automation/CDP/`)
+
+| Domain | Methods |
+| --- | --- |
+| `Browser` | `getVersion`, `close`, `getWindowForTarget`, `getWindowBounds`, `setWindowBounds`, `grantPermissions`, `setPermission`, `resetPermissions`, `setDownloadBehavior`, `cancelDownload` |
+| `Target` | `getTargets`, `getTargetInfo`, `createTarget`, `closeTarget`, `activateTarget`, `attachToTarget` (`flatten: true`), `detachFromTarget`, `setAutoAttach`, `setDiscoverTargets`, `createBrowserContext`, `disposeBrowserContext`, `getBrowserContexts` |
+| `Page` | `enable`, `disable`, `navigate`, `reload`, `stopLoading`, `getNavigationHistory`, `navigateToHistoryEntry`, `getFrameTree`, `getResourceTree`, `getLayoutMetrics`, `captureScreenshot`, `addScriptToEvaluateOnNewDocument`, `removeScriptToEvaluateOnNewDocument`, `handleJavaScriptDialog`, `bringToFront`, `setLifecycleEventsEnabled`, `createIsolatedWorld`, `setDownloadBehavior` |
+| `Runtime` | `enable`, `disable`, `evaluate`, `callFunctionOn`, `getProperties`, `releaseObject`, `releaseObjectGroup` |
+| `DOM` | `enable`, `disable`, `getDocument`, `describeNode`, `querySelector`, `querySelectorAll`, `getOuterHTML`, `setOuterHTML`, `getAttributes`, `setAttributeValue`, `removeAttribute`, `getBoxModel`, `getContentQuads`, `resolveNode`, `requestNode`, `requestChildNodes`, `focus`, `scrollIntoViewIfNeeded`, `setFileInputFiles`, `getNodeForLocation` |
+| `Accessibility` | `enable`, `disable`, `getFullAXTree`, `getPartialAXTree`, `queryAXTree` |
+| `Input` | `dispatchMouseEvent`, `dispatchKeyEvent`, `insertText` |
+| `Emulation` | `setDeviceMetricsOverride`, `clearDeviceMetricsOverride`, `setEmulatedMedia`, `setUserAgentOverride`, `setTouchEmulationEnabled`, `setGeolocationOverride`, `clearGeolocationOverride` |
+| `Network` | `enable`, `disable`, cookies, `setExtraHTTPHeaders`, `setCacheDisabled`, `emulateNetworkConditions` (`offline`), `setBlockedURLs`, `getResponseBody`, `setUserAgentOverride` |
+| `Storage`, `Log` | `getCookies`, `setCookies`, `clearCookies`; `enable`, `disable`, `clear` |
+
+**Answered without an effect**, because common clients send them:
+
+- `Page`: `setInterceptFileChooserDialog`, `setBypassCSP`, `setAdBlockingEnabled`, `setFontFamilies`, `setFontSizes`, `setWebLifecycleState`, `stopScreencast`, `produceCompilationCache`
+- `Emulation`: locale, time zone, focus, background color, CPU throttling, scrollbars, idle state, page scale and virtual time
+- `Runtime`: `addBinding`, `removeBinding`, `runIfWaitingForDebugger`, `discardConsoleEntries`
+- `Network`: `setBypassServiceWorker`
+- `Security`, `Debugger`, `CSS`, `Overlay`, `Fetch.disable`, `ServiceWorker`, `Inspector`
+
+**Differences from Chrome:** an isolated world has its own context ID but shares the globals of the page. `Runtime.getProperties` reads accessor properties, so it runs their getters. Windows have one browser context, so `Target.createBrowserContext` needs `--headless`.
+
+| Error code | Meaning |
+| --- | --- |
+| `-32700`, `-32600` | The message is not JSON, or not a command |
+| `-32601` | Unknown method |
+| `-32602` | A parameter is missing or wrong |
+| `-32001` | Unknown session |
+| `-32000` | The command failed, for example on a closed page or an old execution context |
+
+### WebDriver BiDi (`Sources/Automation/BiDi/`)
+
+| Module | Commands |
+| --- | --- |
+| `session` | `status`, `new`, `end`, `subscribe`, `unsubscribe` |
+| `browser` | `close`, `getUserContexts`, `createUserContext`, `removeUserContext`, `setDownloadBehavior` |
+| `browsingContext` | `getTree`, `create`, `close`, `activate`, `navigate`, `reload`, `traverseHistory`, `captureScreenshot`, `setViewport`, `handleUserPrompt`, `locateNodes` |
+| `script` | `evaluate`, `callFunction`, `addPreloadScript`, `removePreloadScript`, `disown`, `getRealms` |
+| `input` | `performActions`, `releaseActions`, `setFiles` |
+| `storage` | `getCookies`, `setCookie`, `deleteCookies` |
+| `network` | `setCacheBehavior`, `addDataCollector`, `removeDataCollector`, `getData` |
+| `permissions` | `setPermission` |
+| `emulation` | `setGeolocationOverride`, `setMediaFeaturesOverride`, `setColorSchemeOverride`, `setReducedMotionOverride`, `setNetworkConditions`, `setUserAgentOverride` |
+
+Errors use the names of the specification: `invalid argument`, `unknown command`, `no such frame`, `no such node`, `no such handle`, `no such user context`, `no such alert`, `unknown error`.
+
+### Checked clients
+
+| Client | Version | Headless | Windows |
+| --- | --- | --- | --- |
+| `agent/check-remote-control.swift`, also run against Chrome 159 | | Yes | Yes |
+| Playwright (`playwright-core`) | 1.64.1 | Yes | Yes |
+| `agent-browser` | 0.45.0 | Yes | |
+| `browse` (WebDriver BiDi) | 0.5.1 | Yes | |
 
 ## Downloads
 
 A navigation or a clicked link that leads to a file no tab can show starts a download. `Page.navigate` then answers with `errorText: "net::ERR_ABORTED"` and `isDownload: true`, and the tab keeps its page.
 
-- `Browser.setDownloadBehavior` takes `allow` or `allowAndName` with an absolute `downloadPath`, `deny`, or `default` (the folder in Settings). The choice holds for the whole browser, also when `browserContextId` is given, and ends when the client that made it disconnects.
+- `Browser.setDownloadBehavior` takes `allow` or `allowAndName` with an absolute `downloadPath`, `deny`, or `default` (the folder in Settings). It holds for one browser context, the default one without `browserContextId`. `Page.setDownloadBehavior` means the context of the page.
 - `eventsEnabled` turns on `Browser.downloadWillBegin` and `Browser.downloadProgress` for that connection or session. `Browser.cancelDownload` takes the `guid` from these events.
-- WebDriver BiDi has no download events yet. A link to a file inside a frame still shows the file in the frame.
+- WebDriver BiDi: `browser.setDownloadBehavior` takes `allowed` with an absolute `destinationFolder`, `denied`, or `null` to end an earlier choice. Without `userContexts` it holds for every context that has no choice of its own. `browsingContext.downloadWillBegin` and `browsingContext.downloadEnd` carry the navigation ID that `browsingContext.navigate` returned.
+- A choice ends when the client that made it disconnects.
+- A clicked link to a file inside a frame downloads it, and the events name the frame. A script that sends a frame to a file still shows the file in the frame.
 
 ## Architecture
 
 - **`Sources/Automation/`** is an engine-layer module (cannot import `Interface`, `Workspace`, `Profile`, or `SwiftUI`, enforced by `SourceIndependenceTests`).
-  - `Core/`: `JSONValue`, `AutomationTypes`, `AutomationBackend` protocol, `NodeRegistry`, `AutomationDownloads`, and `HeadlessBrowserHost`.
+  - `Core/`: `JSONValue`, `AutomationTypes`, `AutomationBackend` protocol, `NodeRegistry`, `AutomationDownloads`, `AutomationOverrideClients`, and `HeadlessBrowserHost`.
   - `Server/`: `Network.framework` (`NWListener`) HTTP + RFC 6455 WebSocket server (`AutomationServer`, `HTTPDiscovery`, `WebSocketCodec`).
   - `Accessibility/`: `HTMLAAMRoles`, `AccessibleName`, and `AccessibilityTreeBuilder`.
   - `CDP/` and `BiDi/`: protocol routers operating solely against `AutomationBackend`.
@@ -126,6 +193,13 @@ A navigation or a clicked link that leads to a file no tab can show starts a dow
 
 ```sh
 agent/test AutomationTests AutomationBridgeTests AutomationLaunchTests SourceIndependenceTests
+```
+
+Before a release, also run the separate client. It shares no code with Browser, opens two tabs at once, checks the pixels of a picture, and compares what a page sees before, while and after a client is attached. It also runs against Chrome.
+
+```sh
+swiftc -O agent/check-remote-control.swift -o /tmp/check-remote-control
+/tmp/check-remote-control 9222
 ```
 
 ## Scripting Browser with AppleScript

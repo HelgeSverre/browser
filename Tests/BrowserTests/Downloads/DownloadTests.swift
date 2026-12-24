@@ -173,9 +173,10 @@ extension ViewportTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
     }
 
-    /// The two ways a client gives an address: directly, and by a click on a link.
-    @Test(arguments: [false, true])
-    func aFileOpenedThroughRemoteControlIsSavedAndLeavesThePageInPlace(byClick: Bool) async throws {
+    enum WayToAFile: CaseIterable { case address, link, linkInFrame }
+
+    @Test(arguments: WayToAFile.allCases)
+    func aFileOpenedThroughRemoteControlIsSavedAndLeavesThePageInPlace(way: WayToAFile) async throws {
         let browser = makeBrowser()
         let tab = browser.openTab()
         defer { tab.close() }
@@ -192,9 +193,14 @@ extension ViewportTests {
                 waitUntil: .complete
             )
         }
-        let page = try await open("/file-link")
-        try await adapter.setDownloadBehavior(.allow(folder: folder.path, namedByID: byClick))
-        if byClick {
+        let path = way == .linkInFrame ? "/framed-file" : "/file-link"
+        let page = try await open(path)
+        let frames = try await adapter.frameTree(targetId: target)
+        try await adapter.setDownloadBehavior(
+            .allow(folder: folder.path, namedByID: way != .address),
+            userContextId: nil
+        )
+        if way != .address {
             for kind in [AutomationMouseEvent.Kind.pressed, .released] {
                 try await adapter.dispatchMouseEvent(
                     targetId: target,
@@ -219,12 +225,15 @@ extension ViewportTests {
             started
                 == .downloadStarted(
                     targetId: target,
+                    frameId: frames.children.first?.id ?? target,
+                    navigationId: started?.navigationId,
                     id: id,
                     url: "https://example.test/bytes-data",
                     filename: entry.filename
                 )
         )
-        let file = folder.appending(path: byClick ? id : entry.filename)
+        #expect((started?.navigationId == nil) == (way == .linkInFrame))
+        let file = folder.appending(path: way == .address ? entry.filename : id)
         #expect(try Data(contentsOf: file) == Data([0, 1, 127, 255]))
         #expect(
             finished
@@ -233,11 +242,12 @@ extension ViewportTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 1)
 
         #expect(tab.load == .idle)
-        #expect(tab.current?.path == "/file-link")
-        #expect(tab.addressText == "https://example.test/file-link")
-        #expect(try await adapter.frameTree(targetId: target).loaderId == page.loaderId)
+        #expect(tab.current?.path == path)
+        #expect(tab.addressText == "https://example.test" + path)
+        #expect(frames.loaderId == page.loaderId)
+        #expect(try await adapter.frameTree(targetId: target) == frames)
         let history = try await adapter.navigationHistory(targetId: target)
-        #expect(history.entries.last?.url == "https://example.test/file-link")
+        #expect(history.entries.last?.url == "https://example.test" + path)
     }
 
     @Test func aDeniedDownloadLeavesNoFile() async throws {
@@ -260,11 +270,11 @@ extension ViewportTests {
             await browser.downloads.waitForCompletion(of: try #require(browser.downloads.entries.first).id)
             return browser.downloads.entries.first?.state
         }
-        try await adapter.setDownloadBehavior(.deny)
+        try await adapter.setDownloadBehavior(.deny, userContextId: nil)
         #expect(try await download() == .cancelled)
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
 
-        try await adapter.setDownloadBehavior(.standard)
+        try await adapter.setDownloadBehavior(nil, userContextId: nil)
         guard case .saved = try await download() else {
             Issue.record("Expected the folder in Settings to be used again")
             return
@@ -281,7 +291,10 @@ extension ViewportTests {
         let tab = browser.openTab()
         defer { tab.close() }
         let adapter = BrowserAutomationAdapter(browser: browser)
-        try await adapter.setDownloadBehavior(.allow(folder: folder.path, namedByID: false))
+        try await adapter.setDownloadBehavior(
+            .allow(folder: folder.path, namedByID: false),
+            userContextId: nil
+        )
         // The command answers while the file is still arriving.
         _ = try await adapter.navigate(
             targetId: tab.id.raw.uuidString,
@@ -308,7 +321,10 @@ extension ViewportTests {
             let tab = browser.openTab()
             defer { tab.close() }
             let adapter = BrowserAutomationAdapter(browser: browser)
-            try await adapter.setDownloadBehavior(.allow(folder: folder.path, namedByID: false))
+            try await adapter.setDownloadBehavior(
+                .allow(folder: folder.path, namedByID: false),
+                userContextId: nil
+            )
             let file = server.appending(path: "data.bin")
             var address = try #require(URLComponents(url: file, resolvingAgainstBaseURL: true))
             address.user = login.user
@@ -348,4 +364,11 @@ private final class PendingAttachment: URLProtocol, @unchecked Sendable {
     }
 
     override func stopLoading() {}
+}
+
+extension AutomationEvent {
+    fileprivate var navigationId: String? {
+        guard case .downloadStarted(_, _, let id, _, _, _) = self else { return nil }
+        return id
+    }
 }
