@@ -131,9 +131,6 @@ final class DocumentStyleSheets {
             inputs.append(Input(identifier: id, content: content, source: source))
         }
 
-        func sheet(for node: Node) -> Sheet? {
-            sheets.first { $0.node === node }
-        }
     }
 
     private let document: Node
@@ -289,6 +286,30 @@ final class DocumentStyleSheets {
         return snapshot(for: root, collecting: &roots)
     }
 
+    /// The sheet that an element has now. Only elements in a document or shadow tree have one.
+    func sheet(of node: Node) -> Sheet? {
+        let id = ObjectIdentifier(node)
+        let root = node.root(composed: false)
+        guard node.isStyleSheetOwner, root.tag == "#document" || root.shadowOptions != nil,
+            !pending.contains(id)
+        else { return nil }
+        guard node.tag == "style" else {
+            guard let link = Link(node), requested[id] == link else { return nil }
+            return linked[id]
+        }
+        guard Self.isCSS(node) else { return nil }
+        let source = node.textContent
+        let loaded = styleImports[id].flatMap { $0.source == source ? $0 : nil }
+        return Sheet(
+            node: node,
+            source: source,
+            href: nil,
+            originClean: true,
+            imports: loaded?.sheets,
+            graph: loaded?.graph
+        )
+    }
+
     private func snapshot(for root: Node, collecting roots: inout [Node]) -> Snapshot {
         var result = Snapshot()
         for node in root.descendants {
@@ -300,28 +321,9 @@ final class DocumentStyleSheets {
             let id = ObjectIdentifier(node)
             if node.tag == "link" {
                 if node["as"]?.asciiLowercased == "font" { result.fontLinks.append(node) }
-                guard let link = Link(node) else { continue }
-                result.links.append((node, link))
-                guard requested[id] == link else { continue }
+                if let link = Link(node) { result.links.append((node, link)) }
             }
-            guard !pending.contains(id) else { continue }
-            let sheet: Sheet
-            if node.tag == "style" {
-                guard Self.isCSS(node) else { continue }
-                let source = node.textContent
-                let loaded = styleImports[id].flatMap { $0.source == source ? $0 : nil }
-                sheet = Sheet(
-                    node: node,
-                    source: source,
-                    href: nil,
-                    originClean: true,
-                    imports: loaded?.sheets,
-                    graph: loaded?.graph
-                )
-            } else {
-                guard let external = linked[id] else { continue }
-                sheet = external
-            }
+            guard let sheet = sheet(of: node) else { continue }
             result.sheets.append(sheet)
             if isDisabled(node, source: sheet.source) { continue }
 

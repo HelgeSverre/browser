@@ -1006,10 +1006,7 @@ extension ScriptBridge {
 
     private func styleSheet(for node: Node) -> JSValue {
         let identifier = ObjectIdentifier(node)
-        let root = node.root(composed: false)
-        guard root.tag == "#document" || root.shadowOptions != nil,
-            let sheet = authorSheets(for: root).snapshot(for: root).sheet(for: node)
-        else { return .null }
+        guard let sheet = authorSheets(for: node).sheet(of: node) else { return .null }
         let source = sheet.source
         let href = sheet.href?.absoluteString
         if let cached = styleSheetObjects[identifier], cached.source == source, cached.href == href,
@@ -1027,8 +1024,7 @@ extension ScriptBridge {
             guard let self, let node, let object, styleSheetObjects[identifier]?.object === object
             else { return }
             let sheets = authorSheets(for: node)
-            guard sheets.snapshot(for: node.root(composed: false)).sheet(for: node)?.source == source
-            else { return }
+            guard sheets.sheet(of: node)?.source == source else { return }
             sheets.replaceRules(in: node, source: source, with: use.css, imports: use.imports)
             invalidateLayout(rendering: node)
         }
