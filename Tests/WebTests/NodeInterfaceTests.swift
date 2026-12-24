@@ -620,7 +620,9 @@ import Web
         let page = Page(
             html: """
                 <style>@media all { p { color: red } } @keyframes k { from { top: 0 } }
-                @font-face { font-family: f; src: local(f) }</style>
+                @font-face { font-family: f; src: local(f) }
+                @layer a; @layer a { } @supports (top: 0) { } @page { margin: 0 }
+                @property --p { syntax: "*"; inherits: false }</style>
                 <iframe></iframe><p class="a b"></p><script>
                   const sheet = document.styleSheets[0];
                   const media = sheet.cssRules[0];
@@ -629,7 +631,15 @@ import Web
                   const p = document.querySelector("p");
                   observer.observe(p, { attributes: true });
                   p.title = "changed";
+                  customElements.define("x-sample", class extends HTMLElement {});
+                  const internals = document.createElement("x-sample").attachInternals();
+                  const svg = name => document.createElementNS("http://www.w3.org/2000/svg", name);
+                  const [root, group] = [svg("svg"), svg("g")];
+                  const audio = new OfflineAudioContext(1, 128, 48000);
                   const samples = {
+                    setFormValue: internals, clear: internals.states, attachInternals: document.body,
+                    popoverTargetAction: document.createElement("input"),
+                    commandForElement: document.createElement("button"),
                     readyState: document, parsed: document.implementation.createHTMLDocument(""),
                     srcdoc: document.querySelector("iframe"), sheet: document.querySelector("style"),
                     insertRule: sheet, constructed: new CSSStyleSheet(), length: sheet.cssRules,
@@ -638,12 +648,51 @@ import Web
                     getPropertyValue: getComputedStyle(p), matches: matchMedia("all"),
                     oldValue: observer.takeRecords()[0], terminate: worker, toggle: p.classList,
                     currentNode: document.createTreeWalker(p), referenceNode: document.createNodeIterator(p),
-                    onloading: document.fonts,
+                    onloading: document.fonts, mapping: navigator.getGamepads()[0],
+                    pressed: navigator.getGamepads()[0].buttons[0],
+                    gamepad: new GamepadEvent("a", { gamepad: navigator.getGamepads()[0] }),
+                    newState: new ToggleEvent("toggle"), command: new CommandEvent("command"),
+                    toBlob: document.createElement("canvas"),
+                    transferFromImageBitmap: document.createElement("canvas").getContext("bitmaprenderer"),
+                    shadowBlur: document.createElement("canvas").getContext("2d"),
+                    letterSpacing: new OffscreenCanvas(1, 1).getContext("2d"),
+                    ownerSVGElement: svg("desc"), getCTM: group, getTotalLength: svg("path"),
+                    getComputedTextLength: svg("text"), createSVGPoint: root, viewBox: root,
+                    setOrientToAuto: svg("marker"), gradientUnits: svg("linearGradient"), points: svg("polygon"),
+                    getItem: group.transform.baseVal, consolidate: svg("g").transform.baseVal,
+                    baseVal: root.width, animVal: group.className, unitType: root.createSVGLength(),
+                    value: root.createSVGNumber(), valueAsString: root.createSVGAngle(),
+                    setRotate: root.createSVGTransform(), align: root.preserveAspectRatio.baseVal,
+                    numberOfItems: svg("polygon").points,
+                    reduction: audio.createDynamicsCompressor(), detune: audio.createBiquadFilter(),
+                    getFrequencyResponse: audio.createIIRFilter([1], [1]), fftSize: audio.createAnalyser(),
+                    curve: audio.createWaveShaper(), delayTime: audio.createDelay(),
+                    pan: audio.createStereoPanner(), panningModel: audio.createPanner(),
+                    normalize: audio.createConvolver(), forwardX: audio.listener,
+                    setPositionState: navigator.mediaSession, artwork: new MediaMetadata(),
+                    disabled: document.querySelector("style"),
+                    sizeAdjust: sheet.cssRules[2].style, nameList: sheet.cssRules[3], ascentOverride:
+                    new FontFace("f", "local(f)"), conditionText: sheet.cssRules[5], inherits: sheet.cssRules[7],
+                    getAll: p.computedStyleMap(), append: p.attributeStyleMap, unit: CSS.px(1),
+                    values: new CSSMathSum(1), lower: new CSSMathClamp(1, 2, 3), operator: new CSSMathNegate(1),
+                    toSum: new CSSMathInvert(1), toString: new CSSKeywordValue("auto"),
+                    fallback: new CSSVariableReferenceValue("--a"), toMatrix: new CSSScale(1, 1),
+                    is2D: new CSSTransformValue([new CSSScale(1, 1)]), angle: new CSSRotate(CSS.deg(1)),
+                    matrix: new CSSMatrixComponent(new DOMMatrix()), ax: new CSSSkewX(CSS.deg(1)),
+                    paused: document.createElement("audio"),
+                    srcObject: document.createElement("video"), start: document.createElement("video").buffered,
+                    onsourceopen: new MediaSource(), onaddsourcebuffer: new MediaSource().sourceBuffers,
+                    loaded: new ProgressEvent("x"), state: new PopStateEvent("x"), type: new Event("x"),
+                    persisted: new PageTransitionEvent("x"), violatedDirective: new SecurityPolicyViolationEvent("x"),
+                    returnValue: document.createEvent("BeforeUnloadEvent"), visible: locationbar,
+                    AddSearchProvider: external, currentTime: document.timeline, onpagehide: document.body,
                   };
                   const failures = [];
                   for (const [member, object] of Object.entries(samples)) {
                     const own = Object.getOwnPropertyNames(object).filter(name => !/^\\d+$/.test(name));
-                    if (own.join() !== (object instanceof Document ? "location" : ""))
+                    const unforgeable =
+                      object instanceof Document ? "location" : object instanceof Event ? "isTrusted" : "";
+                    if (own.join() !== unforgeable)
                       failures.push(member + " owns " + own.slice(0, 5));
                     let holder = object;
                     while (holder && !Object.hasOwn(holder, member)) holder = Object.getPrototypeOf(holder);
@@ -660,6 +709,16 @@ import Web
                 </script>
                 """,
             url: url
+        )
+        page.gamepads = GamepadDevices()
+        page.gamepads.update(
+            GamepadReading(
+                device: 1,
+                name: "Pad",
+                isStandard: false,
+                buttons: [.init(isPressed: true)],
+                axes: []
+            )
         )
         try await page.prepare(session: BrowserSession())
         #expect(page.diagnostics.isEmpty)

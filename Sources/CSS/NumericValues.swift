@@ -41,7 +41,7 @@ package func cssNumber(_ text: String) -> Double? {
 /// substituted variables. Computed widths are always percentages.
 package enum CSSFontWidth {
     package static let normal = 100.0
-    static let keywords: [String: Double] = [
+    package static let keywords: [String: Double] = [
         "ultra-condensed": 50, "extra-condensed": 62.5, "condensed": 75, "semi-condensed": 87.5,
         "normal": normal, "semi-expanded": 112.5, "expanded": 125, "extra-expanded": 150,
         "ultra-expanded": 200,

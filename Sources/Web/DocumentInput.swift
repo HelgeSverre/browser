@@ -332,12 +332,18 @@ final class DocumentInteraction {
             if !down, details.code == "Space" { releaseKeyboardPress() }
             guard !result.canceled else { break }
             if down, details.key == "Escape", !details.isComposing, !details.isRepeat,
-                !details.modifiers.metaKey, !details.modifiers.ctrlKey, !details.modifiers.altKey,
-                let modal = document.topModalDialog, modal.dialogClosedBy != "none"
+                !details.modifiers.metaKey, !details.modifiers.ctrlKey, !details.modifiers.altKey
             {
-                result.handledKeyboardActivation = true
-                try requestCloseDialog?(modal)
-                break
+                if let popover = document.popoverForCloseRequest {
+                    result.handledKeyboardActivation = true
+                    popover.hidePopover()
+                    break
+                }
+                if let modal = document.topModalDialog, modal.dialogClosedBy != "none" {
+                    result.handledKeyboardActivation = true
+                    try requestCloseDialog?(modal)
+                    break
+                }
             }
             if down, let focused, nativeTextTarget == nil || nativeTextTarget == ObjectIdentifier(focused),
                 try implicitlySubmit(details, from: focused)
@@ -453,10 +459,12 @@ final class DocumentInteraction {
                     set(.active, from: [], to: path)
                     result.changes.insert(.active)
                 }
+                if target == nil { document.beginLightDismissal(at: nil) }
                 let allowed =
                     try target.map { target in
                         notifyActivation?(action)
                         suppressesMouse = try !sendPointer("pointerdown", to: target, mouse: mouse)
+                        document.beginLightDismissal(at: target)
                         return try suppressesMouse || send("mousedown", to: target, mouse: mouse)
                     } ?? true
                 result.canceled = !allowed
@@ -486,11 +494,13 @@ final class DocumentInteraction {
                 releasePress(cancelRange: target == nil)
                 if original?.button == 0 { result.changes.insert(.active) }
                 guard let target else {
+                    document.finishLightDismissal(at: nil)
                     suppressesMouse = false
                     try releasePointer(mouse: mouse)
                     break
                 }
                 try sendPointer("pointerup", to: target, mouse: mouse)
+                document.finishLightDismissal(at: target)
                 try releasePointer(mouse: mouse)
                 let allowed = try suppressesMouse || send("mouseup", to: target, mouse: mouse)
                 suppressesMouse = false

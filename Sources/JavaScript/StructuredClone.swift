@@ -93,9 +93,11 @@ package enum JSStructuredCloneNode: Sendable, Equatable {
     case error(name: String, message: JSString?, stack: JSString?)
     case regExp(source: JSString, flags: String)
     case arrayBuffer([UInt8])
+    case resizableArrayBuffer([UInt8], maximumLength: Int)
     case hostObject(JSHostClone)
     case hostTransfer(Int)
-    case view(ViewKind, buffer: Int, byteOffset: Int, byteLength: Int)
+    /// A nil length tracks the length of a resizable buffer.
+    case view(ViewKind, buffer: Int, byteOffset: Int, byteLength: Int?)
 }
 
 extension JSStructuredCloneNode {
@@ -358,7 +360,7 @@ final class JSStructuredCloneSerializer {
         for (object, buffer) in buffers {
             guard !buffer.isDetached else { throw JSStructuredCloneError.unsupportedValue }
             if let index = identities[ObjectIdentifier(object)] {
-                records[index].intrinsic = .arrayBuffer(try buffer.copiedBytes())
+                records[index].intrinsic = try Self.node(for: buffer)
             }
         }
         for (object, host) in cloneableTransfers {
@@ -441,18 +443,30 @@ final class JSStructuredCloneSerializer {
                 return try register(Record(source: object, intrinsic: .arrayBuffer([])))
             }
             guard !buffer.isDetached else { throw JSStructuredCloneError.unsupportedValue }
-            return try register(Record(source: object, intrinsic: .arrayBuffer(try buffer.copiedBytes())))
+            return try register(Record(source: object, intrinsic: try Self.node(for: buffer)))
         case .typedArray, .dataView:
-            guard let view = try? interpreter.bufferSource(of: .object(object), operation: "structured clone")
-            else {
+            let kind: JSStructuredCloneNode.ViewKind
+            let bufferObject: JSObject
+            let byteOffset: Int
+            let byteLength: Int?
+            if let view = object.typedArray, view.isDetached || !view.isOutOfBounds {
+                kind = .typedArray(view.elementKind)
+                bufferObject = view.bufferObject
+                byteOffset = view.byteOffset
+                byteLength = view.tracksLength ? nil : view.byteLength
+            } else if let view = object.dataView, view.buffer.isDetached || !view.isOutOfBounds {
+                kind = .dataView
+                bufferObject = view.bufferObject
+                byteOffset = view.byteOffset
+                byteLength = view.tracksLength ? nil : view.byteLength
+            } else {
                 throw JSStructuredCloneError.unsupportedValue
             }
-            let buffer = try reference(to: view.bufferObject)
             let intrinsic = JSStructuredCloneNode.view(
-                object.typedArray.map { .typedArray($0.elementKind) } ?? .dataView,
-                buffer: buffer,
-                byteOffset: view.byteOffset,
-                byteLength: view.byteLength
+                kind,
+                buffer: try reference(to: bufferObject),
+                byteOffset: byteOffset,
+                byteLength: byteLength
             )
             return try register(Record(source: object, intrinsic: intrinsic))
         case .array:
@@ -528,6 +542,12 @@ final class JSStructuredCloneSerializer {
         if case .data(.string(let text))? = object.ownProperty("stack")?.slot { stack = text }
         try charge(bytes: name.utf8.count + (message?.byteCount ?? 0) + (stack?.byteCount ?? 0))
         return .error(name: name, message: message, stack: stack)
+    }
+
+    private static func node(for buffer: JSArrayBuffer) throws -> JSStructuredCloneNode {
+        let bytes = try buffer.copiedBytes()
+        guard let maximumLength = buffer.maximumLength else { return .arrayBuffer(bytes) }
+        return .resizableArrayBuffer(bytes, maximumLength: maximumLength)
     }
 
     private func register(_ record: Record) throws -> Int {
@@ -612,6 +632,8 @@ struct JSStructuredCloneReconstructor {
                 }
             case .arrayBuffer(let bytes):
                 objects.append(try interpreter.makeArrayBuffer(copying: bytes))
+            case .resizableArrayBuffer(let bytes, let maximumLength):
+                objects.append(try interpreter.makeArrayBuffer(copying: bytes, maximumLength: maximumLength))
             case .view(let kind, let buffer, let offset, let length):
                 let object: JSObject
                 switch kind {
@@ -620,7 +642,7 @@ struct JSStructuredCloneReconstructor {
                         element,
                         bufferObject: objects[buffer],
                         byteOffset: offset,
-                        length: length / element.byteWidth
+                        length: length.map { $0 / element.byteWidth }
                     )
                 case .dataView:
                     object = try interpreter.makeDataView(
@@ -658,7 +680,8 @@ struct JSStructuredCloneReconstructor {
                 for item in values {
                     collection.add(try value(item, objects: objects))
                 }
-            case .date, .error, .regExp, .arrayBuffer, .hostObject, .hostTransfer, .view:
+            case .date, .error, .regExp, .arrayBuffer, .resizableArrayBuffer, .hostObject, .hostTransfer,
+                .view:
                 continue
             }
         }
@@ -705,13 +728,25 @@ struct JSStructuredCloneReconstructor {
                     throw JSStructuredCloneError.invalidGraph
                 }
                 continue
+            case .resizableArrayBuffer(let bytes, let maximumLength):
+                guard bytes.count <= maximumLength, maximumLength <= JSArrayBuffer.maximumByteLength else {
+                    throw JSStructuredCloneError.invalidGraph
+                }
+                continue
             case .view(let kind, let buffer, let offset, let count):
                 if case .typedArray(let element) = kind {
-                    guard offset.isMultiple(of: element.byteWidth), count.isMultiple(of: element.byteWidth)
+                    guard offset.isMultiple(of: element.byteWidth),
+                        (count ?? 0).isMultiple(of: element.byteWidth)
                     else { throw JSStructuredCloneError.invalidGraph }
                 }
-                guard buffer >= 0, buffer < index, case .arrayBuffer(let bytes) = clone.nodes[buffer],
-                    offset >= 0, offset <= bytes.count, count >= 0, count <= bytes.count - offset
+                guard buffer >= 0, buffer < index else { throw JSStructuredCloneError.invalidGraph }
+                let available: Int
+                switch clone.nodes[buffer] {
+                case .arrayBuffer(let bytes) where count != nil: available = bytes.count
+                case .resizableArrayBuffer(let bytes, _): available = bytes.count
+                default: throw JSStructuredCloneError.invalidGraph
+                }
+                guard offset >= 0, offset <= available, (count ?? 0) >= 0, (count ?? 0) <= available - offset
                 else { throw JSStructuredCloneError.invalidGraph }
                 continue
             case .array(let arrayLength, let values):

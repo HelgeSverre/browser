@@ -822,6 +822,47 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
         #expect(worker == "ok", Comment(rawValue: worker))
     }
 
+    @Test func syncAccessHandlesExcludeOtherWorkersUntilTheirWorkerStops() async throws {
+        let origin = uniqueOrigin(prefix: "origin-private-lock")
+        let session = CoordinationStubProtocol.makeSession()
+        CoordinationStubProtocol.register(
+            "\(origin)lock-worker.js",
+            headers: ["Content-Type": "application/javascript"],
+            body: """
+                onmessage = async ({ data: retry }) => {
+                  const root = await navigator.storage.getDirectory();
+                  const file = await root.getFileHandle("shared", { create: true });
+                  while (true) {
+                    try {
+                      self.handle = await file.createSyncAccessHandle();
+                      return postMessage("open");
+                    } catch (error) {
+                      if (!retry) return postMessage(error.name);
+                      await new Promise(resolve => setTimeout(resolve, 5));
+                    }
+                  }
+                };
+                """
+        )
+        let result = try await runPage(
+            """
+            const ask = (worker, retry) => new Promise(resolve => {
+              worker.onmessage = ({ data }) => resolve(data);
+              worker.postMessage(retry);
+            });
+            const [first, second] = [new Worker("/lock-worker.js"), new Worker("/lock-worker.js")];
+            assertEq(await ask(first, false), "open", "first handle");
+            assertEq(await ask(second, false), "NoModificationAllowedError", "handle of another worker");
+            first.terminate();
+            assertEq(await ask(second, true), "open", "lock of a stopped worker");
+            second.terminate();
+            """,
+            url: origin,
+            session: session
+        )
+        #expect(result == "ok", Comment(rawValue: result))
+    }
+
     // MARK: - Permissions
 
     @Test func permissionsQueryAndPermissionStatusBehavior() async throws {

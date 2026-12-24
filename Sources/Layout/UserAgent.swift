@@ -12,6 +12,10 @@ let userAgentCSS = """
     :not(:root):fullscreen::backdrop { background-color:black }
     ::backdrop { display:block; position:fixed; inset:0 }
     dialog::backdrop { background-color:rgba(0,0,0,0.1) }
+    [popover]:not(:popover-open):not(dialog[open]) { display:none }
+    dialog:popover-open { display:block }
+    [popover] { position:fixed; inset:0; width:fit-content; height:fit-content; margin:auto; border:solid; padding:.25em; overflow:auto; background-color:white; color:black }
+    :popover-open:not(:modal):not(:fullscreen)::backdrop { background-color:transparent; pointer-events:none }
     [hidden]:not(embed) { display:none }
     input[type=hidden i] { display:none !important }
     slot { display:contents }

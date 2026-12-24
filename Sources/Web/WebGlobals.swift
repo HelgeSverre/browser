@@ -100,6 +100,8 @@ enum WebGlobals {
 
     static func install(in context: JSContext, isSecureContext: Bool) {
         context.globalObject.defineThrowingAccessor("isSecureContext") { .boolean(isSecureContext) }
+        // No agent cluster is cross-origin isolated: it never gets SharedArrayBuffer or finer timers.
+        context.globalObject.defineThrowingAccessor("crossOriginIsolated") { .boolean(false) }
         installBase64(in: context)
         _ = context.installHostInterface("Crypto") { interface in
             let crypto = context.makeHostObject(prototype: interface.prototype)

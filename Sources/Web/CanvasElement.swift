@@ -168,40 +168,72 @@ final class CanvasBindings {
                 ScriptMedia.canvasCaptureElementSlot[track] = receiver
                 return .object(stream)
             }
+            element.method("toBlob", length: 1) { [weak self] receiver, arguments in
+                try self?.toBlob(receiver, arguments)
+                return .undefined
+            }
             element.method("toDataURL", length: 0) { [weak self] receiver, arguments in
                 guard let self else { return .string("data:,") }
                 let node = try canvas(receiver)
-                let existing = backing(of: node)
-                if existing?.originClean == false {
-                    throw JSHostException("SecurityError", "Canvas bitmap is not origin-clean")
-                }
-                let size = dimensions(of: node)
-                guard size.width > 0, size.height > 0 else { return .string("data:,") }
-                let mimeType: String
-                if let first = arguments.first, case .undefined = first {
-                    mimeType = "image/png"
-                } else if let first = arguments.first {
-                    mimeType = try bridge.context.string(first)
-                } else {
-                    mimeType = "image/png"
-                }
-                var quality: Double?
-                if let second = arguments.dropFirst().first, case .number(let q) = second,
-                    q.isFinite, (0...1).contains(q)
-                {
-                    quality = q
-                }
-                let encoded: (mimeType: String, data: Data)?
-                if let image = existing?.snapshotImage() {
-                    encoded = CanvasBitmap.encode(image, mimeType: mimeType, quality: quality)
-                } else {
-                    encoded = CanvasBitmap(width: size.width, height: size.height)?.encoded(
-                        mimeType: mimeType,
-                        quality: quality
-                    )
-                }
+                try requireOriginClean(node)
+                guard !dimensions(of: node).isEmpty else { return .string("data:,") }
+                let format = try EncodingFormat(arguments[...], in: bridge.context)
+                let encoded = encodableImage(of: node).flatMap(format.encode)
                 guard let encoded else { return .string("data:,") }
                 return .string("data:\(encoded.mimeType);base64,\(encoded.data.base64EncodedString())")
+            }
+        }
+    }
+
+    /// The type and quality arguments of the two encoding methods.
+    private struct EncodingFormat {
+        private var type = "image/png"
+        private var quality: Double?
+
+        init(_ arguments: ArraySlice<JSValue>, in context: JSContext) throws {
+            switch arguments.first {
+            case nil, .undefined: break
+            case .some(let value): type = try context.string(value)
+            }
+            if case .number(let value)? = arguments.dropFirst().first, (0...1).contains(value) {
+                quality = value
+            }
+        }
+
+        func encode(_ image: CGImage) -> (mimeType: String, data: Data)? {
+            CanvasBitmap.encode(image, mimeType: type, quality: quality)
+        }
+    }
+
+    private func requireOriginClean(_ node: Node) throws {
+        guard backing(of: node)?.originClean ?? true else {
+            throw JSHostException("SecurityError", "Canvas bitmap is not origin-clean")
+        }
+    }
+
+    /// Nil for a canvas without pixels, or one larger than any context can draw.
+    private func encodableImage(of node: Node) -> CGImage? {
+        let size = dimensions(of: node)
+        guard max(size.width, size.height) <= DecodedImage.maximumTextureDimension else { return nil }
+        return snapshot(for: node)?.image
+    }
+
+    private func toBlob(_ receiver: JSValue, _ arguments: [JSValue]) throws {
+        let node = try canvas(receiver)
+        guard let first = arguments.first else { throw JSError.type("toBlob requires a callback") }
+        let callback = try bridge.context.callback(from: first)
+        let format = try EncodingFormat(arguments.dropFirst(), in: bridge.context)
+        try requireOriginClean(node)
+        // Later drawing does not change the blob.
+        let image = encodableImage(of: node)
+        guard case .object(let canvas) = receiver else { return }
+        // The queue holds its owner weakly, so the task keeps the canvas until it runs.
+        bridge.timers.queueTask(for: canvas) { [canvas, prototype = realm.blobPrototype] context in
+            let blob = image.flatMap(format.encode).map {
+                ScriptBlob.value(bytes: $0.data, type: $0.mimeType, prototype: prototype, in: context)
+            }
+            try withExtendedLifetime(canvas) {
+                _ = try context.invoke(callback, arguments: [blob ?? .null])
             }
         }
     }
@@ -252,9 +284,10 @@ final class CanvasBindings {
         contexts[ObjectIdentifier(node)]?.hostState as? any CanvasBackingContext
     }
 
-    /// A placeholder has the size of the last frame it received, whatever its attributes say.
+    /// A placeholder has the size of the last frame it received, and a bitmap renderer that
+    /// of its bitmap, whatever the attributes say.
     func dimensions(of node: Node) -> CanvasDimensions {
-        (contexts[ObjectIdentifier(node)]?.hostState as? PlaceholderCanvas)?.size ?? CanvasDimensions(node)
+        backing(of: node)?.bitmapSize ?? CanvasDimensions(node)
     }
 
     private var placeholders: some Sequence<PlaceholderCanvas> {

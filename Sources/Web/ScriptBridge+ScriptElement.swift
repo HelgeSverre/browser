@@ -153,6 +153,12 @@ extension ScriptBridge {
         case .inline(let text):
             guard policy.allowsInlineScript(nonce: script.nonce, source: text) else {
                 reportHandlerDiagnostic(.scriptPolicyRejected)
+                reportInlineViolation(
+                    of: "script-src-elem",
+                    source: text,
+                    nonce: script.nonce,
+                    element: node
+                )
                 return
             }
             // Insertion runs a classic script synchronously. Preparation has

@@ -71,7 +71,7 @@ enum DOMMatrix {
                     throw JSError.type("Expected a CSS transform list")
                 }
                 let matrix = try DOMMatrixValue(css: context.string(input))
-                object.hostState = Snapshot(matrix, readOnly: false)
+                try Snapshot.store(matrix, in: object)
                 return receiver
             }
         }
@@ -88,7 +88,7 @@ enum DOMMatrix {
                     let number = try context.number(input)
                     var matrix = try Snapshot.from(receiver)
                     matrix.set(number, column: column, row: row)
-                    object.hostState = Snapshot(matrix, readOnly: false)
+                    try Snapshot.store(matrix, in: object)
                 }
             )
         }
@@ -148,7 +148,7 @@ enum DOMMatrix {
                     let update = try operation.prepare(args, in: context)
                     var matrix = try Snapshot.from(receiver)
                     update(&matrix)
-                    object.hostState = Snapshot(matrix, readOnly: false)
+                    try Snapshot.store(matrix, in: object)
                     return receiver
                 }
             }

@@ -92,6 +92,12 @@ struct FormSubmission: Sendable {
                 !field.elementAncestors.contains(where: { $0.namespace == .html && $0.tag == "datalist" })
             else { continue }
             let name = field["name"] ?? ""
+            if field.isFormAssociatedCustomElement {
+                if let value = field.customElementState?.formValue as? SubmittedValue {
+                    entries += value.entries(named: name)
+                }
+                continue
+            }
             if field.tag == "input", field.inputType == "image" {
                 guard field === submitter else { continue }
                 let prefix = name.isEmpty ? "" : name + "."

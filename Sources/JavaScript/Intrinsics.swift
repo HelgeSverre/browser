@@ -212,6 +212,7 @@ extension JSInterpreter {
         installMath()
         installSymbol()
         installIteration()
+        installIterator()
         installReflect()
         installJSON()
         installKeyedCollections()
@@ -221,6 +222,9 @@ extension JSInterpreter {
         installURIFunctions()
         installPromise()
         installRegExp()
+        installRegExpLegacyStatics()
+        installUint8ArrayEncoding()
+        installLegacyStringMethods()
         installProxy()
         installGrouping()
     }
@@ -816,8 +820,19 @@ extension JSInterpreter {
             case .builtin(_, _, let initialName), .host(let initialName): name = initialName
             default: name = ""
             }
-            return .string("function \(name)() { [native code] }")
+            return .string("function \(Self.isNativeFunctionName(name) ? name : "")() { [native code] }")
         }
+    }
+
+    /// Whether the text of a NativeFunction can contain the name. The text of other names, such as
+    /// that of the accessor `RegExp["$&"]`, leaves the name out.
+    private static func isNativeFunctionName(_ name: String) -> Bool {
+        let isAccessor = name.hasPrefix("get ") || name.hasPrefix("set ")
+        let property = name.dropFirst(isAccessor ? 4 : 0)
+        if property.hasPrefix("[") { return property.hasSuffix("]") }
+        guard let first = property.unicodeScalars.first else { return true }
+        return JSLexer.isIdentifierStart(first)
+            && property.unicodeScalars.allSatisfy(JSLexer.isIdentifierPart)
     }
 
     // MARK: Errors
@@ -828,16 +843,10 @@ extension JSInterpreter {
             guard case .object(let object) = arguments.at(0) else { return .boolean(false) }
             return .boolean(object.kind == .error)
         }
+        installCaptureStackTrace(on: base)
         method(errorPrototype, "toString", 0) { interpreter, this, _, _ in
             let object = try interpreter.requireObject(this, "Error.prototype.toString")
-            let nameValue = try interpreter.get(object, "name")
-            let messageValue = try interpreter.get(object, "message")
-            var name = "Error"
-            if case .undefined = nameValue {} else { name = try interpreter.toString(nameValue) }
-            var message = ""
-            if case .undefined = messageValue {} else { message = try interpreter.toString(messageValue) }
-            if name.isEmpty { return .string(message) }
-            return .string(message.isEmpty ? name : "\(name): \(message)")
+            return .string(try interpreter.errorText(object))
         }
         for name in ["TypeError", "ReferenceError", "SyntaxError", "RangeError", "EvalError", "URIError"] {
             let prototype = makeObject(prototype: errorPrototype)
@@ -897,6 +906,18 @@ extension JSInterpreter {
         suppressed.prototype = base
         suppressedPrototype.defineOwn("name", .hidden(.string("SuppressedError")))
         suppressedPrototype.defineOwn("message", .hidden(.string("")))
+    }
+
+    /// The result of `Error.prototype.toString`.
+    func errorText(_ object: JSObject) throws -> String {
+        let nameValue = try get(object, "name")
+        let messageValue = try get(object, "message")
+        var name = "Error"
+        if case .undefined = nameValue {} else { name = try toString(nameValue) }
+        var message = ""
+        if case .undefined = messageValue {} else { message = try toString(messageValue) }
+        if name.isEmpty { return message }
+        return message.isEmpty ? name : "\(name): \(message)"
     }
 
     @discardableResult
@@ -1130,6 +1151,7 @@ extension JSInterpreter {
             ("exp", exp), ("log", log), ("log2", log2), ("log10", log10), ("expm1", expm1), ("log1p", log1p),
             ("sinh", sinh), ("cosh", cosh), ("tanh", tanh), ("asinh", asinh), ("acosh", acosh),
             ("atanh", atanh), ("fround", { Double(Float($0)) }),
+            ("f16round", JSBinary16.round),
             ("clz32", { Double(JSNumber.toUint32($0).leadingZeroBitCount) }),
             ("sign", { $0.isNaN || $0 == 0 ? $0 : ($0 < 0 ? -1 : 1) }),
             (

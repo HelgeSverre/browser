@@ -54,7 +54,9 @@ extension Node {
     }
 
     package var isDisabledFormControl: Bool {
-        guard ["button", "input", "select", "textarea"].contains(tag) else { return false }
+        guard ["button", "input", "select", "textarea"].contains(tag) || isFormAssociatedCustomElement else {
+            return false
+        }
         if self["disabled"] != nil { return true }
         var child = self
         while let parent = child.parent {

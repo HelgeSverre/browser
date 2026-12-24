@@ -1,3 +1,5 @@
+import Foundation
+
 /// A host allocation has a fixed size until the host invalidates it. An invalidated
 /// allocation returns nil for both its length and any attempted byte access.
 package protocol JSArrayBufferBacking: AnyObject {
@@ -25,14 +27,18 @@ extension JSContext {
     }
 }
 
-/// Fixed-length storage retained by an ArrayBuffer and all of its views.
+/// Storage retained by an ArrayBuffer and all of its views. A resizable buffer reserves its
+/// maximum length once, so resizing never moves the bytes.
 final class JSArrayBuffer {
     static let maximumByteLength = Int(JSInterpreter.maximumSafeInteger)
 
     private var ownedBasePointer: UnsafeMutableRawPointer?
     private var ownedCount = 0
+    /// The length a resizable buffer can grow to. Nil for a fixed-length buffer.
+    let maximumLength: Int?
     fileprivate let backing: (any JSArrayBufferBacking)?
     var isTransferable: Bool { backing == nil }
+    var isResizable: Bool { maximumLength != nil }
 
     /// Direct pointer to owned buffer storage when attached and not host-backed.
     /// Callers must respect `ownedByteLength` bounds.
@@ -65,6 +71,25 @@ final class JSArrayBuffer {
         try Self.checkAllocation(byteLength)
         ownedBasePointer = Self.allocateOwned(byteLength: byteLength)
         ownedCount = byteLength
+        maximumLength = nil
+        backing = nil
+    }
+
+    /// The system commits the zeroed pages of a reservation when they are first written.
+    init(copying bytes: [UInt8] = [], byteLength: Int, maximumLength: Int) throws {
+        guard byteLength <= maximumLength else {
+            throw JSError.range("ArrayBuffer byte length exceeds its maximum")
+        }
+        try Self.checkAllocation(maximumLength)
+        guard let pointer = calloc(max(maximumLength, 1), 1) else {
+            throw JSError.range("ArrayBuffer storage is unavailable")
+        }
+        bytes.withUnsafeBytes { source in
+            if let base = source.baseAddress { pointer.copyMemory(from: base, byteCount: source.count) }
+        }
+        ownedBasePointer = pointer
+        ownedCount = byteLength
+        self.maximumLength = maximumLength
         backing = nil
     }
 
@@ -78,6 +103,7 @@ final class JSArrayBuffer {
         }
         ownedBasePointer = pointer
         ownedCount = bytes.count
+        maximumLength = nil
         backing = nil
     }
 
@@ -86,11 +112,29 @@ final class JSArrayBuffer {
         try Self.checkLength(length)
         ownedBasePointer = nil
         ownedCount = 0
+        maximumLength = nil
         self.backing = backing
     }
 
-    deinit {
-        if ownedCount > 0 { ownedBasePointer?.deallocate() }
+    deinit { releaseOwned() }
+
+    private func releaseOwned() {
+        if isResizable {
+            free(ownedBasePointer)
+        } else if ownedCount > 0 {
+            ownedBasePointer?.deallocate()
+        }
+    }
+
+    /// `ArrayBuffer.prototype.resize`. Bytes past a shorter length read as zero after growing again.
+    func resize(to length: Int) throws {
+        guard let maximumLength else { throw JSError.type("ArrayBuffer is not resizable") }
+        guard let pointer = ownedBasePointer else { throw JSError.type("ArrayBuffer is detached") }
+        guard length <= maximumLength else {
+            throw JSError.range("ArrayBuffer byte length exceeds its maximum")
+        }
+        if length < ownedCount { memset(pointer + length, 0, ownedCount - length) }
+        ownedCount = length
     }
 
     var byteLength: Int { ownedBasePointer != nil ? ownedCount : (backing?.byteLength ?? 0) }
@@ -265,7 +309,7 @@ final class JSArrayBuffer {
     }
 
     func detach() {
-        if ownedCount > 0 { ownedBasePointer?.deallocate() }
+        releaseOwned()
         ownedBasePointer = nil
         ownedCount = 0
     }
@@ -275,6 +319,17 @@ extension JSInterpreter {
     func makeArrayBuffer(copying bytes: [UInt8] = []) throws -> JSObject {
         let object = makeObject(prototype: arrayBufferPrototype, kind: .arrayBuffer)
         object.arrayBuffer = try JSArrayBuffer(copying: bytes)
+        return object
+    }
+
+    func makeArrayBuffer(copying bytes: [UInt8], maximumLength: Int?) throws -> JSObject {
+        guard let maximumLength else { return try makeArrayBuffer(copying: bytes) }
+        let object = makeObject(prototype: arrayBufferPrototype, kind: .arrayBuffer)
+        object.arrayBuffer = try JSArrayBuffer(
+            copying: bytes,
+            byteLength: bytes.count,
+            maximumLength: maximumLength
+        )
         return object
     }
 
@@ -324,45 +379,69 @@ extension JSInterpreter {
             arguments,
             newTarget in
             guard let newTarget else { throw JSError.type("ArrayBuffer requires 'new'") }
+            let length = try interpreter.arrayBufferLength(arguments.at(0))
+            // `GetArrayBufferMaxByteLengthOption`.
+            var maximumLength: Int?
+            if case .object(let options) = arguments.at(1) {
+                let value = try interpreter.get(options, "maxByteLength")
+                if case .undefined = value {
+                } else {
+                    maximumLength = try interpreter.arrayBufferLength(value)
+                }
+            }
+            if let maximumLength, length > maximumLength {
+                throw JSError.range("ArrayBuffer byte length exceeds its maximum")
+            }
             let object = interpreter.makeObject(
                 prototype: try interpreter.prototype(forNew: newTarget, default: prototype),
                 kind: .arrayBuffer
             )
-            object.arrayBuffer = try JSArrayBuffer(byteLength: interpreter.arrayBufferLength(arguments.at(0)))
+            if let maximumLength {
+                object.arrayBuffer = try JSArrayBuffer(byteLength: length, maximumLength: maximumLength)
+            } else {
+                object.arrayBuffer = try JSArrayBuffer(byteLength: length)
+            }
             return .object(object)
         }
-        let byteLength = getter(prototype, "byteLength") { interpreter, this, _, _ in
+        func accessor(_ name: String, _ value: @escaping (JSArrayBuffer) -> JSValue) {
+            let getter = getter(prototype, name) { interpreter, this, _, _ in
+                let operation = "ArrayBuffer.prototype.\(name)"
+                return value(try interpreter.arrayBufferStorage(of: this, operation: operation))
+            }
+            prototype.defineOwn(
+                name,
+                JSProperty(slot: .accessor(getter: getter, setter: nil), writable: false, enumerable: false)
+            )
+        }
+        accessor("byteLength") { .number(Double($0.byteLength)) }
+        accessor("maxByteLength") { .number($0.isDetached ? 0 : Double($0.maximumLength ?? $0.byteLength)) }
+        accessor("resizable") { .boolean($0.isResizable) }
+        accessor("detached") { .boolean($0.isDetached) }
+        method(prototype, "resize", 1) { interpreter, this, arguments, _ in
             let storage = try interpreter.arrayBufferStorage(
                 of: this,
-                operation: "ArrayBuffer.prototype.byteLength"
+                operation: "ArrayBuffer.prototype.resize"
             )
-            return .number(Double(storage.byteLength))
+            guard storage.isResizable else { throw JSError.type("ArrayBuffer is not resizable") }
+            try storage.resize(to: interpreter.arrayBufferLength(arguments.at(0)))
+            return .undefined
         }
-        prototype.defineOwn(
-            "byteLength",
-            JSProperty(slot: .accessor(getter: byteLength, setter: nil), writable: false, enumerable: false)
-        )
-        let detached = getter(prototype, "detached") { interpreter, this, _, _ in
-            let storage = try interpreter.arrayBufferStorage(
-                of: this,
-                operation: "ArrayBuffer.prototype.detached"
-            )
-            return .boolean(storage.isDetached)
-        }
-        prototype.defineOwn(
-            "detached",
-            JSProperty(slot: .accessor(getter: detached, setter: nil), writable: false, enumerable: false)
-        )
-        // ArrayBufferCopyAndDetach has the same result for both methods on fixed-length buffers.
-        for name in ["transfer", "transferToFixedLength"] {
+        // `ArrayBufferCopyAndDetach`. Only `transfer` keeps a buffer resizable.
+        for (name, preservesResizability) in [("transfer", true), ("transferToFixedLength", false)] {
             method(prototype, name, 0) { interpreter, this, arguments, _ in
                 let source = try interpreter.arrayBufferStorage(
                     of: this,
                     operation: "ArrayBuffer.prototype.\(name)"
                 )
                 let length = try interpreter.arrayBufferLength(arguments.at(0), default: source.byteLength)
+                let maximumLength = preservesResizability ? source.maximumLength : nil
+                if let maximumLength, !source.isDetached, length > maximumLength {
+                    throw JSError.range("ArrayBuffer byte length exceeds its maximum")
+                }
                 let bytes = try source.transferBytes(toLength: length)
-                return .object(try interpreter.makeArrayBuffer(copying: bytes))
+                return .object(
+                    try interpreter.makeArrayBuffer(copying: bytes, maximumLength: maximumLength)
+                )
             }
         }
         method(prototype, "slice", 2) { interpreter, this, arguments, _ in
@@ -391,8 +470,13 @@ extension JSInterpreter {
             guard destination.byteLength >= range.count else {
                 throw JSError.type("ArrayBuffer species constructor returned a buffer that is too small")
             }
-            // Even an empty slice must detect a transfer during species construction.
-            try destination.replaceBytes(source.copiedBytes(in: range), at: 0)
+            // Even an empty slice must detect a transfer during species construction, which can
+            // also shrink the source.
+            guard !source.isDetached else { throw JSError.type("ArrayBuffer is detached") }
+            let available = range.clamped(to: 0..<source.byteLength)
+            if available.lowerBound == range.lowerBound {
+                try destination.replaceBytes(source.copiedBytes(in: available), at: 0)
+            }
             return .object(target)
         }
         method(constructor, "isView", 1) { _, _, arguments, _ in

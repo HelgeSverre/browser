@@ -596,13 +596,30 @@ extension JSInterpreter {
         }
         promiseConstructor = promise
 
-        method(promise, "resolve", 1) { interpreter, _, arguments, _ in
-            .object(try interpreter.promiseResolve(arguments.at(0)))
+        method(promise, "resolve", 1) { interpreter, this, arguments, _ in
+            .object(try interpreter.promiseResolve(this, arguments.at(0)))
         }
-        method(promise, "reject", 1) { interpreter, _, arguments, _ in
-            let capability = interpreter.newPromiseCapability()
-            try interpreter.rejectPromise(capability.promise, reason: arguments.at(0))
+        method(promise, "reject", 1) { interpreter, this, arguments, _ in
+            let capability = try interpreter.newPromiseCapability(this)
+            try interpreter.callResolver(capability.reject, with: arguments.at(0))
             return .object(capability.promise)
+        }
+        method(promise, "try", 1) { interpreter, this, arguments, _ in
+            _ = try interpreter.requireObject(this, "Promise.try")
+            let result: JSValue
+            do {
+                result = try interpreter.call(
+                    arguments.at(0),
+                    this: .undefined,
+                    Array(arguments.dropFirst())
+                )
+            } catch {
+                guard let reason = interpreter.catchValue(for: error) else { throw error }
+                let capability = try interpreter.newPromiseCapability(this)
+                try interpreter.callResolver(capability.reject, with: reason)
+                return .object(capability.promise)
+            }
+            return .object(try interpreter.promiseResolve(this, result))
         }
         method(promise, "all", 1) { interpreter, this, arguments, _ in
             .object(try interpreter.performPromiseCombinator(.all, constructor: this, input: arguments.at(0)))
@@ -676,6 +693,20 @@ extension JSInterpreter {
                 )
             )
         }
+    }
+
+    /// `PromiseResolve` for a constructor selected by a static Promise method.
+    func promiseResolve(_ constructor: JSValue, _ value: JSValue) throws -> JSObject {
+        let target = try requireObject(constructor, "Promise.resolve")
+        if target === promiseConstructor { return try promiseResolve(value) }
+        if case .object(let promise) = value, promise.kind == .promise,
+            case .object(let current) = try get(promise, "constructor"), current === target
+        {
+            return promise
+        }
+        let capability = try newPromiseCapability(constructor)
+        try callResolver(capability.resolve, with: value)
+        return capability.promise
     }
 
     func promiseResolve(_ value: JSValue) throws -> JSObject {

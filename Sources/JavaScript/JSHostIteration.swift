@@ -4,6 +4,9 @@ extension JSContext {
         try interpreter.step()
     }
 
+    /// The bytes that a string can have. A host operation that builds a longer one throws a RangeError.
+    package var maximumStringSize: Int { JSInterpreter.maximumMaterializedBytes }
+
     /// Web IDL sequence conversion needs to distinguish a missing iterator from
     /// an invalid iterator, and must read the method only once.
     package func forEachIterable(_ value: JSValue, _ body: (JSValue) throws -> Void) throws -> Bool {

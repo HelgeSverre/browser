@@ -19,6 +19,9 @@ struct ScriptPolicy: Sendable {
     let documentURL: URL
     private var sourceLists: [CSPSourceList] = []
     private var attributeLists: [CSPSourceList] = []
+    private(set) var scriptPolicies:
+        [(policy: String, elements: CSPSourceList?, attributes: CSPSourceList?)] =
+            []
     private var evalPolicies: [(policy: String, tokens: [String])] = []
     private var mediaLists: [CSPSourceList] = []
     private var connectionLists: [CSPSourceList] = []
@@ -89,6 +92,7 @@ struct ScriptPolicy: Sendable {
         if let tokens = directives["script-src"] ?? directives["default-src"] {
             evalPolicies.append((value, tokens.map(\.asciiLowercased)))
         }
+        recordScriptPolicy(value, directives)
         if let scripts = directives["script-src-elem"] ?? directives["script-src"]
             ?? directives["default-src"]
         {
@@ -124,6 +128,16 @@ struct ScriptPolicy: Sendable {
         {
             requireTrustedTypesPolicies.append(value)
         }
+    }
+
+    private mutating func recordScriptPolicy(_ value: String, _ directives: [String: [String]]) {
+        let fallback = directives["script-src"] ?? directives["default-src"]
+        let elements = directives["script-src-elem"] ?? fallback
+        let attributes = directives["script-src-attr"] ?? fallback
+        guard elements != nil || attributes != nil else { return }
+        scriptPolicies.append(
+            (value, elements.map(CSPSourceList.init(tokens:)), attributes.map(CSPSourceList.init(tokens:)))
+        )
     }
 
     func allowsEval(report: (_ policy: String, _ includeSample: Bool) -> Void) -> Bool {
