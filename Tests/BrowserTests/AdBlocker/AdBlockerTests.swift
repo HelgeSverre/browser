@@ -148,6 +148,16 @@ extension ViewportTests {
         )
     }
 
+    @Test func listsAgainstConsentPopupsAreOptionalAndCannotAnswerThem() {
+        let lists = CatalogueList.standard.filter { $0.section == .consentPopups }
+        #expect(lists.map(\.id) == ["easylist-cookie", "consent-walls"])
+        for list in lists {
+            #expect(!list.isOnByDefault)
+            // Without trust the engine drops every rule that could click a button or write a cookie.
+            #expect(list.trust == .none)
+        }
+    }
+
     @Test func automationAndProfilesInMemoryStartWithoutTheAdBlocker() {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

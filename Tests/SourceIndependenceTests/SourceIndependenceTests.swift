@@ -22,7 +22,7 @@ struct SourceIndependenceTests {
             let url = sourceRoot.appending(path: path)
             guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { continue }
             let source = String(decoding: try Data(contentsOf: url), as: UTF8.self)
-            for marker in matches(in: path + "\n" + source, markers: markers) {
+            for marker in matches(in: path + "\n" + source, markers: markers, except: Self.ownLists) {
                 Issue.record(
                     "\(directory)/\(path) contains '\(marker)'. Reduce the case to neutral inputs."
                 )
@@ -110,8 +110,19 @@ struct SourceIndependenceTests {
         }
     }
 
-    private func matches(in text: String, markers: [String]) -> [String] {
-        let normalized = text.lowercased()
+    @Test func onlyTheAddressOfOurOwnFilterListsIsExempt() {
+        let markers = ["owner-name"]
+        let own = "https://lists.example/owner-name/lists/"
+        #expect(matches(in: own + "one.txt", markers: markers, except: own).isEmpty)
+        #expect(matches(in: own + "owner-name.txt", markers: markers, except: own) == markers)
+        #expect(matches(in: "https://lists.example/owner-name/", markers: markers, except: own) == markers)
+    }
+
+    /// The lists that this project maintains live in a repository of their own. Its owner is also a marker.
+    private static let ownLists = "https://raw.githubusercontent.com/helgesverre/browser-filter-lists/"
+
+    private func matches(in text: String, markers: [String], except own: String = "") -> [String] {
+        let normalized = text.lowercased().replacingOccurrences(of: own, with: "")
         return markers.filter { normalized.contains($0) }
     }
 }
