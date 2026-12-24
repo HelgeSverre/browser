@@ -18,6 +18,7 @@ func loopbackListener(on port: NWEndpoint.Port, parameters: NWParameters = .tcp)
 /// Serve up to 16 small, fixed-length HTTP requests on loopback, one per connection.
 package func withLoopbackServer(
     reply: @escaping LoopbackReply,
+    isolation: isolated (any Actor)? = #isolation,
     run: (URL) async throws -> Void
 ) async throws {
     let listener = try loopbackListener(on: .any)

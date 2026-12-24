@@ -60,7 +60,8 @@ extension ViewportTests {
     func makeBrowser(
         profile: UserProfile = UserProfile(),
         appearance: Settings.ColorMode? = nil,
-        serving protocols: [AnyClass] = [TabPages.self]
+        serving protocols: [AnyClass] = [TabPages.self],
+        filterCatalogue: [CatalogueList] = []
     ) -> Browser {
         // Otherwise native tabs may block the test host on an IconServices lookup.
         NSApplication.shared.applicationIconImage = NSImage(
@@ -70,7 +71,8 @@ extension ViewportTests {
         return Browser(
             session: TabPages.session(serving: protocols),
             profile: profile,
-            appearance: appearance
+            appearance: appearance,
+            filterCatalogue: filterCatalogue
         )
     }
 

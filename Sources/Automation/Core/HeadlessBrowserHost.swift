@@ -198,6 +198,7 @@ public actor HeadlessBrowserHost: AutomationBackend {
 
     private let defaultViewport: CGSize
     private let sessionFactory: @Sendable () -> BrowserSession
+    private let setAdBlocking: @Sendable (Bool) async -> Void
     private let mediaCaptureFactory: @Sendable () -> (any ScriptMediaCaptureProvider)?
     /// The permission answers the client set. Every page of every target asks here.
     private let permissions = AutomationPermissions()
@@ -230,11 +231,13 @@ public actor HeadlessBrowserHost: AutomationBackend {
         defaultSession: BrowserSession? = nil,
         downloadFolder: URL = .downloadsDirectory,
         sessionFactory: @escaping @Sendable () -> BrowserSession = { BrowserSession() },
+        setAdBlocking: @escaping @Sendable (Bool) async -> Void = { _ in },
         mediaCaptureFactory: @escaping @Sendable () -> (any ScriptMediaCaptureProvider)? = { nil },
         axTreeProvider: AXTreeProvider? = nil
     ) {
         self.defaultViewport = defaultViewport
         self.sessionFactory = sessionFactory
+        self.setAdBlocking = setAdBlocking
         self.mediaCaptureFactory = mediaCaptureFactory
         self.axTreeProvider = axTreeProvider
         self.dialogs = DialogCoordinator(timeout: dialogTimeout)
@@ -381,6 +384,8 @@ public actor HeadlessBrowserHost: AutomationBackend {
     }
 
     public func cancelDownload(_ id: String) async throws { try await downloads.cancel(id) }
+
+    public func setAdBlockingEnabled(_ isEnabled: Bool) async throws { await setAdBlocking(isEnabled) }
 
     // MARK: - Navigation & Frames
 

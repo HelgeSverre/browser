@@ -84,10 +84,12 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     /// The popover for the permission requests and site panel of the tab in front.
     let permissionPanel = PermissionPanel()
     private let downloads: DownloadList
+    let adBlocker: AdBlocker
 
     init(browser: Browser, session: BrowserSession, profile: UserProfile) {
         self.browser = browser
         downloads = browser.downloads
+        adBlocker = browser.adBlocker
         downloadsPanel = DownloadsPanel(downloads: downloads, button: toolbar.downloads)
         self.session = session
         self.profile = profile
@@ -328,7 +330,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
                 settings: profile.settings,
                 permissions: profile.permissions,
                 credentials: profile.credentials,
-                history: history
+                history: history,
+                adBlocker: adBlocker
             ) {
                 [weak tab] in tab?.show($0)
             }

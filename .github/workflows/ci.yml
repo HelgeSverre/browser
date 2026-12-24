@@ -54,7 +54,7 @@ jobs:
         run: |
           swift agent/specs/public-suffix/generate.swift \
             --input agent/specs/public-suffix/public_suffix_list.dat \
-            --output Sources/Networking/PublicSuffixRules.generated.swift --check
+            --output Sources/Platform/PublicSuffixRules.generated.swift --check
       - name: Verify development app
         run: |
           swift Tools/Bundle.swift "$CONFIGURATION"

@@ -71,6 +71,13 @@ extension BrowserWindow {
                     tab?.retry(request.url)
                 }
             }
+        case .blocked(let blocked):
+            serverPrompts.continueToBlocked(blocked, adBlocker.title(of: blocked.rule.list), window) {
+                [adBlocker, weak tab] continues in
+                guard continues else { return }
+                adBlocker.blocker.continueTo(blocked.url)
+                tab?.retry(blocked.url)
+            }
         case .identity(let request):
             let identities = profile.credentials.value.identities
             let used = identities.use(for: request.url)?.identity.id

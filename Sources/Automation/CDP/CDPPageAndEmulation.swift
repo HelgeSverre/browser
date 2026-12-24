@@ -182,7 +182,11 @@ extension CDPRouter {
             try await setDownloadBehavior(params, in: target.browserContextId, for: context)
             return .object([:])
 
-        case "setInterceptFileChooserDialog", "setBypassCSP", "setAdBlockingEnabled",
+        case "setAdBlockingEnabled":
+            try await backend.setAdBlockingEnabled(params.requireBool("enabled"))
+            return .object([:])
+
+        case "setInterceptFileChooserDialog", "setBypassCSP",
             "setFontFamilies", "setFontSizes",
             "setWebLifecycleState", "stopScreencast", "produceCompilationCache":
             return .object([:])

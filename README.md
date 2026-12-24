@@ -93,6 +93,7 @@ swift run js --test Tests/JavaScriptTests/Runtime/built-ins/promise.js
 | Visual Acid1, Acid2 and Acid3 comparison | `just acid` |
 | Generated Swift and pinned inputs | `swift run SpecGen --check` |
 | [Web API inventory](https://github.com/HelgeSverre/browser/issues/903) · writes `agent/output/web-apis/report/index.html` | `swift run WebAPIInventory --download` |
+| Coverage and cost of downloaded [filter lists](agent/research/content-blocking.md) | `FILTER_LISTS=<folder> agent/test FilterListReport` |
 | Benchmarks | `swift run -c release Benchmarks --help` |
 
 See the [project board](https://github.com/users/HelgeSverre/projects/3), [engineering notes](agent/README.md) and [release guide](agent/release.md). [Contributions](CONTRIBUTING.md) are closed for now.

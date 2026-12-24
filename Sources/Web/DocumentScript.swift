@@ -107,13 +107,14 @@ struct DocumentScript {
     }
 
     let kind: ScriptKind
-    let source: Source
+    private(set) var source: Source
     let sourceStart: (line: Int, column: Int)?
     let deferred: Bool
     let integrity: String
     let nonce: String?
     let referrerPolicy: ReferrerPolicy?
     var moduleEntry: Result<String, Error>?
+    var isExternal: Bool { if case .external = source { true } else { false } }
 
     init?(_ node: Node) {
         guard let kind = node.scriptKind else { return nil }
@@ -131,6 +132,16 @@ struct DocumentScript {
         case .importMap:
             deferred = false
         }
+    }
+
+    /// Fix the address before a later script changes the base URL. An external
+    /// import map, an empty source and an invalid URL fail without a fetch.
+    mutating func resolveAddress(against base: URL) -> Bool {
+        guard case .external(let path) = source else { return true }
+        if case .importMap = kind { return false }
+        guard !path.isEmpty, let url = Resources.resolve(path, relativeTo: base) else { return false }
+        source = .external(url.absoluteString)
+        return true
     }
 }
 

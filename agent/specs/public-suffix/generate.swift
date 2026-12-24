@@ -51,7 +51,7 @@ func render(_ rules: Rules, sourceDigest: String) -> String {
     // SHA-256: \(sourceDigest)
     // Generator: agent/specs/public-suffix/generate.swift
 
-    enum PublicSuffixRules {
+    package enum PublicSuffixRules {
         private static func ruleSet(_ source: String) -> Set<String> {
             Set(source.split(separator: "\\n").map(String.init))
         }

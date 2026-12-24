@@ -15,6 +15,7 @@ enum InternalPageView {
         permissions: Store<SitePermissions>,
         credentials: any CredentialStoreBackend,
         history: HistoryController,
+        adBlocker: AdBlocker,
         show: @escaping @MainActor (InternalPage) -> Void
     ) -> NSView {
         switch page {
@@ -26,6 +27,7 @@ enum InternalPageView {
                 permissions: permissions,
                 credentials: credentials,
                 history: history,
+                adBlocker: adBlocker,
                 show: show
             )
         }

@@ -1,4 +1,5 @@
 import CSS
+import ContentBlocking
 import DOM
 import Foundation
 import Graphics
@@ -44,6 +45,8 @@ public final class Page {
     package var permissions: (any ScriptPermissionProvider)?
     /// How the document arrived, for one from a Gemini server.
     package private(set) var gemini: GeminiVisit?
+    /// What the content blocker stopped on this page and in its frames.
+    package var blockedRequests: BlockedRequests? { documentNetwork?.filter?.blocked }
     package var gamepads = GamepadDevices.system
     private var requestedHidden = false
     public let document: Node
@@ -52,9 +55,11 @@ public final class Page {
     private var inheritedBaseURL: URL? { location.inheritedBaseURL }
     var baseHref: String?
 
-    var linkBaseURL: URL {
+    var linkBaseURL: URL { baseURL(href: baseHref) }
+
+    private func baseURL(href: String?) -> URL {
         let fallback = inheritedBaseURL ?? url
-        guard let href = baseHref, let base = URLRecord.resolve(href, relativeTo: fallback),
+        guard let href, let base = URLRecord.resolve(href, relativeTo: fallback),
             base.scheme != "javascript", base.scheme != "data"
         else { return fallback }
         return base
@@ -119,6 +124,9 @@ public final class Page {
             .updated(fullscreen: fullscreenDisplayMode, scale: mediaScale, scripting: permitsScripting)
     }
     package var isFullscreenDisplayMode: Bool { fullscreenDisplayMode }
+    /// What the content blocker hides here. Known before the first paint, so that nothing moves later.
+    private var userStyles: UserStyles?
+    private var proceduralHiding: ProceduralHiding?
     private var composedSheet: (inputs: [SheetCacheKey], sheet: StyleSheet)?
     private var shadowSheets: [[StyleSheetContent]: StyleSheet] = [:]
     package private(set) var authorSheetParseCount = 0
@@ -288,6 +296,7 @@ public final class Page {
         }
         let sheet = LayoutEngine.styleSheet(
             authorSheets: bound,
+            user: userStyles,
             scriptingEnabled: scriptingEnabled,
             viewportWidth: viewportWidth,
             viewportHeight: viewportHeight
@@ -695,6 +704,7 @@ public final class Page {
                 viewport: LayoutViewport(size: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
             )
         }
+        runProceduralHiding()
         synchronizeDocument()
         let layout = buildLayout(viewport: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
         // The first observer (or script realm) can appear after the first paint.
@@ -1138,12 +1148,16 @@ public final class Page {
                 throw error
             }
         } else {
+            var requestPolicy =
+                options.auxiliary?.requestPolicy
+                ?? options.submission.map { submission in ResourceRequestPolicy { submission.allows($0) } }
+                ?? ResourceRequestPolicy { _ in true }
+            let opener = options.context?.isInitialBlank == true ? options.auxiliary : nil
+            requestPolicy.filter = FilterContext(tab: url, openedFrom: opener?.requestPolicy.filter)
             response = try await session.navigate(
                 to: url,
                 source: source,
-                requestPolicy: options.auxiliary?.requestPolicy
-                    ?? options.submission.map { submission in ResourceRequestPolicy { submission.allows($0) }
-                    },
+                requestPolicy: requestPolicy,
                 downloadFolder: environment.downloadFolder,
                 inspector: inspector,
                 referrerPolicy: options.auxiliary?.referrerPolicy ?? options.submission?.referrerPolicy,
@@ -1288,7 +1302,13 @@ public final class Page {
     ) async throws {
         close()
         if windowDocument.window.embedder != nil { audio.muteUntilAttached() }
+        var filtered = network
+        filtered.filter = network.filter ?? FilterContext(tab: url)
+        let network = filtered
         documentNetwork = network
+        let hiding = await ElementHiding.rules(for: filtered.filter, in: session)
+        userStyles = hiding?.styles
+        proceduralHiding = hiding.flatMap { ProceduralHiding($0.procedural) }
         documentReferrer = policies.referrer
         // Headless renders use the initial output canvas as a fixed virtual display.
         screenMetrics = screen ?? ScreenMetrics(size: viewport?.size ?? .zero)
@@ -1468,6 +1488,11 @@ public final class Page {
         }
         let bridge = needsScripts ? try installScripts(policy: policy, session: session) : nil
         if bridge != nil { inlineFrameContext.acceptMessages(in: windowDocument) }
+        if let bridge, let scriptlets = hiding?.scriptlets, !scriptlets.isEmpty {
+            try await runTask(using: bridge, session: session) {
+                try bridge.evaluate(Scriptlet.program(for: scriptlets), sourceName: Scriptlet.sourceName)
+            }
+        }
         if let bridge, !automationOptions.preloadScripts.isEmpty {
             for source in automationOptions.preloadScripts {
                 try await runTask(using: bridge, session: session) {
@@ -1499,6 +1524,11 @@ public final class Page {
         var deferred: [(Node, DocumentScript, ScriptPolicy)] = []
         var original = elements.makeIterator()
         var inserted: [Node] = []
+        // The tree is complete before scripts run. A base element that the
+        // parser would not have reached yet cannot affect a script.
+        var unreachedBases = Set(
+            elements.lazy.filter { $0.tag == "base" && $0.namespace == .html }.map(ObjectIdentifier.init)
+        )
         while let node = inserted.popLast() ?? original.next() {
             try Task.checkCancellation()
             bridge?.installContentHandlers(on: node)
@@ -1523,6 +1553,7 @@ public final class Page {
                 } else {
                     policy.applyParserPolicy(node)
                 }
+            case "base": unreachedBases.remove(ObjectIdentifier(node))
             case "script":
                 // An XML frame is parsed in isolation. Run inline XHTML scripts
                 // on the parent event loop once the frame can access its parent.
@@ -1533,6 +1564,24 @@ public final class Page {
                     break
                 }
                 guard let bridge, var script = node.prepareScript(in: document, parser: true) else { break }
+                let base =
+                    unreachedBases.isEmpty
+                    ? linkBaseURL
+                    : baseURL(
+                        href: document.descendants.filter { !unreachedBases.contains(ObjectIdentifier($0)) }
+                            .firstBaseHref
+                    )
+                if !script.resolveAddress(against: base) {
+                    // Preparation fails without a fetch and leaves the error event to a later task.
+                    bridge.loader.enqueue(
+                        script,
+                        element: node,
+                        address: "",
+                        base: url,
+                        policy: bridge.policy
+                    )
+                    break
+                }
                 if case .importMap = script.kind {
                     bridge.processImportMap(script)
                     break
@@ -1541,7 +1590,7 @@ public final class Page {
                     script.moduleEntry = Result {
                         try bridge.modules.prepareEntry(
                             script,
-                            at: linkBaseURL,
+                            at: base,
                             credentials: credentials,
                             policy: bridge.policy
                         )
@@ -1653,6 +1702,7 @@ public final class Page {
         }
         if pendingFrameScripts.isEmpty { try await runTask(using: bridge, session: session, domReady) }
         await progress(.domReady)
+        runProceduralHiding()
         // Frame load events are observable by the embedding document and must
         // precede its final load event. Meta CSP above has already updated the
         // policy supplied to each child loader.
@@ -2766,7 +2816,7 @@ public final class Page {
         if let tree, !deferFontsForObjects {
             try await loadRequestedFonts(in: tree, fonts: fonts, sheet: sheet)
         }
-        let files = try await imageFiles
+        let (files, blocked) = try await imageFiles
         guard documentFonts === fonts else { throw CancellationError() }
         cssImageRevision = CSSImageRevision(
             selectors: selectors,
@@ -2796,6 +2846,7 @@ public final class Page {
         try Task.checkCancellation()
         refreshResponsiveImages(requests)
         requests.finishInitial(nodes, notify: scripts != nil)
+        requests.forEachSelection { if blocked.contains($0.source) { _ = collapse($0.node) } }
         if let tree {
             if !images.isEmpty || !responsiveImages.isEmpty {
                 tree.updateImages(images, provider: imageProvider)
@@ -2985,6 +3036,33 @@ public final class Page {
         return refreshed
     }
 
+    /// Takes the space of an element away when a filter list blocked what it shows.
+    func collapse(_ element: Node, _ isCollapsed: Bool = true) -> Bool {
+        let reasons = element.hidingReasons
+        if isCollapsed {
+            element.hidingReasons.insert(.blockedContent)
+        } else {
+            element.hidingReasons.remove(.blockedContent)
+        }
+        guard element.hidingReasons != reasons else { return false }
+        preparedLayout = nil
+        clientGeometry?.invalidate()
+        return true
+    }
+
+    /// Applies the rules that CSS cannot express. Call this outside scripts, and before a layout.
+    private func runProceduralHiding() {
+        guard proceduralHiding?.run(in: self) == true else { return }
+        preparedLayout = nil
+        clientGeometry?.invalidate()
+    }
+
+    /// Removes an element for a rule, with the same effects as a removal by a script.
+    func removeFiltered(_ node: Node) -> Bool {
+        if let scripts { return (try? scripts.removeNode(node)) != nil }
+        return node.parent?.remove(node) == true
+    }
+
     private func finishImage(_ node: Node, result: Result<Response, Error>, needsLayout: inout Bool)
         -> ObjectIdentifier?
     {
@@ -3006,6 +3084,7 @@ public final class Page {
             loaded = true
             return applyImage(selection)
         }
+        if case .failure(let error) = result, error is ContentBlocked, collapse(node) { needsLayout = true }
         guard loaded else { return nil }
         preparedLayout = nil
         let refreshed = clientGeometry?.refreshImages(images, provider: imageProvider)
@@ -3218,8 +3297,8 @@ public final class Page {
         if case .module(let credentials) = script.kind, let entry = script.moduleEntry {
             try await executeModule(
                 entry,
-                integrity: script.integrity,
-                nonce: script.nonce,
+                of: script,
+                at: node,
                 credentials: credentials,
                 using: bridge,
                 policy: policy,
@@ -3254,6 +3333,11 @@ public final class Page {
             } catch {
                 try Task.checkCancellation()
                 recordScriptLoadFailure(error)
+                try await runTask(using: bridge, session: resources.session) {
+                    try withInsertionPoint(insertion, of: bridge) {
+                        try node.dispatchEvent(DOMEvent(type: "error"))
+                    }
+                }
                 return
             }
         case .inline(let text):
@@ -3273,61 +3357,85 @@ public final class Page {
                 JSSourcePosition(address: url.absoluteString, line: $0.line, column: $0.column)
             }
         }
-        try await runTask(using: bridge, session: resources.session, currentScript: node) {
-            bridge.parserInsertion = insertion
-            defer {
-                insertion?.write("", final: true)
-                bridge.parserInsertion = nil
+        try await runTask(using: bridge, session: resources.session) {
+            try withInsertionPoint(insertion, of: bridge) {
+                bridge.runWithCheckpoint(at: node) {
+                    performScriptOperation {
+                        try bridge.evaluate(source, sourceName: sourceName, sourceStart: start)
+                    }
+                }
+                if script.isExternal { try node.dispatchEvent(DOMEvent(type: "load")) }
             }
-            try bridge.evaluate(source, sourceName: sourceName, sourceStart: start)
         }
+    }
+
+    /// A blocking script and its load or error event share one insertion point.
+    private func withInsertionPoint(
+        _ insertion: ParserInsertion?,
+        of bridge: ScriptBridge,
+        _ operation: () throws -> Void
+    ) rethrows {
+        bridge.parserInsertion = insertion
+        defer {
+            insertion?.write("", final: true)
+            bridge.parserInsertion = nil
+        }
+        try operation()
     }
 
     private func executeModule(
         _ prepared: Result<String, Error>,
-        integrity: String,
-        nonce: String?,
+        of script: DocumentScript,
+        at node: Node,
         credentials: ScriptCredentials,
         using bridge: ScriptBridge,
         policy: ScriptPolicy,
         resources: inout Resources
     ) async throws {
         let moduleLoader = bridge.modules
+        var event = script.isExternal ? "load" : nil
+        var entry: String?
         do {
-            let entry = try prepared.get()
+            let identity = try prepared.get()
             try await moduleLoader.prepareDependencies(
-                of: entry,
-                integrity: integrity,
-                nonce: nonce,
+                of: identity,
+                integrity: script.integrity,
+                nonce: script.nonce,
                 credentials: credentials,
                 policy: policy,
                 resources: &resources
             )
-            try await runTask(using: bridge, session: resources.session) {
-                try moduleLoader.evaluate(entry)
-            }
-        } catch BrowserSessionError.policyRejected, BrowserSessionError.corsRejected {
-            record(.scriptPolicyRejected)
-        } catch is CancellationError {
-            throw CancellationError()
+            entry = identity
         } catch {
-            if recordScriptSyntaxOrBudgetFailure(error) { return }
+            if error is CancellationError { throw error }
             try Task.checkCancellation()
-            record(.resourceLoadFailure)
+            if !recordScriptSyntaxOrBudgetFailure(error) { recordScriptLoadFailure(error) }
+            // A module that cannot be parsed or resolved still counts as loaded. Policy
+            // stops an inline module during preparation, which fires nothing.
+            let isLoaded = error is JSSyntaxDiagnostic || error is JSError
+            if !isLoaded, script.isExternal || (try? prepared.get()) != nil { event = "error" }
+        }
+        guard entry != nil || event != nil else { return }
+        try await runTask(using: bridge, session: resources.session) {
+            if let entry {
+                bridge.runWithCheckpoint(at: nil) {
+                    performScriptOperation { try moduleLoader.evaluate(entry) }
+                }
+            }
+            if let event { try node.dispatchEvent(DOMEvent(type: event)) }
         }
     }
 
     func runTask(
         using bridge: ScriptBridge?,
         session: BrowserSession,
-        currentScript: Node? = nil,
         _ operation: () throws -> Void
     ) async throws {
         try Task.checkCancellation()
         guard let bridge else { return try operation() }
         let cookies = await session.cookieView(for: url)
         try Task.checkCancellation()
-        let writes = performTask(using: bridge, cookies: cookies, currentScript: currentScript, operation)
+        let writes = performTask(using: bridge, cookies: cookies, operation)
         try await commit(writes, using: bridge, session: session)
     }
 
@@ -3379,7 +3487,6 @@ public final class Page {
     func performTask(
         using bridge: ScriptBridge,
         cookies: CookieView?,
-        currentScript: Node? = nil,
         _ operation: () throws -> Void
     ) -> [ScriptCookieWrite] {
         bridge.cookies = cookies
@@ -3388,7 +3495,7 @@ public final class Page {
             bridge.writes.removeAll()
         }
         withScriptCancellation(using: bridge) {
-            bridge.runWithCheckpoint(at: currentScript) { performScriptOperation(operation) }
+            bridge.runWithCheckpoint(at: nil) { performScriptOperation(operation) }
         }
         if bridge.styleAttributesChanged && !bridge.needsLayout { interaction.focus.reconcile() }
         if bridge.needsLayout { interaction.reconcile() }

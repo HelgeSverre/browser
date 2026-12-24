@@ -129,6 +129,25 @@ func quotedString(in source: String, from opening: String.Index) -> (
     return nil
 }
 
+/// The values of the string tokens in a component value, in source order.
+/// Either quote character delimits a string, and strings may touch.
+package func cssStrings(in value: String) -> [String] {
+    var strings: [String] = []
+    var index = value.startIndex
+    while index < value.endIndex {
+        if value[index] == "/", let end = value.cssCommentEnd(startingAt: index) {
+            index = end < value.endIndex ? value.index(after: end) : end
+        } else if value[index] == "\"" || value[index] == "'" {
+            guard let string = quotedString(in: value, from: index) else { break }
+            strings.append(string.value)
+            index = string.end
+        } else {
+            index = value.index(after: index)
+        }
+    }
+    return strings
+}
+
 /// CSSOM §2.1, serialize a string.
 package func serializedCSSString(_ value: String) -> String {
     var result = "\""

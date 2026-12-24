@@ -95,6 +95,28 @@ import Web
         #expect(page.title == "start123")
     }
 
+    @Test(
+        "A blocking script's event handler writes at the insertion point",
+        arguments: [
+            "onload='add()' src='data:text/javascript,'",
+            "onerror='add()' src='blob:https://example.test/none'",
+        ]
+    )
+    func scriptEventHandlersWriteAtTheInsertionPoint(attributes: String) async throws {
+        let page = Page(
+            html: #"""
+                <title>start</title><script>
+                  function add() { document.write('<b></b><script>document.title += "1"<\/script>'); }
+                </script><body><script \#(attributes)></script><i></i><script>document.title += '2'</script>
+                """#,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+
+        #expect(page.title == "start12")
+        #expect(page.document.descendants.map(\.tag).filter { ["b", "i"].contains($0) } == ["b", "i"])
+    }
+
     @Test func parserWrittenScriptsUseTheCurrentPolicy() async throws {
         let page = Page(
             html: #"""

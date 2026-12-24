@@ -46,7 +46,17 @@ let package = Package(
             dependencies: ["JavaScript"],
             resources: [.copy("harness.js")]
         ),
-        .target(name: "Networking", dependencies: ["Platform"], resources: [.embedInCode("../../VERSION")]),
+        .target(
+            // Compiling a hundred thousand filter rules is too slow for a debug browser without this.
+            name: "ContentBlocking",
+            dependencies: ["Platform"],
+            swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))]
+        ),
+        .target(
+            name: "Networking",
+            dependencies: ["ContentBlocking", "Platform"],
+            resources: [.embedInCode("../../VERSION")]
+        ),
         .target(
             name: "CWebRTCDTLS",
             cSettings: [.unsafeFlags(["-I", webRTCOpenSSL + "/include"])],
@@ -84,8 +94,8 @@ let package = Package(
         .target(
             name: "Web",
             dependencies: [
-                "DOM", "HTML", "CSS", "JavaScript", "WebAssemblyBindings", "Networking", "Layout", "Graphics",
-                "Platform", "WebRTC",
+                "DOM", "HTML", "CSS", "JavaScript", "WebAssemblyBindings", "ContentBlocking", "Networking",
+                "Layout", "Graphics", "Platform", "WebRTC",
             ]
         ),
         .target(
@@ -155,13 +165,20 @@ let package = Package(
             name: "WebAssemblyBindingsTests",
             dependencies: ["WebAssemblyBindings", "WebAssembly", "JavaScript"]
         ),
-        .testTarget(name: "NetworkingTests", dependencies: ["Networking", "ConformanceSupport"]),
+        .testTarget(name: "ContentBlockingTests", dependencies: ["ContentBlocking"]),
+        .testTarget(
+            name: "NetworkingTests",
+            dependencies: ["Networking", "ContentBlocking", "ConformanceSupport"]
+        ),
         .testTarget(name: "WebRTCTests", dependencies: ["WebRTC", "Platform", "VP8"]),
         .testTarget(name: "RenderingTests", dependencies: ["Rendering", "Graphics", "Layout", "HTML"]),
         .testTarget(name: "LayoutTests", dependencies: ["Layout", "Graphics", "CSS", "HTML", "DOM"]),
         .testTarget(
             name: "WebTests",
-            dependencies: ["Web", "Layout", "Graphics", "HTML", "DOM", "Networking", "ConformanceSupport"]
+            dependencies: [
+                "Web", "ContentBlocking", "Layout", "Graphics", "HTML", "DOM", "Networking",
+                "ConformanceSupport",
+            ]
         ),
         .testTarget(name: "PixelTestTests", dependencies: ["PixelTest"]),
         // Reads the sources as text. Without dependencies it runs before anything else is built.

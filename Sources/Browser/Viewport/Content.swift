@@ -202,6 +202,7 @@ actor Content {
         let audio: AudioUpdates
         let console: PageConsole
         let gemini: GeminiVisit?
+        let blockedRequests: BlockedRequests?
 
         init(_ page: Page) {
             url = page.url
@@ -211,6 +212,7 @@ actor Content {
             audio = AudioUpdates(page: page)
             console = page.console
             gemini = page.gemini
+            blockedRequests = page.blockedRequests
         }
     }
 

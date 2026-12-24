@@ -12,6 +12,15 @@ struct AutomationLaunchOptions: Sendable, Equatable {
     var profilePath: String?
     var appearance: Settings.ColorMode?
     var initialAddress: String?
+    /// What `--ad-blocker` asks for. Nil leaves it to the kind of launch.
+    var adBlocker: Bool?
+
+    /// Whether this launch replaces the user's choice. Scripts and tests need pages as they are, and a
+    /// profile in memory would download every list again at each launch.
+    @MainActor func adBlocking(for profile: UserProfile) -> Bool? {
+        if let adBlocker { return adBlocker }
+        return headless || remoteDebuggingPort != nil || profile.location == .memory ? false : nil
+    }
 
     private static let remoteDebuggingPortOption = Option<String>(
         "remote-debugging-port",
@@ -50,6 +59,13 @@ struct AutomationLaunchOptions: Sendable, Equatable {
         repeatable: true,
         help: "Override the color mode for this launch (light, dark, or system)."
     )
+    private static let adBlockerOption = Option<Bool>(
+        "ad-blocker",
+        valueName: "mode",
+        repeatable: true,
+        implicitValue: true,
+        help: "Turn the adblocker on or off (on or off) for this launch."
+    ) { ["on": true, "true": true, "1": true, "off": false, "false": false, "0": false][$0.lowercased()] }
     private static let ignoredValueFlags: [Option<String>] = [
         "user-data-dir",
         "window-position",
@@ -81,6 +97,7 @@ struct AutomationLaunchOptions: Sendable, Equatable {
             windowSizeOption,
             profileOption,
             appearanceOption,
+            adBlockerOption,
         ] + ignoredValueFlags + [addresses]
     )
 
@@ -99,7 +116,8 @@ struct AutomationLaunchOptions: Sendable, Equatable {
             windowSize: parsed[windowSizeOption],
             profilePath: parsed[profileOption].flatMap { $0.isEmpty ? nil : $0 },
             appearance: parsed[appearanceOption].flatMap(Settings.ColorMode.init(rawValue:)),
-            initialAddress: parsed[addresses].first { !$0.isEmpty }
+            initialAddress: parsed[addresses].first { !$0.isEmpty },
+            adBlocker: parsed[adBlockerOption]
         )
     }
 

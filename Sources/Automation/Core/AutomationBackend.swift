@@ -41,6 +41,8 @@ public protocol AutomationBackend: Sendable {
     func frameTree(targetId: String) async throws -> AutomationFrameInfo
 
     // MARK: Downloads
+    /// Turns ad blocking on or off in every tab until the browser quits.
+    func setAdBlockingEnabled(_ isEnabled: Bool) async throws
     /// Without a context the behavior holds for every context that has none of its own. Without a
     /// `behavior` an earlier choice ends.
     func setDownloadBehavior(_ behavior: AutomationDownloadBehavior?, userContextId: String?) async throws

@@ -12,6 +12,7 @@ extension InternalPage.SettingsSection {
         case .bookmarks: .bookmark
         case .search: .search
         case .privacy: .shield
+        case .adBlocker: .filter
         case .history: .history
         case .downloads: .download
         case .advanced: .sliders
@@ -36,6 +37,10 @@ final class SettingsPage: NSView {
         didSet { build() }
     }
     private let history: HistoryController
+    let adBlocker: AdBlocker
+    /// How the user edits rules of their own. Tests answer in its place.
+    var editFilters = FilterEditor.present
+    private var adBlockerObservation: AdBlocker.Observation?
     private let scroll = NSScrollView()
     private let column: SettingsColumn
     /// The controls in the order Tab visits them, after the navigation.
@@ -55,6 +60,7 @@ final class SettingsPage: NSView {
         permissions: Store<SitePermissions>,
         credentials: any CredentialStoreBackend,
         history: HistoryController,
+        adBlocker: AdBlocker,
         show: @escaping @MainActor (InternalPage) -> Void
     ) {
         self.section = section
@@ -62,6 +68,7 @@ final class SettingsPage: NSView {
         self.permissions = permissions
         self.credentials = credentials
         self.history = history
+        self.adBlocker = adBlocker
         navigation = SettingsNavigation(selected: section)
         column = SettingsColumn(title: section.title)
         super.init(frame: .zero)
@@ -86,6 +93,13 @@ final class SettingsPage: NSView {
         column.title.automationIdentifier = "settings-title"
         build()
         observation = settings.observe { [weak self] _, new in self?.update(from: new) }
+        if section == .adBlocker {
+            adBlockerObservation = adBlocker.observe { [weak self] rowsChanged in
+                guard let self else { return }
+                if rowsChanged { build() } else { update(from: store.value) }
+                needsLayout = true
+            }
+        }
         if section == .privacy {
             credentialsObservation = credentials.observe { [weak self] _, _ in
                 self?.build()
@@ -242,6 +256,8 @@ final class SettingsPage: NSView {
             [("Search engine", searchRows())]
         case .privacy:
             privacyGroups() + [("Identity", userAgentRows()), ("Gemini", geminiRows())] + savedLogins()
+        case .adBlocker:
+            adBlockerGroups()
         case .history:
             [("Saved visits", [historyRow(history)])]
         case .advanced:

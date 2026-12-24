@@ -1,4 +1,6 @@
+import ContentBlocking
 import Foundation
+import Platform
 import Synchronization
 
 /// The SameSite result of the request that committed the active document.
@@ -107,6 +109,8 @@ public struct ResourceRequestPolicy: Sendable {
     /// policies do not necessarily have one. Media uses it for session
     /// cookies, mixed-content checks and file-boundary validation.
     package let documentURL: URL?
+    /// The page behind the request. Without it, the content blocker leaves the request alone.
+    package var filter: FilterContext?
 
     public init(_ allowsURL: @escaping @Sendable (URL) -> Bool) {
         self.init(checkRequest: allowsURL, checkResponse: { _ in true })
@@ -117,9 +121,24 @@ public struct ResourceRequestPolicy: Sendable {
         checkResponse: @escaping @Sendable (Response) -> Bool,
         documentURL: URL? = nil
     ) {
+        self.init(
+            checkRequest: checkRequest,
+            checkResponse: checkResponse,
+            documentURL: documentURL,
+            filter: nil
+        )
+    }
+
+    package init(
+        checkRequest: @escaping @Sendable (URL) -> Bool,
+        checkResponse: @escaping @Sendable (Response) -> Bool,
+        documentURL: URL? = nil,
+        filter: FilterContext?
+    ) {
         allowsURL = checkRequest
         allowsResponse = checkResponse
         self.documentURL = documentURL
+        self.filter = filter
     }
 
     public func allows(_ url: URL) -> Bool { allowsURL(url) }
@@ -291,6 +310,7 @@ public actor BrowserSession {
     var knownServers: KnownServers
     /// What the user saved and chose. The application sets both, and a change applies to the next request.
     package nonisolated let credentials = Mutex(Credentials())
+    package nonisolated let contentBlocker = Mutex<ContentBlocker?>(nil)
     package nonisolated let geminiProxy = Mutex<GeminiProxy?>(nil)
     /// The logins that file servers accepted since launch, by server.
     var logins: [String: ServerLogin] = [:]
@@ -353,7 +373,9 @@ public actor BrowserSession {
         )
         // The system's list has an FTP loader of its own, so ours comes first.
         copied.protocolClasses =
-            [FileServerProtocol.self] + (copied.protocolClasses ?? []) + [LineProtocol.self]
+            [StandInProtocol.self, FileServerProtocol.self] + (copied.protocolClasses ?? []) + [
+                LineProtocol.self
+            ]
         session = URLSession(configuration: copied)
         let restored = CookieStore(restoring: savedCookies)
         cookieStore = restored
@@ -387,6 +409,16 @@ public actor BrowserSession {
             throw BrowserSessionError.blockedByClient
         }
         guard let client = HTTPOrigin(owner) else { throw BrowserSessionError.policyRejected }
+        if let filter = requestPolicy?.filter, let blocker = contentBlocker.withLock({ $0 }),
+            case .block(let rule) = await blocker.verdict(
+                for: url,
+                filter.requesting(.websocket),
+                destination: .empty,
+                method: "GET"
+            )
+        {
+            throw ContentBlocked(url: url, rule: rule)
+        }
         let secure =
             owner.scheme?.lowercased() == "https"
             || ancestors.contains { $0.scheme?.lowercased() == "https" }
@@ -836,6 +868,7 @@ public actor BrowserSession {
         let topLevel = options.topLevel
         let cachePolicy = options.cachePolicy
         let requestPolicy = options.requestPolicy
+        let filter = requestPolicy?.filter
         let requestHeaders = options.requestHeaders
         let opaqueImport = options.opaqueImport
         let downloadFolder = options.downloadFolder
@@ -874,6 +907,24 @@ public actor BrowserSession {
                 guard current.isHTTP else { throw BrowserSessionError.unsupportedScheme(current.scheme) }
                 guard !automation.offline else { throw BrowserSessionError.offline }
                 guard !automation.isBlocked(current) else { throw BrowserSessionError.blockedByClient }
+                var standIn: StandIn?
+                if let filter, let blocker = contentBlocker.withLock({ $0 }) {
+                    switch await blocker.verdict(
+                        for: current,
+                        filter,
+                        destination: options.destination,
+                        method: method
+                    ) {
+                    case .load: break
+                    case .block(let rule): throw ContentBlocked(url: current, rule: rule)
+                    case .closeWindow(let rule):
+                        throw ContentBlocked(url: current, rule: rule, closesWindow: true)
+                    case .replace(let file): standIn = file
+                    case .redirect(let address):
+                        current = address
+                        continue
+                    }
+                }
                 let check = try script?.prepare(for: current)
                 guard !requiresHTTPS || current.scheme?.lowercased() == "https" else {
                     throw BrowserSessionError.mixedContent
@@ -919,7 +970,7 @@ public actor BrowserSession {
                 let referer = currentReferrer?.header(for: current)
                 if let script, let check {
                     preflight = check
-                    if !preflights.allows(check) {
+                    if standIn == nil, !preflights.allows(check) {
                         hop = inspector?.begin(current, method: "OPTIONS")
                         let response = try await loadPreflight(
                             check,
@@ -967,6 +1018,7 @@ public actor BrowserSession {
                 if restartTime != nil || automation.cacheDisabled {
                     request.cachePolicy = .reloadIgnoringLocalCacheData
                 }
+                if let standIn { StandInProtocol.answer(&request, with: standIn) }
                 hop?.prepare(&request)
                 // Disabling the cache makes a cache-only request a miss. It
                 // must never turn that request into a network load.
@@ -993,7 +1045,16 @@ public actor BrowserSession {
                     if awaitingDecision && !handedOff { collector.cancel(task) }
                 }
                 try Task.checkCancellation()
-                let (fields, cookies) = responseHeaders(http)
+                var (fields, cookies) = responseHeaders(http)
+                if let filter, let blocker = contentBlocker.withLock({ $0 }) {
+                    for (name, value) in blocker.addedFields(
+                        for: current,
+                        filter,
+                        destination: options.destination
+                    ) {
+                        fields[name, default: []].append(value)
+                    }
+                }
                 var response = Response(
                     data: result.data,
                     url: current,
@@ -1652,7 +1713,7 @@ struct CookieStore: Sendable {
         {
             throw ScriptCookieError.validation("Cookie domain contains invalid characters")
         }
-        guard !isIPAddress(normalized) else {
+        guard !PublicSuffixRules.isIPAddress(normalized) else {
             throw ScriptCookieError.validation("Cookie domain cannot be an IP address")
         }
         guard domainMatches(host, normalized) else {
@@ -1809,7 +1870,7 @@ private struct ParsedCookie {
 }
 
 func domainMatches(_ host: String, _ domain: String) -> Bool {
-    host == domain || (!isIPAddress(host) && host.hasSuffix("." + domain))
+    host == domain || (!PublicSuffixRules.isIPAddress(host) && host.hasSuffix("." + domain))
 }
 
 func pathMatches(_ requested: String, _ cookie: String) -> Bool {
@@ -1839,51 +1900,7 @@ extension URL {
     }
 }
 
-private func isIPAddress(_ host: String) -> Bool {
-    if host.contains(":") { return true }
-    let components = host.split(separator: ".", omittingEmptySubsequences: false)
-    return components.count == 4 && components.allSatisfy { UInt8($0) != nil }
-}
-
-extension PublicSuffixRules {
-    fileprivate static func isPublicSuffix(_ domain: String) -> Bool {
-        publicSuffix(for: domain) == domain.lowercased()
-    }
-
-    fileprivate static func registrableDomain(for host: String) -> String? {
-        guard !isIPAddress(host), let suffix = publicSuffix(for: host) else { return nil }
-        let labels = host.split(separator: ".")
-        let suffixLabels = suffix.split(separator: ".").count
-        guard labels.count > suffixLabels else { return nil }
-        return labels.suffix(suffixLabels + 1).joined(separator: ".")
-    }
-
-    fileprivate static func publicSuffix(for host: String) -> String? {
-        let labels = host.lowercased().split(separator: ".")
-        guard !labels.isEmpty, !isIPAddress(host) else { return nil }
-
-        for index in labels.indices {
-            let candidate = labels[index...].joined(separator: ".")
-            if exception.contains(candidate) {
-                return labels[(index + 1)...].joined(separator: ".")
-            }
-        }
-
-        var ruleLength = 1  // The prevailing rule is '*'.
-        for index in labels.indices {
-            let candidate = labels[index...].joined(separator: ".")
-            if exact.contains(candidate) {
-                ruleLength = max(ruleLength, labels.distance(from: index, to: labels.endIndex))
-            }
-            if index != labels.startIndex, wildcard.contains(candidate) {
-                ruleLength = max(ruleLength, labels.distance(from: index, to: labels.endIndex) + 1)
-            }
-        }
-        return labels.suffix(ruleLength).joined(separator: ".")
-    }
-}
-
-private func parseHTTPDate(_ text: String) -> Date? {
+func parseHTTPDate(_ text: String) -> Date? {
     for format in [
         "EEE, dd MMM yyyy HH:mm:ss zzz", "EEEE, dd-MMM-yy HH:mm:ss zzz", "EEE MMM d HH:mm:ss yyyy",
     ] {

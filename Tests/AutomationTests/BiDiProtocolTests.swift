@@ -410,6 +410,8 @@ private actor MockAutomationBackend: AutomationBackend {
 
     func resetPermissions() async throws { permissions.append("reset") }
 
+    func setAdBlockingEnabled(_ isEnabled: Bool) async throws {}
+
     var downloadBehaviors: [ChosenDownloadBehavior] = []
 
     func setDownloadBehavior(_ behavior: AutomationDownloadBehavior?, userContextId: String?) async throws {
