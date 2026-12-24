@@ -421,8 +421,12 @@ package struct CSSResolvedStyle {
         case "border":
             let lines = Self.sides.map { line("border-" + $0) }
             return lines.allSatisfy { $0 == lines[0] } ? lines[0] : ""
-        case "border-top", "border-right", "border-bottom", "border-left", "outline", "column-rule":
+        case "border-top", "border-right", "border-bottom", "border-left", "column-rule":
             return line(name)
+        case "outline":
+            // CSS UI 4 §3.1 puts the color first.
+            return values(["outline-color", "outline-style", "outline-width"])
+                .filter { $0 != "none" }.joined(separator: " ")
         case "border-inline", "border-block":
             let ends = name == "border-inline" ? ["left", "right"] : ["top", "bottom"]
             let lines = ends.map { line("border-" + $0) }

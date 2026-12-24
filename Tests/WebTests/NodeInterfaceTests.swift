@@ -135,6 +135,57 @@ import Web
         #expect(page.title == "title=one,length=three,id=end")
     }
 
+    @Test(arguments: [
+        ("host.contentEditable + host.isContentEditable", "truetrue"),
+        ("child.contentEditable + child.isContentEditable", "inherittrue"),
+        (
+            "(child.contentEditable = 'FALSE', child.getAttribute('contenteditable') + child.isContentEditable)",
+            "falsefalse"
+        ),
+        ("(host.contentEditable = 'inherit', host.hasAttribute('contenteditable'))", "false"),
+        ("(() => { try { host.contentEditable = 'maybe' } catch (e) { return e.name } })()", "SyntaxError"),
+        ("[child.autocapitalize, field.autocapitalize].join()", ",words"),
+        ("(field.autocapitalize = 'off', field.autocapitalize)", "none"),
+        ("(child.outerText = 'b\\nc', host.innerHTML + host.childNodes.length)", "ab<br>cd3"),
+        (
+            "(() => { try { document.createElement('p').outerText = 'a' } catch (e) { return e.name } })()",
+            "NoModificationAllowedError"
+        ),
+        ("[field.list?.id, (field.type = 'checkbox', field.list)].join()", "choices,"),
+        ("[choice.type, (choice.multiple = true, choice.type)].join()", "select-one,select-multiple"),
+        ("choice.options[0].form === field.form && new Option().form === null", "true"),
+        ("(area.value = 'one\\ntwo', area.textLength)", "7"),
+        ("[image.fetchPriority, (image.fetchPriority = 'HIGH', image.fetchPriority)].join()", "auto,high"),
+        ("[image.x, image.y, new Image().x].join()", "13,23,0"),
+        ("[frame.clientLeft, frame.clientTop].join()", "3,3"),
+        ("(link.relList.add('noopener'), link.rel + link.relList.supports('noopener'))", "noopenertrue"),
+        ("document.createElement('link').relList.supports('stylesheet')", "true"),
+    ])
+    func elementMembersFollowTheirAttributesAndTree(expression: String, expected: String) async throws {
+        let page = Page(
+            html: """
+                <style>
+                  body { margin: 0; height: 900px }
+                  #frame { position: absolute; left: 10px; top: 20px; border: 3px solid }
+                  img { display: block; width: 4px; height: 4px; transform: translateX(50px) }
+                </style>
+                <div id=host contenteditable>a<b id=child>x</b>d</div>
+                <form autocapitalize=words><input id=field list=choices><select id=choice><option>a</select></form>
+                <datalist id=choices></datalist><textarea id=area></textarea><a id=link></a>
+                <div id=frame><img id=image></div>
+                <script>document.title = "value:" + (\(expression));</script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 200, height: 200))
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "value:" + expected)
+    }
+
     @Test func attributeNamespacesSeparateQualifiedLookupFromReflection() async throws {
         let page = Page(
             html: """

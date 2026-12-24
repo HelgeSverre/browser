@@ -41,6 +41,10 @@ package struct ClientBox {
     /// Nil for a box without a size of its own, such as an inline element.
     package var used: CSSUsedBox?
     package var isAbsolutelyPositioned = false
+    /// The width of the left border and the height of the top border.
+    package var borderOffset: CGPoint = .zero
+    /// The border edge relative to the page, before scrolling and transforms.
+    package var pageOrigin: CGPoint = .zero
 }
 
 /// CSSOM View offsets use the first border edge before scrolling and transforms.
@@ -186,6 +190,7 @@ extension Box {
                         let padding = local.inset(by: box.border).size
                         boxes[id]?.used = box.used
                         boxes[id]?.isAbsolutelyPositioned = box.outOfFlow
+                        boxes[id]?.borderOffset = CGPoint(x: box.border.left, y: box.border.top)
                         boxes[id]?.size = box.node === viewportElement ? viewport : padding
                         boxes[id]?.scrollSize = CGSize(
                             width: padding.width + box.overflowExtent.width,
@@ -214,6 +219,7 @@ extension Box {
                     origin: fragments?.origin ?? layout.origin,
                     client: &boxes[id, default: ClientBox()]
                 )
+                boxes[id]?.pageOrigin = fragments?.origin ?? layout.origin
             }
             let content = box.scrolledContent(in: local)
             let origin = space.map(content).origin

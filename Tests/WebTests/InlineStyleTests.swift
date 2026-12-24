@@ -241,6 +241,7 @@ import Web
         ("border: 1px solid red", "border", "1px solid rgb(255, 0, 0)"),
         ("border: 1px solid red; border-left-width: 2px", "border", ""),
         ("border-radius: 4px / 2px 3px", "border-radius", "4px / 2px 3px"),
+        ("outline: 2px solid red", "outline", "rgb(255, 0, 0) solid 2px"),
         ("flex: 2", "flex", "2 1 0%"),
         ("font: italic bold 20px/1.5 serif", "font", "italic 700 20px / 30px serif"),
         ("overflow: hidden scroll", "overflow", "hidden scroll"),
