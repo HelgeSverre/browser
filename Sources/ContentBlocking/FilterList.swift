@@ -2,19 +2,38 @@ import Foundation
 
 /// The downloaded text of one list, before its conditions are evaluated.
 package struct FilterList: Sendable {
+    /// What a list may do beyond blocking and hiding.
+    package enum Trust: Int, Codable, Comparable, Sendable {
+        /// No scriptlets.
+        case none
+        /// Scriptlets whose arguments cannot do harm.
+        case scriptlets
+        /// Every scriptlet, including those that put a list's own values into a page.
+        case full
+
+        package static func < (lhs: Trust, rhs: Trust) -> Bool { lhs.rawValue < rhs.rawValue }
+    }
+
     package let id: String
     package let main: [UInt8]
     /// The files that `!#include` names, by path from the folder of the main file.
     package let includes: [String: [UInt8]]
+    package var trust: Trust
 
-    package init(id: String, main: [UInt8], includes: [String: [UInt8]] = [:]) {
+    package init(id: String, main: [UInt8], includes: [String: [UInt8]] = [:], trust: Trust = .none) {
         self.id = id
         self.main = main
         self.includes = includes
+        self.trust = trust
     }
 
-    package init(id: String, text: String, includes: [String: String] = [:]) {
-        self.init(id: id, main: Array(text.utf8), includes: includes.mapValues { Array($0.utf8) })
+    package init(id: String, text: String, includes: [String: String] = [:], trust: Trust = .none) {
+        self.init(
+            id: id,
+            main: Array(text.utf8),
+            includes: includes.mapValues { Array($0.utf8) },
+            trust: trust
+        )
     }
 }
 

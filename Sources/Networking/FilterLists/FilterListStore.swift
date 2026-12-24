@@ -7,10 +7,12 @@ import Platform
 package struct FilterSubscription: Codable, Hashable, Sendable {
     package let id: String
     package let url: URL
+    package let trust: FilterList.Trust
 
-    package init(id: String, url: URL) {
+    package init(id: String, url: URL, trust: FilterList.Trust = .none) {
         self.id = id
         self.url = url
+        self.trust = trust
     }
 
     /// A list that the user added by address.

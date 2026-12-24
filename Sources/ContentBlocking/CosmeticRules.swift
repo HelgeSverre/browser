@@ -2,7 +2,7 @@ import Foundation
 
 /// Which selectors hide on which sites.
 struct CosmeticRules: Sendable {
-    private enum Kind { case selector, style, steps }
+    private enum Kind { case selector, style, steps, scriptlet }
 
     private struct Rule: Sendable {
         var key: UInt32
@@ -34,6 +34,10 @@ struct CosmeticRules: Sendable {
         case .steps:
             kind = .steps
             key = keys.insert(rule.selector)
+        case .scriptlet:
+            kind = .scriptlet
+            // The first byte keeps the key apart from the key of a selector.
+            key = keys.insert([1] + rule.selector)
         }
         let sites = HostCheck(rule.sites)
         guard rule.sites.hasIncluded || (rule.isException && sites != nil) else {
@@ -63,6 +67,7 @@ struct CosmeticRules: Sendable {
         var hidden: Set<UInt32> = []
         var styles: Set<UInt32> = []
         var steps: Set<UInt32> = []
+        var scriptlets: Set<UInt32> = []
         var exceptions: Set<UInt32> = []
         let page = FilterHost(Array(host.utf8)[...])
         for number in numbers.flatMap({ bySite[$0] ?? [] }) + unindexed {
@@ -75,6 +80,7 @@ struct CosmeticRules: Sendable {
                 case .selector: hidden.insert(rule.key)
                 case .style: styles.insert(rule.key)
                 case .steps: steps.insert(rule.key)
+                case .scriptlet: scriptlets.insert(rule.key)
                 }
             }
         }
@@ -87,8 +93,13 @@ struct CosmeticRules: Sendable {
                 hiding.excludedGenericSelectors.insert(keys[key].text)
             }
         }
-        guard specific else { return }
         exceptions.formUnion(excludedEverywhere)
+        // An exemption from hiding leaves scriptlets alone.
+        if keys.number(of: [1]).map(exceptions.contains) != true {
+            hiding.scriptlets = scriptlets.subtracting(exceptions).map { keys[$0].dropFirst().text }.sorted()
+                .map(Scriptlet.init(key:))
+        }
+        guard specific else { return }
         hiding.selectors = hidden.subtracting(exceptions).map { keys[$0].text }.sorted()
         hiding.procedural = steps.subtracting(exceptions).map { keys[$0].text }.sorted()
         hiding.styles = styles.subtracting(exceptions).sorted().map { key in

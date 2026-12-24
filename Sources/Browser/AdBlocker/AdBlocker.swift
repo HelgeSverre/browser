@@ -82,7 +82,7 @@ final class AdBlocker {
     }
 
     private var subscriptions: [FilterSubscription] {
-        catalogue.filter(isUsed).map { FilterSubscription(id: $0.id, url: $0.url) }
+        catalogue.filter(isUsed).map { FilterSubscription(id: $0.id, url: $0.url, trust: $0.trust) }
             + choices.value.addedLists.map(FilterSubscription.init(custom:))
     }
 

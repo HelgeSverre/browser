@@ -104,10 +104,14 @@ package actor FilterLists {
     }
 
     private func compile() {
-        var lists = subscriptions.compactMap { store.list($0.id) }
+        var lists = subscriptions.compactMap { subscription in
+            var list = store.list(subscription.id)
+            list?.trust = subscription.trust
+            return list
+        }
         absent = Set(subscriptions.map(\.id)).subtracting(lists.map(\.id))
         let rules = store.userRules
-        if !rules.isEmpty { lists.append(FilterList(id: Self.userListID, text: rules)) }
+        if !rules.isEmpty { lists.append(FilterList(id: Self.userListID, text: rules, trust: .scriptlets)) }
         blocker.install(FilterEngine(lists))
         changes.yield()
     }

@@ -1,3 +1,4 @@
+import ContentBlocking
 import Foundation
 
 /// A filter list that Settings offers.
@@ -7,6 +8,7 @@ struct CatalogueList: Equatable, Sendable {
     let about: String
     let url: URL
     let isOnByDefault: Bool
+    let trust: FilterList.Trust
 
     init(_ id: String, _ title: String, _ about: String, _ address: String, isOnByDefault: Bool = true) {
         self.id = id
@@ -14,6 +16,8 @@ struct CatalogueList: Equatable, Sendable {
         self.about = about
         url = URL(string: address)!
         self.isOnByDefault = isOnByDefault
+        // The scriptlet syntax and its trusted part are defined by the authors of these lists.
+        trust = address.hasPrefix(Self.uBlock) ? .full : .scriptlets
     }
 
     private static let uBlock = "https://ublockorigin.github.io/uAssetsCDN/filters/"

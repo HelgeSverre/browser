@@ -327,7 +327,8 @@ import Testing
     }
 
     @Test func skippedRulesAreCounted() {
-        let summary = engine("||a.test^", "||b.test^$cname", "||c.test^$cname", "x##+js(a)").summaries["test"]
+        let summary = engine("||a.test^", "||b.test^$cname", "||c.test^$cname", "x.example##+js(a)")
+            .summaries["test"]
         #expect(summary?.applied == 1)
         #expect(summary?.skipped == [.unsupportedOption("cname"): 2, .scriptlet: 1])
     }

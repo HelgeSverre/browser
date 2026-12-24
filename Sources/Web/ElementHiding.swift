@@ -14,20 +14,20 @@ enum ElementHiding {
     private static let indexes = Mutex<[SharedIndex]>([])
 
     static func rules(for filter: FilterContext?, in session: BrowserSession) async -> (
-        styles: UserStyles?, procedural: [String]
+        styles: UserStyles?, procedural: [String], scriptlets: [Scriptlet]
     )? {
         guard let filter, let blocker = session.contentBlocker.withLock({ $0 }),
             let engine = blocker.engine(for: filter.tab)
         else { return nil }
         let rules = engine.hidingRules(for: filter.document)
-        guard !rules.hasNoStyles else { return (nil, rules.procedural) }
+        guard !rules.hasNoStyles else { return (nil, rules.procedural, rules.scriptlets) }
         let styles = UserStyles(
             index: rules.usesGenericSelectors ? await index(for: engine) : nil,
             excluding: rules.excludedGenericSelectors,
             hidden: rules.selectors,
             styles: rules.styles.map { ($0.selector, $0.declarations) }
         )
-        return (styles, rules.procedural)
+        return (styles, rules.procedural, rules.scriptlets)
     }
 
     private static func index(for engine: FilterEngine) async -> HidingIndex {

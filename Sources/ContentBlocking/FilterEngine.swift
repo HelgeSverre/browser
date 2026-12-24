@@ -38,6 +38,7 @@ package struct HidingRules: Equatable, Sendable {
     package var styles: [Style] = []
     /// Each one is a `ProceduralSelector`.
     package var procedural: [String] = []
+    package var scriptlets: [Scriptlet] = []
 
     package init() {}
 
@@ -70,6 +71,7 @@ package final class FilterEngine: Sendable {
         var files: [File] = []
         var summaries: [String: FilterSummary] = [:]
         for list in lists {
+            compiler.parser.trust = list.trust
             var summary = FilterSummary()
             var numbers: [String?: UInt16] = [:]
             FilterPreprocessor.visit(
@@ -248,16 +250,17 @@ package final class FilterEngine: Sendable {
             var match = RequestMatch(request, names: names)
             return first(in: exceptions, &match) != nil
         }
-        guard let host = FilterHost(page), !isExempt(.elementHide) else {
+        let isHidingOff = isExempt(.elementHide)
+        guard let host = FilterHost(page) else {
             hiding.usesGenericSelectors = false
             return hiding
         }
-        hiding.usesGenericSelectors = !isExempt(.genericHide)
+        hiding.usesGenericSelectors = !isHidingOff && !isExempt(.genericHide)
         cosmetics.apply(
             to: &hiding,
             host: host.bytes.text,
             numbers: host.numbers(in: names),
-            specific: !isExempt(.specificHide)
+            specific: !isHidingOff && !isExempt(.specificHide)
         )
         return hiding
     }

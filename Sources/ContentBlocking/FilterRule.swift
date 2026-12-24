@@ -106,6 +106,8 @@ struct CosmeticRule: Equatable, Sendable {
         case style(String)
         /// The selector is a `ProceduralSelector`.
         case steps
+        /// The selector is the key of the `Scriptlet`. An exception with an empty key is for all of them.
+        case scriptlet
     }
 
     var isException = false
@@ -124,7 +126,10 @@ package enum FilterSkipReason: Hashable, Sendable, CustomStringConvertible {
     /// A `redirect` to a file that this browser does not have.
     case missingStandIn(String)
     case procedural
+    /// A scriptlet that this browser does not have, or that names no site.
     case scriptlet
+    /// A scriptlet that the list may not use.
+    case untrustedScriptlet
     case responseFilter
     case otherSyntax
     case unsafeStyle
@@ -139,6 +144,7 @@ package enum FilterSkipReason: Hashable, Sendable, CustomStringConvertible {
         case .missingStandIn(let name): "no replacement for \(name)"
         case .procedural: "procedural selector"
         case .scriptlet: "scriptlet"
+        case .untrustedScriptlet: "scriptlet that this list may not use"
         case .responseFilter: "response filter"
         case .otherSyntax: "syntax of another product"
         case .unsafeStyle: "style that can load a file"

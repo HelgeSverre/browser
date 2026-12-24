@@ -102,6 +102,8 @@ import Testing
         ("a b", .invalidPattern),
         ("/(/$domain=/(/", .invalidOption("domain")),
         ("##+js(set, a, b)", .scriptlet),
+        ("a.example##+js(surprise)", .scriptlet),
+        ("a.example##+js(set, a, false)", .untrustedScriptlet),
         ("##^script", .responseFilter),
         ("a.example#$#body { x: y }", .otherSyntax),
         ("##.a:has(> .b:has-text(x))", .procedural),

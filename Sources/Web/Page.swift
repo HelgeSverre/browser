@@ -1,4 +1,5 @@
 import CSS
+import ContentBlocking
 import DOM
 import Foundation
 import Graphics
@@ -1442,6 +1443,11 @@ public final class Page {
         }
         let bridge = needsScripts ? try installScripts(policy: policy, session: session) : nil
         if bridge != nil { inlineFrameContext.acceptMessages(in: windowDocument) }
+        if let bridge, let scriptlets = hiding?.scriptlets, !scriptlets.isEmpty {
+            try await runTask(using: bridge, session: session) {
+                try bridge.evaluate(Scriptlet.program(for: scriptlets), sourceName: Scriptlet.sourceName)
+            }
+        }
         if let bridge, !automationOptions.preloadScripts.isEmpty {
             for source in automationOptions.preloadScripts {
                 try await runTask(using: bridge, session: session) {

@@ -3,6 +3,8 @@ import Foundation
 /// Reads one line of an Adblock Plus, uBlock Origin or hosts list.
 /// A line it cannot apply is skipped with a reason, because half a rule can block far too much.
 struct LineParser {
+    /// The trust of the list that the next lines come from.
+    var trust = FilterList.Trust.none
     /// Every host and domain in the lists, shared by network and cosmetic rules.
     var names = ByteTable()
 
@@ -525,7 +527,6 @@ struct LineParser {
     private mutating func parseCosmetic(_ line: Bytes, _ separator: CosmeticSeparator) -> ParsedLine {
         guard !separator.isOtherSyntax else { return .skipped(.otherSyntax) }
         let body = line[separator.end...].trimmed
-        if body.starts(withText: "+js(") { return .skipped(.scriptlet) }
         if body.first == .character("^") { return .skipped(.responseFilter) }
         var rule = CosmeticRule(isException: separator.isException, selector: body)
 
@@ -538,6 +539,7 @@ struct LineParser {
             }
             rule.sites = hosts
         }
+        if body.starts(withText: "+js(") { return parseScriptlet(body, rule) }
 
         // Most selectors are one class or id.
         if let first = body.first, first == .character(".") || first == .character("#"),
@@ -570,6 +572,25 @@ struct LineParser {
         }
         rule.selector = selector
         return selector.isEmpty ? .skipped(.invalidSelector) : .cosmetic(rule)
+    }
+
+    private func parseScriptlet(_ body: Bytes, _ rule: CosmeticRule) -> ParsedLine {
+        guard body.last == .character(")"), rule.sites.hasIncluded || rule.isException else {
+            return .skipped(.scriptlet)
+        }
+        var rule = rule
+        rule.action = .scriptlet
+        let arguments = body.dropFirst(4).dropLast().text
+        if rule.isException, arguments.isEmpty {
+            rule.selector = []
+            return .cosmetic(rule)
+        }
+        guard let scriptlet = Scriptlet(arguments: arguments) else { return .skipped(.scriptlet) }
+        if !rule.isException, trust < (scriptlet.needsTrust ? .full : .scriptlets) {
+            return .skipped(.untrustedScriptlet)
+        }
+        rule.selector = Array(scriptlet.key.utf8)[...]
+        return .cosmetic(rule)
     }
 
     /// Adblock Plus had its own spelling of `:has()` before CSS defined one.

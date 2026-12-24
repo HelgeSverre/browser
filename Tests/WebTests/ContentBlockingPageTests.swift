@@ -22,7 +22,9 @@ struct ContentBlockingPageTests {
         FilteredPages.reset(html)
         let session = FilteredPages.session()
         let blocker = ContentBlocker()
-        blocker.install(FilterEngine([FilterList(id: "test", text: rules.joined(separator: "\n"))]))
+        blocker.install(
+            FilterEngine([FilterList(id: "test", text: rules.joined(separator: "\n"), trust: .full)])
+        )
         blocker.isEnabled = true
         blocker.excludedSites = sites
         session.contentBlocker.withLock { $0 = blocker }
@@ -33,7 +35,7 @@ struct ContentBlockingPageTests {
             networkLog: log
         )
         try await drainImports(on: page, session: session)
-        for _ in 0..<200 where !isDone(page) {
+        for _ in 0..<100 where !isDone(page) {
             try await Task.sleep(for: .milliseconds(5))
             try await drainImports(on: page, session: session)
         }
@@ -319,6 +321,98 @@ struct ContentBlockingPageTests {
         let bridge = try #require(page.scripts)
         _ = try bridge.evaluate("show()", sourceName: "test")
         #expect(page.title == "10,10,0,10,0,keep,1,")
+    }
+
+    /// Each page writes what its scripts see to the title.
+    @Test(arguments: [
+        ("aopr, ads.key", "ads = {key: 1}; show('ran'); ads.key; show('not stopped')", "ran"),
+        ("aopw, ads", "show('ran'); ads = 1; show('not stopped')", "ran"),
+        ("acs, atob, unwanted", "/* unwanted */ show('ran'); atob('YQ=='); show('not stopped')", "ran"),
+        ("acs, atob, unwanted", "show(atob('YQ=='))", "a"),
+        ("aost, document.title, inlineScript", "show('ran'); document.title; show('not stopped')", "ran"),
+        (
+            "set, ads.on, false", "show(typeof ads); ads = {on: true, x: 1}; show(ads.on, ads.x)",
+            "undefined false 1"
+        ),
+        ("set, ads, noopFunc", "show(typeof ads, ads())", "function undefined"),
+        ("set, ads, anything", "show(typeof ads)", "undefined"),
+        ("trusted-set, ads, json:{\"a\": [1]}", "show(ads.a[0])", "1"),
+        (
+            "aeld, ping, unwanted",
+            "addEventListener('ping', () => show('unwanted')); addEventListener('ping', () => show('b')); dispatchEvent(new Event('ping'))",
+            "b"
+        ),
+        (
+            "nostif, unwanted, 0-10",
+            "setTimeout(() => show('unwanted'), 5); setTimeout(() => show('b'), 10)", "b"
+        ),
+        ("nano-stb, show, 60000, 0.001", "setTimeout(() => show('early'), 60000)", "early"),
+        ("nowoif, !/keep/", "show(open('/ad'))", "null"),
+        (
+            "no-fetch-if, url:/ads/ method:POST, emptyObj",
+            "fetch('/ads', {method: 'POST'}).then(r => r.text().then(t => show(t, r.ok, r.url)))",
+            "{} true https://page.example/ads"
+        ),
+        (
+            "no-xhr-if, /ads, emptyArr",
+            "const x = new XMLHttpRequest; x.open('GET', '/ads'); x.responseType = 'json'; x.onload = () => show(x.status, x.response.length); x.send()",
+            "200 0"
+        ),
+        (
+            "json-prune, a.[].ad list.[-].ad, a",
+            "show(JSON.stringify(JSON.parse('{\"a\":[{\"ad\":1,\"b\":2}],\"list\":[{\"ad\":1},{\"c\":1},{\"ad\":2}]}')))",
+            "{\"a\":[{\"b\":2}],\"list\":[{\"c\":1}]}"
+        ),
+        ("json-prune, a, missing", "show(JSON.stringify(JSON.parse('{\"a\":1}')))", "{\"a\":1}"),
+        ("set-local-storage-item, seen, true", "show(localStorage.seen)", "true"),
+        ("set-local-storage-item, seen, <b>", "show(localStorage.seen)", "undefined"),
+        ("set-cookie, seen, 1", "show(document.cookie)", "seen=1"),
+        ("rmnt, script, unwanted", "show('a')</script><script>show('unwanted')", "a"),
+        ("rpnt, script, /show\\('(x)'\\)/, show('$1y')", "show('x')", "xy"),
+        ("ra, onclick, a", "show(document.querySelector('a').attributes.length)", "1"),
+        ("href-sanitizer, a, ?to", "show(document.querySelector('a').href)", "https://ok.example/a"),
+        ("noeval-if, unwanted", "show(eval('\"unwanted\"'), eval('1 + 1'))", "undefined 2"),
+        (
+            "nofab", "new FuckAdBlock().on(true, () => show('blocked')).onNotDetected(() => show('clean'))",
+            "clean"
+        ),
+        ("nowebrtc", "show(new RTCPeerConnection().close())", "undefined"),
+        (
+            "trusted-suppress-native-method, Element.prototype.append, /HTMLDiv/",
+            "show('ran'); document.body.append('text'); document.body.append(document.createElement('div')); show('not stopped')",
+            "ran"
+        ),
+        (
+            "trusted-replace-argument, String.prototype.includes, 0, json:\"b\", condition, a",
+            "show('b'.includes('a'), 'b'.includes('c'))", "true false"
+        ),
+        ("trusted-rpfr, *, none, /data", "fetch('/data').then(r => r.text()).then(show)", "none"),
+    ])
+    func scriptlets(rule: String, script: String, expected: String) async throws {
+        let (page, _) = try await load(
+            """
+            <a onclick="x()" href="https://go.example/?to=https%3A%2F%2Fok.example%2Fa"></a>
+            <script>
+            const seen = []
+            const show = (...values) => { seen.push(values.map(String).join(' ')); document.documentElement.lang = seen.join(' ') }
+            </script><script>\(script)</script>
+            """,
+            rules: "page.example##+js(\(rule))",
+            until: { $0.document.firstElementChild?["lang"] == expected }
+        )
+        #expect(page.document.firstElementChild?["lang"] == expected)
+    }
+
+    @Test func anExceptionStopsOneScriptletOrAll() async throws {
+        for (exception, expected) in [("set, a, 1", "undefined 2"), ("", "undefined undefined")] {
+            let (page, _) = try await load(
+                "<script>document.title = `${window.a} ${window.b}`</script>",
+                rules: "page.example##+js(set, a, 1)",
+                "page.example##+js(set, b, 2)",
+                "page.example#@#+js(\(exception))"
+            )
+            #expect(page.title == expected)
+        }
     }
 }
 
