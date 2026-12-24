@@ -4,12 +4,16 @@ import Networking
 
 extension SettingsPage {
     func adBlockerGroups() -> [(String, [SettingsRow])] {
-        [
+        func rows(_ section: CatalogueList.Section) -> [SettingsRow] {
+            adBlocker.catalogue.filter { $0.section == section }.map(listRow)
+        }
+        return [
             ("Blocking", [blockingRow(), updateRow()]),
-            ("Filter lists", adBlocker.catalogue.map(listRow) + addedListRows() + [addListRow()]),
+            ("Cookie and consent popups", rows(.consentPopups)),
+            ("Filter lists", rows(.adsAndTrackers) + addedListRows() + [addListRow()]),
             ("My filters", [userRulesRow()]),
             ("Sites where ads are allowed", allowedSiteRows()),
-        ]
+        ].filter { !$0.1.isEmpty }
     }
 
     private func blockingRow() -> SettingsRow {
