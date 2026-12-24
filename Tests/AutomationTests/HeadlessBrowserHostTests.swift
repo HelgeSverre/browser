@@ -564,8 +564,8 @@ struct HeadlessBrowserHostTests {
         #expect(try await host.frameTree(targetId: target.id) == before)
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
-    func aScriptThatWaitsDoesNotHoldUpANavigationOrAClose(closes: Bool) async throws {
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false], [0, 1, 100])
+    func aScriptThatWaitsDoesNotHoldUpANavigationOrAClose(closes: Bool, after delay: Int) async throws {
         let host = HeadlessBrowserHost()
         defer { Task { await host.closeBrowser() } }
         let target = try await host.createTarget(
@@ -574,19 +574,27 @@ struct HeadlessBrowserHostTests {
             height: nil,
             userContextId: nil
         )
+        // The page always has a task that is due.
         let waits = (0..<2).map { _ in
             Task {
                 try await host.evaluate(
                     targetId: target.id,
                     frameId: nil,
-                    expression: "new Promise(() => {})",
+                    expression: """
+                        (() => {
+                            const { port1, port2 } = new MessageChannel();
+                            port1.onmessage = () => port2.postMessage(0);
+                            port2.postMessage(0);
+                        })();
+                        new Promise(() => {})
+                        """,
                     awaitPromise: true,
                     returnByValue: true,
                     objectGroup: nil
                 )
             }
         }
-        try await Task.sleep(for: .milliseconds(100))
+        try await Task.sleep(for: .milliseconds(delay))
         if closes {
             try await host.closeTarget(target.id)
         } else {
@@ -597,6 +605,8 @@ struct HeadlessBrowserHostTests {
                 waitUntil: .complete
             )
             #expect(await host.listTargets().first?.title == "Next")
+            // A script that came after the navigation waits in the new document.
+            try await host.closeTarget(target.id)
         }
         for wait in waits { await #expect(throws: AutomationError.self) { try await wait.value } }
     }

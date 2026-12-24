@@ -556,18 +556,11 @@ extension BiDiRouter {
             }
         }
 
+        let updates = featureUpdates
         for targetId in targetIDs {
-            var current = emulatedMediaByTarget[targetId] ?? AutomationEmulatedMedia()
-            if let mediaType {
-                current.media = mediaType
-            }
-            for (name, value) in featureUpdates {
-                current.features[name] = value
-            }
-            emulatedMediaByTarget[targetId] = current
-            let media = current
-            try await overrideClients.set(.media, on: targetId, for: owner) { [backend] in
-                try await backend.setEmulatedMedia(targetId: targetId, media: media)
+            try await changeMedia(of: targetId, owner: owner) {
+                if let mediaType { $0.media = mediaType }
+                $0.features.merge(updates) { $1 }
             }
         }
         return [:]
@@ -649,17 +642,48 @@ extension BiDiRouter {
     ) async throws {
         let targetIDs = try await resolveTargetIDs(for: contexts)
         for targetId in targetIDs {
-            var current = emulatedMediaByTarget[targetId] ?? AutomationEmulatedMedia()
-            if let value {
-                current.features[name] = value
-            } else {
-                current.features.removeValue(forKey: name)
+            try await changeMedia(of: targetId, owner: owner) { $0.features[name] = value }
+        }
+    }
+
+    /// Changes the media that one client emulates on a page. The page gets what all clients chose, and
+    /// of two choices for one feature the later one.
+    private func changeMedia(
+        of targetId: String,
+        owner: AutomationOverrideClients.Owner,
+        _ change: (inout AutomationEmulatedMedia) -> Void
+    ) async throws {
+        try Task.checkCancellation()
+        var all = emulatedMedia[targetId] ?? []
+        let own = all.firstIndex { $0.client == owner.client }.map { all.remove(at: $0).media }
+        var media = own ?? AutomationEmulatedMedia()
+        change(&media)
+        all.append((owner.client, media))
+        emulatedMedia[targetId] = all
+        try await applyMedia(to: targetId, for: owner)
+    }
+
+    private func applyMedia(to targetId: String, for owner: AutomationOverrideClients.Owner) async throws {
+        var merged = AutomationEmulatedMedia()
+        for (_, media) in emulatedMedia[targetId] ?? [] {
+            merged.media = media.media ?? merged.media
+            merged.features.merge(media.features) { $1 }
+        }
+        try await overrideClients.set(.media, on: targetId, for: owner) { [backend, merged] in
+            try await backend.setEmulatedMedia(targetId: targetId, media: merged)
+        }
+    }
+
+    /// Ends the media of a client that left and keeps what the others chose.
+    func releaseMedia(of client: UUID) async {
+        let targets = emulatedMedia.filter { $0.value.contains { $0.client == client } }.keys
+        for targetId in targets {
+            emulatedMedia[targetId]?.removeAll { $0.client == client }
+            guard let last = emulatedMedia[targetId]?.last else {
+                emulatedMedia[targetId] = nil
+                continue
             }
-            emulatedMediaByTarget[targetId] = current
-            let media = current
-            try await overrideClients.set(.media, on: targetId, for: owner) { [backend] in
-                try await backend.setEmulatedMedia(targetId: targetId, media: media)
-            }
+            try? await applyMedia(to: targetId, for: .init(client: last.client))
         }
     }
 

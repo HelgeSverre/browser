@@ -125,6 +125,8 @@ public final class Page {
     var viewportHeight: Double?
     package var automationOptions = PageAutomationOptions()
     var untrackedDownloads: [FrameDownload] = []
+    /// A remote control command that has not started to wait for a promise yet ends too.
+    var endsAutomationWaits = false
     let navigatorOverrides = NavigatorOverrides()
     var selectedFiles: [ObjectIdentifier: [SelectedFile]] = [:]
     private var computedStyleInputs: (selectors: UInt64, sheets: UInt64, width: Double, height: Double?) = (

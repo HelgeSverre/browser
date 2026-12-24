@@ -225,6 +225,108 @@ struct AutomationServerLimitTests {
         }
     }
 
+    private func openPage(_ host: HeadlessBrowserHost, _ port: UInt16) async throws -> RawSocket {
+        let target = try await host.createTarget(
+            url: "about:blank",
+            width: nil,
+            height: nil,
+            userContextId: nil
+        )
+        let socket = try RawSocket(port: port)
+        _ = socket.upgrade("/devtools/page/\(target.id)")
+        return socket
+    }
+
+    /// Reads until each command in `ids` has its reply.
+    private func replies(to ids: Set<Int>, on socket: RawSocket) throws -> [Int: JSONValue] {
+        var decoder = WebSocketDecoder()
+        var found: [Int: JSONValue] = [:]
+        while found.count < ids.count, let data = socket.read() {
+            decoder.append(data)
+            for case .text(let text) in try decoder.drainMessages() {
+                let message = try JSONValue.decode(text)
+                if let id = message["id"]?.intValue, ids.contains(id) { found[id] = message }
+            }
+        }
+        return found
+    }
+
+    /// Its script holds the page, so what the client set cannot be undone yet.
+    @Test(.timeLimit(.minutes(1)))
+    func stoppingDoesNotWaitForABusyPage() async throws {
+        try await withServer { server, host, port in
+            let socket = try await openPage(host, port)
+            let size = #"{"width":300,"height":200,"deviceScaleFactor":1,"mobile":false}"#
+            socket.sendText(#"{"id":1,"method":"Emulation.setDeviceMetricsOverride","params":\#(size)}"#)
+            #expect(try replies(to: [1], on: socket).count == 1)
+            let loop = "const end = Date.now() + 6000; while (Date.now() < end) {}"
+            socket.sendText(#"{"id":2,"method":"Runtime.evaluate","params":{"expression":"\#(loop)"}}"#)
+            try await Task.sleep(for: .milliseconds(300))
+            let start = ContinuousClock.now
+            await server.stop()
+            #expect(start.duration(to: .now) < .seconds(3))
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func manyCommandsAtOnceAllGetAReply() async throws {
+        try await withServer { _, host, port in
+            let socket = try await openPage(host, port)
+            let ids = 1...3000
+            for id in ids { socket.sendText(#"{"id":\#(id),"method":"Target.getTargets"}"#) }
+            #expect(try replies(to: Set(ids), on: socket).count == ids.count)
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func anEventAfterALongReplyDoesNotDisconnectAReader() async throws {
+        try await withServer { _, host, port in
+            let socket = try await openPage(host, port)
+            socket.sendText(#"{"id":1,"method":"Runtime.enable"}"#)
+            #expect(try replies(to: [1], on: socket).count == 1)
+            let code = "'x'.repeat(\(66 << 20))"
+            socket.sendText(#"{"id":2,"method":"Runtime.evaluate","params":{"expression":"\#(code)"}}"#)
+            for id in 3...40 {
+                socket.sendText(#"{"id":\#(id),"method":"Target.getTargets"}"#)
+            }
+            #expect(try replies(to: Set(2...40), on: socket).count == 39)
+        }
+    }
+
+    /// The reply to a navigation comes before its events.
+    @Test(.timeLimit(.minutes(1)))
+    func anIsolatedWorldMadeRightAfterANavigationStays() async throws {
+        try await withServer { _, host, port in
+            let socket = try await openPage(host, port)
+            let frame = try #require(await host.listTargets().first).id
+            socket.sendText(#"{"id":1,"method":"Runtime.enable"}"#)
+            socket.sendText(#"{"id":2,"method":"Page.enable"}"#)
+            #expect(try replies(to: [1, 2], on: socket).count == 2)
+            socket.sendText(#"{"id":3,"method":"Page.navigate","params":{"url":"data:text/html,<p>new"}}"#)
+            #expect(try replies(to: [3], on: socket).count == 1)
+            socket.sendText(#"{"id":4,"method":"Page.createIsolatedWorld","params":{"frameId":"\#(frame)"}}"#)
+            let world = try replies(to: [4], on: socket)[4]?["result"]?["executionContextId"]?.intValue
+            let context = try #require(world)
+            try await Task.sleep(for: .milliseconds(100))
+            let parameters = #"{"expression":"document.body.textContent","contextId":\#(context)}"#
+            socket.sendText(#"{"id":5,"method":"Runtime.evaluate","params":\#(parameters)}"#)
+            let reply = try replies(to: [5], on: socket)[5]
+            #expect(reply?["result"]?["result"]?["value"] == .string("new"))
+        }
+    }
+
+    @Test func thePortFileOfAnotherInstanceStays() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "DevToolsActivePort")
+        try await withServer { server, _, _ in
+            try await server.publishPort(in: folder)
+            try Data("other".utf8).write(to: file)
+        }
+        #expect(try String(contentsOf: file, encoding: .utf8) == "other")
+    }
+
     @Test func thePortFileIsPrivateAndGoesAwayWithTheServer() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

@@ -1016,6 +1016,35 @@ struct BiDiProtocolTests {
         #expect(await backend.userAgentByTarget["ctx-1"] == "CustomAgent/1.0")
     }
 
+    /// Two clients emulate different features of one page.
+    @Test(arguments: [0, 1])
+    func mediaEndWithTheClientThatChoseThem(leaving: Int) async throws {
+        let backend = MockAutomationBackend()
+        let router = BiDiRouter(backend: backend)
+        let clients = (0..<2).map { _ in MockWebSocketClient(path: "/session") }
+        let choices: [(String, [String: JSONValue])] = [
+            ("emulation.setColorSchemeOverride", ["colorScheme": "dark"]),
+            ("emulation.setReducedMotionOverride", ["reducedMotion": "reduce"]),
+        ]
+        for (client, (method, params)) in zip(clients, choices) {
+            await router.clientConnected(client)
+            _ = try await sendCommand(router, client: client, id: 1, method: "session.new")
+            let reply = try await sendCommand(
+                router,
+                client: client,
+                id: 2,
+                method: method,
+                params: .object(params)
+            )
+            #expect(reply["type"]?.stringValue == "success")
+        }
+        await router.clientDisconnected(clients[leaving].id)
+        let rest = [["prefers-reduced-motion": "reduce"], ["prefers-color-scheme": "dark"]][leaving]
+        #expect(await backend.emulatedMediaByTarget["ctx-1"]?.features == rest)
+        await router.clientDisconnected(clients[1 - leaving].id)
+        #expect(await backend.emulatedMediaByTarget["ctx-1"] == AutomationEmulatedMedia())
+    }
+
     @Test func downloadBehaviorIsCheckedAndEndsWithTheClientThatChoseIt() async throws {
         let backend = MockAutomationBackend()
         let router = BiDiRouter(backend: backend)

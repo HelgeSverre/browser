@@ -242,6 +242,9 @@ actor Content {
         initial.updateProviders(mediaCapture: mediaCapture, permissions: permissions)
         initial.updateVisibility(hidden: visibility.hidden)
         let navigation = install(initial)
+        if let chosen = automationViewport {
+            initial.automationSetViewport(size: chosen.size, scale: chosen.scale)
+        }
         automationDocumentArrived()
         return navigation
     }
@@ -303,6 +306,7 @@ actor Content {
         var hostEnvironment = environment
         hostEnvironment.visibility = visibility
         hostEnvironment.clipboard = clipboard
+        automationApply(to: &hostEnvironment)
         let loaded = try await Page.load(
             url,
             source: source,
@@ -318,7 +322,8 @@ actor Content {
                 replacing: target,
                 restoring: traversing || reload,
                 observeIcons: true,
-                preview: preview
+                preview: preview,
+                automation: automationOptions
             ),
             isolation: self,
             progress: progress
@@ -348,6 +353,7 @@ actor Content {
     }
 
     func close() {
+        automationDocumentLeft()
         automationState?.close()
         page?.close()
         page = nil
@@ -376,6 +382,7 @@ actor Content {
     }
 
     func endTask() {
+        automationReportLoad()
         if taskWaiters.isEmpty { runsTask = false } else { taskWaiters.removeFirst().resume() }
     }
 
@@ -433,7 +440,6 @@ actor Content {
                 selectionChange = .finish(nil)
             }
         }
-        defer { automationReportLoad() }
         guard var update = try await current.runDueTask(session: session, input: input) else { return nil }
         guard page === current, !Task.isCancelled else {
             update.download?.transfer.cancel()

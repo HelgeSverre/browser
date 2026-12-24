@@ -182,6 +182,10 @@ extension CDPRouter {
                 height: height,
                 userContextId: browserContextId
             )
+            // The size is a viewport override of the client. The page keeps running when it leaves.
+            if width != nil, height != nil {
+                try await overrideClients.claim(.viewport, on: target.id, for: context.owner)
+            }
             return .object(["targetId": .string(target.id)])
 
         case "closeTarget":

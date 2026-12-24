@@ -103,9 +103,9 @@ try {
 
 A normal launch opens no socket and writes no port file. With `--remote-debugging-port`:
 
-- **Port file:** with a profile folder, `DevToolsActivePort` in it holds the port and the path of the browser socket. Only the user can read it, and it goes away when Browser quits.
+- **Port file:** with a profile folder, `DevToolsActivePort` in it holds the port and the path of the browser socket. Only the user can read it, and it goes away when Browser quits. A second instance with the same profile opens it read-only and writes no port file.
 - **Web pages are refused** with `403`: every request with an `Origin` header, with a `Sec-Fetch-Site` other than `none`, or with a `Host` that is a name other than `localhost`. Tools send none of these. Any program on this Mac can still connect, so use a separate profile.
-- **Limits:** 100 connections, 64 KiB for an HTTP head and for a body, 10 seconds for a request, 100 MiB for a message (close code 1009), 1000 commands in progress (close code 1008). A client with more than 64 MiB of unread output is disconnected.
+- **Limits:** 100 connections, 64 KiB for an HTTP head and for a body, 10 seconds for a request, 100 MiB for a message (close code 1009), 100 MiB of commands in progress, where each also counts as 1 KiB (close code 1008). A client with more than 64 MiB of unread output is disconnected when it reads nothing for 5 seconds, and in any case above 1 GiB.
 
 Attaching and enabling domains change nothing that the page can see. What a client sets ends when it disconnects, detaches or ends its session: viewport, media, user agent, touch, geolocation, offline, cache, headers, blocked URLs, permissions, download choices and preload scripts.
 

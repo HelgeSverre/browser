@@ -1,8 +1,9 @@
-import Automation
 import CoreGraphics
 import Foundation
 import Testing
 import Web
+
+@testable import Automation
 
 // MARK: - Test Doubles
 
@@ -831,6 +832,119 @@ struct CDPProtocolTests {
         #expect(await backend.lastExtraHeaders == [:])
         #expect(await backend.lastBlockedURLs == [])
         #expect(await backend.preloadScripts.isEmpty)
+    }
+
+    private func twoPages() -> MockAutomationBackend {
+        MockAutomationBackend(
+            targets: ["page-1", "page-2"].map {
+                AutomationTargetInfo(id: $0, type: "page", title: "", url: "about:blank")
+            }
+        )
+    }
+
+    /// All pages of a browser context send the same headers.
+    @Test func aSharedOverrideStaysWithTheClientThatSetItLast() async throws {
+        let backend = twoPages()
+        let router = CDPRouter(backend: backend)
+        let clients = ["page-1", "page-2"].map { MockWebSocketClient(path: "/devtools/page/\($0)") }
+        for (index, client) in clients.enumerated() {
+            await router.clientConnected(client)
+            _ = try await sendCommand(
+                router,
+                client: client,
+                id: 1,
+                method: "Network.setExtraHTTPHeaders",
+                params: ["headers": ["X-Client": .string("\(index)")]]
+            )
+        }
+        await router.clientDisconnected(clients[0].id)
+        #expect(await backend.lastExtraHeaders == ["X-Client": "1"])
+        await router.clientDisconnected(clients[1].id)
+        #expect(await backend.lastExtraHeaders == [:])
+    }
+
+    @Test func aSharedOverrideEndsWithThePageItWasSetThrough() async throws {
+        let backend = twoPages()
+        let router = CDPRouter(backend: backend)
+        let client = MockWebSocketClient(path: "/devtools/browser/default")
+        await router.clientConnected(client)
+        let attached = try await sendCommand(
+            router,
+            client: client,
+            id: 1,
+            method: "Target.attachToTarget",
+            params: ["targetId": "page-1", "flatten": true]
+        )
+        _ = try await sendCommand(
+            router,
+            client: client,
+            id: 2,
+            method: "Network.emulateNetworkConditions",
+            params: ["offline": true],
+            sessionId: attached["result"]?["sessionId"]?.stringValue
+        )
+        #expect(await backend.lastOffline == true)
+        try await backend.closeTarget("page-1")
+        await backend.emit(.targetDestroyed(targetId: "page-1"))
+        try await waitUntil { await backend.lastOffline == false }
+    }
+
+    @Test func theSizeOfANewPageEndsWithTheClientThatChoseIt() async throws {
+        let backend = MockAutomationBackend()
+        let router = CDPRouter(backend: backend)
+        let client = MockWebSocketClient(path: "/devtools/browser/default")
+        await router.clientConnected(client)
+        let created = try await sendCommand(
+            router,
+            client: client,
+            id: 1,
+            method: "Target.createTarget",
+            params: ["url": "about:blank", "width": 400, "height": 300]
+        )
+        await router.clientDisconnected(client.id)
+        let last = await backend.lastViewport
+        #expect(last?.targetId == created["result"]?["targetId"]?.stringValue && last?.override == nil)
+    }
+
+    @Test func aCommandThatStartsAfterItsSessionEndedChangesNothing() async throws {
+        let backend = MockAutomationBackend()
+        let overrides = AutomationOverrideClients(backend)
+        let owner = AutomationOverrideClients.Owner(client: UUID(), session: "ended")
+        await overrides.release(owner.client, session: owner.session)
+        await #expect(throws: AutomationError.self) {
+            _ = try await overrides.addScript("1", to: "page-1", for: owner)
+        }
+        #expect(await backend.preloadScripts.isEmpty)
+    }
+
+    @Test func aNewPageEndsTheWorldsOfItsFrames() async throws {
+        let backend = MockAutomationBackend()
+        let router = CDPRouter(backend: backend)
+        let client = MockWebSocketClient(path: "/devtools/page/page-1")
+        await router.clientConnected(client)
+        _ = try await sendCommand(router, client: client, id: 1, method: "Runtime.enable")
+        let made = try await sendCommand(
+            router,
+            client: client,
+            id: 2,
+            method: "Page.createIsolatedWorld",
+            params: ["frameId": "child-frame"]
+        )
+        let world = try #require(made["result"]?["executionContextId"]?.intValue)
+        await backend.emit(
+            .executionContextCreated(
+                targetId: "page-1",
+                contextId: 1,
+                frameId: "page-1",
+                origin: "",
+                name: ""
+            )
+        )
+        try await waitUntil {
+            await client.events(named: "Runtime.executionContextDestroyed").contains {
+                $0["params"]?["executionContextId"]?.intValue == world
+            }
+        }
     }
 
     @Test func executionContextsBelongToOnePageAndEndWithItsDocument() async throws {

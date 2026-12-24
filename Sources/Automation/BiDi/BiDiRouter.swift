@@ -65,7 +65,8 @@ public actor BiDiRouter: AutomationProtocolRouter {
     var pointerPositions: [String: (x: Double, y: Double)] = [:]
     var heldModifiers: [String: AutomationModifiers] = [:]
     var pressedButtons: [String: Int] = [:]
-    var emulatedMediaByTarget: [String: AutomationEmulatedMedia] = [:]
+    /// What each client emulates on a page, the latest change last.
+    var emulatedMedia: [String: [(client: UUID, media: AutomationEmulatedMedia)]] = [:]
 
     public init(backend: any AutomationBackend, webSocketURL: String? = nil) {
         self.backend = backend
@@ -102,7 +103,8 @@ public actor BiDiRouter: AutomationProtocolRouter {
     func release(_ clientID: UUID) async {
         await permissionClients.release(clientID)
         await downloadClients.release(clientID)
-        for targetId in await overrideClients.release(clientID) { emulatedMediaByTarget[targetId] = nil }
+        await overrideClients.release(clientID)
+        await releaseMedia(of: clientID)
     }
 
     public func client(_ client: any WebSocketClient, didReceiveText text: String) async {

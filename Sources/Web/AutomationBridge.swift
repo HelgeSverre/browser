@@ -1006,8 +1006,15 @@ extension Page {
 
     /// Fails the scripts that wait for a promise here or in a frame, because the page is about to go.
     package func automationEndWaits() {
+        endsAutomationWaits = true
         scripts?.endAutomationWaits()
         for frame in inlineFrames.values { frame.page.automationEndWaits() }
+    }
+
+    /// The document stays after all.
+    package func automationAllowWaits() {
+        endsAutomationWaits = false
+        for frame in inlineFrames.values { frame.page.automationAllowWaits() }
     }
 
     private func finalizeEvalValue(
@@ -1050,7 +1057,9 @@ extension Page {
                     var iterator = signals.makeAsyncIterator()
                     while settlement.result == nil {
                         try Task.checkCancellation()
-                        guard !bridge.isClosed, scripts === bridge else { throw ended() }
+                        guard !endsAutomationWaits, !bridge.isClosed, scripts === bridge else {
+                            throw ended()
+                        }
                         if (!ranObserverPaint || bridge.needsLayout)
                             && (bridge.intersectionObservers.hasTargets
                                 || bridge.resizeObservers.hasTargets)

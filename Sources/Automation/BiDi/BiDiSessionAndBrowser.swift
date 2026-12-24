@@ -75,7 +75,8 @@ extension BiDiRouter {
         )
         if eventList.contains(where: Self.isNetworkEvent) {
             for target in await backend.listTargets() where contexts?.contains(target.id) ?? true {
-                try await backend.observeNetwork(targetId: target.id)
+                // A tab can close meanwhile.
+                try? await backend.observeNetwork(targetId: target.id)
             }
         }
         return ["subscription": .string(subscriptionId)]

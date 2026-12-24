@@ -227,6 +227,28 @@ struct AutomationLaunchTests {
             }
             #expect(seen == ["frame", "context", "content", "load"])
 
+            tab.addressText = "about:settings/privacy"
+            tab.go()
+            seen = []
+            while !seen.contains("load"), let event = await events.next() {
+                switch event {
+                case .executionContextDestroyed(id, _): seen.append("destroyed")
+                case .frameNavigated(id, let frame):
+                    seen.append("frame")
+                    #expect(frame.url == "about:settings/privacy")
+                case .loadEventFired(id, _, _, _): seen.append("load")
+                case .executionContextCreated(id, _, _, _, _): Issue.record("Settings has no scripts")
+                default: break
+                }
+            }
+            #expect(seen == ["destroyed", "frame", "load"])
+            _ = try await adapter.navigate(
+                targetId: id,
+                url: "https://example.test/next",
+                frameId: nil,
+                waitUntil: .complete
+            )
+
             _ = browser.moveToNewWindow(tab)
             let title = try await adapter.evaluate(
                 targetId: id,
@@ -282,6 +304,33 @@ struct AutomationLaunchTests {
             try await adapter.setViewport(targetId: id, override: nil)
             _ = try await content.prepareFrame(for: request, scrolling: nil)
             #expect(try await width() != .int(200))
+        }
+
+        /// The page chooses its layout while it loads.
+        @Test(.timeLimit(.minutes(1))) func aChosenViewportHoldsWhenTheUserNavigates() async throws {
+            let browser = AutomationLaunchTests.makeTestBrowser()
+            defer { for tab in browser.tabs { tab.close() } }
+            let tab = browser.openTab()
+            let id = tab.id.raw.uuidString
+            let adapter = BrowserAutomationAdapter(browser: browser)
+            var events = await adapter.events().makeAsyncIterator()
+            let chosen = AutomationViewportOverride(width: 200, height: 100)
+            try await adapter.setViewport(targetId: id, override: chosen)
+            _ = try await adapter.addPreloadScript(targetId: nil, source: "window.early = innerWidth")
+            tab.addressText = "https://example.test/next"
+            tab.go()
+            while let event = await events.next() {
+                if case .loadEventFired(id, _, "https://example.test/next", _) = event { break }
+            }
+            let early = try await adapter.evaluate(
+                targetId: id,
+                frameId: nil,
+                expression: "early",
+                awaitPromise: false,
+                returnByValue: true,
+                objectGroup: nil
+            )
+            #expect(early.result.value == .int(200))
         }
 
         @Test func navigatingToASettingsAddressShowsTheSettingsPage() async throws {

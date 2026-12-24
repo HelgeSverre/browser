@@ -24,6 +24,8 @@ final class LiveAutomationEventBus: Sendable {
     }
 
     private let state = Mutex(State())
+    /// The preload scripts of every page, also of one that the user opens.
+    let globalPreloads = Mutex<[(id: String, source: String)]>([])
     /// Runs when the last subscriber leaves.
     private let onIdle = Mutex<(@Sendable () -> Void)?>(nil)
 
@@ -218,6 +220,8 @@ final class LiveContentAutomation {
     var networkForwarderTargetId: String?
     /// Where to report documents that no client asked for.
     var observer: (targetId: String, eventBus: LiveAutomationEventBus)?
+    /// The page of the shell that a client knows is shown.
+    var internalPage: InternalPage?
     /// Whether the document arrived by itself and has not fired `load` yet.
     var awaitsLoad = false
 
@@ -289,7 +293,6 @@ actor BrowserAutomationAdapter: AutomationBackend {
     private nonisolated let eventBus = LiveAutomationEventBus()
     private nonisolated let dialogs: LiveDialogCoordinator
 
-    private var globalPreloadScripts: [(id: String, source: String)] = []
     private var nextPreloadID = 1
     private var tabs: LiveTabs?
 
@@ -321,7 +324,7 @@ actor BrowserAutomationAdapter: AutomationBackend {
     private func stopObserving() async {
         guard !eventBus.hasSubscribers, let browser else { return }
         for viewport in await MainActor.run(body: { Self.orderedTabs(in: browser).map(\.viewport) }) {
-            if await viewport.content.automationStopObserving() {
+            if await viewport.content.automationStopObserving(eventBus) {
                 await viewport.refreshAfterAutomationMutation()
             }
         }
@@ -338,6 +341,7 @@ actor BrowserAutomationAdapter: AutomationBackend {
         private weak var browser: Browser?
         private let eventBus: LiveAutomationEventBus
         private var known: [AutomationTargetInfo]?
+        private var internalPages: [String: InternalPage] = [:]
 
         nonisolated init(browser: Browser, eventBus: LiveAutomationEventBus) {
             self.browser = browser
@@ -360,7 +364,17 @@ actor BrowserAutomationAdapter: AutomationBackend {
                     continue
                 }
                 if last != info { eventBus.emit(.targetInfoChanged(info)) }
+                if let page = tab.page, page != internalPages[info.id], eventBus.hasSubscribers {
+                    Task { [content = tab.viewport.content, eventBus] in
+                        await content.automationInternalPageArrived(
+                            page,
+                            targetId: info.id,
+                            eventBus: eventBus
+                        )
+                    }
+                }
             }
+            remember(tabs)
         }
 
         func observe() {
@@ -368,7 +382,13 @@ actor BrowserAutomationAdapter: AutomationBackend {
             report()
             let tabs = BrowserAutomationAdapter.orderedTabs(in: browser)
             known = tabs.map(BrowserAutomationAdapter.targetInfo(for:))
+            remember(tabs)
             for tab in tabs { observe(tab, tab.id.raw.uuidString) }
+        }
+
+        private func remember(_ tabs: [BrowserTab]) {
+            internalPages = [:]
+            for tab in tabs { internalPages[tab.id.raw.uuidString] = tab.page }
         }
 
         private func observe(_ tab: BrowserTab, _ targetId: String) {
@@ -526,7 +546,7 @@ actor BrowserAutomationAdapter: AutomationBackend {
             await tabs?.report()
             return result
         }
-        let globalPreloads = globalPreloadScripts.map(\.source)
+        let globalPreloads = eventBus.globalPreloads.withLock { $0.map(\.source) }
         let requestedAddress = url.absoluteString
 
         await MainActor.run {
@@ -824,16 +844,18 @@ actor BrowserAutomationAdapter: AutomationBackend {
             let snapshot = try await resolveSnapshot(for: targetId)
             await snapshot.content.automationAddPreloadScript(id: id, source: source)
         } else {
-            globalPreloadScripts.append((id: id, source: source))
+            eventBus.globalPreloads.withLock { $0.append((id: id, source: source)) }
         }
         return id
     }
 
     func removePreloadScript(identifier: String) async throws {
-        if let idx = globalPreloadScripts.firstIndex(where: { $0.id == identifier }) {
-            globalPreloadScripts.remove(at: idx)
-            return
+        let isGlobal = eventBus.globalPreloads.withLock { scripts in
+            guard let index = scripts.firstIndex(where: { $0.id == identifier }) else { return false }
+            scripts.remove(at: index)
+            return true
         }
+        if isGlobal { return }
         guard let browser else { return }
         let contents: [Content] = await MainActor.run {
             Self.orderedTabs(in: browser).map(\.viewport.content)
@@ -1672,6 +1694,7 @@ extension Content {
         eventBus: LiveAutomationEventBus
     ) {
         let state = automation
+        state.internalPage = nil
         let now = Date().timeIntervalSince1970
         let frame = buildFrameTree(for: page, targetId: targetId, id: targetId, parentId: nil, name: "")
         eventBus.emit(.frameNavigated(targetId: targetId, frame: frame))
@@ -1735,6 +1758,7 @@ extension Content {
         let state = automation
         state.observer = (targetId, eventBus)
         guard let page, state.consoleTask == nil else { return }
+        state.awaitsLoad = !page.automationHasLoaded
         if state.currentContextID == nil {
             state.currentContextID = state.nextContextID
             state.nextContextID += 1
@@ -1752,9 +1776,11 @@ extension Content {
 
     /// The last client left.
     /// - Returns: Whether the page must take the size of its window again.
-    fileprivate func automationStopObserving() -> Bool {
-        guard let state = automationState else { return false }
+    fileprivate func automationStopObserving(_ eventBus: LiveAutomationEventBus) -> Bool {
+        // A new client can have connected meanwhile, and observes this tab already.
+        guard !eventBus.hasSubscribers, let state = automationState else { return false }
         state.observer = nil
+        state.internalPage = nil
         state.stopForwarding()
         networkLog.isObserved = false
         defer { state.viewportOverride = nil }
@@ -1806,17 +1832,7 @@ extension Content {
         let state = automation
         let targetId = snapshot.targetId
         let url = internalPage.url.absoluteString
-        let loaderId = "loader-\(state.nextLoaderID)"
-        state.nextLoaderID += 1
-        state.currentLoaderID = loaderId
-        eventBus.emit(
-            .navigationStarted(targetId: targetId, frameId: targetId, url: url, navigationId: loaderId)
-        )
-        state.consoleTask?.cancel()
-        if let oldContext = state.currentContextID {
-            eventBus.emit(.executionContextDestroyed(targetId: targetId, contextId: oldContext))
-            state.currentContextID = nil
-        }
+        let loaderId = automationLeave(for: internalPage, targetId: targetId, eventBus: eventBus)
         await MainActor.run {
             if snapshot.tab.page != internalPage { snapshot.tab.show(internalPage) }
         }
@@ -1824,6 +1840,41 @@ extension Content {
         close()
         recordHistory(url: url, title: internalPage.title, mode: historyMode, in: state)
 
+        announceInternalPage(url, loaderId: loaderId, targetId: targetId, eventBus: eventBus)
+        return AutomationNavigateResult(frameId: targetId, loaderId: loaderId, url: url)
+    }
+
+    /// Reports that the document goes away for a page of the shell.
+    /// - Returns: The loader of that page.
+    private func automationLeave(
+        for internalPage: InternalPage,
+        targetId: String,
+        eventBus: LiveAutomationEventBus
+    ) -> String {
+        let state = automation
+        state.internalPage = internalPage
+        let loaderId = "loader-\(state.nextLoaderID)"
+        state.nextLoaderID += 1
+        state.currentLoaderID = loaderId
+        eventBus.emit(
+            .navigationStarted(
+                targetId: targetId,
+                frameId: targetId,
+                url: internalPage.url.absoluteString,
+                navigationId: loaderId
+            )
+        )
+        state.consoleTask?.cancel()
+        automationDocumentLeft(targetId: targetId, eventBus: eventBus)
+        return loaderId
+    }
+
+    private func announceInternalPage(
+        _ url: String,
+        loaderId: String,
+        targetId: String,
+        eventBus: LiveAutomationEventBus
+    ) {
         let now = Date().timeIntervalSince1970
         eventBus.emit(
             .frameNavigated(
@@ -1846,7 +1897,57 @@ extension Content {
                 )
             )
         }
-        return AutomationNavigateResult(frameId: targetId, loaderId: loaderId, url: url)
+    }
+
+    /// The user opened a page of the shell. One that a client opened is reported already.
+    fileprivate func automationInternalPageArrived(
+        _ internalPage: InternalPage,
+        targetId: String,
+        eventBus: LiveAutomationEventBus
+    ) {
+        guard automation.internalPage != internalPage else { return }
+        let loaderId = automationLeave(for: internalPage, targetId: targetId, eventBus: eventBus)
+        let url = internalPage.url.absoluteString
+        announceInternalPage(url, loaderId: loaderId, targetId: targetId, eventBus: eventBus)
+    }
+
+    /// The document closed without another one in its place.
+    func automationDocumentLeft() {
+        guard let (targetId, eventBus) = automationState?.observer else { return }
+        automationDocumentLeft(targetId: targetId, eventBus: eventBus)
+    }
+
+    private func automationDocumentLeft(targetId: String, eventBus: LiveAutomationEventBus) {
+        guard let state = automationState, let context = state.currentContextID else { return }
+        state.currentContextID = nil
+        eventBus.emit(.executionContextDestroyed(targetId: targetId, contextId: context))
+    }
+
+    /// What clients chose, for a document that no client asked for.
+    func automationApply(to environment: inout Page.HostEnvironment) {
+        if let chosen = automationViewport {
+            environment.viewport = LayoutViewport(size: chosen.size, scale: chosen.scale)
+            environment.screen = ScreenMetrics(size: chosen.size)
+            environment.windowMetrics = WindowMetrics(viewport: chosen.size)
+        }
+        if let preferences = automationState?.emulatedPreferences { environment.preferences = preferences }
+    }
+
+    /// Dialogs of such a document stay with the user.
+    var automationOptions: PageAutomationOptions? {
+        guard let state = automationState, let (targetId, eventBus) = state.observer else { return nil }
+        let preloads = eventBus.globalPreloads.withLock { $0.map(\.source) }
+        let isChanged =
+            !preloads.isEmpty || !state.targetPreloadScripts.isEmpty || state.userAgentOverride != nil
+            || state.acceptLanguageOverride != nil || state.platformOverride != nil
+            || state.emulatedMediaType != nil || state.offline || state.geolocation != nil
+        guard isChanged else { return nil }
+        return makeAutomationOptions(
+            targetId: targetId,
+            globalPreloads: preloads,
+            eventBus: nil,
+            dialogs: nil
+        )
     }
 
     private func recordHistory(

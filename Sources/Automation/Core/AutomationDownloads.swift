@@ -94,7 +94,10 @@ actor AutomationDownloadClients {
     func release(_ client: UUID) async {
         let contexts = owners.filter { $0.value == client }.map(\.key)
         for context in contexts { owners[context] = nil }
-        for context in contexts { try? await backend.setDownloadBehavior(nil, userContextId: context) }
+        // Another client can choose for a context while this waits.
+        for context in contexts where owners[context] == nil {
+            try? await backend.setDownloadBehavior(nil, userContextId: context)
+        }
     }
 }
 

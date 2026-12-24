@@ -130,13 +130,14 @@ public actor AutomationServer {
         guard let actualPort else { return }
         let file = profile.appending(path: "DevToolsActivePort", directoryHint: .notDirectory)
         try? FileManager.default.removeItem(at: file)
+        let contents = Data("\(actualPort)\n/devtools/browser/\(browserId)".utf8)
         let created = FileManager.default.createFile(
             atPath: file.path,
-            contents: Data("\(actualPort)\n/devtools/browser/\(browserId)".utf8),
+            contents: contents,
             attributes: [.posixPermissions: 0o600]
         )
         guard created else { throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: file.path]) }
-        portFile = file
+        portFile = (file, contents)
     }
 
     /// Cancels the listener and closes all active client connections, awaiting teardown.
@@ -145,7 +146,10 @@ public actor AutomationServer {
         listener = nil
         actualPort = nil
         currentListener?.cancel()
-        if let portFile { try? FileManager.default.removeItem(at: portFile) }
+        // Another instance with the same profile can have replaced it.
+        if let portFile, (try? Data(contentsOf: portFile.url)) == portFile.contents {
+            try? FileManager.default.removeItem(at: portFile.url)
+        }
         portFile = nil
 
         let entries = Array(activeConnections.values)
@@ -199,7 +203,7 @@ public actor AutomationServer {
     /// How long a connection may take to send its request.
     private static let requestTimeLimit = Duration.seconds(10)
 
-    private var portFile: URL?
+    private var portFile: (url: URL, contents: Data)?
 
     private func removeConnection(_ id: UUID) {
         activeConnections.removeValue(forKey: id)
@@ -388,7 +392,9 @@ public actor AutomationServer {
         inFlight.cancelAll()
         await client.markClosed()
         connection.cancel()
-        await router.clientDisconnected(client.id)
+        // Undoing what the client set waits for the pages. A page with an endless script must not hold up
+        // `stop` or keep the place of this connection.
+        Task { await router.clientDisconnected(client.id) }
     }
 
     private static func processDecodedMessages(
@@ -416,7 +422,7 @@ public actor AutomationServer {
             case .text(let text):
                 // Dispatch without blocking the read loop so concurrent commands
                 // (e.g. handling an open JS dialog) can unblock in-flight requests.
-                let launched = inFlight.launch {
+                let launched = inFlight.launch(bytes: text.utf8.count) {
                     await router.client(client, didReceiveText: text)
                 }
                 guard launched else {
@@ -578,26 +584,37 @@ public actor AutomationServer {
 }
 
 private final class CommandTaskTracker: Sendable {
-    private static let maximumTasks = 1000
-    private let tasks = Mutex<[UUID: Task<Void, Never>]>([:])
+    /// The limit for all unfinished commands together. Each also counts for the task that runs it.
+    private static let maximumBytes = 100 << 20
+    private static let taskBytes = 1024
 
-    /// Starts `operation`, or returns `false` when too many are unfinished.
-    func launch(_ operation: @escaping @Sendable () async -> Void) -> Bool {
+    private struct State {
+        var tasks: [UUID: Task<Void, Never>] = [:]
+        var bytes = 0
+    }
+    private let state = Mutex(State())
+
+    /// Starts `operation`, or returns `false` when too much is unfinished. One command of any size passes.
+    func launch(bytes: Int, _ operation: @escaping @Sendable () async -> Void) -> Bool {
         let id = UUID()
-        return tasks.withLock { tasks in
-            guard tasks.count < Self.maximumTasks else { return false }
-            tasks[id] = Task { [weak self] in
+        let bytes = bytes + Self.taskBytes
+        return state.withLock { state in
+            guard state.tasks.isEmpty || state.bytes + bytes <= Self.maximumBytes else { return false }
+            state.bytes += bytes
+            state.tasks[id] = Task { [weak self] in
                 await operation()
-                self?.tasks.withLock { _ = $0.removeValue(forKey: id) }
+                self?.state.withLock {
+                    if $0.tasks.removeValue(forKey: id) != nil { $0.bytes -= bytes }
+                }
             }
             return true
         }
     }
 
     func cancelAll() {
-        let remaining = tasks.withLock { map -> [Task<Void, Never>] in
-            let values = Array(map.values)
-            map.removeAll()
+        let remaining = state.withLock { state -> [Task<Void, Never>] in
+            let values = Array(state.tasks.values)
+            state = State()
             return values
         }
         for task in remaining {
@@ -608,13 +625,18 @@ private final class CommandTaskTracker: Sendable {
 
 /// Sends without waiting for the peer to read, so a client that stops reading cannot hold up the others.
 private actor NWWebSocketClient: WebSocketClient {
-    /// A client that leaves more than this unread is disconnected. One larger message still passes.
-    private static let maximumUnsentBytes = 64 << 20
+    /// A client that leaves more than this unread is disconnected when it has also stopped reading.
+    private static let maximumStalledBytes = 64 << 20
+    private static let stallLimit = Duration.seconds(5)
+    /// A client that reads, but slower than the pages report, is disconnected here.
+    private static let maximumUnsentBytes = 1 << 30
+    /// Frames go out in parts, so that a long one shows whether the client reads.
+    private static let partBytes = 256 << 10
     nonisolated let id: UUID
     nonisolated let path: String
     private let connection: NWConnection
     private(set) var isClosed = false
-    private let unsentBytes = Mutex(0)
+    private let unsent = Mutex((bytes: 0, progress: ContinuousClock.now))
 
     init(id: UUID = UUID(), path: String, connection: NWConnection) {
         self.id = id
@@ -635,18 +657,33 @@ private actor NWWebSocketClient: WebSocketClient {
     }
 
     private func enqueue(_ frame: Data) {
-        guard unsentBytes.withLock({ $0 }) <= Self.maximumUnsentBytes else {
+        let isStuck = unsent.withLock { unsent in
+            if unsent.bytes == 0 { unsent.progress = .now }
+            if unsent.bytes > Self.maximumUnsentBytes { return true }
+            if unsent.bytes > Self.maximumStalledBytes,
+                unsent.progress.duration(to: .now) > Self.stallLimit
+            {
+                return true
+            }
+            unsent.bytes += frame.count
+            return false
+        }
+        guard !isStuck else {
             isClosed = true
             connection.forceCancel()
             return
         }
-        unsentBytes.withLock { $0 += frame.count }
-        connection.send(
-            content: frame,
-            completion: .contentProcessed { [weak self] _ in
-                self?.unsentBytes.withLock { $0 -= frame.count }
-            }
-        )
+        var rest = frame[...]
+        while !rest.isEmpty {
+            let part = rest.prefix(Self.partBytes)
+            rest = rest.dropFirst(part.count)
+            connection.send(
+                content: part,
+                completion: .contentProcessed { [weak self] _ in
+                    self?.unsent.withLock { $0 = ($0.bytes - part.count, .now) }
+                }
+            )
+        }
     }
 
     func close(code: UInt16, reason: String) async {

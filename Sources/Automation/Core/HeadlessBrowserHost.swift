@@ -1350,6 +1350,7 @@ private actor HeadlessTarget {
         page?.automationEndWaits()
         await beginDocumentTask()
         pendingReplacements -= 1
+        if pendingReplacements == 0 { page?.automationAllowWaits() }
     }
 
     /// The page that a script runs in, once it is the script's turn.

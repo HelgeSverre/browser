@@ -234,7 +234,7 @@ final class Browser: NSObject, NSApplicationDelegate {
                 do {
                     _ = try await candidate.start()
                     server = candidate
-                    await publishPort(of: candidate, in: profile.location)
+                    await publishPort(of: candidate, in: profile)
                     if let devtoolsURL = await candidate.webSocketDebuggerURL {
                         writeStderr("DevTools listening on \(devtoolsURL)")
                     }
@@ -318,10 +318,9 @@ final class Browser: NSObject, NSApplicationDelegate {
         startAutomationServerIfNeeded()
     }
 
-    private nonisolated static func publishPort(of server: AutomationServer, in location: ProfileLocation)
-        async
-    {
-        guard case .directory(let folder) = location else { return }
+    /// Another instance that has the profile open keeps its own port file there.
+    private static func publishPort(of server: AutomationServer, in profile: UserProfile) async {
+        guard case .directory(let folder) = profile.location, !profile.isReadOnly else { return }
         do {
             try await server.publishPort(in: folder)
         } catch {
@@ -343,7 +342,7 @@ final class Browser: NSObject, NSApplicationDelegate {
         automationStartupTask = Task { [weak self] in
             do {
                 _ = try await server.start()
-                if let location = self?.profile.location { await Self.publishPort(of: server, in: location) }
+                if let profile = self?.profile { await Self.publishPort(of: server, in: profile) }
                 if let devtoolsURL = await server.webSocketDebuggerURL {
                     Self.writeStderr("DevTools listening on \(devtoolsURL)")
                 }

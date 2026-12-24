@@ -71,7 +71,7 @@ public actor CDPRouter: AutomationProtocolRouter {
     private var isStartingEventLoop: Bool = false
     private var eventTask: Task<Void, Never>?
     private var deferringNavCount: [String: Int] = [:]
-    private var deferredNavEvents: [String: [AutomationEvent]] = [:]
+    private var deferredNavEvents: [String: [Delivery]] = [:]
 
     public init(backend: any AutomationBackend) {
         self.backend = backend
@@ -574,18 +574,77 @@ public actor CDPRouter: AutomationProtocolRouter {
         if remaining <= 0 { deferredNavEvents[targetId] = nil }
     }
 
+    /// An event, with the changes to the execution contexts that belong to it. The router knows them at
+    /// once, also while a navigation holds the event back, so a command cannot mix up two documents.
+    struct Delivery {
+        let event: AutomationEvent
+        /// The context of the page when the event arrived.
+        var contextId = 0
+        var destroyed: [Int] = []
+        var created: [(id: Int, name: String)] = []
+    }
+
     private func handleBackendEvent(_ event: AutomationEvent) async {
+        var worlds: [String] = []
+        if case .executionContextCreated(let targetId, _, _, _, "") = event {
+            worlds = await overrideClients.worlds(of: targetId)
+        }
+        let delivery = track(event, worlds: worlds)
         if let targetId = deferredNavigationTarget(for: event),
             (deferringNavCount[targetId] ?? 0) > 0
         {
-            deferredNavEvents[targetId, default: []].append(event)
+            deferredNavEvents[targetId, default: []].append(delivery)
             return
         }
-        await deliver(event)
+        await deliver(delivery)
     }
 
-    private func deliver(_ event: AutomationEvent) async {
+    private func track(_ event: AutomationEvent, worlds: [String]) -> Delivery {
+        var delivery = Delivery(event: event)
         switch event {
+        case .executionContextCreated(let targetId, let backendId, let frameId, _, let name):
+            if name.isEmpty {
+                // The frame has a new document, and a new page has new frames.
+                let stale = contextFrames[targetId, default: [:]].filter {
+                    frameId == targetId || $0.value == frameId
+                }
+                delivery.destroyed = stale.keys.sorted()
+                for id in delivery.destroyed { forgetContext(id, in: targetId) }
+            }
+            for (index, name) in ([name] + worlds).enumerated() {
+                let id = allocateContextId()
+                contextFrames[targetId, default: [:]][id] = frameId
+                delivery.created.append((id, name))
+                guard index == 0 else { continue }
+                contextIds[targetId, default: [:]][backendId] = id
+                if name.isEmpty, frameId == targetId { defaultContextIds[targetId] = id }
+            }
+        case .executionContextDestroyed(let targetId, let backendId):
+            // A document that was there before the client has no event that names its context.
+            let known = contextIds[targetId, default: [:]]
+            if let id = known[backendId] ?? (known.isEmpty ? defaultContextIds[targetId] : nil),
+                contextFrames[targetId]?[id] != nil
+            {
+                delivery.destroyed = [id]
+                forgetContext(id, in: targetId)
+            }
+        case .consoleMessage(let targetId, _), .exceptionThrown(let targetId, _, _):
+            delivery.contextId = defaultContextId(for: targetId)
+        default: break
+        }
+        return delivery
+    }
+
+    private func forgetContext(_ id: Int, in targetId: String) {
+        contextFrames[targetId]?[id] = nil
+        if let backendId = contextIds[targetId]?.first(where: { $0.value == id })?.key {
+            contextIds[targetId]?[backendId] = nil
+        }
+        if defaultContextIds[targetId] == id { defaultContextIds[targetId] = nil }
+    }
+
+    private func deliver(_ delivery: Delivery) async {
+        switch delivery.event {
         case .targetCreated(let info):
             await fanOutTargetCreated(info)
 
@@ -695,25 +754,14 @@ public actor CDPRouter: AutomationProtocolRouter {
                 )
             }
 
-        case .executionContextCreated(let targetId, let backendId, let frameId, let origin, let name):
-            let contextId = allocateContextId()
-            contextIds[targetId, default: [:]][backendId] = contextId
-            if name.isEmpty {
-                // The frame has a new document, so its other contexts are gone.
-                let stale = contextFrames[targetId]?.filter { $0.value == frameId }.keys.sorted() ?? []
-                for id in stale { await announceContextDestroyed(id, in: targetId) }
-                if frameId == targetId { defaultContextIds[targetId] = contextId }
-            }
-            await announceContext(contextId, in: targetId, frameId: frameId, origin: origin, name: name)
-            guard name.isEmpty else { return }
-            for world in await overrideClients.worlds(of: targetId) {
-                let id = allocateContextId()
-                await announceContext(id, in: targetId, frameId: frameId, origin: origin, name: world)
+        case .executionContextCreated(let targetId, _, let frameId, let origin, _):
+            for id in delivery.destroyed { await announceContextDestroyed(id, in: targetId) }
+            for (id, name) in delivery.created {
+                await announceContext(id, in: targetId, frameId: frameId, origin: origin, name: name)
             }
 
-        case .executionContextDestroyed(let targetId, let backendId):
-            guard let contextId = contextIds[targetId]?.removeValue(forKey: backendId) else { return }
-            await announceContextDestroyed(contextId, in: targetId)
+        case .executionContextDestroyed(let targetId, _):
+            for id in delivery.destroyed { await announceContextDestroyed(id, in: targetId) }
 
         case .consoleMessage(let targetId, let message):
             let args: [JSONValue]
@@ -733,7 +781,7 @@ public actor CDPRouter: AutomationProtocolRouter {
             var consoleParams: [String: JSONValue] = [
                 "type": .string(CDPSerializer.consoleAPIType(for: message.level)),
                 "args": .array(args),
-                "executionContextId": .int(defaultContextId(for: targetId)),
+                "executionContextId": .int(delivery.contextId),
                 "timestamp": .double(message.timestamp),
             ]
             if let url = message.url {
@@ -777,7 +825,7 @@ public actor CDPRouter: AutomationProtocolRouter {
             let detailsJSON = CDPSerializer.exceptionDetails(
                 details,
                 exceptionId: allocateExceptionId(),
-                executionContextId: defaultContextId(for: targetId)
+                executionContextId: delivery.contextId
             )
             await fanOutTargetEvent(
                 targetId: targetId,
@@ -972,7 +1020,6 @@ public actor CDPRouter: AutomationProtocolRouter {
         origin: String,
         name: String
     ) async {
-        contextFrames[targetId, default: [:]][contextId] = frameId
         let description = CDPSerializer.executionContextDescription(
             id: contextId,
             targetId: targetId,
@@ -990,8 +1037,6 @@ public actor CDPRouter: AutomationProtocolRouter {
     }
 
     private func announceContextDestroyed(_ contextId: Int, in targetId: String) async {
-        guard contextFrames[targetId]?.removeValue(forKey: contextId) != nil else { return }
-        if defaultContextIds[targetId] == contextId { defaultContextIds[targetId] = nil }
         await fanOutTargetEvent(
             targetId: targetId,
             domain: .runtime,
@@ -1015,6 +1060,14 @@ public actor CDPRouter: AutomationProtocolRouter {
         for clientId in clientIds {
             guard var connection = connections[clientId] else { continue }
             let detachedSessions = connection.sessions.values.filter { $0.targetId == targetId }
+            // What was set through this page can still hold for others. Ending it waits for them.
+            let endsClient = connection.directTargetId == targetId
+            Task { [overrideClients] in
+                for session in detachedSessions {
+                    await overrideClients.release(clientId, session: session.sessionId)
+                }
+                if endsClient { await overrideClients.release(clientId) }
+            }
             for session in detachedSessions {
                 connection.sessions.removeValue(forKey: session.sessionId)
             }
