@@ -629,14 +629,19 @@ private final class PaintPass {
         let fixedClip =
             clipPath.map { fixedBase.intersecting(space.map($0.rect), radii: $0.radii) } ?? fixedBase
         let radii = box.cornerRadii(in: rect.size)
-        if !box.isGenerated && !ownPlaneHidden {
+        // CSSOM View §5. A hit resolves to the element associated with the box. For ::backdrop
+        // that is the element it originates from (CSS Position 4 §3.2).
+        let isBackdrop = box.pseudoElement == "backdrop"
+        let hitTarget = isBackdrop ? box.node.parent : (box.isGenerated ? nil : box.node)
+        if let hitTarget, !ownPlaneHidden {
             interactions.recordHit(
-                box.node,
+                hitTarget,
                 bounds: rect,
                 clippingTo: hitClip,
                 radii: radii,
                 cursor: cursor,
-                pointerEvents: pointerEvents
+                pointerEvents: pointerEvents,
+                isBackdrop: isBackdrop
             )
         }
         let start = result.displayList.commands.count

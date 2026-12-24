@@ -278,7 +278,8 @@ import Testing
         let page = try await page(
             """
             <style>body { margin: 0 } #over { position: fixed; inset: 0; z-index: 9 }
-            #p { box-sizing: border-box; width: 200px; height: 100px }</style>
+            #p { box-sizing: border-box; width: 200px; height: 100px }
+            #p.solid::backdrop { pointer-events: auto }</style>
             <div id="over"></div><div id="p" popover></div>
             """
         )
@@ -287,8 +288,15 @@ import Testing
         let size = CGSize(width: 400, height: 300)
         #expect(page.layout(viewport: size).frames[ObjectIdentifier(popover)] == nil)
         try popover.showPopover()
-        let frame = page.layout(viewport: size).frames[ObjectIdentifier(popover)]
-        #expect(frame == CGRect(x: 100, y: 100, width: 200, height: 100))
+        let shown = page.layout(viewport: size)
+        #expect(shown.frames[ObjectIdentifier(popover)] == CGRect(x: 100, y: 100, width: 200, height: 100))
+        // The backdrop of a popover lets input through unless the author changes that.
+        let outside = CGPoint(x: 10, y: 10)
+        let over = ObjectIdentifier(try element("over", in: page))
+        #expect(shown.hitRegions.last { $0.contains(outside) }?.nodeID == over)
+        popover.attributes["class"] = "solid"
+        let solid = page.layout(viewport: size)
+        #expect(solid.hitRegions.last { $0.contains(outside) }?.nodeID == ObjectIdentifier(popover))
         #expect(page.document.topLayerElements.map(ObjectIdentifier.init) == [ObjectIdentifier(popover)])
     }
 

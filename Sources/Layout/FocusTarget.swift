@@ -197,6 +197,7 @@ struct InteractionGeometry {
         let pointerEvents: String
         let selectableText: Bool?
         let containsEmbeddedContent: Bool
+        let isBackdrop: Bool
     }
 
     private struct Context3D {
@@ -326,7 +327,8 @@ struct InteractionGeometry {
         cursor: String,
         pointerEvents: String,
         selectableText: Bool? = nil,
-        containsEmbeddedContent: Bool = false
+        containsEmbeddedContent: Bool = false,
+        isBackdrop: Bool = false
     ) {
         guard !node.tag.hasPrefix("#"), !node.isBlockedByModalDialog else { return }
         let region = clip.intersecting(bounds, radii: radii)
@@ -340,7 +342,8 @@ struct InteractionGeometry {
                 cursor: cursor,
                 pointerEvents: pointerEvents,
                 selectableText: selectableText,
-                containsEmbeddedContent: containsEmbeddedContent
+                containsEmbeddedContent: containsEmbeddedContent,
+                isBackdrop: isBackdrop
             )
         )
     }
@@ -465,10 +468,12 @@ struct InteractionGeometry {
     private func applyHitRegions(to result: inout LayoutResult) {
         result.hitRegions = hits.compactMap { hit in
             let id = ObjectIdentifier(hit.node)
-            // Inline text has the computed style of its originating box, which
-            // may differ from the element when the text belongs to a pseudo-element.
-            let style = hit.selectableText == nil ? styles[id] : nil
-            guard !isHidden(hit.node), (style?.pointerEvents ?? hit.pointerEvents).lowercased() != "none"
+            // Inline text and ::backdrop have the computed style of their own box, which
+            // may differ from the element when the box belongs to a pseudo-element.
+            let style = hit.selectableText == nil && !hit.isBackdrop ? styles[id] : nil
+            // Paint already skipped a hidden ::backdrop. A visible one takes hits for a hidden element.
+            guard hit.isBackdrop || !isHidden(hit.node),
+                (style?.pointerEvents ?? hit.pointerEvents).lowercased() != "none"
             else { return nil }
             guard let action = action(for: hit.node) else { return nil }
             let value = style?.cursor ?? hit.cursor
@@ -492,8 +497,9 @@ struct InteractionGeometry {
                 focusID: action.focusID,
                 cursor: cursor,
                 containsEmbeddedContent: hit.containsEmbeddedContent,
-                hasWheelTarget: result.scrollPorts[id]?.acceptsWheel == true,
-                isVideo: hit.node.namespace == .html && hit.node.tag == "video"
+                // The element's scroll container and media area do not include its ::backdrop.
+                hasWheelTarget: !hit.isBackdrop && result.scrollPorts[id]?.acceptsWheel == true,
+                isVideo: !hit.isBackdrop && hit.node.namespace == .html && hit.node.tag == "video"
             )
         }
     }

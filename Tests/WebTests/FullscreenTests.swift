@@ -418,6 +418,7 @@ import Testing
                 #target {
                     min-width:500px; max-width:20px; min-height:400px; max-height:10px;
                     transform:translate(40px, 30px); border:9px solid red; padding:7px;
+                    border-radius:40px;
                 }
                 </style>
                 <iframe id=target></iframe><button id=activate>Start</button>
@@ -447,6 +448,9 @@ import Testing
         #expect(page.title == "true")
         let result = page.layout(viewport: CGSize(width: 320, height: 180))
         #expect(result.frames[ObjectIdentifier(target)] == CGRect(x: 0, y: 0, width: 320, height: 180))
+        // The rounded corner shows the backdrop, which belongs to the same element.
+        let corner = result.hitRegions.last { $0.contains(CGPoint(x: 1, y: 1)) }
+        #expect(corner?.nodeID == ObjectIdentifier(target))
     }
 
     @Test func documentElementFullscreenPreservesRootAuthorGeometry() async throws {
