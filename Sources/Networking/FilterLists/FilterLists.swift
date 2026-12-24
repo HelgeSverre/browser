@@ -324,6 +324,8 @@ package actor FilterLists {
 
     private static func describe(_ error: any Error) -> String {
         switch error {
+        case FilterListError.status(429, _), FilterListError.status(503, _): "The server is busy."
+        case FilterListError.status(404, _), FilterListError.status(410, _): "The server has no such list."
         case FilterListError.status(let status, _): "The server answered \(status)."
         case FilterListError.insecure: "The address is not secure."
         case FilterListError.empty, FilterListError.noRules: "The file has no rules."

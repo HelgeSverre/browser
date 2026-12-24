@@ -10,6 +10,8 @@ public enum SettingsRowStyle {
     public static let paddingY = Space.x10
     /// Space between the text and the control.
     public static let gap = Space.x24
+    /// Space between the status and what stands beside it.
+    public static let statusGap = Space.x16
     /// Space between the title and the help under it.
     public static let lineGap = Space.x2
     public static let text = TextStyle.bodyStrong
@@ -30,6 +32,25 @@ public final class SettingsRow: KitView, HeightForWidth {
         didSet { update() }
     }
 
+    /// A line of its own under the help, such as why something failed.
+    public var note: String? {
+        didSet { if note != oldValue { update() } }
+    }
+
+    /// Shown before the control. Statuses of the rows in a card end at the same place.
+    public var status: SettingsRowStatus? {
+        didSet { if status != oldValue { update() } }
+    }
+
+    /// A lesser control before the status, such as one that removes the row.
+    public var aside: NSView? {
+        didSet {
+            oldValue?.removeFromSuperview()
+            if let aside { addSubview(aside) }
+            update()
+        }
+    }
+
     /// The control at the end of the row. It keeps its fitting size.
     public var accessory: NSView? {
         didSet {
@@ -41,6 +62,8 @@ public final class SettingsRow: KitView, HeightForWidth {
 
     private let titleLabel = Label(style: SettingsRowStyle.text)
     private let helpLabel = WrappedLabel(style: SettingsRowStyle.helpText)
+    private let noteLabel = WrappedLabel(style: SettingsRowStyle.helpText)
+    private let statusView = SettingsRowStatusView()
 
     public init(_ title: String, help: String? = nil, accessory: NSView? = nil) {
         self.title = title
@@ -49,74 +72,99 @@ public final class SettingsRow: KitView, HeightForWidth {
         super.init(frame: .zero)
         addSubview(titleLabel)
         addSubview(helpLabel)
+        addSubview(noteLabel)
+        addSubview(statusView)
         if let accessory { addSubview(accessory) }
         titleLabel.setAccessibilityElement(false)
         update()
     }
 
-    // The row is a group named by its title; the help is its help text and the control its child.
+    // The row is a group named by its title. The help and the note are its help text, and the status and
+    // the controls its children.
     public override func isAccessibilityElement() -> Bool { true }
     public override func accessibilityRole() -> NSAccessibility.Role? { .group }
     public override func accessibilityLabel() -> String? { title }
-    public override func accessibilityHelp() -> String? { help }
+    public override func accessibilityHelp() -> String? {
+        lines.isEmpty ? nil : lines.map(\.text).joined(separator: " ")
+    }
     public override func accessibilityChildren() -> [Any]? {
-        accessory.map { NSAccessibility.unignoredChildren(from: [$0]) } ?? []
+        NSAccessibility.unignoredChildren(from: trailing.map(\.view).reversed())
     }
 
     private func update() {
         titleLabel.text = title
         helpLabel.text = help ?? ""
         helpLabel.isHidden = help == nil
+        noteLabel.text = note ?? ""
+        noteLabel.isHidden = note == nil
+        if let status { statusView.status = status }
+        statusView.isHidden = status == nil
         invalidateIntrinsicContentSize()
         needsLayout = true
     }
 
-    /// Room for the text at a row width: what the padding and the control leave.
-    private func textWidth(rowWidth: CGFloat) -> CGFloat {
-        let style = SettingsRowStyle.self
-        let taken = accessory.map { style.gap + $0.fittingSize.width } ?? 0
-        return max(0, rowWidth - 2 * style.paddingX - taken)
+    /// The texts under the title.
+    private var lines: [WrappedLabel] { [helpLabel, noteLabel].filter { !$0.isHidden } }
+
+    /// What stands after the text, from the end of the row, each with the space before the next.
+    private var trailing: [(view: NSView, gap: CGFloat)] {
+        let status = status == nil ? nil : statusView
+        return [accessory, status, aside].compactMap(\.self).map { ($0, SettingsRowStyle.statusGap) }
     }
 
-    private func helpSize(textWidth: CGFloat) -> NSSize {
-        help == nil ? .zero : helpLabel.size(forWidth: textWidth + 2 * Label.inset)
+    /// The width of what stands after the text and the space before it.
+    private var trailingWidth: CGFloat {
+        let style = SettingsRowStyle.self
+        let views = trailing
+        guard !views.isEmpty else { return 0 }
+        return views.reduce(style.gap - style.statusGap) { $0 + $1.view.fittingSize.width + $1.gap }
+    }
+
+    /// Room for the text at a row width: what the padding and the controls leave.
+    private func textWidth(rowWidth: CGFloat) -> CGFloat {
+        max(0, rowWidth - 2 * SettingsRowStyle.paddingX - trailingWidth)
+    }
+
+    private func size(of line: WrappedLabel, textWidth: CGFloat) -> NSSize {
+        line.size(forWidth: textWidth + 2 * Label.inset)
     }
 
     private func textHeight(textWidth: CGFloat) -> CGFloat {
-        let title = titleLabel.fittingSize.height
-        return help == nil ? title : title + SettingsRowStyle.lineGap + helpSize(textWidth: textWidth).height
+        lines.reduce(titleLabel.fittingSize.height) {
+            $0 + SettingsRowStyle.lineGap + size(of: $1, textWidth: textWidth).height
+        }
     }
 
     public func height(forWidth width: CGFloat) -> CGFloat {
         let style = SettingsRowStyle.self
         let content = max(
             textHeight(textWidth: textWidth(rowWidth: width)),
-            accessory?.fittingSize.height ?? 0
+            trailing.map(\.view.fittingSize.height).max() ?? 0
         )
         return max(style.minHeight, content + 2 * style.paddingY)
     }
 
-    /// The size that shows the help on one line.
+    /// The size that shows the help and the note on one line each.
     public override var intrinsicContentSize: NSSize {
         let style = SettingsRowStyle.self
-        let helpWidth = help == nil ? 0 : helpLabel.size(forWidth: 10_000).width - 2 * Label.inset
-        let width =
-            2 * style.paddingX + max(titleLabel.textWidth, helpWidth)
-            + (accessory.map { style.gap + $0.fittingSize.width } ?? 0)
+        let widths = lines.map { $0.size(forWidth: 10_000).width - 2 * Label.inset }
+        let width = 2 * style.paddingX + max(titleLabel.textWidth, widths.max() ?? 0) + trailingWidth
         return NSSize(width: ceil(width), height: height(forWidth: ceil(width)))
     }
 
     public override func layout() {
         super.layout()
         let style = SettingsRowStyle.self
-        if let accessory {
-            let size = accessory.fittingSize
-            accessory.frame = NSRect(
-                x: bounds.width - style.paddingX - size.width,
+        var end = bounds.width - style.paddingX
+        for (view, gap) in trailing {
+            let size = view.fittingSize
+            view.frame = NSRect(
+                x: end - size.width,
                 y: ((bounds.height - size.height) / 2).rounded(),
                 width: size.width,
                 height: size.height
             )
+            end = view.frame.minX - gap
         }
         let width = textWidth(rowWidth: bounds.width)
         let block = textHeight(textWidth: width)
@@ -128,13 +176,17 @@ public final class SettingsRow: KitView, HeightForWidth {
             width: min(titleLabel.textWidth, width) + 2 * Label.inset,
             height: titleSize.height
         )
-        let helpSize = helpSize(textWidth: width)
-        helpLabel.frame = NSRect(
-            x: style.paddingX - Label.inset,
-            y: top - block,
-            width: helpSize.width,
-            height: helpSize.height
-        )
+        var bottom = titleLabel.frame.minY
+        for line in lines {
+            let size = size(of: line, textWidth: width)
+            bottom -= style.lineGap + size.height
+            line.frame = NSRect(
+                x: style.paddingX - Label.inset,
+                y: bottom,
+                width: size.width,
+                height: size.height
+            )
+        }
     }
 
     public override func refresh() { apply(SettingsRowStyle.resolve(interfaceTheme)) }
@@ -142,5 +194,6 @@ public final class SettingsRow: KitView, HeightForWidth {
     public func apply(_ appearance: SettingsRowAppearance) {
         titleLabel.ink = appearance.ink
         helpLabel.ink = appearance.help
+        noteLabel.ink = appearance.help
     }
 }
