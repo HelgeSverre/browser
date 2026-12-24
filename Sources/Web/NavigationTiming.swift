@@ -36,7 +36,8 @@ final class NavigationTiming: Sendable {
     private let type: String
     private let origin: ContinuousClock.Instant
     private let fetch: NavigationFetchTiming?
-    private let status: Int
+    let status: Int
+    let serverTiming: [ServerTiming]
     private let contentType: String
     private let encoding: String
     private let decodedSize: Int
@@ -58,6 +59,7 @@ final class NavigationTiming: Sendable {
         self.origin = origin
         fetch = response.navigationTiming
         status = response.status
+        serverTiming = ServerTiming.parse(response)
         contentType = response.mimeType ?? ""
         encoding = response.headerValues(for: "Content-Encoding").first?.lowercased() ?? ""
         decodedSize = response.data.count

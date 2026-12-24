@@ -31,7 +31,12 @@ extension ScriptBridge {
             prototype.getter(name) { [weak self] receiver in
                 guard let self else { return .undefined }
                 guard let element = try videoElementIfVideo(receiver) else {
-                    return .boolean(name == "paused")
+                    let element = audio.element(for: try mediaNode(receiver))
+                    switch name {
+                    case "paused": return .boolean(element.paused)
+                    case "ended": return .boolean(element.ended)
+                    default: return .boolean(false)
+                    }
                 }
                 switch name {
                 case "paused": return .boolean(element.paused)
@@ -78,7 +83,7 @@ extension ScriptBridge {
             prototype.getter(name) { [weak self] receiver in
                 guard let self else { return .undefined }
                 guard let element = try videoElementIfVideo(receiver) else {
-                    return try makeTimeRanges([])
+                    return makeTimeRanges([])
                 }
                 let ranges: [ClosedRange<Double>]
                 switch name {
@@ -87,7 +92,7 @@ extension ScriptBridge {
                     let time = element.currentTime
                     ranges = time > 0 ? [0...time] : []
                 }
-                return try makeTimeRanges(ranges)
+                return makeTimeRanges(ranges)
             }
         }
 
@@ -151,7 +156,7 @@ extension ScriptBridge {
             get: { [weak self] receiver in
                 guard let self else { return .undefined }
                 if let element = try videoElementIfVideo(receiver) { return .boolean(element.muted) }
-                return .boolean(try mediaNode(receiver)["muted"] != nil)
+                return .boolean(audio.element(for: try mediaNode(receiver)).muted)
             },
             set: { [weak self] receiver, value in
                 guard let self else { return }
@@ -159,13 +164,9 @@ extension ScriptBridge {
                     element.muted = value.isTruthy
                     try video.applyVolume(element, in: self)
                 } else {
-                    let node = try mediaNode(receiver)
-                    if value.isTruthy {
-                        node.setAttribute("muted", value: "")
-                    } else {
-                        node.removeAttribute("muted")
-                    }
-                    attributeDidChange("muted", on: node)
+                    let element = audio.element(for: try mediaNode(receiver))
+                    element.muted = value.isTruthy
+                    audio.applyMute(to: element)
                 }
             }
         )
@@ -343,25 +344,6 @@ extension ScriptBridge {
         }
         reflectURL("poster", on: prototype, kind: .webHTMLVideoElement)
         reflectBoolean("playsInline", attribute: "playsinline", on: prototype, kind: .webHTMLVideoElement)
-    }
-
-    func makeTimeRanges(_ ranges: [ClosedRange<Double>]) throws -> JSValue {
-        let object = try context.makeObject()
-        object["length"] = .number(Double(ranges.count))
-        for (name, endpoint) in [
-            ("start", \ClosedRange<Double>.lowerBound), ("end", \ClosedRange<Double>.upperBound),
-        ] {
-            object.defineHostFunction(name) { [context] arguments in
-                let index = try context.int32(arguments.first ?? .undefined)
-                guard index >= 0, ranges.indices.contains(Int(index)) else {
-                    throw JSHostException(
-                        "IndexSizeError",
-                        "Time range index is outside the available ranges"
-                    )
-                }
-                return .number(ranges[Int(index)][keyPath: endpoint])
-            }
-        }
-        return .object(object)
+        installSourceObject(on: prototype)
     }
 }

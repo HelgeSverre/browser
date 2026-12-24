@@ -3,18 +3,14 @@ import Foundation
 import JavaScript
 
 extension ScriptBridge {
-    func installAudio(on object: JSObject, node: Node) {
-        let element = audio.element(for: node)
-        object.defineAccessor("paused", getter: { .boolean(element.paused) })
-        object.defineAccessor("ended", getter: { .boolean(element.ended) })
-        object.defineAccessor(
-            "muted",
-            getter: { .boolean(element.muted) },
-            setter: { [weak self] value in
-                element.muted = value.isTruthy
-                self?.audio.applyMute(to: element)
-            }
-        )
+    private static let audioState = JSHostSlot("audio state")
+
+    /// The document only knows its audio elements weakly. The wrapper keeps the
+    /// playback state for as long as script can read it.
+    func retainAudioState(of node: Node, on object: JSObject) {
+        let state = JSObject()
+        state.hostState = audio.element(for: node)
+        Self.audioState[object] = .object(state)
     }
 }
 

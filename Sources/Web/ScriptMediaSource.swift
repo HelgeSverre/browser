@@ -14,7 +14,9 @@ final class ScriptMediaSource {
         let target = DOMEventTarget()
         let listeners: ScriptEventListeners
         weak var object: JSObject?
-        weak var listObject: JSObject?
+        /// `sourceBuffers`. This backend plays every buffer it accepts, so
+        /// `activeSourceBuffers` is the same list.
+        var listObject: JSObject?
         var readyState = ReadyState.closed
         var duration = Double.nan
         var objects: [JSObject] = []
@@ -27,6 +29,7 @@ final class ScriptMediaSource {
         func visitReferences(_ graph: inout JSReferenceGraph) {
             listeners.visitReferences(&graph)
             for object in objects { graph.visit(.object(object)) }
+            if let listObject { graph.visit(.object(listObject)) }
         }
 
         func remove(_ object: JSObject) {
@@ -38,10 +41,23 @@ final class ScriptMediaSource {
             }
             objects.remove(at: index)
             playback?.setActiveStreams(Set(buffers.map(\.stream)))
-            if let listObject {
-                for i in index..<objects.count { listObject[String(i)] = .object(objects[i]) }
-                listObject[String(objects.count)] = .undefined
-            }
+        }
+    }
+
+    private final class BufferList: ScriptEventTarget {
+        let target = DOMEventTarget()
+        let listeners: ScriptEventListeners
+        weak var source: Source?
+
+        init(source: Source, listeners: ScriptEventListeners) {
+            self.source = source
+            self.listeners = listeners
+        }
+
+        var objects: [JSObject] { source?.objects ?? [] }
+
+        func visitReferences(_ graph: inout JSReferenceGraph) {
+            listeners.visitReferences(&graph)
         }
     }
 
@@ -121,6 +137,7 @@ final class ScriptMediaSource {
     private var urls: [String: JSObject] = [:]
     private var wake: AsyncStream<Void>.Continuation?
     private var bufferPrototype: JSObject!
+    private var bufferListPrototype: JSObject!
 
     var nextDeadline: ContinuousClock.Instant? { pending.first?.time }
     func observe(_ wake: AsyncStream<Void>.Continuation) { self.wake = wake }
@@ -199,7 +216,7 @@ final class ScriptMediaSource {
         source.duration = .nan
         for buffer in source.objects {
             pending.removeAll { $0.target === buffer }
-            source.remove(buffer)
+            removeBuffer(buffer, from: source)
         }
         queue(.event("sourceclose"), on: object)
     }
@@ -216,10 +233,8 @@ final class ScriptMediaSource {
             let source = Source(listeners: events.listeners.forSingleTarget())
             source.object = object
             object.hostState = source
-            for type in ["sourceopen", "sourceended", "sourceclose"] {
-                source.listeners.installHandler(type, on: object, target: source.target)
-            }
         }
+        sourcePrototype.eventHandlers(["sourceopen", "sourceended", "sourceclose"], Self.requireSource)
         sourcePrototype.getter("readyState") { receiver in
             .string(try Self.requireSource(receiver).readyState.rawValue)
         }
@@ -244,11 +259,11 @@ final class ScriptMediaSource {
         )
         sourcePrototype.getter("sourceBuffers") { [weak self] receiver in
             guard let self else { return .undefined }
-            return try self.list(for: Self.requireSource(receiver), in: context)
+            return .object(try self.list(for: Self.requireSource(receiver), in: context))
         }
         sourcePrototype.getter("activeSourceBuffers") { [weak self] receiver in
             guard let self else { return .undefined }
-            return try self.list(for: Self.requireSource(receiver), in: context)
+            return .object(try self.list(for: Self.requireSource(receiver), in: context))
         }
         sourcePrototype.method("addSourceBuffer", length: 1) { [weak self] receiver, arguments in
             guard let self else { return .undefined }
@@ -266,12 +281,9 @@ final class ScriptMediaSource {
             let buffer = Buffer(source: source, stream: stream, listeners: events.listeners.forSingleTarget())
             let object = context.makeHostObject(prototype: self.bufferPrototype)
             object.hostState = buffer
-            for event in ["updatestart", "update", "updateend", "error", "abort"] {
-                buffer.listeners.installHandler(event, on: object, target: buffer.target)
-            }
             source.objects.append(object)
             source.playback?.setActiveStreams(Set(source.buffers.map(\.stream)))
-            source.listObject?[String(source.objects.count - 1)] = .object(object)
+            if let list = source.listObject { self.queue(.event("addsourcebuffer"), on: list) }
             return .object(object)
         }
         sourcePrototype.method("removeSourceBuffer", length: 1) { [weak self] receiver, arguments in
@@ -284,7 +296,7 @@ final class ScriptMediaSource {
             else { throw JSError.type("Expected a source buffer belonging to this MediaSource") }
             self?.pending.removeAll { $0.target === object }
             source.playback?.remove(0..<Double.greatestFiniteMagnitude, stream: buffer.stream)
-            source.remove(object)
+            self?.removeBuffer(object, from: source)
             return .undefined
         }
         sourcePrototype.method("endOfStream", length: 0) { [weak self] receiver, arguments in
@@ -310,16 +322,33 @@ final class ScriptMediaSource {
             guard let self else { return }
             self.installBuffer(on: interface, in: context)
         }
+        bufferListPrototype = context.installHostInterface(
+            "SourceBufferList",
+            inheriting: events.targetPrototype
+        ) { interface in
+            interface.eventHandlers(["addsourcebuffer", "removesourcebuffer"], Self.requireList)
+            interface.getter("length") { .number(Double(try Self.requireList($0).objects.count)) }
+            context.installArrayLikeIterator(on: interface.prototype)
+        }
+    }
+
+    private func removeBuffer(_ object: JSObject, from source: Source) {
+        source.remove(object)
+        if let list = source.listObject { queue(.event("removesourcebuffer"), on: list) }
     }
 
     private func installBuffer(on prototype: JSHostInterface, in context: JSContext) {
+        prototype.eventHandlers(
+            ["updatestart", "update", "updateend", "error", "abort"],
+            Self.requireBuffer
+        )
         prototype.getter("updating") { receiver in .boolean(try Self.requireBuffer(receiver).updating) }
         prototype.getter("buffered") { [weak self] receiver in
             let buffer = try Self.requireBuffer(receiver)
             guard let bridge = self?.bridge, let playback = buffer.source?.playback else {
                 throw JSHostException("InvalidStateError", "SourceBuffer is detached")
             }
-            return try bridge.makeTimeRanges(playback.buffered(for: buffer.stream))
+            return bridge.makeTimeRanges(playback.buffered(for: buffer.stream))
         }
         prototype.accessor(
             "mode",
@@ -442,20 +471,32 @@ final class ScriptMediaSource {
         queue(operation, on: object)
     }
 
-    private func list(for source: Source, in context: JSContext) throws -> JSValue {
-        if let object = source.listObject { return .object(object) }
-        let object = try context.makeObject()
-        object.defineAccessor("length") { [weak source] in .number(Double(source?.objects.count ?? 0)) }
-        object.defineHostFunction("item") { [weak source] arguments in
-            let index = Int(try context.int32(arguments.first ?? .undefined))
-            guard let source, source.objects.indices.contains(index) else { return .null }
-            return .object(source.objects[index])
-        }
-        for (index, buffer) in source.objects.enumerated() {
-            object[String(index)] = .object(buffer)
-        }
+    private func list(for source: Source, in context: JSContext) -> JSObject {
+        if let object = source.listObject { return object }
+        let object = context.makeHostObject(prototype: bufferListPrototype)
+        let list = BufferList(source: source, listeners: source.listeners.forSingleTarget())
+        object.hostState = list
+        object.defineLiveProperties(
+            indexed: true,
+            keys: { [weak list] in list?.objects.indices.map { String($0) } ?? [] },
+            value: { [weak list] key in
+                guard let list, let index = Int(key), String(index) == key,
+                    list.objects.indices.contains(index)
+                else { return nil }
+                return .object(list.objects[index])
+            }
+        )
         source.listObject = object
-        return .object(object)
+        // A script can hold the list alone, and it stays the list of its source.
+        if let owner = source.object { JSHostSlot("media source")[object] = .object(owner) }
+        return object
+    }
+
+    private static func requireList(_ receiver: JSValue) throws -> BufferList {
+        guard case .object(let object) = receiver, let list = object.hostState as? BufferList else {
+            throw JSError.type("Expected a SourceBufferList")
+        }
+        return list
     }
 
     private static func requireSource(_ receiver: JSValue) throws -> Source {
@@ -470,6 +511,10 @@ final class ScriptMediaSource {
             throw JSError.type("Expected a SourceBuffer")
         }
         return buffer
+    }
+
+    static func supports(_ type: String, kind: String) -> Bool {
+        supportedStream(type) == (kind == "audio" ? .audio : .video)
     }
 
     /// This backend decodes one elementary stream per fragmented MP4 buffer.

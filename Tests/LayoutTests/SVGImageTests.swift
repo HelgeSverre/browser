@@ -3,6 +3,7 @@ import CoreGraphics
 import DOM
 import Foundation
 import Graphics
+import HTML
 import Testing
 
 @testable import Layout
@@ -194,6 +195,48 @@ struct SVGImageTests {
     }
 
     private var sheet: StyleSheet { StyleSheet("", viewportWidth: 100) }
+
+    private func engine(_ document: Node) -> LayoutEngine {
+        LayoutEngine(
+            document,
+            css: "",
+            viewport: CGSize(width: 200, height: 200),
+            images: [:],
+            fonts: [:]
+        )
+    }
+
+    @Test func deeplyNestedTextKeepsEveryCharacter() throws {
+        let depth = 3_000
+        let document = HTMLParser.parse(
+            "<svg><text>a" + String(repeating: "<tspan>", count: depth) + "b"
+                + String(repeating: "</tspan>", count: depth) + "c</text></svg>"
+        )
+        let text = try #require(document.descendants.first { $0.tag == "text" })
+        let innermost = try #require(document.descendants.last { $0.tag == "tspan" })
+        let content = SVGTextContent(text)
+        #expect(content.units == Array("abc".utf16))
+        #expect(content.range(of: innermost) == 1..<2)
+        let layout = try #require(engine(document).svgTextLayout(of: text))
+        #expect(layout.content.units == content.units)
+        #expect(layout.characters(of: innermost).first?.start == layout.characters[0].end)
+    }
+
+    @Test func deeplyNestedViewportsResolveLengthsAndOffsets() throws {
+        let depth = 1_000
+        let document = HTMLParser.parse(
+            "<svg width='100' height='40'>" + String(repeating: "<svg x='1'>", count: depth)
+                + "<g font-size='5px'><svg y='2' width='4em'><rect width='50%' height='25%'/></svg></g>"
+        )
+        let rect = try #require(document.descendants.first { $0.tag == "rect" })
+        let engine = engine(document)
+        let toOutermost = engine.svgTransform(of: rect, toOutermost: true)
+        #expect(toOutermost == CGAffineTransform(translationX: Double(depth), y: 2))
+        #expect(
+            engine.svgTransform(of: rect, toOutermost: false) == CGAffineTransform(translationX: 0, y: 2)
+        )
+        #expect(engine.svgBoundingBox(of: rect) == CGRect(x: 0, y: 0, width: 10, height: 10))
+    }
 
     private func pixel(_ image: CGImage, _ x: Int, _ y: Int) -> [UInt8] {
         let bytes = image.dataProvider!.data! as Data

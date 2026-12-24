@@ -595,6 +595,7 @@ import Web
             dctx.drawImage(document.getElementById("cross"), 0, 0);
             let tainted = "none";
             try { dst.toDataURL(); } catch (e) { tainted = e.name; }
+            try { dst.toBlob(() => {}); } catch (e) { tainted += e.name; }
             dst.setAttribute("data-png", png);
             document.title = [inside, outside, png.startsWith("data:image/png;base64,"), zero, tainted].join("|");
             """,
@@ -602,7 +603,7 @@ import Web
             session: session
         )
         #expect(page.diagnostics.isEmpty)
-        #expect(page.title == "16,32,48,255|0,0,0,0|true|data:,|SecurityError")
+        #expect(page.title == "16,32,48,255|0,0,0,0|true|data:,|SecurityErrorSecurityError")
         let dstNode = try #require(page.document.descendants.first { $0["id"] == "dst" })
         let encoded = try #require(dstNode["data-png"])
         let prefix = "data:image/png;base64,"

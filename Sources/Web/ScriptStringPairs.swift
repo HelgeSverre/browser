@@ -37,14 +37,16 @@ extension JSContext {
     }
 }
 
-private final class PairCursor<Source>: JSReferenceHolder {
+private final class PairCursor<Source, Snapshot>: JSReferenceHolder {
     var owner: JSValue?
     var index = 0
     let method: String
+    let snapshot: Snapshot
 
-    init(_ owner: JSValue, method: String) {
+    init(_ owner: JSValue, method: String, snapshot: Snapshot) {
         self.owner = owner
         self.method = method
+        self.snapshot = snapshot
     }
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
@@ -61,13 +63,28 @@ extension JSContext {
         require: @escaping (JSValue) throws -> Source,
         pair: @escaping (Source, Int) -> (String, JSValue)?
     ) {
+        installPairIteration(name, on: interface, require: require, snapshot: { _ in }) { source, _, index in
+            pair(source, index)
+        }
+    }
+
+    /// `snapshot` runs once when an iteration starts. Each pair is fetched with its result.
+    func installPairIteration<Source, Snapshot>(
+        _ name: String,
+        on interface: JSHostInterface,
+        require: @escaping (JSValue) throws -> Source,
+        snapshot: @escaping (Source) -> Snapshot,
+        pair: @escaping (Source, Snapshot, Int) -> (String, JSValue)?
+    ) {
         let iterator = makeHostIteratorPrototype("\(name) Iterator")
         iterator.method("next", length: 0) { [weak self] receiver, _ in
             guard let self, case .object(let object) = receiver,
-                let cursor = object.hostState as? PairCursor<Source>
+                let cursor = object.hostState as? PairCursor<Source, Snapshot>
             else { throw JSError.type("Expected a \(name) iterator") }
             let result = try makeObject()
-            if let owner = cursor.owner, let (key, value) = try pair(require(owner), cursor.index) {
+            if let owner = cursor.owner,
+                let (key, value) = try pair(require(owner), cursor.snapshot, cursor.index)
+            {
                 cursor.index += 1
                 result["done"] = .boolean(false)
                 switch cursor.method {
@@ -86,9 +103,13 @@ extension JSContext {
         for method in ["entries", "keys", "values"] {
             interface.method(method, length: 0) { [weak self] receiver, _ in
                 guard let self else { return .undefined }
-                _ = try require(receiver)
+                let source = try require(receiver)
                 let object = makeHostObject(prototype: prototype)
-                object.hostState = PairCursor<Source>(receiver, method: method)
+                object.hostState = PairCursor<Source, Snapshot>(
+                    receiver,
+                    method: method,
+                    snapshot: snapshot(source)
+                )
                 return .object(object)
             }
         }
@@ -97,8 +118,9 @@ extension JSContext {
             guard let self else { return .undefined }
             let source = try require(receiver)
             let callback = try callback(from: args.first ?? .undefined)
+            let snapshot = snapshot(source)
             var index = 0
-            while let (key, value) = pair(source, index) {
+            while let (key, value) = pair(source, snapshot, index) {
                 try hostIterationStep()
                 index += 1
                 _ = try invokeCallback(

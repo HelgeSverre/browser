@@ -54,6 +54,11 @@ final class DocumentFocus {
     init(document: Node) {
         self.document = document
         document.focusLabeledControl = { [weak self] in self?.focusFromPointer($0) }
+        document.popoverFocus = PopoverFocus(
+            focused: { [weak self] in self?.focused },
+            open: { [weak self] in self?.focusPopover($0) },
+            restore: { [weak self] in self?.focusFromScript($0, visible: nil, preventScroll: true) }
+        )
     }
 
     // HTML, DocumentOrShadowRoot.activeElement. Keyboard input continues to
@@ -159,6 +164,21 @@ final class DocumentFocus {
             focusFromScript(target, visible: nil, preventScroll: false)
         } else if dialog.isModalDialog || focused.map({ !accepts($0) }) == true {
             focus(nil, visible: false, preventScroll: true)
+        }
+    }
+
+    /// HTML §6.12 popover focusing steps. Without autofocus the focus stays where it is.
+    private func focusPopover(_ popover: Node) {
+        guard !popover.isHTMLDialog else { return focusDialog(popover) }
+        guard isConnected(popover) else { return }
+        var pending = [popover]
+        while let node = pending.popLast() {
+            guard node.isElement, node["inert"] == nil else { continue }
+            if node["autofocus"] != nil, accepts(node) {
+                focusFromScript(node, visible: nil, preventScroll: false)
+                return
+            }
+            pending.append(contentsOf: node.flatTreeChildren.reversed())
         }
     }
 

@@ -28,6 +28,7 @@ final class PerformanceTimeline {
         }
     }
     private typealias Record = (value: Entry, object: JSObject)
+    private lazy var serverTimings = ServerTimingInterface(in: context)
 
     /// Timing snapshot for a completed resource fetch.
     final class ResourceTiming: Sendable {
@@ -55,6 +56,7 @@ final class PerformanceTimeline {
         private let contentType: String
         private let contentEncoding: String
         private let renderBlocking: Bool
+        let serverTiming: [ServerTiming]
 
         /// Keep network completion time even when the document consumes a
         /// deferred script or commits a prepared frame much later.
@@ -132,6 +134,8 @@ final class PerformanceTimeline {
                 }
             }
 
+            // Server Timing §3. The metrics follow the same check as the other details.
+            serverTiming = timingAllowPassed ? ServerTiming.parse(response) : []
             if timingAllowPassed {
                 let rStart = fetch?.redirectStart.map(clock.timestamp(at:)) ?? 0
                 let rEnd = fetch?.redirectEnd.map(clock.timestamp(at:)) ?? 0
@@ -333,6 +337,8 @@ final class PerformanceTimeline {
             return result
         }
 
+        var serverTiming: [ServerTiming]? { navigation?.serverTiming ?? resource?.serverTiming }
+
         func matches(_ name: String?) -> Bool {
             guard let name else { return true }
             return self.name.utf16.elementsEqual(name.utf16)
@@ -453,6 +459,7 @@ final class PerformanceTimeline {
             Self.installDetail($0, kind: .measure, detail: detail)
         }
         _ = markPrototype
+        _ = serverTimings
         let resource = installTimingInterface(
             "PerformanceResourceTiming",
             inheriting: entryPrototype,
@@ -632,13 +639,20 @@ final class PerformanceTimeline {
         }
     }
 
+    private func serverTiming(of receiver: JSValue) throws -> JSValue {
+        guard let metrics = try Entry.read(receiver).serverTiming, case .object(let object) = receiver else {
+            throw JSError.type("Expected a PerformanceResourceTiming")
+        }
+        return try serverTimings.value(metrics, of: object, in: context)
+    }
+
     private func installTimingInterface(
         _ name: String,
         inheriting parent: JSObject,
         fields: [String],
         isNavigation: Bool
     ) -> JSObject {
-        context.installHostInterface(name, inheriting: parent) { [weak context] interface in
+        context.installHostInterface(name, inheriting: parent) { [weak self, weak context] interface in
             func readValue(_ receiver: JSValue, field: String) throws -> JSValue {
                 let entry = try Entry.read(receiver)
                 if isNavigation {
@@ -654,6 +668,9 @@ final class PerformanceTimeline {
             for field in fields {
                 interface.getter(field) { try readValue($0, field: field) }
             }
+            if !isNavigation {
+                interface.getter("serverTiming") { try self?.serverTiming(of: $0) ?? .undefined }
+            }
             interface.method("toJSON", length: 0) { receiver, _ in
                 let entry = try Entry.read(receiver)
                 if isNavigation {
@@ -665,6 +682,7 @@ final class PerformanceTimeline {
                     for field in NavigationTiming.resourceFields + NavigationTiming.navigationFields {
                         result[field] = navigation.value(for: field)
                     }
+                    result["serverTiming"] = try self?.serverTiming(of: receiver)
                     return .object(result)
                 }
                 guard let context else { return .undefined }
@@ -680,6 +698,7 @@ final class PerformanceTimeline {
                 for field in NavigationTiming.resourceFields {
                     result[field] = valueFor(field)
                 }
+                result["serverTiming"] = try self?.serverTiming(of: receiver)
                 return .object(result)
             }
         }

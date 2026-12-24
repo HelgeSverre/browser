@@ -1,8 +1,8 @@
 import CSS
-import CoreText
 import DOM
 import Foundation
 import JavaScript
+import Layout
 import Networking
 
 /// CSS Font Loading §4.1 `FontFace` host state.
@@ -23,12 +23,45 @@ final class ScriptFontFace: JSReferenceHolder {
     var featureSettings: String = "normal"
     var display: String = "auto"
 
+    /// The descriptors that replace or scale metrics of the font, with their initial values.
+    static let metricDescriptors = [
+        (member: "ascentOverride", descriptor: "ascent-override", initial: "normal"),
+        (member: "descentOverride", descriptor: "descent-override", initial: "normal"),
+        (member: "lineGapOverride", descriptor: "line-gap-override", initial: "normal"),
+        (member: "sizeAdjust", descriptor: "size-adjust", initial: "100%"),
+    ]
+    /// The values that differ from the initial ones, by descriptor.
+    private var metrics: [String: String] = [:]
+
+    func metric(_ descriptor: String) -> String? { metrics[descriptor] }
+
+    func setMetric(_ descriptor: String, to value: String) throws {
+        guard let value = FontFaceRule.descriptor(value, named: descriptor) else {
+            throw JSHostException("SyntaxError", "Invalid \(descriptor) descriptor")
+        }
+        metrics[descriptor] = value
+    }
+
+    /// Takes the metrics of an `@font-face` rule.
+    func setMetrics(from rule: FontFaceRule) {
+        func text(_ percentage: Double?) -> String? {
+            percentage.map { JSValue.number($0).description + "%" }
+        }
+        metrics["ascent-override"] = text(rule.metrics.ascent)
+        metrics["descent-override"] = text(rule.metrics.descent)
+        metrics["line-gap-override"] = text(rule.metrics.lineGap)
+        metrics["size-adjust"] = text(rule.sizeAdjust)
+    }
+
     private(set) var status: Status = .unloaded
     let sourceURL: String?
     let isLocal: Bool
     let isBinary: Bool
     let binaryData: Data?
-    private(set) var loadedData: Data?
+    /// The decoded font, once it has loaded.
+    private var file: FontFile?
+    /// Whether the face stands for an `@font-face` rule, which layout reads from its style sheet.
+    let isCSSConnected: Bool
     var loadedPromise: JSHostPromise?
     weak var object: JSObject?
     private var waitingSets: [WeakSetBox] = []
@@ -48,8 +81,10 @@ final class ScriptFontFace: JSReferenceHolder {
         sourceURL: String?,
         isLocal: Bool,
         isBinary: Bool,
-        binaryData: Data?
+        binaryData: Data?,
+        isCSSConnected: Bool = false
     ) {
+        self.isCSSConnected = isCSSConnected
         self.family = family
         self.sourceURL = sourceURL
         self.isLocal = isLocal
@@ -59,6 +94,27 @@ final class ScriptFontFace: JSReferenceHolder {
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
         graph.visit(loadedPromise)
+    }
+
+    /// The face for layout, or nil while it cannot be used.
+    var source: FontSource? {
+        guard !isCSSConnected, let file else { return nil }
+        // An omitted range does not constrain the axes of a variable font.
+        let ranges = [("font-weight", weight), ("font-width", stretch)].filter { $0.1 != "normal" }
+        let descriptors =
+            ranges + [("font-style", style), ("unicode-range", unicodeRange)]
+            + metrics.map { ($0.key, $0.value) }
+        let rule = FontFaceRule(
+            family: normalizedFamily,
+            descriptors: descriptors.map { (name: $0.0, value: $0.1) }
+        )
+        return FontSource(rule: rule, file: file)
+    }
+
+    /// Scripts can change the descriptors of a face that is in use.
+    func descriptorsDidChange() {
+        guard source != nil else { return }
+        for box in waitingSets { box.set?.sourcesDidChange() }
     }
 
     func registerObserver(_ set: ScriptFontFaceSet) {
@@ -147,15 +203,7 @@ final class ScriptFontFace: JSReferenceHolder {
                 )
                 return promise.value
             }
-            if Self.isValidFontData(data) {
-                loadedData = data
-                try finishSuccess(in: bridge)
-            } else {
-                try finishFailure(
-                    JSHostException("SyntaxError", "Failed to decode font data"),
-                    in: bridge
-                )
-            }
+            try finish(with: data, in: bridge)
             return promise.value
         }
 
@@ -180,15 +228,7 @@ final class ScriptFontFace: JSReferenceHolder {
                 )
                 return promise.value
             }
-            if Self.isValidFontData(data) {
-                loadedData = data
-                try finishSuccess(in: bridge)
-            } else {
-                try finishFailure(
-                    JSHostException("SyntaxError", "Failed to decode font data"),
-                    in: bridge
-                )
-            }
+            try finish(with: data, in: bridge)
             return promise.value
         }
 
@@ -224,15 +264,7 @@ final class ScriptFontFace: JSReferenceHolder {
                         )
                         return
                     }
-                    guard Self.isValidFontData(buffer) else {
-                        try self.finishFailure(
-                            JSHostException("SyntaxError", "Failed to decode font data"),
-                            in: bridge
-                        )
-                        return
-                    }
-                    self.loadedData = buffer
-                    try self.finishSuccess(in: bridge)
+                    try self.finish(with: buffer, in: bridge)
                 case .failure, .policyFailure, .timeout:
                     self.activeFetchID = nil
                     try self.finishFailure(
@@ -258,6 +290,18 @@ final class ScriptFontFace: JSReferenceHolder {
         for box in waitingSets {
             try? box.set?.faceDidStartLoading(self, in: bridge)
         }
+    }
+
+    private func finish(with data: Data, in bridge: ScriptBridge) throws {
+        let file = FontFile(data)
+        guard file.isValid else {
+            return try finishFailure(
+                JSHostException("SyntaxError", "Failed to decode font data"),
+                in: bridge
+            )
+        }
+        self.file = file
+        try finishSuccess(in: bridge)
     }
 
     private func finishSuccess(in bridge: ScriptBridge) throws {
@@ -288,15 +332,6 @@ final class ScriptFontFace: JSReferenceHolder {
         for box in waitingSets {
             try box.set?.faceDidFinishLoading(self, succeeded: false, in: bridge)
         }
-    }
-
-    static func isValidFontData(_ data: Data) -> Bool {
-        guard !data.isEmpty else { return false }
-        guard
-            let descriptors = CTFontManagerCreateFontDescriptorsFromData(data as CFData)
-                as? [CTFontDescriptor]
-        else { return false }
-        return !descriptors.isEmpty
     }
 
     static func decodeDataURL(_ raw: String) -> Data? {
@@ -537,6 +572,8 @@ final class ScriptFontFaceSet: ScriptEventTarget {
     private var faces: some Sequence<ScriptFontFace> {
         members.lazy.compactMap { $0.hostState as? ScriptFontFace }
     }
+    /// The loaded faces that scripts added, for layout.
+    var sources: [FontSource] { faces.compactMap(\.source) }
     private var readyPromise: JSHostPromise?
     private var readyIsPending = false
     private var loadingBatch: [ScriptFontFace] = []
@@ -579,10 +616,17 @@ final class ScriptFontFaceSet: ScriptEventTarget {
         return promise.value
     }
 
+    /// The fonts for layout are different ones, or have other descriptors.
+    func sourcesDidChange() {
+        guard let bridge, bridge.documentFontFaces === self else { return }
+        bridge.needsLayout = true
+    }
+
     func add(_ face: ScriptFontFace) {
         guard let object = face.object, !has(face) else { return }
         members.append(object)
         face.registerObserver(self)
+        if face.source != nil { sourcesDidChange() }
         if face.status == .loading, !readyIsPending, let context = bridge?.context {
             readyPromise = try? context.makePromise(handled: true)
             readyIsPending = true
@@ -593,6 +637,7 @@ final class ScriptFontFaceSet: ScriptEventTarget {
         guard let index = members.firstIndex(where: { $0 === face.object }) else { return false }
         members.remove(at: index)
         face.unregisterObserver(self)
+        if face.source != nil { sourcesDidChange() }
         checkBatchCompletion()
         return true
     }
@@ -600,7 +645,9 @@ final class ScriptFontFaceSet: ScriptEventTarget {
     func clear() {
         syncStyleSheetFaces()
         for face in faces { face.unregisterObserver(self) }
+        let changesLayout = !sources.isEmpty
         members.removeAll()
+        if changesLayout { sourcesDidChange() }
         loadingBatch.removeAll()
         finishedInBatch.removeAll()
         failedInBatch.removeAll()
@@ -641,6 +688,7 @@ final class ScriptFontFaceSet: ScriptEventTarget {
     func faceDidFinishLoading(_ face: ScriptFontFace, succeeded: Bool, in bridge: ScriptBridge) throws {
         if succeeded {
             finishedInBatch.append(face)
+            if face.source != nil { sourcesDidChange() }
         } else {
             failedInBatch.append(face)
         }
@@ -695,8 +743,10 @@ final class ScriptFontFaceSet: ScriptEventTarget {
                 sourceURL: rule.source,
                 isLocal: false,
                 isBinary: false,
-                binaryData: nil
+                binaryData: nil,
+                isCSSConnected: true
             )
+            state.setMetrics(from: rule)
             if rule.italic { state.style = "italic" }
             if let weight = rule.weight {
                 state.weight =
@@ -819,6 +869,11 @@ extension ScriptBridge {
                     } else {
                         state.weight = try context.string(context.property("weight", of: descriptors))
                     }
+                    for metric in ScriptFontFace.metricDescriptors {
+                        let value = try context.property(metric.member, of: descriptors)
+                        if case .undefined = value { continue }
+                        try state.setMetric(metric.descriptor, to: context.string(value))
+                    }
                 default:
                     throw JSError.type("FontFace descriptors must be an object")
                 }
@@ -849,10 +904,18 @@ extension ScriptBridge {
                     guard let self else { return }
                     let face = try requireFontFace(receiver)
                     try set(face, context.string(value))
+                    face.descriptorsDidChange()
                 }
             )
         }
 
+        for metric in ScriptFontFace.metricDescriptors {
+            installDescriptor(
+                metric.member,
+                get: { $0.metric(metric.descriptor) ?? metric.initial },
+                set: { try $0.setMetric(metric.descriptor, to: $1) }
+            )
+        }
         installDescriptor("family", get: \.family) { $0.family = $1 }
         installDescriptor("style", get: \.style) { $0.style = $1 }
         installDescriptor("weight", get: \.weight) { $0.weight = $1 }
@@ -1064,12 +1127,13 @@ extension ScriptBridge {
             guard let self, case .object(let docObject) = receiver else {
                 throw JSError.type("Expected a Document")
             }
-            _ = try wrappedParent(receiver, as: .document)
+            let owner = try wrappedParent(receiver, as: .document)
             if let existing = fontFaceSetSlot[docObject] { return existing }
             let setObject = context.makeHostObject(prototype: setPrototype)
             let state = ScriptFontFaceSet(bridge: self, listeners: eventListeners.forSingleTarget())
             state.object = setObject
             setObject.hostState = state
+            if owner === document { documentFontFaces = state }
             fontFaceSetSlot[docObject] = .object(setObject)
             return .object(setObject)
         }

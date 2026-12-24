@@ -662,6 +662,7 @@ private enum Condition: Sendable {
     case dir(String)
     case lang([String])
     case pseudo(String)
+    case state(String)
     case never
 
     // Selectors §3.2. Logical combinations can target a featureless host if
@@ -746,6 +747,7 @@ private enum Condition: Sendable {
                 return node.checkableType != nil && node.inputChecked
             case "indeterminate": return node.matchesIndeterminate
             case "modal": return node.isModalDialog
+            case "popover-open": return node.isPopoverOpen
             case "fullscreen": return node.isFullscreenElement
             case "valid", "invalid": return node.constraintValidity == (name == "valid")
             case "disabled", "enabled":
@@ -756,10 +758,13 @@ private enum Condition: Sendable {
                 case "option": return node.optionDisabled == (name == "disabled")
                 case "optgroup", "fieldset":
                     return (node.attributeList["disabled"] != nil) == (name == "disabled")
-                default: return false
+                default:
+                    return node.isFormAssociatedCustomElement
+                        && node.isDisabledFormControl == (name == "disabled")
                 }
             default: return false
             }
+        case .state(let name): return node.customStates.contains(.unicode(name))
         case .never: return false
         }
     }
@@ -977,7 +982,11 @@ private struct SelectorParser {
                             attributeNames.formUnion(["lang", "xml:lang"])
                             part.conditions.append(.lang(ranges))
                             part.addSpecificity(100)
-                        } else if ["state", "nth-col", "nth-last-col"].contains(name) {
+                        } else if name == "state" {
+                            guard let state = parseIdentifierArgument(argument) else { return [] }
+                            part.conditions.append(.state(state))
+                            part.addSpecificity(100)
+                        } else if ["nth-col", "nth-last-col"].contains(name) {
                             guard !argument.trimmingASCIIWhitespaceSlice().isEmpty else {
                                 return []
                             }
@@ -1238,12 +1247,16 @@ private struct SelectorParser {
     }
 
     private func parseDirArgument(_ argument: String) -> String? {
+        parseIdentifierArgument(argument)?.asciiLowercased
+    }
+
+    private func parseIdentifierArgument(_ argument: String) -> String? {
         var parser = SelectorParser(input: Array(argument), depth: depth + 1, allowsHas: false)
         parser.skipWhitespace()
         guard let ident = parser.identifier() else { return nil }
         parser.skipWhitespace()
         guard parser.next == nil else { return nil }
-        return ident.asciiLowercased
+        return ident
     }
 
     /// CSS Shadow Parts §2.1: state and user-action pseudo-classes may follow
@@ -1256,7 +1269,9 @@ private struct SelectorParser {
                 guard let direction = parseDirArgument(argument) else { return nil }
                 attributeNames.insert("dir")
                 return (.dir(direction), 100)
-            case "lang", "state":
+            case "state":
+                return parseIdentifierArgument(argument).map { (.state($0), 100) }
+            case "lang":
                 guard !argument.trimmingASCIIWhitespaceSlice().isEmpty else { return nil }
                 return (.never, 100)
             case "not", "is", "where":

@@ -124,6 +124,11 @@ public final class Node: DOMEventTarget {
     var topLayerNodes: [WeakNode] = []
     var isFullscreen = false
     weak var storedFullscreenElement: Node?
+    var popoverState: PopoverState?
+    /// The popover under the pointer when its button went down.
+    weak var pressedPopover: Node?
+    var explicitReferences: [String: [WeakNode]] = [:]
+    package var customElementState: CustomElementState?
     private var storedChildren: [Node] = []
     public var children: [Node] {
         get { storedChildren }
@@ -166,12 +171,7 @@ public final class Node: DOMEventTarget {
     package weak var ownerDocument: Node? {
         didSet {
             guard oldValue !== ownerDocument else { return }
-            if oldValue?.modalDialogs.isEmpty == false {
-                oldValue?.reconcileModalDialogs()
-            }
-            if oldValue?.storedFullscreenElement != nil {
-                oldValue?.reconcileFullscreenElement()
-            }
+            if let oldValue, !oldValue.topLayerNodes.isEmpty { oldValue.reconcileModalDialogs() }
             if isElement && !storedAttributes.entries.isEmpty {
                 ownerDocument?.didAdoptElement?(self)
             }
@@ -201,7 +201,10 @@ public final class Node: DOMEventTarget {
     package var didRemoveSubtree: ((Node) -> Void)?
     package var didAdoptElement: ((Node) -> Void)?
     package var textSelectionDidChange: ((_ control: Node, _ explicit: Bool) -> Void)?
-    package var queueDetailsToggle: ((Node) -> Void)?
+    package var queueToggleEvent: ((Node, ToggleKind, ToggleEventDetails) -> Void)?
+    package var popoverFocus: PopoverFocus?
+    package var performDialogCommand: ((_ dialog: Node, ButtonCommand, _ button: Node) -> Void)?
+    package var resetCustomControl: ((Node) -> Void)?
     package var focusLabeledControl: ((Node) -> Void)?
     package var submitForm: ((Node, FormSubmissionTrigger) -> Void)?
     /// Called before a trusted event of this document is dispatched. The result runs after its listeners.
@@ -767,11 +770,7 @@ public final class Node: DOMEventTarget {
         markChanged(affectingIDs: child.mayContainID)
         child.parent = nil
         nodeDocument?.didRemoveSubtree?(child)
-        if let document = nodeDocument,
-            !document.modalDialogs.isEmpty || document.storedFullscreenElement != nil
-        {
-            document.reconcileModalDialogs()
-        }
+        if let document = nodeDocument, !document.topLayerNodes.isEmpty { document.reconcileModalDialogs() }
         // A replacement first removes its children. Clamp before the new text arrives.
         if tag == "textarea", valueState == nil { clampTextSelection() }
     }
@@ -941,6 +940,8 @@ public final class Node: DOMEventTarget {
             if key == "name", isHTMLDetails, self["open"] != nil {
                 enforceExclusiveDetailsGroup()
             }
+            if !explicitReferences.isEmpty { explicitReferences[key] = nil }
+            if key == "popover" { popoverAttributeChanged(from: oldValue?.text) }
             let presenceChanged = oldValue == nil || value == nil
             selectionAttributeChanged(key, presenceChanged: presenceChanged)
             inputAttributeChanged(key, presenceChanged: presenceChanged)

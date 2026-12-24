@@ -4,7 +4,7 @@ import Graphics
 import simd
 
 /// Convert CSS filter functions to ordered display-list operations.
-func filterOperations(
+package func filterOperations(
     _ source: String,
     lengths: CSSLength = CSSLength(fontSize: 16, viewport: .zero),
     currentColor: Color = Color(0, 0, 0, 1)

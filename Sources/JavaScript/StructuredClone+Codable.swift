@@ -288,6 +288,7 @@ extension JSStructuredCloneNode: Codable {
         case buffer = "bf"
         case byteOffset = "bo"
         case byteLength = "bl"
+        case maximumLength = "xl"
         case mapEntries = "me"
         case setValues = "sv"
         case name = "n"
@@ -332,7 +333,11 @@ extension JSStructuredCloneNode: Codable {
             self = .regExp(source: source, flags: flags)
         case .arrayBuffer:
             let data = try container.decode(Data.self, forKey: .bytes)
-            self = .arrayBuffer(Array(data))
+            if let maximumLength = try container.decodeIfPresent(Int.self, forKey: .maximumLength) {
+                self = .resizableArrayBuffer(Array(data), maximumLength: maximumLength)
+            } else {
+                self = .arrayBuffer(Array(data))
+            }
         case .hostObject:
             let encoded = try container.decode(JSHostCloneEncoding.self, forKey: .host)
             let references = try container.decode([Int].self, forKey: .references)
@@ -350,7 +355,7 @@ extension JSStructuredCloneNode: Codable {
             let viewKind = try container.decode(ViewKind.self, forKey: .viewKind)
             let buffer = try container.decode(Int.self, forKey: .buffer)
             let byteOffset = try container.decode(Int.self, forKey: .byteOffset)
-            let byteLength = try container.decode(Int.self, forKey: .byteLength)
+            let byteLength = try container.decodeIfPresent(Int.self, forKey: .byteLength)
             self = .view(viewKind, buffer: buffer, byteOffset: byteOffset, byteLength: byteLength)
         case .map:
             let entries = try container.decode([JSStructuredCloneMapEntry].self, forKey: .mapEntries)
@@ -386,6 +391,10 @@ extension JSStructuredCloneNode: Codable {
         case .arrayBuffer(let bytes):
             try container.encode(Kind.arrayBuffer, forKey: .kind)
             try container.encode(Data(bytes), forKey: .bytes)
+        case .resizableArrayBuffer(let bytes, let maximumLength):
+            try container.encode(Kind.arrayBuffer, forKey: .kind)
+            try container.encode(Data(bytes), forKey: .bytes)
+            try container.encode(maximumLength, forKey: .maximumLength)
         case .hostObject(let host):
             guard let codec = encoder.userInfo[.jsStructuredCloneHostCodec] as? JSStructuredCloneHostCodec,
                 let encoded = try codec.encode(host.state)
@@ -415,7 +424,7 @@ extension JSStructuredCloneNode: Codable {
             try container.encode(viewKind, forKey: .viewKind)
             try container.encode(buffer, forKey: .buffer)
             try container.encode(byteOffset, forKey: .byteOffset)
-            try container.encode(byteLength, forKey: .byteLength)
+            try container.encodeIfPresent(byteLength, forKey: .byteLength)
         case .map(let entries):
             try container.encode(Kind.map, forKey: .kind)
             try container.encode(entries, forKey: .mapEntries)
