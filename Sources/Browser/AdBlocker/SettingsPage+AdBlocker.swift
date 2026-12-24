@@ -7,14 +7,13 @@ extension SettingsPage {
         func rows(_ section: CatalogueList.Section) -> [SettingsRow] {
             adBlocker.catalogue.filter { $0.section == section }.map(listRow)
         }
-        let consentRows = rows(.consentPopups)
         return [
             ("Blocking", [blockingRow(), updateRow()]),
+            ("Cookie and consent popups", rows(.consentPopups)),
             ("Filter lists", rows(.adsAndTrackers) + addedListRows() + [addListRow()]),
-        ] + (consentRows.isEmpty ? [] : [("Cookie and consent popups", consentRows)]) + [
             ("My filters", [userRulesRow()]),
             ("Sites where ads are allowed", allowedSiteRows()),
-        ]
+        ].filter { !$0.1.isEmpty }
     }
 
     private func blockingRow() -> SettingsRow {
