@@ -162,8 +162,7 @@ private func wptName(for node: Node) -> String {
     case .html:
         return node.tag
     case .svg:
-        let localName = node.tag == "foreignobject" ? "foreignObject" : node.tag
-        return "svg \(localName)"
+        return "svg \(node.tag)"
     case .mathML:
         return "math \(node.tag)"
     case .other(let uri):
