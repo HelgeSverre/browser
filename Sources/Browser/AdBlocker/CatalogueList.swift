@@ -3,21 +3,38 @@ import Foundation
 
 /// A filter list that Settings offers.
 struct CatalogueList: Equatable, Sendable {
+    /// Where Settings shows the list.
+    enum Section: Sendable { case adsAndTrackers, consentPopups }
+
     let id: String
     let title: String
     let about: String
     let url: URL
     let isOnByDefault: Bool
+    let section: Section
     let trust: FilterList.Trust
 
-    init(_ id: String, _ title: String, _ about: String, _ address: String, isOnByDefault: Bool = true) {
+    init(
+        _ id: String,
+        _ title: String,
+        _ about: String,
+        _ address: String,
+        isOnByDefault: Bool = true,
+        section: Section = .adsAndTrackers
+    ) {
         self.id = id
         self.title = title
         self.about = about
         url = URL(string: address)!
         self.isOnByDefault = isOnByDefault
-        // The scriptlet syntax and its trusted part are defined by the authors of these lists.
-        trust = address.hasPrefix(Self.uBlock) ? .full : .scriptlets
+        self.section = section
+        trust =
+            switch section {
+            // A scriptlet can click a button or write a cookie, and so accept tracking for the reader.
+            case .consentPopups: .none
+            // The scriptlet syntax and its trusted part are defined by the authors of these lists.
+            case .adsAndTrackers: address.hasPrefix(Self.uBlock) ? .full : .scriptlets
+            }
     }
 
     private static let uBlock = "https://ublockorigin.github.io/uAssetsCDN/filters/"
@@ -68,7 +85,16 @@ struct CatalogueList: Equatable, Sendable {
                 "EasyList Cookie",
                 "Cookie notices",
                 "https://secure.fanboy.co.nz/fanboy-cookiemonster.txt",
-                isOnByDefault: false
+                isOnByDefault: false,
+                section: .consentPopups
+            ),
+            CatalogueList(
+                "consent-walls",
+                "Browser – Consent and accept-or-pay walls",
+                "Hides full-window popups that ask you to accept tracking or pay. It never accepts for you",
+                "https://raw.githubusercontent.com/HelgeSverre/browser-filter-lists/main/consent-walls.txt",
+                isOnByDefault: false,
+                section: .consentPopups
             ),
             CatalogueList(
                 "peter-lowe",

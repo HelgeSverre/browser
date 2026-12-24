@@ -58,6 +58,21 @@ An animation that starts on a hidden element never runs, because the animation c
 
 An `elemhide` exception does not stop scriptlets. `example.com#@#+js()` does.
 
+### Cookie and consent popups
+
+Two optional lists, both off by default, in a group of their own in Settings:
+
+| List | Handles |
+| --- | --- |
+| EasyList Cookie | Notices in the page, and the script of common consent providers on the sites it names |
+| Consent and accept-or-pay walls | Full-window popups that the first list leaves, and the scroll lock behind them |
+
+- **We maintain the second list** in [a repository of its own](https://github.com/HelgeSverre/browser-filter-lists). Site names stay out of this one, and a corrected rule reaches users without a release.
+- **They never accept tracking.** Lists in this group have no trust, so the engine drops every scriptlet, and with it every rule that could click a button or write a cookie.
+- **uBlock's own cookie list is left out.** It clicks "Accept" on some sites. Without scriptlets it hides some popups whose page then stays locked.
+- **Scrolling** needs a rule for each site: `html.locked > body:style(position: static !important; overflow: auto !important)`.
+- **An exception in any list cancels an equal selector in all lists.** The Nordic list does this to one common spelling, so check a new rule with that list on.
+
 ## What the lists contain
 
 Ten lists downloaded on 24 December 2026: EasyList, EasyPrivacy, EasyList Cookie, five uBlock Origin lists (filters, privacy, badware, unbreak, quick fixes), a Nordic list and Peter Lowe's hosts file. Together they hold 203,893 lines and 6.2 MB. The counts include every `!#if` branch and do not follow `!#include`.
@@ -398,6 +413,7 @@ There are no lists until the first download finishes. Do not hold up browsing fo
 | uBlock privacy, badware, unbreak, quick fixes | Same folder: `privacy`, `badware`, `unbreak`, `quick-fixes` | On |
 | Peter Lowe | `https://pgl.yoyo.org/adservers/serverlist.php?hostformat=hosts&showintro=1&mimetype=plaintext` | Off |
 | EasyList Cookie | `https://secure.fanboy.co.nz/fanboy-cookiemonster.txt` | Off |
+| Consent and accept-or-pay walls | `https://raw.githubusercontent.com/HelgeSverre/browser-filter-lists/main/consent-walls.txt` | Off |
 | Nordic | [DandelionSprout/adfilt](https://github.com/DandelionSprout/adfilt) | On when a preferred language is one it covers |
 
 The unbreak list repairs sites that the other uBlock lists break, so enable them together. They rely on stand-ins, so do not suggest them before phase 1 has those. The catalogue is data in the Browser target. Users can add any HTTPS address.
