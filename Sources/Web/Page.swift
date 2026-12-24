@@ -3349,6 +3349,7 @@ public final class Page {
         if let resources = loader.resources { updateImages(resources: resources, policy: bridge.policy) }
         loader.startPending(policy: bridge.policy, now: bridge.timers.now)
         bridge.workers?.startPending(session: session)
+        bridge.frames?.startPendingRequests()
         windowDocument.flushCommands()
     }
 

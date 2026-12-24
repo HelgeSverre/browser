@@ -48,7 +48,7 @@ final class ScriptFormData: JSReferenceHolder {
     private static func field(_ name: String, args: [JSValue], in context: JSContext, filePrototype: JSObject)
         throws -> Field
     {
-        if case .object(let object) = args[1], let blob = object.hostState as? ScriptBlob {
+        if case .object(let object) = args[1], let blob = object.resolvingView.hostState as? ScriptBlob {
             let filename: String?
             switch args.dropFirst(2).first ?? .undefined {
             case .undefined: filename = nil

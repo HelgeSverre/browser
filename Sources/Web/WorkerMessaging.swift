@@ -89,13 +89,13 @@ final class WorkerMailbox: Sendable {
     var isBackpressured: Bool { state.withLock { $0.sender != nil } }
     var finished: Bool { state.withLock { $0.closed && $0.events.isEmpty } }
 
-    func close(discardEvents: Bool = false, startupFailed: Bool = false) {
+    func close(discardEvents: Bool = false, startupFailure: String? = nil) {
         let wake = state.withLock { state in
             if discardEvents {
                 state.events.removeAll()
-            } else if !state.closed, startupFailed {
+            } else if !state.closed, let startupFailure {
                 // Reserve a final startup error without blocking the asynchronous loader.
-                state.events.append(.startupError)
+                state.events.append(.startupError(startupFailure))
             }
             state.pending = nil
             state.closed = true
@@ -220,7 +220,7 @@ private final class WorkerEndpoint {
                 }
             } catch {
                 if !Task.isCancelled {
-                    mailbox.close(startupFailed: true)
+                    mailbox.close(startupFailure: String(describing: error))
                 }
                 runtime.terminate()
             }
@@ -240,7 +240,8 @@ private final class WorkerEndpoint {
         switch event {
         case .message(let clone):
             try events.deliver(clone)
-        case .startupError:
+        case .startupError(let reason):
+            console?.append(.error, .exception, "The worker did not start: \(reason)")
             try events.startupFailed()
         case .scriptError(let error):
             guard try events.reportToOwner(error, in: context) else { return }

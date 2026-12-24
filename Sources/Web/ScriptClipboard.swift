@@ -144,7 +144,7 @@ enum ScriptClipboard {
                             do {
                                 var data: Data
                                 if case .object(let obj) = resolved,
-                                    let blob = obj.hostState as? ScriptBlob
+                                    let blob = obj.resolvingView.hostState as? ScriptBlob
                                 {
                                     let blobEssence =
                                         blob.type.split(separator: ";", maxSplits: 1)

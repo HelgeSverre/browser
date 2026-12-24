@@ -475,7 +475,7 @@ extension JSInterpreter {
     /// A buffer or view can come from another realm.
     func bufferObject(of value: JSValue, operation: String) throws -> JSObject {
         let object = try requireObject(value, operation)
-        return object.proxy?.viewed ?? object
+        return object.resolvingView
     }
 
     func typedArraySource(_ kind: JSTypedElementKind, of value: JSValue, operation: String) throws

@@ -164,7 +164,9 @@ extension ScriptBridge {
         case .null, .undefined: return nil
         case .object(let object):
             if let data = object.hostState as? ScriptFormData { return .entries(data.entries) }
-            if let blob = object.hostState as? ScriptBlob, blob.name != nil { return .file(blob) }
+            if let blob = object.resolvingView.hostState as? ScriptBlob, blob.name != nil {
+                return .file(blob)
+            }
         default: break
         }
         return .text(try context.string(value))

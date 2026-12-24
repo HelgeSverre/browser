@@ -120,7 +120,7 @@ final class ScriptDataTransferItemList {
                 }
                 if arguments.count == 1 {
                     guard case .object(let object) = arguments[0],
-                        let blob = object.hostState as? ScriptBlob,
+                        let blob = object.resolvingView.hostState as? ScriptBlob,
                         let name = blob.name
                     else {
                         throw JSError.type("Expected a File")

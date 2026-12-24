@@ -659,7 +659,7 @@ final class JSInterpreter {
         nextJobIndex = 0
     }
 
-    private var pendingJobCount: Int { jobs.count - nextJobIndex }
+    var pendingJobCount: Int { jobs.count - nextJobIndex }
 
     private func dequeueJob() -> JSJob? {
         guard nextJobIndex < jobs.count else { return nil }

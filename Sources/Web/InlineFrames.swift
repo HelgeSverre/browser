@@ -82,6 +82,18 @@ struct FrameAccess {
         return find { $0.windowDocument === document }
     }
 
+    /// A script can call `fetch` or `Worker` of any window it can reach. Start those
+    /// requests when its task ends, since that window may not run a task of its own.
+    func startPendingRequests() {
+        _ = find { page in
+            if let bridge = page.scripts {
+                bridge.fetches.startPending(session: session, now: bridge.timers.now)
+                bridge.workers?.startPending(session: session)
+            }
+            return false
+        }
+    }
+
     private func find(_ matches: (Page) -> Bool) -> Page? {
         guard let page else { return nil }
         if matches(page) { return page }
@@ -586,7 +598,7 @@ extension Page {
             !inlineFrameContext.sandboxedOrigin
         else { return }
         var policy = creator.inheritedByFrame(ancestors: inlineFrameContext.ancestorURLs)
-        policy.blobURLs = creator.blobURLs
+        policy.blobURLs = creator.blobURLs.peer()
         policy.network = creator.network?.nested()
         if let network = policy.network {
             let container = network.clientHints.policy?.container(allow: element.framePermissions, src: url)
