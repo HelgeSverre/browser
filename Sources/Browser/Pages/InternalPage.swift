@@ -16,7 +16,7 @@ enum InternalPage: Hashable, Sendable, CaseIterable {
             case .bookmarks: "Bookmarks"
             case .search: "Search"
             case .privacy: "Privacy"
-            case .adBlocker: "Ad blocker"
+            case .adBlocker: "Adblocker"
             case .history: "History"
             case .downloads: "Downloads"
             case .advanced: "Advanced"

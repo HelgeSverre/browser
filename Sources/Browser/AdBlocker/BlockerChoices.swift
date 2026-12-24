@@ -1,11 +1,11 @@
 import Foundation
 
-/// What the user chose for the ad blocker, saved as `content-blocking.json`.
+/// What the user chose for the adblocker, saved as `content-blocking.json`.
 struct BlockerChoices: Codable, Equatable, Sendable {
     var isEnabled = true
-    /// Only the lists that the user switched, so that a changed default reaches everyone else.
+    /// Only the lists that the user switched, by id, so that a changed default reaches everyone else.
     var lists: [String: Bool] = [:]
-    /// Lists that the user added by address.
+    /// Lists that the user added by address. They are on unless `lists` says otherwise.
     var addedLists: [URL] = []
     /// Registrable domains where nothing is blocked.
     var allowedSites: Set<String> = []

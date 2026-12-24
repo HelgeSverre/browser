@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import ConformanceSupport
 import Interface
 import Networking
 import Profile
@@ -422,8 +423,15 @@ extension ViewportTests {
         #expect(adBlocker.add("https://lists.example/own.txt") == nil)
         #expect(adBlocker.add("https://lists.example/own.txt") != nil)
         page.layoutSubtreeIfNeeded()
+        let added = try #require(adBlocker.choices.value.addedLists.first)
         try press("setting-added-list-0", in: page)
+        #expect(!adBlocker.isUsed(added))
+        #expect(adBlocker.choices.value.addedLists == [added])
+        try press("setting-added-list-0-remove", in: page)
         #expect(adBlocker.choices.value.addedLists.isEmpty)
+        #expect(adBlocker.add(added.absoluteString) == nil)
+        #expect(adBlocker.isUsed(added), "A list added again starts on")
+        adBlocker.remove(added)
 
         adBlocker.setBlocks(false, on: "site.example")
         try press("setting-allowed-site-0", in: page)
@@ -436,6 +444,26 @@ extension ViewportTests {
         #expect(try help("setting-my-filters-row") == "1 rule of your own.")
         #expect(await adBlocker.userRules == "||own.example^")
         withExtendedLifetime(window) {}
+    }
+
+    @Test func anAddedListTakesItsNameOnceItIsDownloaded() async throws {
+        try await withLoopbackServer(reply: { _, _, _ in
+            ("200 OK\r\nContent-Type: text/plain", "! Title: Example list\n||ads.example^")
+        }) { server in
+            let adBlocker = AdBlocker(profile: UserProfile(), catalogue: [])
+            let (page, window) = try hostedPage(
+                .adBlocker,
+                settings: UserProfile().settings,
+                adBlocker: adBlocker
+            )
+            #expect(adBlocker.add(server.absoluteString) == nil)
+            let title = { (try? self.element("setting-added-list-0-row", in: page) as? SettingsRow)?.title }
+            #expect(title() == server.absoluteString)
+            adBlocker.start()
+            await eventually { title() == "Example list" }
+            #expect(title() == "Example list")
+            withExtendedLifetime(window) {}
+        }
     }
 
     @Test(arguments: InternalPage.SettingsSection.allCases)
@@ -451,7 +479,7 @@ extension ViewportTests {
             "  RadioButton settings-nav-bookmarks 'Bookmarks' = \(selected[2])",
             "  RadioButton settings-nav-search 'Search' = \(selected[3])",
             "  RadioButton settings-nav-privacy 'Privacy' = \(selected[4])",
-            "  RadioButton settings-nav-ad-blocker 'Ad blocker' = \(selected[5])",
+            "  RadioButton settings-nav-ad-blocker 'Adblocker' = \(selected[5])",
             "  RadioButton settings-nav-history 'History' = \(selected[6])",
             "  RadioButton settings-nav-downloads 'Downloads' = \(selected[7])",
             "  RadioButton settings-nav-advanced 'Advanced' = \(selected[8])",

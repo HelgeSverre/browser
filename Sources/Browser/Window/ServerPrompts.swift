@@ -77,7 +77,7 @@ struct ServerPrompts {
         window,
         answer in
         ServerPrompts.confirm(
-            "The ad blocker stopped “\(blocked.url.host(percentEncoded: false) ?? "")”",
+            "The adblocker stopped “\(blocked.url.host(percentEncoded: false) ?? "")”",
             """
             A rule in \(list) matches this page:
 

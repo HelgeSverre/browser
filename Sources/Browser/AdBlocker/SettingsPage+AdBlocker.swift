@@ -60,18 +60,31 @@ extension SettingsPage {
     private func addedListRows() -> [SettingsRow] {
         adBlocker.choices.value.addedLists.enumerated().map { index, url in
             let id = FilterSubscription(custom: url).id
-            let title = adBlocker.statuses[id]?.record?.title ?? url.absoluteString
-            let button = IconButton(.close, label: "Remove \(title)", size: .field, help: "Remove")
-            button.keyboardFocus = .always
-            button.onPress = { [adBlocker] in adBlocker.remove(url) }
+            // The list names itself once it is downloaded.
+            let title = { [adBlocker] in adBlocker.statuses[id]?.record?.title ?? url.absoluteString }
+            let control = Switch(label: title(), isOn: adBlocker.isUsed(url))
+            control.keyboardFocus = .always
+            control.onChange = { [adBlocker] in adBlocker.use(url, $0) }
+            let remove = IconButton(.close, label: "Remove \(title())", size: .field, help: "Remove")
+            remove.keyboardFocus = .always
+            remove.onPress = { [adBlocker] in adBlocker.remove(url) }
+            remove.automationIdentifier = "setting-added-list-\(index)-remove"
             return adBlockerRow(
-                title,
+                title(),
                 help: { [adBlocker] in
-                    "\(url.host(percentEncoded: false) ?? ""). \(Self.state(adBlocker.statuses[id]))"
+                    let host = "\(url.host(percentEncoded: false) ?? "")."
+                    return adBlocker.isUsed(url) && adBlocker.isOn
+                        ? "\(host) \(Self.state(adBlocker.statuses[id]))" : host
                 },
                 identifier: "setting-added-list-\(index)",
-                control: button
-            )
+                control: RemovableControl(control, remove: remove),
+                keyView: control,
+                also: [remove]
+            ) { [adBlocker] in
+                control.isOn = adBlocker.isUsed(url)
+                control.label = title()
+                remove.label = "Remove \(title())"
+            }
         }
     }
 
@@ -134,7 +147,7 @@ extension SettingsPage {
     private func allowedSiteRows() -> [SettingsRow] {
         let sites = adBlocker.choices.value.allowedSites.sorted()
         guard !sites.isEmpty else {
-            let none = SettingsRow("No sites", help: "A site you turn the ad blocker off for appears here.")
+            let none = SettingsRow("No sites", help: "A site you turn the adblocker off for appears here.")
             none.automationIdentifier = "setting-allowed-site-none-row"
             return [none]
         }
@@ -147,21 +160,36 @@ extension SettingsPage {
             )
             button.keyboardFocus = .always
             button.onPress = { [adBlocker] in adBlocker.setBlocks(true, on: site) }
-            return row(site, help: "", identifier: "setting-allowed-site-\(index)", control: button)
+            return row(
+                site,
+                help: "Nothing is blocked on this site.",
+                identifier: "setting-allowed-site-\(index)",
+                control: button
+            )
         }
     }
 
-    /// A row whose help follows the state of the lists.
+    /// A row whose title and help follow the state of the lists.
     private func adBlockerRow(
-        _ title: String,
+        _ title: @escaping @autoclosure () -> String,
         help: @escaping () -> String,
         identifier: String,
         control: NSView,
+        keyView: NSView? = nil,
+        also keyViews: [NSView] = [],
         update: @escaping () -> Void = {}
     ) -> SettingsRow {
         weak var shown: SettingsRow?
         update()
-        let made = row(title, help: help(), identifier: identifier, control: control) { _ in
+        let made = row(
+            title(),
+            help: help(),
+            identifier: identifier,
+            control: control,
+            keyView: keyView,
+            also: keyViews
+        ) { _ in
+            shown?.title = title()
             shown?.help = help()
             update()
         }

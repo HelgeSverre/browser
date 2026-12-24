@@ -64,7 +64,7 @@ struct AutomationLaunchOptions: Sendable, Equatable {
         valueName: "mode",
         repeatable: true,
         implicitValue: true,
-        help: "Turn the ad blocker on or off (on or off) for this launch."
+        help: "Turn the adblocker on or off (on or off) for this launch."
     ) { ["on": true, "true": true, "1": true, "off": false, "false": false, "0": false][$0.lowercased()] }
     private static let ignoredValueFlags: [Option<String>] = [
         "user-data-dir",

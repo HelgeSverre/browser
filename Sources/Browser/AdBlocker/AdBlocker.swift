@@ -83,7 +83,7 @@ final class AdBlocker {
 
     private var subscriptions: [FilterSubscription] {
         catalogue.filter(isUsed).map { FilterSubscription(id: $0.id, url: $0.url, trust: $0.trust) }
-            + choices.value.addedLists.map(FilterSubscription.init(custom:))
+            + choices.value.addedLists.filter(isUsed).map(FilterSubscription.init(custom:))
     }
 
     private func refresh() async {
@@ -111,18 +111,29 @@ final class AdBlocker {
         choices.update { $0.lists[list.id] = isUsed == list.isOnByDefault ? nil : isUsed }
     }
 
+    func isUsed(_ added: URL) -> Bool { choices.value.lists[FilterSubscription(custom: added).id] ?? true }
+
+    func use(_ added: URL, _ isUsed: Bool) {
+        choices.update { $0.lists[FilterSubscription(custom: added).id] = isUsed ? nil : false }
+    }
+
     /// Returns why the address cannot be added.
     func add(_ address: String) -> String? {
         guard let url = URL(string: address), url.host(percentEncoded: false)?.isEmpty == false,
             FilterLists.isAllowed(url)
         else { return "Enter an address that starts with https://." }
         let known = catalogue.filter(isUsed).map(\.url) + choices.value.addedLists
-        guard !known.contains(url) else { return "This list is already in use." }
+        guard !known.contains(url) else { return "This list is already here." }
         choices.update { $0.addedLists.append(url) }
         return nil
     }
 
-    func remove(_ url: URL) { choices.update { $0.addedLists.removeAll { $0 == url } } }
+    func remove(_ url: URL) {
+        choices.update {
+            $0.addedLists.removeAll { $0 == url }
+            $0.lists[FilterSubscription(custom: url).id] = nil
+        }
+    }
 
     /// How a list is named to the user, from the id that a rule carries.
     func title(of id: String) -> String {
@@ -132,7 +143,7 @@ final class AdBlocker {
 
     // MARK: Sites
 
-    /// The site that a page belongs to for the ad blocker, or nil where it has nothing to do.
+    /// The site that a page belongs to for the adblocker, or nil where it has nothing to do.
     func site(of url: URL?) -> String? {
         guard let url, url.scheme == "https" || url.scheme == "http" else { return nil }
         return ContentBlocker.site(of: url)

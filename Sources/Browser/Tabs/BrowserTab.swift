@@ -101,7 +101,7 @@ final class BrowserTab: Hashable {
 
     /// How the document shown arrived, if a Gemini server sent it.
     private(set) var gemini: GeminiVisit?
-    /// What the ad blocker stopped on the document shown.
+    /// What the adblocker stopped on the document shown.
     private(set) var blockedRequests: BlockedRequests?
     /// What the user has to decide before the page can load. The window takes it when it asks.
     private var serverQuestion: ServerQuestion?
