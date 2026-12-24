@@ -197,7 +197,7 @@ struct InteractionGeometry {
         let pointerEvents: String
         let selectableText: Bool?
         let containsEmbeddedContent: Bool
-        let isBackdrop: Bool
+        let pseudoElement: String?
     }
 
     private struct Context3D {
@@ -328,7 +328,7 @@ struct InteractionGeometry {
         pointerEvents: String,
         selectableText: Bool? = nil,
         containsEmbeddedContent: Bool = false,
-        isBackdrop: Bool = false
+        pseudoElement: String? = nil
     ) {
         guard !node.tag.hasPrefix("#"), !node.isBlockedByModalDialog else { return }
         let region = clip.intersecting(bounds, radii: radii)
@@ -343,7 +343,7 @@ struct InteractionGeometry {
                 pointerEvents: pointerEvents,
                 selectableText: selectableText,
                 containsEmbeddedContent: containsEmbeddedContent,
-                isBackdrop: isBackdrop
+                pseudoElement: pseudoElement
             )
         )
     }
@@ -468,11 +468,12 @@ struct InteractionGeometry {
     private func applyHitRegions(to result: inout LayoutResult) {
         result.hitRegions = hits.compactMap { hit in
             let id = ObjectIdentifier(hit.node)
-            // Inline text and ::backdrop have the computed style of their own box, which
-            // may differ from the element when the box belongs to a pseudo-element.
-            let style = hit.selectableText == nil && !hit.isBackdrop ? styles[id] : nil
-            // Paint already skipped a hidden ::backdrop. A visible one takes hits for a hidden element.
-            guard hit.isBackdrop || !isHidden(hit.node),
+            let isBackdrop = hit.pseudoElement == "backdrop"
+            // Inline text and pseudo-element boxes have the computed style of their own box,
+            // which may differ from the element's.
+            let style = hit.selectableText == nil && hit.pseudoElement == nil ? styles[id] : nil
+            // Paint already skipped a hidden pseudo-element. A visible one takes hits for a hidden element.
+            guard hit.pseudoElement != nil || !isHidden(hit.node),
                 (style?.pointerEvents ?? hit.pointerEvents).lowercased() != "none"
             else { return nil }
             guard let action = action(for: hit.node) else { return nil }
@@ -498,8 +499,8 @@ struct InteractionGeometry {
                 cursor: cursor,
                 containsEmbeddedContent: hit.containsEmbeddedContent,
                 // The element's scroll container and media area do not include its ::backdrop.
-                hasWheelTarget: !hit.isBackdrop && result.scrollPorts[id]?.acceptsWheel == true,
-                isVideo: !hit.isBackdrop && hit.node.namespace == .html && hit.node.tag == "video"
+                hasWheelTarget: !isBackdrop && result.scrollPorts[id]?.acceptsWheel == true,
+                isVideo: !isBackdrop && hit.node.namespace == .html && hit.node.tag == "video"
             )
         }
     }
