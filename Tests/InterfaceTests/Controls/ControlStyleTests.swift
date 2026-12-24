@@ -287,6 +287,11 @@ struct ControlStyleTests {
         #expect(chip.ink.contrast(against: chip.fill.composited(over: StartPageStyle.page(theme))) >= 4.5)
         let settings = SettingsRowStyle.resolve(theme)
         #expect(settings.help.contrast(against: palette.card) >= 4.5)
+        for mark in SettingsRowStatus.Mark.allCases.map(Optional.some) + [nil] {
+            let status = SettingsRowStatusStyle.resolve(mark, theme)
+            #expect(status.ink.contrast(against: palette.card) >= 4.5)
+            #expect(status.mark.contrast(against: palette.card) >= 4.5)
+        }
         let selected = TreeViewStyle.resolve(TreeRowState(isSelected: true), theme)
         #expect(selected.ink.contrast(against: selected.fill) >= 4.5)
         #expect(TooltipStyle.resolve(theme).contrast(against: palette.raised) >= 4.5)

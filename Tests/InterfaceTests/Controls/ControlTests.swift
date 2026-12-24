@@ -617,6 +617,44 @@ struct ControlTests {
         #expect(title.frame.minX + Label.inset == TreeViewStyle.markX(depth: 1))
     }
 
+    @Test func statusesOfRowsEndAtTheSamePlaceBeforeTheControl() throws {
+        func row(_ status: SettingsRowStatus, removable: Bool = false) -> SettingsRow {
+            let row = SettingsRow("List", help: "Ads.", accessory: Switch(label: "List"))
+            row.status = status
+            if removable { row.aside = IconButton(.close, label: "Remove", size: .field) }
+            row.frame = NSRect(x: 0, y: 0, width: 600, height: row.height(forWidth: 600))
+            row.layoutSubtreeIfNeeded()
+            return row
+        }
+        func status(of row: SettingsRow) -> NSView? {
+            row.subviews.first { !$0.isHidden && $0.accessibilityRole() == .staticText && $0 is KitView }
+        }
+        let rows = [
+            row(SettingsRowStatus("1 rule")),
+            row(SettingsRowStatus("12 345 rules", mark: .warning)),
+            row(SettingsRowStatus("Downloading", mark: .busy), removable: true),
+        ]
+        for row in rows {
+            let shown = try #require(status(of: row))
+            let control = try #require(row.accessory)
+            #expect(shown.frame.maxX == control.frame.minX - 16)
+            #expect(shown.accessibilityValue() as? String == row.status?.text)
+            if let aside = row.aside {
+                #expect(aside.superview === row)
+                #expect(aside.frame.maxX < shown.frame.minX)
+            }
+        }
+        #expect(try #require(status(of: rows[1])).frame.width > #require(status(of: rows[0])).frame.width)
+
+        let row = rows[0]
+        let height = row.height(forWidth: 600)
+        row.note = "Why it failed."
+        #expect(row.height(forWidth: 600) > height)
+        #expect(row.accessibilityHelp() == "Ads. Why it failed.")
+        row.status = nil
+        #expect(status(of: row) == nil)
+    }
+
     @Test func cardStacksRowsAndFollowsWrappedHelp() throws {
         let short = SettingsRow(
             "Compact tabs",

@@ -58,6 +58,10 @@ An animation that starts on a hidden element never runs, because the animation c
 
 An `elemhide` exception does not stop scriptlets. `example.com#@#+js()` does.
 
+### Status in Settings
+
+Each list in use shows one status beside its switch: "Downloading", then "Preparing" until its rules are counted, then the number of rules. After a failed update the number stays, with a warning mark, because the old copy still works. "Not downloaded" in the error colour means that the list does nothing. The reason goes on a line of its own under the description.
+
 ### Cookie and consent popups
 
 Two optional lists, both off by default, in a group of their own in Settings:
