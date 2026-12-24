@@ -1,0 +1,680 @@
+# JavaScript engine: implementation plan for #1656, #1657, #1658, #1659
+
+Checked by reading the code at commit 127466197. Nothing was built or run for this plan. Sizes are counted from field layout. Every speed figure is a prediction unless it is quoted from #1534. Paths are relative to `Sources/JavaScript/`; line numbers drift after change 1.
+
+## 0. Shared decisions
+
+### 0.1 Design choices
+
+| Topic | Decision | Reason |
+|---|---|---|
+| Prototype: in the shape or the object | In the object, as `prototypeRef: Unmanaged<JSObject>?` holding +1 | Shapes then hold no script object, so `CycleCollection` never sees them. A chain walk retains nothing. |
+| Shape identity in caches | Process-unique `UInt32` ID, mirrored in the object as `shapeID` | Caches hold no references, are never cleared, and cannot match a recycled address. |
+| Running out of IDs | The counter is an `Atomic<UInt64>`. Values past `UInt32.max - 1` become 0, which means uncacheable. Prune generations use a second counter with the same rule | A wrapped ID would let an old entry read a wrong slot. |
+| Parent shape | Strong reference from child to parent. The table holds the child; the parent's transition entry is unmanaged | A child held by the host keeps its parents alive after shutdown. "No children" is then just "one reference". Release nests at most 256 small deinits. |
+| Room for `shapeID` in an 80-byte object | Drop `graphPass`. An object is in the graph if `holders[graphPosition]` is that object | A stale or foreign position fails the check, so nothing needs clearing. |
+| Slot storage | Raw `UnsafeMutablePointer<JSValue>` plus a `UInt8` size class, from change 1 on | Avoids a second rewrite in change 2. Change 1 uses malloc; change 2 adds free lists behind the same functions. |
+| Elements | Stay `[JSValue]` | The stdlib interface treats `Array` storage as always native when the element is not a class, so `ContiguousArray` gains nothing here. |
+| Accessors in slots | Two consecutive slots, getter then setter. Host accessors keep an index into a side array | Each slot is a plain `JSValue`, so collector, release and caches need one loop. |
+| Read cache layout | Own-data hit held separately (`ownShape`, `ownSlot`), then one inline general entry, then three more on demand | An own hit is one 4-byte compare and one load. |
+| Cache location | Trivial structs in memory owned by the code object. Change 1: chunked arena. Change 3: flat arrays indexed by operand | Fill and hit functions take a cache pointer, so they do not change in change 3. |
+| `object.realm` | Stored field in change 1. Change 2 moves it to `shape.realm` (strong) | Needs the shutdown rule in 0.3. |
+| Private names | `JSShapeKey` has a `.privateName` case from change 1, unused until change 4. Only names of class bodies move to slots. `JSHostSlot` values and host exception attributes stay in a dictionary in `extra` | `JSHostSlot` deletes entries (JSHostInterface.swift:335), which would turn wrappers into dictionaries. |
+| Suspended frame | One type, `JSCoroutine` | Its function is `registers[-2]`. |
+| Exception entry | One 24-byte struct with scope depth, strictness and kind | Int32 fields need no nesting limit or escape table. |
+| Leaving the loop on suspension | `execute` returns normally; the caller reads `coroutine.state` | No extra result type in the hot function. |
+| Bridge to the evaluator | `evaluate` and `evaluateCallee` in change 3, deleted in change 4 | One operation, one name. |
+| Literal shapes | Built once, in change 1, as `JSLiteralPlan`, outside the node classes | Change 3 reuses it. |
+| JSValue | Keep the enum (18 bytes, stride 24) | A 16-byte value is a separate decision after change 3, with a profile. Use `MemoryLayout<JSValue>.stride`; never write 24. |
+
+### 0.2 Work left out because a later change deletes it
+- No literal plan in the evaluator. Its sites use `reserveSlots` and `define`; change 4 compiles most of that code.
+- No retain/release work in `CompiledCalls`, `CompiledExpressions` or `CompiledStatements`. Change 1 only replaces the `site:` argument with a cache pointer and adds about 20 lines to `JSObjectLiteral`.
+- `initialRegExpProperties` and `initialMatchProperties` become fixed shapes. No template maps are kept.
+
+### 0.3 Rules for all four changes
+1. **Slot writes** go through `storeSlot`, `appendSlot` and `adoptSlots`. Change 2 adds its write barrier there only.
+2. **Lookup state** (`shape`, `proxy`, `typedArray`, `hostProperties`, `usesIntrinsicPrototype` and, until change 2, `realm`) changes only through setters that call `refreshShapeID()`. `JSRealm.register` (Realm.swift:84) and the permanent objects in `JSInterpreter.init` assign `realm`, so both are covered.
+3. **Release order:** move the old value out, store the new one, then release the old one. A release can run a chain of deinits.
+4. **Borrowed references:** no pointer into slots, elements or bindings, and no unmanaged shape (`JSLiteralPlan.shape`, `JSWriteEntry.next`), is held across `step()`, a call or an allocation. Validate the generation after the last such point, immediately before use.
+5. **Cycle reports:**
+   - Each stored strong reference is reported once.
+   - A copy-on-write container is claimed (`claimStorage()`) before its contents are reported, so it must be a `var` in its owner. This covers bound arguments, `JSFrameExtras.arguments` and async generator requests.
+   - Shapes, tables, caches and constant pools hold no script object and are not reported.
+   - Registers, scope and extras of a running frame are not reported, which makes them roots.
+6. **Realm identity survives release.** An object of a dead context keeps its old realm, so a later context cannot adopt it (comment at Realm.swift:1). From change 2, `releaseReferences()` moves the object to `realm.shapes.emptyShape()`, never to a shape without a realm.
+7. **Realm shutdown (change 2):** `shape.realm` is strong and the realm owns its shapes, which is a cycle. `releaseObjectGraph()` ends with `shapes.close()`, which drops every shape the table holds. After that `child(of:)` returns nil (the object becomes a dictionary) and `emptyShape()` creates unlisted shapes. The unmanaged child entries of a shape are not read once the table is closed.
+8. **Exotic keys:**
+   - A site whose fixed name satisfies `integerIndexedKey` (array indexes, `-0`, `NaN`, `Infinity` and other canonical numbers) never uses a name cache. Decide this once per site.
+   - An integer key may use stored names only when `kindClass` is `.ordinary` or `.function`. `shapeID != 0` does not imply that.
+9. **Thresholds** choose a representation only. No key count, depth or shape count makes an operation fail.
+10. **Tests:** `agent/test <Suite>` per step. Run `agent/test -p JavaScriptTests` (includes the pinned Test262 corpus), `-p WebTests`, `-p BrowserTests` and `-p SourceIndependenceTests` once per branch. Format touched files only.
+11. **Measurement:** three alternating release runs of base and branch on one idle Mac, `Benchmarks -f js.`, plus `agent/js-bench/compare.mjs`. Put our engine in the first column.
+
+Package API that `Sources/Web` and `WebAssemblyBindings` use keeps its signatures: `hostState`, `dateValue`, `allowsPrivateElements`, `defineLiveProperties`, `defineNamedProperties`, `defineConstant`, `JSObject()`, `JSObject(prototype:)`, `JSHostSlot`, `visitCached`, `link`. The only addition is a defaulted parameter in change 4.
+
+---
+
+## 1. #1656 Shapes and inline caches
+
+### 1.1 Data structures
+
+```swift
+// JSShape.swift (new)
+struct JSPropertyAttributes: OptionSet {          // 1 byte
+    let rawValue: UInt8
+    static let writable = Self(rawValue: 1), enumerable = Self(rawValue: 2), configurable = Self(rawValue: 4)
+    static let accessor = Self(rawValue: 8)       // slots: getter, setter; .object or .undefined
+    static let host = Self(rawValue: 16)          // slot holds .number(index into HostProperties.accessors)
+    static let lazy = Self(rawValue: 32)          // function length/name/prototype, not stored yet
+    static let plain: Self = [.writable, .enumerable, .configurable]
+}
+enum JSShapeKey: Hashable { case string(JSString), symbol(JSSymbol), privateName(JSPrivateName) }
+struct JSShapeProperty { var slot: UInt32; var sequence: Int32; var attributes: JSPropertyAttributes } // stride 12
+
+/// Shared by one lineage of shapes and append-only there, or owned by one dictionary.
+final class JSPropertyTable {
+    var keys: ContiguousArray<JSShapeKey>             // separate, so reading a property never copies a key
+    var properties: ContiguousArray<JSShapeProperty>
+    var strings: FastStringMap<JSString, Int>         // key -> index
+    var others: [JSShapeKey: Int]
+    // Dictionary mode only:
+    var freeSlots: [UInt32]; var removed: Int; var nextSequence: Int32
+    var isOrdered: Bool                               // false once a reserved sequence is filled late
+}
+
+enum JSTransition: Hashable {
+    case add(JSShapeKey, JSPropertyAttributes)
+    case configure(index: Int32, JSPropertyAttributes)  // copies the table
+    case integrity(JSIntegrity)                         // preventExtensions, seal, freeze; copies the table
+}
+enum JSKindClass: UInt8 { case ordinary, function, array, string, arguments, typedArray }
+// `ordinary` covers every other kind, which store integer keys under their decimal spelling.
+
+/// Process-wide. Returns 0 after the last 32-bit value. 0 and .max are never issued.
+enum JSShapeIDs { static func next() -> UInt32; static func nextGeneration() -> UInt32 }
+
+final class JSShape {
+    fileprivate(set) var id: UInt32                   // 0: caches must not use it
+    let table: JSPropertyTable
+    private(set) var count: UInt32                    // visible entries of `table`
+    private(set) var slotCount: UInt32
+    struct Flags: OptionSet { let rawValue: UInt16 }  // dictionary, nonExtensible, mayHoldIndexKeys,
+    var flags: Flags                                  // hasSymbols, hasPrivateNames, hasLazy,
+                                                      // absenceObserved, allPlain, isDetachedRoot
+    let kindClass: JSKindClass
+    let depth: UInt16
+    var observations: UInt8                           // dictionary IDs issued, stops at 255
+    var quietLookups: UInt8                           // uncached lookups since the last change, stops at 255
+    let parent: JSShape?                              // strong
+    let transition: JSTransition?
+    fileprivate var childCount: UInt32                // only for the 64-children threshold
+    fileprivate var lastChild: Unmanaged<JSShape>?
+    fileprivate var children: JSShapeChildren?        // allocated for the second child
+    func index(of key: JSShapeKey) -> Int?            // one probe, then `index < count`
+    func index(packed: PackedASCII) -> Int?
+}
+final class JSShapeChildren {
+    var plainAdds: FastStringMap<JSString, JSShapeRef>
+    var others: [JSTransition: Unmanaged<JSShape>]
+}
+
+final class JSShapeTable {                            // JSRealm.shapes
+    private var all: [JSShape]                        // strong; a parent precedes its children
+    private(set) var isOpen: Bool
+    let generation: UnsafeMutablePointer<UInt32>      // a fresh process-wide value after each prune that frees
+    func root(_: JSKindClass) -> JSShape
+    let functionRoot, constructorRoot: JSShape        // lazy length, name[, prototype] at 0...2
+    lazy var iteratorResult, matchResult, regExp: JSShape
+    func child(of: JSShape, _: JSTransition) -> JSShape?   // nil: switch to a dictionary
+    func makeDictionary(from: JSShape) -> JSShape
+    func prune()
+    /// id 0, for objects without a realm. Shared by all threads and never written.
+    nonisolated(unsafe) static let detachedRoots: [JSShape]
+}
+
+// SlotBuffer.swift (new)
+enum JSSlotBuffer {                                   // classes 2,3,4,6,8,12,16, then growth by 1.5
+    static func sizeClass(for count: Int) -> UInt8    // 0 = no buffer
+    static func capacity(of: UInt8) -> Int
+    static func allocate(_: UInt8) -> UnsafeMutablePointer<JSValue>
+    static func free(_: UnsafeMutablePointer<JSValue>, _: UInt8)
+}
+
+// JSObject: removes storage, symbolStorage, baseShapeID, nextSequence, lazyFunctionBits,
+// lazyFunctionSequenceBase, extensible, supportsPackedLookup. `kind` becomes immutable (no caller sets it).
+private(set) var shape: JSShape
+private(set) var slots: UnsafeMutablePointer<JSValue>?
+private(set) var slotClass: UInt8
+private(set) var shapeID: UInt32                      // shape.id, or 0 when the object is uncacheable
+private(set) var prototypeRef: Unmanaged<JSObject>?   // +1; `prototype` becomes computed
+
+/// Fixed names come from source code or the engine. Data names come from computed keys or parsed data.
+enum JSKeyOrigin { case fixed, data }
+
+extension JSObject {                                  // the only access to stored properties
+    func storedProperty(_: JSPropertyKey) -> JSProperty?
+    func storedData(packed: PackedASCII) -> JSValue?
+    func storeData(_: JSPropertyKey, packed: PackedASCII?, _: JSValue, origin: JSKeyOrigin) -> Bool
+    func setStored(_: JSPropertyKey, _: JSProperty, sequence: Int32?, origin: JSKeyOrigin)
+    func removeStored(_: JSPropertyKey)
+    func forEachStored(_: (JSPropertyKey, JSProperty) throws -> Void) rethrows  // no private names
+    var hasStoredNames: Bool { get }                  // string keys only, as `storage.isEmpty` tests today
+    var hasStoredSymbols: Bool { get }
+    var mayHoldIndexKeys: Bool { get }
+    var storesIntegerNames: Bool { get }              // kindClass is .ordinary or .function
+    func reserveSlots(_: Int); func useDictionaryProperties()
+    func observedShapeID(absence: Bool) -> UInt32?    // nil: do not cache
+    func storeSlot(_: Int, _: JSValue)
+    func appendSlot(_: JSValue, moving next: JSShape)
+    func adoptSlots(_: UnsafeMutablePointer<JSValue>, _ sizeClass: UInt8, shape: JSShape)
+}
+
+// PropertyCache.swift (new). Trivial types.
+struct JSReadEntry {                                  // size 30, stride 32
+    enum Kind: UInt8 { case none, data, getter, absent }   // `data` covers depth 0 and inherited
+    var receiver: UInt32 = .max; var slot: UInt32 = 0
+    var hops: (UInt32, UInt32, UInt32, UInt32, UInt32) = (0, 0, 0, 0, 0)
+    var kind = Kind.none; var depth: UInt8 = 0
+}
+struct JSReadCache {                                  // stride 48
+    var ownShape: UInt32 = .max; var ownSlot: UInt32 = 0
+    var more: UnsafeMutablePointer<JSReadEntry>?      // three further ways, allocated when needed
+    var first = JSReadEntry()
+    var count: UInt8 = 0; var misses: UInt8 = 0       // when full, `misses` wrapping to 0 empties the ways
+}
+struct JSWriteEntry {
+    enum Kind: UInt8 { case none, ownData, add, setter }
+    var next: Unmanaged<JSShape>?                     // usable only if `generation` matches
+    var receiver: UInt32 = .max; var slot: UInt32 = 0; var generation: UInt32 = 0
+    var hops: (UInt32, UInt32, UInt32, UInt32, UInt32) = (0, 0, 0, 0, 0)
+    var kind = Kind.none; var depth: UInt8 = 0        // top bit: the chain must end after the last hop
+}
+struct JSWriteCache {
+    var ownShape: UInt32 = .max; var ownSlot: UInt32 = 0
+    var more: UnsafeMutablePointer<JSWriteEntry>?; var first = JSWriteEntry()
+    var count: UInt8 = 0; var misses: UInt8 = 0
+}
+struct JSLookupCache {                                // per interpreter: evaluator and megamorphic sites
+    struct Line { var key: PackedASCII; var entry: JSReadEntry }   // stride 56
+    let lines: UnsafeMutablePointer<Line>             // 512 lines, 28 KB, about today's size
+}
+final class JSPropertyCaches { /* chunked arena owned by JSCompiledFunction; deleted in change 3 */ }
+
+// LiteralPlan.swift (new). Survives change 3.
+struct JSLiteralPlan {                                // fixed, distinct, non-index keys, no __proto__,
+    let keys: [JSString]                              // only .value properties
+    var shape: Unmanaged<JSShape>?; var generation: UInt32
+}
+```
+
+### 1.2 Behaviour
+- **Transitions:** adding at the tip appends to the shared table. Adding at a branch copies the visible prefix once. Deleting the last-added key returns to the parent.
+- **Dictionary mode** starts in any of these cases:
+  - another key is deleted
+  - the 129th named key, or an index key at 16 or more entries
+  - a key of origin `.data` at 32 or more, or added to a shape that has 64 or more children and none for this key
+  - depth above 256
+  - the object has no realm, or the realm's table is closed
+  - `useDictionaryProperties()` is called: permanent objects, `makeConstructor`, host interface prototypes, objects with lazy schemas, the global object
+- **Origin `.data`:** computed member writes, `JSON.parse` (Intrinsics+JSON.swift:99), `Object.fromEntries`, grouping, object spread and rest, structured clone, keyed iterator helpers. An array of records with equal keys still shares shapes through `lastChild`.
+- **Dictionary IDs** are issued only when a cache wants to fill.
+  - Delete, reconfigure and integrity change reset the ID. An add resets it only if absence was observed. A value write never does.
+  - A new ID needs `quietLookups >= observations`. The first is immediate. A dictionary that keeps changing waits up to 255 lookups per ID, and one that settles becomes cacheable again. This matters for the global object, which changes often while a page loads.
+- **Uncacheable (`shapeID` 0):** proxy, `hostProperties.value != nil`, `usesIntrinsicPrototype`, no realm, or no IDs left. A lazy host schema alone is cacheable: materialize the key first, and never cache absence of an unresolved lazy key.
+- **Inherited hit:** walk the live chain comparing `shapeID` with `hops`, then read the holder's current slot. `absent` and `add` also check that the chain still ends there. Five hops is a cache size; deeper chains take the general path.
+- **`length` when filling:** refuse the entry if the receiver or any hop has `kindClass` `.array` or `.string`. Their `length` is computed in `ownProperty` (Object.swift:1251-1267), not stored. `Array.prototype` and `String.prototype` are such objects (Interpreter.swift:261-262), so `Object.create([])` is affected.
+- **`add` entries** also need `object.realm === realm` when filled, and a table generation other than 0.
+- **Arguments, string and typed-array objects** are cacheable by non-numeric name only.
+- **Full caches:** a full cache goes through `JSLookupCache`. Every 256 misses its ways are emptied and filled again. Without that, shapes that a prune frees and the script rebuilds under new IDs would leave a site megamorphic for good.
+- **`prune()`** walks `all` backwards and drops shapes that only the table references. It removes the shape from its parent's transitions first, and shortens a shared table when it drops its tip. It runs after a cycle pass and when shapes created reach `max(4096, live)`. The generation is a process-unique number, so code run by another realm's interpreter never matches a dead pointer.
+
+### 1.3 Steps
+
+1. **Put stored-property access behind methods.**
+   - Files: Object, Interpreter, Intrinsics, Intrinsics+RegExp, Intrinsics+Collections, Evaluator, CompiledExpressions, CompiledVariables, ValueInspection, Inspection, Realm, CycleCollection, `JavaScriptTests.swift`.
+   - Implement the extension over the current maps and make `storage` and `symbolStorage` private. `setIntegrity` keeps one `step()` per string key (Intrinsics.swift:655).
+   - `isPlainArray` and `list(fromArrayLike:)` use `!hasStoredNames`. Symbols do not make an array non-plain today.
+   - Check: JavaScriptTests; `rg` finds no direct use outside Object, ObjectRelease and CycleCollection.
+2. **Add `JSShapeIDs`, `JSShape`, `JSPropertyTable`, `JSShapeTable` and `JSSlotBuffer`, unused.** New `ShapeTests.swift`.
+   - Check: same key order gives the same shape; a branch does not see its sibling's keys; one prune frees a chain of 200; a held shape keeps its ancestors, also after `close()`; re-adding a pruned key copies no table; an exhausted counter gives 0 and refuses fills (inject the start value); a detached root stays unwritten when two threads create objects without a realm.
+3. **Switch `JSObject` to shape plus slots.** The large step.
+   - Files: Object, ObjectRelease, CycleCollection, Realm, Interpreter, JSHostInterface, Intrinsics, Intrinsics+RegExp, CompiledVariables.
+   - Port `ownProperty`, `defineOwn`, `removeOwn`, `setArrayLength`, `sparsify`, `ownStringKeys`, lazy materialization, `releaseReferences`, `adopt` and `visitReferences`.
+   - `register` swaps an empty detached root for the realm root and calls `refreshShapeID()`.
+   - `JSRelease` entries that hold a raw buffer need an explicit destroy.
+   - `fastGetElement`, `fastPutElement` and `getNamed` (Interpreter.swift:998, 1032, 807, 870, 924) replace `supportsPackedLookup` by a test for host storage plus `storesIntegerNames` where the key is an integer. A mapped arguments object stores a stale value, and the live one is in `parameterScope`.
+   - In `appendsPlainly`, replace only the `IndexFreeStorage` comparison by `!mayHoldIndexKeys` on both prototypes. Keep its other tests: `arrayPrototype.elements` empty, the prototype links, extensibility, no host properties. `Array.prototype[3] = x` lives in `elements`, not in a shape.
+   - The old member cache keeps working in this commit.
+   - Check: JavaScriptTests, WebTests, SourceIndependenceTests. New tests: key order across names, symbols, lazy names and deletes; accessor to data and back; a cycle through an accessor pair is freed; a 50,000-link chain releases; `arguments[0]` mirrors its parameter both ways; `push` after `Array.prototype[n]` is a setter. Bytes for `{a,b,c}` below 745.
+4. **Shape-keyed read caches and globals.**
+   - Files: PropertyCache, CompiledExpressions, CompiledCalls, CompiledPatterns, CompiledVariables, CompiledFunction, FunctionCompiler, Interpreter, Evaluator, Object, Intrinsics, Intrinsics+RegExp.
+   - Add `readNamed(object:name:cache:receiver:)`, `fillRead` and a miss counter. String and number bases look up with the prototype as receiver object.
+   - Globals use `(globalObject.shapeID, slot)`, presence only.
+   - Move `pristineArray`, RegExp `canMatch` and the `prototype` lookup of `new` to remembered `(shapeID, slot)`. The value is still compared.
+   - The evaluator calls `getNamed(base, name, packed:)` through `JSLookupCache`.
+   - Delete `MemberICEntry`, `ownEpochs`, `memberStructEpoch`, `protoHolderMask`, `currentNodeRaw`, every `invalidate*`, `clearMemberCache`, `inheritedArrayMethod` and `inheritedPrimitiveMember`.
+   - Check: 1,000 objects of one shape at one site give at most 2 misses, for own, inherited and getter reads. After warming a site, test:
+     - shadowing, delete, redefinition as accessor, a changed prototype value
+     - `setPrototypeOf` in the middle of the chain, a key added to `Object.prototype` after an absent read
+     - `length` on `{}` then `[]`, on `Object.create([])` and on `Object.create(new String("ab"))`
+     - a host object read before and after `setGlobal`
+     - a site that stays cached after ten forced prunes, and a global read that is cached again after 300 changes to the global object
+5. **Write and transition caches.** `createDataProperty` calls `child(of:)` directly, with an origin. The slow path stays out of line.
+   - Check: a setter or read-only property added to a prototype after a warm add; frozen receiver; `preventExtensions` between adds; add after a prune; strict write of `length` through `Object.create([])` when the array's length is read-only; a warm add on an object of another realm; strict TypeError text unchanged.
+6. **Preallocation.**
+   - `JSObjectLiteral` fills an exact buffer, then creates the object. The shape is read from the plan after the last operand, because operands can run a cycle pass or rewrite the plan. If the generation changed, rebuild the plan and keep the buffer.
+   - On a throw, destroy the filled prefix. Values in a local buffer count as roots during a cycle pass. Set `homeObject` of methods after creation.
+   - `JSFunctionNode.instanceSlots: UInt8` is a capacity hint for `construct`.
+   - Iterator results, match results and `lastIndex` use fixed shapes.
+   - Check: throw in mid-literal, recursive literal, a cycle pass and prune forced inside an operand, duplicate names, `__proto__`.
+7. **Clean up and measure.** Delete the `JSProperty` extension of `FastStringMap` and its tests; scopes keep `FastStringMap`. Optional commit, only with a measured gain: `copyDataProperties` into an empty object reuses the source's shape if it is `allPlain`, of ordinary kind, extensible, not a dictionary and of the same realm.
+
+### 1.4 Invariants
+- `slots[0..<shape.slotCount]` are initialized whenever `slots != nil`. If `slots` is nil, `slotCount` is 0 or every entry is lazy.
+- A shared shape and its visible prefix never change. One object owns each dictionary shape.
+- A detached root is never observed, never gets children and is never written.
+- `shapeID` is 0 or `shape.id`. Debug builds assert on every cache hit that the key still sits at that slot.
+- Caches store locations, never values.
+- Shape tables change only on the script thread. A deinit on another thread only releases its reference.
+- `step()` is charged at the same places as before.
+
+### 1.5 Measure
+- `js.property-lookup`, `js.vec3-methods`, `js.construct-fields`. Add neutral benchmarks for one site over many objects, for an inherited host getter, and for a large `JSON.parse` in two forms: records with equal keys, and maps with distinct keys. The existing lookup benchmark reads only eight objects.
+- Bytes for `{a,b,c}`, startup time of a context. On a script-heavy page: live shape count, misses, shapes rebuilt after a prune, and IDs used per minute.
+- The numbers 16, 32, 64, 128 and 255 are starting values. Change them only from these measurements.
+
+---
+
+## 2. #1657 Objects, functions, scopes, reference counting
+
+### 2.1 Data structures
+
+```swift
+public class JSObject {                               // not open; every member `final`
+    struct Flags: OptionSet { let rawValue: UInt16 }  // lengthWritable, registered, holdsObjects, callable,
+                                                      // constructsProxy, isFunctionObject, htmlDDA,
+                                                      // usesIntrinsicPrototype, refusesPrivateElements,
+                                                      // weakCollectionIsSet, permanent
+    private final var storedKind: Kind                            // 16  1
+    final var slotClass: UInt8                                    // 17  1
+    final var flags: Flags                                        // 18  2
+    private(set) final var shapeID: UInt32                        // 20  4
+    private final var storedLength: UInt32                        // 24  4
+    final var graphPosition: Int32                                // 28  4
+    private(set) final var shape: JSShape                         // 32  8  strong
+    private(set) final var prototypeRef: Unmanaged<JSObject>?     // 40  8  +1
+    private(set) final var slots: UnsafeMutablePointer<JSValue>?  // 48  8
+    private final var storedElements: [JSValue]                   // 56  8
+    private(set) final var builtin: BuiltinSlots?                 // 64  8  adds regExp, typedArray, proxy
+    final var extra: JSObjectExtra?                               // 72  8
+}                                                                 // 80 bytes; today 384
+
+final class JSObjectExtra {                           // private to one object and reported by it
+    var hostProperties: JSObject.HostProperties?; var hostState: AnyObject?
+    var primitive: JSValue?; var dateValue: Double?
+    var hostSlots: [JSPrivateName: JSValue] = [:]     // JSHostSlot and host exception attributes
+    var privateElements: [JSPrivateName: JSProperty] = [:]        // class names, until change 4
+    var parameterScope: JSScope?; var mappedParameters: [Int: String] = [:]
+    var homeObject: JSObject?; var functionName: JSString?; var nativeError: JSObject.NativeError?
+}
+
+final class JSFunction: JSObject {                    // 112 bytes, one allocation per closure
+    final var node: JSFunctionNode?; final var closure: JSScope?  // closure is always registered
+    final var native: JSNativeFunction?               // builtin, bound, host
+    final var forwarding: Forwarding; final var builtinLength: UInt16
+}
+final class JSNativeFunction {
+    enum Target { case builtin(JSBuiltinBody, constructs: Bool, initialName: String), host(String),
+                  bound(JSObject, this: JSValue) }
+    let target: Target
+    var boundArguments: [JSValue]                     // `var`: the pass claims it before reporting
+    var captures: (any JSReferenceHolder)?
+}
+
+extension JSObject {
+    final var realm: JSRealm? { shape.realm }         // JSShape gains `private(set) var realm: JSRealm?`,
+                                                      // reassigned only when a dictionary is adopted
+    @inline(__always) final func noteStored(_ value: JSValue) {
+        if case .object = value, !flags.contains(.holdsObjects) { beginHoldingObjects() }
+    }
+}
+
+final class JSThreadHeap {                            // replaces JSRelease.Queue; same pthread key and fallback
+    var draining: Bool
+    var pendingObjects, pendingScopes: /* growable stack of Unmanaged, +1 each */
+    var pendingExtras: [JSObjectExtra]; var pendingBuiltins: [JSObject.BuiltinSlots]
+    var freeSlots: /* one intrusive list per small size class */
+}
+
+struct JSScope.Binding { var value: JSValue; var flags: BindingFlags }   // 48 -> 24 bytes; value at offset 0
+final class JSScope {                                 // about 96 bytes, one malloc; no separate header
+    // flags, scopeDepth, graphPosition, parent, varScopeRaw, layoutID, fixedLayout, fixedValues,
+    // bindings, activation: JSActivation?, extra: JSScopeExtra?
+}
+final class JSActivation { var thisValue: JSValue?; var function, newTarget: JSObject? }
+// JSScopeExtra: object, resources, importMeta, dynamicImportReferrer, privateNames, imports
+```
+
+- **Cycle graph:** `holders` becomes `ContiguousArray<Unmanaged<AnyObject>>` plus a tag byte and a region number per holder. An object or scope is a member if `position < count` and `holders[position]` is that object.
+  - Enrolling takes +1 (`passRetained`), also for the calibration scope, which nothing else owns. That +1 is part of the baseline every count is compared with.
+  - The pass reads `holders` after it has released garbage: the weak entries (CycleCollection.swift:334-339) and `survivors` (Realm.swift:215). So release all +1 only after `restore` has run for every realm.
+  - Every retain count is read through one code path, whatever the tag.
+- **Region of a holder:** an object's own realm decides it. A record or scope found during the visit takes the region of the holder that reported it, as now. The hold and the host cache of a holder follow from its region, not from a position range.
+- **Lazy registration:** plain objects, arrays and user functions enter the registry when they first store an object in slots or elements. Everything else registers at birth, or when it gains a builtin or extra record. Every cycle still contains a registered holder, because prototype chains are acyclic and closure scopes are always registered.
+- **Lazy `prototype` of functions:** the base depends on the node and on the interpreter's generator prototypes (Interpreter.swift:2075-2079), which `ownProperty` cannot reach. The realm therefore keeps `unowned(unsafe)` references to `Object.prototype` and both generator prototypes, set by the interpreter and cleared at shutdown. After shutdown an unmaterialized `prototype` reads as absent.
+
+### 2.2 Steps
+
+1. **Record the baseline.** Instructions and bytes for `{}`, `{x:1}`, `{a,b,c}`, `[i,i+1]`, a closure, and a literal with one method. Add neutral benchmarks for array literals and closures. The 6,000 instructions in #1534 could not be explained from the code, so record the real number first.
+2. **Set `homeObject` and `scope.function` only for `node.usesFunctionObject`.**
+   - Files: ListEvaluation:223, Classes:208 and 248, CompiledFunction:504, Interpreter:2349, 2479 and 2536.
+   - Keep `usesArguments` and `derivedConstructor` where they are tested now. Class field and static block functions do run `finishDeclarations` (Parser+Declarations:322). Default constructors do not, but have no body.
+   - Check: a literal with a method is freed without a cycle pass.
+3. **Shrink `Binding` to 24 bytes.** Import targets move to a per-scope dictionary, claimed and reported once per entry. Files: Object, FastStringMap, Module, CycleCollection.
+4. **`JSObjectExtra`, `Flags`, three more `BuiltinSlots` cases.** Old names stay as computed members, so other modules do not change. Setters for proxy, typed array and host properties call `refreshShapeID()`. `JSHostSlot` and the attributes of host exceptions (JavaScript.swift:738, 758) move to `hostSlots`; `privateGet` and `hostString` (ValueInspection.swift:131) read there too.
+   - Check: JavaScriptTests, one full `swift build --build-tests`, WebTests.
+5. **`JSFunction` and `JSNativeFunction`.** The class of an object is fixed at allocation, so every place that assigns `callable` later must decide first:
+   - `makeFunction` (Interpreter.swift:2073), `makeBuiltin` (Intrinsics.swift:13), `bind` (Intrinsics.swift:791) and `setHostFunction` (JavaScript.swift:685) use a `JSFunction` initializer.
+   - `functionPrototype` (Interpreter.swift:256) is allocated as `JSFunction`; its native part is installed later (Intrinsics.swift:176).
+   - `JSObject(hostFunction:)` (Object.swift:977) becomes a factory. Only Object.swift calls it.
+   - `makeProxy` (Intrinsics+Proxy.swift:400) stays a plain `JSObject`. Two flags hold what `.proxy(constructs:)` says today.
+   - `callable` stays as a computed view for slow paths. `construct` and `define` read `node` and `closure` directly, so they stop copying the enum payload.
+   - Check: Function, Proxy, bind and Reflect parts of Test262. A cycle through a bound argument is freed. A forced pass during the operands of a call to a bound function leaves its arguments intact. Disassembly shows no vtable call on `JSObject` members.
+6. **80-byte layout.** Realm from the shape with the shutdown rule in 0.3, `UInt32` length, graph membership by position.
+   - Check: realm tests; a stale object of an invalidated context is rejected by a new one; a host object made before `setGlobal` changes from the detached root to its realm's root.
+7. **`JSThreadHeap` and the `holdsObjects` flag.** `noteStored` goes into the three slot writers, element writers and `makeArray`, and only sets the flag here.
+   - A deinit frees in place if the flag is clear, there are no records, and the prototype is nil, permanent or not uniquely referenced. `JSFunction.closure` and `JSScope.parent` follow the same rule. Today's deinit has the prototype test too (Object.swift:946).
+   - Otherwise only uniquely referenced children go on the stack, the prototype and the closure included.
+   - Check: the six 50,000-link tests (JavaScriptTests, "releasing a long chain") on a small stack, including `Object.create(chain)` with empty objects, and a chain of closures. A debug assertion checks that no object value exists when the flag is clear.
+8. **Cheaper registry and pass.** Raw registry storage, a recent window for scopes, tagged holders with the ownership rule in 2.1, region numbers, no `as?` casts.
+   - Check: a pass that frees a WeakMap key together with its map, under `MallocScribble=1`.
+9. **Lazy registration.**
+   - `beginHoldingObjects` registers.
+   - `visit`, `visitCached`, `link` and the key of `visit(_:heldFor:)` enroll an unregistered object if its realm is in the pass. `link` needs this for safety: a dropped link would let the pass free a live object. `visit` needs it because the object can hold a registered one through its prototype.
+   - Cache eviction covers every holder with the cached mark, not only registered ranges, and asks the cache of the holder's region. Host caches do hold plain objects without records.
+   - Collect when registrations plus a quarter of allocations reach the interval.
+   - Shutdown empties registered objects only. State this in the comment of `releaseObjectGraph`: an object that never held another object can keep its primitive properties. `makeFunction` closures are emptied through their scopes.
+   - Check: cycles through an element, setter, symbol key, own property of a closure, WeakMap key, static class field, and through a prototype whose instance is unregistered. An unregistered cached object of a held realm: not returned by the cache after it is freed, and no root while the hold is unreachable. A host-held `{a: 1}` after `invalidate()`: read, delete, write, then `setGlobal` in a new context. Then JavaScriptTests and WebTests with an interval of 64 and `MallocScribble=1`.
+10. **Per-thread free lists for small slot buffers.** Keep only if `js.object-churn` gains at least 3%.
+11. **One-allocation scopes with shared names.** `reference`, `record(of:)`, `layoutID(of:)`, `fixedBinding`, `install`, `copyBindings(of:)` and `recycleScopeIfUnregistered` keep their meaning, because change 3 depends on them. Records borrow their keys from the layout until a name is added or removed. Do not polish `JSEnvironmentName` beyond compiling.
+    - Check: eval and `with` parts of Test262, generator tests, closure size at most 350 bytes. Drop the step if `js.captured-variables` or `js.tree-visitor` does not gain.
+12. **No own-name scope when a named function expression does not use its name.** Drop it if `js.parse-expressions` slows.
+13. **Measure and hand off.**
+
+### 2.3 Invariants
+- `holdsObjects` is sticky and set before the first object is stored.
+- An object with a builtin or extra record is registered.
+- `extra`, `native` and `activation` are reported by their owner, not as shared holders.
+- Retain counts are read after all enrollment. No registry, window or local array still holds a holder then, except the one +1 of the graph.
+- Free lists are reached only through the current thread's heap. Registries change only on the script thread.
+- `length`, `name` and `prototype` of a function enumerate first, in that order, even when materialized late.
+- Objects now die at refcount zero. Any code that borrows an object must have an owner in a register, slot or callee.
+
+### 2.4 Measure
+- `{}` at most 192 bytes (80 expected), `js.object-churn`, `js.construct-fields`, `js.tree-visitor`, `js.collect-cycles`, peak memory of the churn workload.
+- Host wrappers now need two allocations, so check memory on a DOM-heavy page.
+
+---
+
+## 3. #1658 Flat bytecode
+
+### 3.1 Data structures
+
+```swift
+// Bytecode.swift. Words are Int32. Word 0: opcode in the low byte, flags above. One word per operand.
+// Register operands are byte offsets scaled by the assembler. Jumps are word distances from the instruction.
+enum JSOpcode: UInt8 { /* 3.2 */ }                    // exhaustive switch without a default case;
+                                                      // decoded with unsafeBitCast, checked by the debug verifier
+enum JSCodeKind: UInt8 { case function, derivedConstructor, asyncFunction, generator, asyncGenerator, script, module }
+
+final class JSBytecode {                              // owned by JSFunctionNode
+    let words: UnsafeMutablePointer<Int32>
+    let constants: UnsafeMutablePointer<JSValue>      // primitives only, never objects
+    let readCaches: UnsafeMutablePointer<JSReadCache>
+    let writeCaches: UnsafeMutablePointer<JSWriteCache>
+    let environmentCaches: UnsafeMutablePointer<JSEnvironmentCache>
+    let registerCount, parameterCount, entryCost: Int32
+    let flags: Flags                                  // strict, arrow, needsReceiver, needsArguments, hasEnvironment
+    let kind: JSCodeKind
+    // Cold: name, environment, handlers, positions, sites, names, switches, jumpTables, blocks,
+    //       functions, regExps, literals: [JSLiteralPlan], evaluated, callee texts
+}
+struct JSExceptionHandler {                           // 24 bytes, innermost first
+    enum Kind: UInt8 { case `catch`, finally, close }
+    var start, end, target, valueRegister, scopeDepth: Int32
+    var kind: Kind; var strict: Bool
+}
+struct JSPositionEntry { var word: Int32; var site: Int32 }
+
+struct JSEnvironmentCache {                           // trivial form of JSEnvironmentName.Cache
+    var fixedStart, startLayout, targetLayout, generalLayout: UnsafeMutableRawPointer?
+    var epoch, generalEpoch: UInt64
+    var distance, slot, name: Int32
+    var globalShape, globalSlot: UInt32
+}
+
+// Frame.swift
+struct JSFrame {                                      // plain memory, stride 104
+    var registers: UnsafeMutablePointer<JSValue>      // [-2] function, [-1] this, parameters, locals, temporaries
+    var pc: UnsafePointer<Int32>                      // start of the running instruction
+    var constants: UnsafePointer<JSValue>
+    var readCaches: UnsafeMutablePointer<JSReadCache>
+    var code: Unmanaged<JSBytecode>
+    var scope: UnsafeMutableRawPointer                // JSScope.reference
+    var caller: JSFramePointer?
+    var top: UnsafeMutablePointer<JSValue>            // first free slot of the region
+    var result: UnsafeMutablePointer<JSValue>?        // in the caller; nil discards
+    var extras: Unmanaged<JSFrameExtras>?             // +1
+    var coroutine: Unmanaged<JSCoroutine>?            // change 4; the resumer holds it
+    var sourceDepth, scopeDepth: Int32
+    var resumeWords: UInt8
+    var flags: Flags                                  // entry, construct, callerStrict, heapRegisters
+}
+/// What a `finally` that is running has to rethrow, beside the value in its register.
+struct JSPendingError {
+    let register: Int32
+    let failure: (any Error)?                         // nil for JSThrow, which is rebuilt from the register
+    let frames: [JSSourceFrame]
+}
+final class JSFrameExtras {
+    var arguments: [JSValue] = []; var newTarget: JSObject?
+    var position: JSSourcePosition?                   // of evaluated syntax now running
+    var pendingErrors: [JSPendingError] = []
+}
+struct JSFrameStack { /* one mmap region for registers, one for frames; never moves */ }
+
+extension JSInterpreter {
+    func runCode(_: JSBytecode, node: JSFunctionNode, closure: JSScope, function: JSObject?, this: JSValue,
+                 _ arguments: [JSValue], newTarget: JSObject?) throws -> JSValue
+    @inline(never) func execute(from entry: JSFramePointer) throws -> JSValue
+}
+```
+
+**Region sizes.** `maximumCallDepth` defaults to `.max`, and today only the native stack ends runaway recursion. Heap frames remove that end, so the regions raise the RangeError. State this at the constants.
+- Reserve address space only: 512 MiB for registers and 16 MiB for frames (about 161,000 calls). Untouched pages cost no memory.
+- Today a frame that does not fit the 32,768-value stack gets its own allocation, so only the native stack limits depth: 14,335 calls whatever the register count. A 1,000-register function needs 344 MB at that depth, which 512 MiB covers.
+- Give pages back with `madvise` when idle after heavy use.
+
+### 3.2 Instruction groups
+- **Moves:** constants, `undefined`, `null`, `true`, `false`, `move`, `take`, uninitialized and constant-assignment errors.
+- **Environment:** get, set, init and update through a cache; `resolveEnv` and `setEnvResolved`; `pushScope`, `popScope`, `copyScope`; function hoisting.
+- **Arithmetic and comparison:** register and number-constant forms.
+- **Branches:** compare-and-branch in both forms; a negated branch negates the result, never the operator (NaN). `loop distance cost`.
+- **Switch:** integer table, constant dictionary, or strict-equality chain.
+- **Members:** `getNamed`, `getThisNamed`, `getLength`, `setNamed`, elements, `getMethod`, private access, delete, `toPropertyKey`.
+- **Calls:** `call`, `callVoid`, `callMethod`, spread, `callApplyElements`, `matchPattern`, `construct`, `return`.
+- **Literals:** `newObject`, `newObjectFromPlan`, `defineField`, computed fields, accessors, object spread, arrays, functions, RegExp, templates.
+- **Iteration and patterns:** `getIterator`, `iteratorNext`, value, rest, three close forms, `forInStart`, `forInNext`.
+- **Exceptions:** `throw`, `rethrow`, `setCompletion`, `endFinally`.
+- **Bridge (removed in change 4):** `evaluate`, `evaluateCallee`.
+
+`callMethod` reads the callee before the arguments, so emit it only when every argument is a constant or register. Otherwise emit `getMethod`, arguments, `call`.
+
+### 3.3 Rules for the loop and calls
+- **`execute` locals:** pc, registers, frame, state, constants, caches. No `JSValue` local, existential, array or `defer`. Tag tests go through pointers. Copies of values that can hold references, error construction and class calls live in `@inline(never)` helpers that take register pointers and return `Void`, `Bool` or a raw pointer.
+- **Calls:** the caller's window is the start of the callee's registers. The callee's slot -2 keeps function, node, code and closure alive. Every slot of a live frame is initialized. A return leaves the caller's part of the window `.undefined`.
+- **Native re-entry** remains for getters, conversions, callbacks of built-ins, proxies and class constructors with fields.
+- **Native stack:** `enter` compares the address of its on-stack frame with the limit today (CompiledFunction.swift:381-385). Heap frames have no such address. Check the stack explicitly at each `runCode` entry and before each native call from `execute`, after the arguments are evaluated, which is where today's checks are. The check in `step()` stays.
+- **Exceptions:** helpers throw Swift errors and one `catch` calls the unwinder. `catchValue` runs at most once per error; nil means no catch, finally or close runs. The unwinder carries the original error with its value through all frames of one `execute`. An unhandled error leaves as the original Swift error, because `hostError(for:)` and redaction depend on its type (Interpreter.swift:513).
+- **Finally:** compiled once. Registers `(kind, value)` are adjacent, value second. Kinds: 0 normal, 1 throw, 2 return, 3+n jump target n. Kind 1 has an entry in `pendingErrors`. `endFinally` rethrows its failure, or `JSThrow` with the register's value. Any other exit from the finally block drops the entry. A catchable error other than `JSThrow` holds no script object, so the pass needs no report for it.
+- **Operands in place:** if a later sibling assigns a register name, move it to a temporary first. Unknown syntax counts as assigning everything.
+- **Steps:** entry charges 1 plus unconditional statements, a back edge charges 1 plus the loop's statements, and each call or construct charges 2.
+  - Charge before the group has any effect. If `remaining < cost`, throw the budget error without running the group.
+  - Run the periodic guards if the charge crosses a multiple of 64, and the interruption test if it crosses a multiple of 256.
+- **Cycle passes** run only in a charge or in a built-in that calls `step()`.
+
+### 3.4 Steps
+
+1. **Extract reusable parts.** `ValueStorage.swift` (register pointer helpers), `EnvironmentCache.swift` (struct plus functions; `JSEnvironmentName` becomes a thin owner), slow arithmetic on register pointers, `readElement` and `writeElement`. No behaviour change.
+2. **Instruction set, assembler, disassembler, debug verifier.** One table drives all three. The verifier rejects words that are not opcodes. New `BytecodeTests.swift`.
+3. **Frame stack.** Replace `JSRegisterStack`. The tree path reserves there too, so both engines can call each other. `JSFrame` keeps `site` during the transition. Add the explicit native stack checks.
+4. **Straight-line code, locals, loops.** `BytecodeCompiler.swift`, `Execute.swift`, `ExecuteSlowPaths.swift`. Unsupported syntax falls back to the tree compiler.
+   - Add a debug setting that turns the bytecode compiler off. Run JavaScriptTests with it on and off in steps 4 to 8, so that no result depends on which engine took a function.
+   - Read the release assembly of `execute` once: jump table present, no range check or trap branch for the opcode, no `swift_retain` in hot cases, native frame size noted.
+   - Change step charging in one commit of its own, for the tree path too if its totals differ. Tests with small budgets: `JavaScriptTests.swift:117, 946, 1007, 1173, 1248`, `LanguageSemanticsTests.swift:877, 901`, and in WebTests `ScriptWebAssemblyTests.swift:113`, `URLTests.swift:239`, `DedicatedWorkerRuntimeTests.swift:116`. Explain each new total.
+   - **Decision point:** if `js.sum` is not clearly faster, stop and fix the loop before adding opcodes.
+5. **Members, elements, literals.** Reuses change 1's caches and `JSLiteralPlan` unchanged. Every put goes through the slot writers, which contain the barrier.
+6. **Environments, closures, per-iteration copies.** The frame owns one reference to its current scope exactly while `scopeDepth > 0`.
+7. **Calls and construct without native recursion.**
+   - Forwarded calls move the window. The called bound function stays in its register while its argument list is copied. Built-ins use the pooled argument list.
+   - `nestedEvaluationOnSmallStack` (JavaScriptTests:692) expects a RangeError from 1,000 nested calls, which now succeed. Make it recurse without end.
+   - Check: depth of a function with 10 and with 1,000 locals, directly and through `map`; recursion through a getter, a proxy trap and `toString` ends in a RangeError on a 512 KB stack.
+   - Measure the RangeError path with source tracking: each captured trace copies every frame and builds the full text. If it costs too much, store `(code, word)` pairs and build the text on first read.
+8. **Switch, try, iteration, destructuring.** A close handler never covers `next()` or its own close call. Test each completion in `try` against each completion in `finally`, nested, and an interrupted budget. Test that a host exception and a native TypeError that pass through `finally` reach the host with their original type, with and without redaction.
+9. **Delete the tree compiler.** First, a debug run over tests and benchmarks must list no function that the tree accepts and bytecode refuses. Then delete FunctionCompiler, CompiledFunction, CompiledExpressions, CompiledStatements, CompiledPatterns, CompiledVariables, CompiledCalls, `JSPropertyCaches` and the debug setting.
+10. **Superinstructions, only with a measured gain.** Count opcode pairs in a debug build and try one candidate at a time.
+
+Keep the period with two compilers (steps 4 to 9) short: a language fix in that time needs both.
+
+### 3.5 Invariants
+- `registers[-2 ..< registerCount]` of a live frame are initialized. Memory from the innermost `top` up is not.
+- `frame.pc` is stored before any helper that can throw, run script or read a trace.
+- Copy the source before releasing the destination; they can be the same register.
+- A register pointer survives re-entry. A pointer into object, element or scope storage does not.
+- `state.frame`, `callDepth` and `strict` have their old values when `runCode` returns or throws.
+- Compiler stack exhaustion is a RangeError for that call and never marks the function as uncompilable. Unsupported syntax is a separate outcome.
+
+### 3.6 Measure
+- `js.sum`, `js.bytecode-switch`, `js.bytecode-table`, `js.captured-variables`, all others for regressions.
+- Recursion depth against 14,335; resident memory and time of runaway recursion; native frame of `execute` in debug and release; step totals on the benchmark sources; compile time on large scripts.
+
+---
+
+## 4. #1659 Coverage
+
+### 4.1 Data structures
+
+```swift
+enum JSResumeMode: UInt8 { case next, `throw`, `return` }
+
+/// A detached frame, and the record behind a generator object. While it runs, the frame owns
+/// scope and extras, and frame.registers points at `registers`.
+final class JSCoroutine: JSReferenceHolder {
+    enum State: UInt8 { case start, yielded, awaiting, awaitingReturn, executing, completed }
+    let code: JSBytecode
+    private(set) var registers: UnsafeMutablePointer<JSValue>?   // -2..<registerCount, own allocation
+    private var scope: JSScope?                                  // nil at scopeDepth 0 and while executing
+    private var extras: JSFrameExtras?
+    var promise: JSObject?                                       // async function or module; made lazily
+    var queue: JSAsyncGeneratorQueue?
+    var resumeWord, nextWord, resumeRegister, scopeDepth: Int32
+    var state: State; var strict: Bool
+    // Reports promise and queue in every state. Reports registers, scope, extras.arguments and
+    // extras.newTarget once each, except in .executing and .completed. Claims extras.arguments first.
+}
+final class JSAsyncGeneratorQueue: JSReferenceHolder { /* requests (claimed before reporting), head, draining */ }
+
+enum JSReactionHandler { case none, function(JSValue), resume(JSCoroutine) }  // JSPromiseReaction.handler
+enum JSEvaluatorReason: UInt8, CaseIterable { case directEval, with, evalSource }
+enum JSCompileOutcome { case code(JSBytecode), evaluate(JSEvaluatorReason), stackExhausted }
+```
+
+`JSPromiseReaction.visitReferences` reports `.function` as a value and `.resume` through `visit(record:)`. As a value, the coroutine would be missed and count as held from outside.
+
+Added opcodes:
+- **Coroutines:** `createGenerator`, `yield`, `yieldRaw`, `yieldDelegate`, `await`, `delegateCall`, `returnGenerator`, `returnAsync`, `returnAsyncGenerator`, `returnDerived`
+- **Classes and super:** `checkThis`, `getSuperConstructor`, `superCall`, `superCallSpread`, `getSuper`, `setSuper`, `newTarget`, `beginClass`, `classKey`, `finishClass`, `setStrict`, indexed private access
+- **The rest:** `getAsyncIterator`, `disposeStep`, `templateObject`, `dynamicImport`, `importMeta`, `initGlobalLexical`, `getImport`, `setResult`, dynamic name operations, `pushWith`, `directEval`
+
+### 4.2 Behaviour
+- **Detaching:** a call starts as an ordinary frame. The first suspension moves registers, scope and extras to a `JSCoroutine`, leaves the caller's part of the window `.undefined`, writes the promise or iterator to the caller and continues there. Later suspensions copy nothing. An async function that never awaits allocates no coroutine.
+- **Resuming:** `next` stores the value and continues at `nextWord`. `throw` enters exception dispatch at `resumeWord`. `return` continues at the instruction after the yield, where the compiler emitted a return path, so finally, close and disposal run through one path. Calls from a frame with heap registers move their window to the stack region.
+- **`return` into an async generator:** the emitted return path starts with an `await` of the value inside the same handler ranges as the yield. A rejection is then thrown at the yield, as Generator.swift:130-134 does now. A source-level `return` gets its await from the parser (Parser+Statements.swift:152), so the compiler adds none there. `yield*` passes `return` to the delegate, and awaits the value itself only when the delegate has no `return` method.
+- **Uncaught throw in an async function:** the unwinder checks `code.kind` only after no handler was found, rejects the promise, and continues the caller normally if the frame had never suspended. Uncatchable errors propagate.
+- **Await:** a reaction resumes the coroutine directly, with no function objects. One job for a settled native promise or a plain value, in the same queue position as now, still subject to `maximumQueuedJobs`.
+- **Derived constructors:** `this` starts undefined, which means uninitialized. The parent is read before the arguments and checked after them. Return checks run after the frame is popped.
+- **Private names of classes** move from `extra.privateElements` to slots under `.privateName` keys.
+  - They are allowed on non-extensible objects and on proxies.
+  - `ownPropertyKeys`, `forEachStored`, `hasStoredNames`, integrity changes and inspection skip them, so an array subclass with a private field stays a plain array.
+  - Adding one clears `allPlain`. Otherwise `{...instance}` could reuse the shape and pass `#x in`.
+- **Completion values:** `run(_:)` always returns one (Interpreter.swift:488), and the shell, tests and `evaluateInput` use it. The compiler cannot see who does. The package form of `evaluate` gets `wantsCompletion: Bool = true`. Only script elements and worker scripts pass false. Modules never need one; eval always does.
+- **Dynamic scope:** `with` and direct eval stay evaluated in synchronous code. Async and generator bodies that contain them compile in a mode where every name lives in records. Otherwise `Async.swift` could not be deleted.
+
+### 4.3 Steps
+
+1. **Benchmarks and fallback report.** Generator loop, `yield*` chain, await loop, async function without await, top-level loop, class with fields and `super()`. A test lists every function form with its outcome.
+2. **Remaining expressions:** tagged templates, spread, super members, `new.target`, private access, dynamic import, `import.meta`, identifier delete, and the matching assignment targets. Shrink `staysEvaluated` as each lands.
+3. **Class definitions and private names.** `finishClass` stays native and shared with the evaluator. Private names become (distance, index), and private fields and methods move to slots. All uses are in Classes.swift; `hostSlots` stays as it is.
+   - Check: `{...instance}` and `Object.assign` copy no private field; `Object.freeze` leaves private fields writable; `push` on an array subclass with a private field; a private field on a frozen object and on a proxy.
+4. **Derived constructors and `super()`,** including inside arrows and try/finally.
+5. **Parameter and body environments,** mapped arguments, synchronous `using`, and nested lists and binary chains compiled with an explicit stack.
+6. **`JSCoroutine` and synchronous generators,** with `yield*`.
+7. **Async functions and direct await reactions.** Move `awaitValue` to Intrinsics+Promise; `Array.fromAsync` still uses it. Report `.resume` as a record in the same commit.
+   - Check: `async () => { const p = new Promise(() => {}); await p }` is freed by a pass. The local is needed, because without it reference counting alone frees the call.
+8. **Async generators, `for await`, `await using`.**
+   - Check: `return(Promise.reject(x))` into a yield inside try/catch and try/finally, before start and after completion; `return` through `yield*` to a delegate with and without `return`.
+9. **Top-level scripts and indirect eval,** with `wantsCompletion`.
+10. **Modules and top-level await.** Fix the module scope's layout only after its last binding exists.
+11. **Dynamic-names mode.** This must land before step 12.
+12. **Delete the old paths:** Async.swift, `JSGeneratorExecution`, `JSGeneratorReturn`, `startAsyncUser`, `runUserWithScope`, the generator branches of `runUserImpl`, `staysEvaluated`, `isCompilable`, and the bridge opcodes.
+13. **Direct generator resume from `for-of`, spread and `yield*`,** only when the captured `next` is the realm's intrinsic, and only with a measured gain.
+
+Checks for steps 6 to 10:
+- The cycle tests for suspended bodies (JavaScriptTests from line 1328), with a forced pass between and during transitions.
+- Tests for `return` and `throw` through nested finally, close inside a loop, and a yield inside finally, also while a native error is pending there.
+- A job-order test that interleaves await of a value, a promise, a thenable and `return promise`.
+- A completion-value table.
+- The Test262 directories for each form.
+
+### 4.4 Invariants
+- Registers, scope and extras have one owner: the frame while `.executing`, the coroutine otherwise. Transitions move, never copy.
+- The resumer holds the coroutine until its frame is popped. A resume counts against `callDepth` and the native stack limit.
+- A yielded or awaited temporary is moved out, so its value is not kept alive.
+- A failure in `next`, `done` or `value` never closes the iterator. Every other abrupt exit closes it once.
+- Budget, interruption and host errors run no handler and complete the coroutine.
+- Parameter errors reject for async functions and throw for generators and async generators.
+- Only `JSEvaluatorReason` cases reach the evaluator after step 12, and a test asserts it.
+
+### 4.5 Measure
+- The new benchmarks from step 1, total load time of a large run-once script, and memory of many pending async calls.
+- The final `agent/js-bench/compare.mjs` table against the other engines.
+
+---
+
+## 5. Review first
+1. **1.3 step 3:** raw buffers in the release queue, integer keys on exotic objects, and any missed `refreshShapeID()`. A wrong slot read is memory-unsafe in release builds.
+2. **1.3 steps 4 to 6:** `length` on exotic hops, and unmanaged shapes used after code has run.
+3. **2.2 steps 7 to 9:** a clear `holdsObjects` flag with an object stored leaks and recurses. Holders released too early are read after free. A dropped host link, or a cached object that is not evicted, exposes an emptied object.
+4. **2.2 step 6:** realm shutdown and stale objects of an invalidated context.
+5. **3.4 step 4:** assembly and native frame size of `execute`.
+6. **3.4 steps 7 and 8:** window ownership, handler ranges, pending errors, operands reassigned by a sibling.
+7. **4.3 steps 6 to 8:** cycle reports in every coroutine state.
+
+## 6. Open questions
+
+Only a measurement can settle these:
+
+| Question | Measurement | Decides |
+|---|---|---|
+| Are 16, 32, 64, 128 and 255 good thresholds? | Live shapes, misses and time on the two `JSON.parse` forms and a script-heavy page, with each number halved and doubled | 1.2 |
+| How fast do shape IDs run out? | IDs used per minute on a script-heavy page and in a loop that adds, reads and deletes a key | If a day of use could reach 2^32, raise the wait for a new dictionary ID |
+| Do shapes rebuilt after each prune cost much? | Shapes rebuilt and misses per pass in `js.object-churn` | If so, drop a shape only after two prunes without use |
+| What are the 6,000 instructions per object? | Instruction count per object from 2.2 step 1, with a profile | Order of 2.2 steps 4 to 9 |
+| Do slot free lists, one-allocation scopes and the missing own-name scope pay? | The benchmarks named in 2.2 steps 10 to 12 | Keep or drop each step |
+| Does the opcode switch compile without range checks? | Release assembly in 3.4 step 4 | If not, fill the enum to 256 cases and compare again |
+| Are 512 MiB and 16 MiB right? | Depth, resident memory and time of runaway recursion with 10 and 1,000 locals | Region sizes |
+| Is a trace per frame affordable at 161,000 frames? | Time of a RangeError with source tracking on | `(code, word)` pairs in 3.4 step 7 |
+| Is a 16-byte `JSValue` worth it? | Copy and memory share in a profile after change 3 | A separate issue |
+
+One decision for the integrator: #1659 says only `with` and direct eval stay evaluated. This plan keeps that for synchronous code and compiles suspendable bodies that contain them. Record it in the issue.
