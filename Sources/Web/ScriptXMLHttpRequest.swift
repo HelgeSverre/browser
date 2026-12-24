@@ -42,7 +42,8 @@ final class ScriptXMLHttpRequest: ScriptXMLHttpRequestEventTarget {
     private weak var context: JSContext?
     private weak var fetches: ScriptFetches?
     private weak var object: JSObject?
-    private let uploadObject: JSObject
+    /// Created when script first reads `upload`. Until then nothing can listen to it.
+    private var uploadObject: JSObject?
     private var state = State.unsent
     private var method = FetchMethod.get
     private var headers = AuthorRequestHeaders()
@@ -73,21 +74,18 @@ final class ScriptXMLHttpRequest: ScriptXMLHttpRequestEventTarget {
         object: JSObject,
         events: EventInterfaces,
         fetches: ScriptFetches,
-        uploadPrototype: JSObject,
         settings: @escaping () -> ScriptRequest.Settings
     ) {
         self.context = context
         self.object = object
         self.fetches = fetches
         self.settings = settings
-        uploadObject = context.makeHostObject(prototype: uploadPrototype)
-        uploadObject.hostState = ScriptXMLHttpRequestEventTarget(events: events)
         super.init(events: events)
     }
 
     override func visitReferences(_ graph: inout JSReferenceGraph) {
         super.visitReferences(&graph)
-        graph.visit(.object(uploadObject))
+        if let uploadObject { graph.visit(.object(uploadObject)) }
         if let cachedResponse { graph.visit(cachedResponse) }
         if let cachedDocument { graph.visit(cachedDocument) }
     }
@@ -126,7 +124,6 @@ final class ScriptXMLHttpRequest: ScriptXMLHttpRequestEventTarget {
                 object: object,
                 events: events,
                 fetches: fetches,
-                uploadPrototype: uploadPrototype,
                 settings: settings
             )
         }
@@ -137,7 +134,15 @@ final class ScriptXMLHttpRequest: ScriptXMLHttpRequestEventTarget {
             }
         )
         interface.getter("readyState") { .number(Double(try request($0).state.rawValue)) }
-        interface.getter("upload") { .object(try request($0).uploadObject) }
+        interface.getter("upload") { [weak context, weak events] receiver in
+            let xhr = try request(receiver)
+            if let upload = xhr.uploadObject { return .object(upload) }
+            guard let context, let events else { throw JSError.host("Context closed") }
+            let upload = context.makeHostObject(prototype: uploadPrototype)
+            upload.hostState = ScriptXMLHttpRequestEventTarget(events: events)
+            xhr.uploadObject = upload
+            return .object(upload)
+        }
         interface.getter("status") { .number(Double(try request($0).head?.status ?? 0)) }
         // URLSession does not expose a reason phrase.
         interface.getter("statusText") {
@@ -377,7 +382,7 @@ final class ScriptXMLHttpRequest: ScriptXMLHttpRequestEventTarget {
             fields.prepareBody(contentType: type, isText: isText)
             outgoing = FetchMethod(method.name, body: data)!
             // XHR §3.5.6 decides here whether the upload is observed. Later listeners do not change that.
-            if (uploadObject.hostState as? ScriptXMLHttpRequestEventTarget)?.listeners.hasAny == true {
+            if (uploadObject?.hostState as? ScriptXMLHttpRequestEventTarget)?.listeners.hasAny == true {
                 upload = Upload(length: data.count)
             }
         }
@@ -458,6 +463,7 @@ final class ScriptXMLHttpRequest: ScriptXMLHttpRequestEventTarget {
     }
 
     private func fireUpload(_ types: String..., loaded: Int, total: Int) throws {
+        guard let uploadObject else { return }
         for type in types {
             try fetches?.events?.dispatchProgress(type, on: uploadObject, loaded: loaded, total: total)
         }

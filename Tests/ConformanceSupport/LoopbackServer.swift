@@ -19,9 +19,11 @@ func loopbackListener(on port: NWEndpoint.Port, parameters: NWParameters = .tcp)
 ///
 /// - Parameters:
 ///   - limit: The most bytes to accept in one request. A longer one loses its connection.
+///   - pause: How long to wait before each further read of a request, so that its body takes time to send.
 ///   - stalledPath: Never read a body sent to this path, so that the client cannot finish sending it.
 package func withLoopbackServer(
     limit: Int = 8192,
+    pause: DispatchTimeInterval? = nil,
     stalledPath: String? = nil,
     reply: @escaping LoopbackReply,
     isolation: isolated (any Actor)? = #isolation,
@@ -30,7 +32,10 @@ package func withLoopbackServer(
     let listener = try loopbackListener(on: .any)
     listener.newConnectionLimit = 16
     try await withListener(listener, scheme: "http", run: run) { connection, queue in
-        serve(connection, on: queue, limit: limit, stalledPath: stalledPath) { line, headers, body in
+        serve(connection, on: queue, limit: limit, pause: pause, stalledPath: stalledPath) {
+            line,
+            headers,
+            body in
             let response = reply(line, headers, body)
             return (response.headers, response.body.map { Data($0.utf8) })
         }
@@ -247,18 +252,20 @@ func serve(
     _ connection: NWConnection,
     on queue: DispatchQueue,
     limit: Int,
+    pause: DispatchTimeInterval?,
     stalledPath: String?,
     reply: @escaping LoopbackResponder<Data>
 ) {
     connection.start(queue: queue)
     queue.asyncAfter(deadline: .now() + 5) { [weak connection] in connection?.cancel() }
-    receive(on: connection, limit: limit, stalledPath: stalledPath, reply: reply)
+    receive(on: connection, limit: limit, pause: pause, stalledPath: stalledPath, reply: reply)
 }
 
 private func receive(
     on connection: NWConnection,
     prefix: Data = Data(),
     limit: Int,
+    pause: DispatchTimeInterval?,
     stalledPath: String?,
     reply: @escaping LoopbackResponder<Data>
 ) {
@@ -268,7 +275,21 @@ private func receive(
         let bytes = prefix + part
         func readMore() {
             guard !done, bytes.count < limit else { return connection.cancel() }
-            receive(on: connection, prefix: bytes, limit: limit, stalledPath: stalledPath, reply: reply)
+            let next = {
+                receive(
+                    on: connection,
+                    prefix: bytes,
+                    limit: limit,
+                    pause: pause,
+                    stalledPath: stalledPath,
+                    reply: reply
+                )
+            }
+            if let pause, let queue = connection.queue {
+                queue.asyncAfter(deadline: .now() + pause, execute: next)
+            } else {
+                next()
+            }
         }
         guard let separator = bytes.range(of: Data("\r\n\r\n".utf8)) else { return readMore() }
         let head = String(decoding: bytes[..<separator.lowerBound], as: UTF8.self)

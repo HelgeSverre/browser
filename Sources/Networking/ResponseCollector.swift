@@ -209,7 +209,8 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
         completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void
     ) {
         if timingForDocument { transfer.withLock { $0.responseStart = .now } }
-        // An empty body has no send callback, so the count is final only here.
+        // URLSession never says when it has sent an empty body. Only a response proves that it did: an
+        // earlier report would also announce the end of an upload whose connection then fails.
         bodySent?(Int(dataTask.countOfBytesSent))
         var pending: PendingDownload?
         if let downloadFolder, let http = response as? HTTPURLResponse, http.isDownload {

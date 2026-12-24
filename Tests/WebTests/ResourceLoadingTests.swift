@@ -811,7 +811,7 @@ struct ResourceLoadingTests {
                   for (const type of types) x.upload.addEventListener(type, e => {
                     if (e.target !== x.upload || !(e instanceof ProgressEvent) || !e.isTrusted ||
                         e.lengthComputable !== e.total > 0) seen.push("event");
-                    if (type === "progress" && url !== "/small") {
+                    if (type === "progress" && typeof body === "object") {
                       if (!(0 < e.loaded && e.loaded < e.total && e.total === body.length)) seen.push("count");
                       if (stop) stop(x);
                       stop = null;
@@ -827,6 +827,7 @@ struct ResourceLoadingTests {
               const large = new Uint8Array(16 << 20);
               report([
                 await send("café"),
+                await send("moved", {url: "/moved"}),
                 await send(""),
                 await send(null),
                 await send("ignored", {method: "GET"}),
@@ -846,6 +847,7 @@ struct ResourceLoadingTests {
             if line.hasPrefix("GET /worker.js ") {
                 return ("200 OK\r\nContent-Type: text/javascript; charset=utf-8", script)
             }
+            if line.contains(" /moved ") { return ("303 See Other\r\nLocation: /small", "") }
             return ("200 OK", "")
         } run: { url in
             let session = BrowserSession()
@@ -854,6 +856,7 @@ struct ResourceLoadingTests {
             try await waitForResult(on: page, session: session)
             #expect(
                 page.title.components(separatedBy: "|") == [
+                    "loadstart,^loadstart 0/5,^progress 5/5,^load 5/5,^loadend 5/5,done,load,loadend",
                     "loadstart,^loadstart 0/5,^progress 5/5,^load 5/5,^loadend 5/5,done,load,loadend",
                     "loadstart,^loadstart 0/0,^progress 0/0,^load 0/0,^loadend 0/0,done,load,loadend",
                     "loadstart,done,load,loadend",
@@ -868,8 +871,9 @@ struct ResourceLoadingTests {
     }
 
     @Test func uploadProgressWaitsBetweenEventsButAlwaysReportsTheEnd() async throws {
-        let size = 2 << 20
-        try await withLoopbackServer(limit: size + 8192) { _, _, _ in
+        let size = 24 << 20
+        // URLSession counts about every 100 ms. The pauses make the body take several counts to send.
+        try await withLoopbackServer(limit: size + 8192, pause: .milliseconds(20)) { _, _, _ in
             ("200 OK", "")
         } run: { url in
             let session = BrowserSession()
@@ -878,7 +882,7 @@ struct ResourceLoadingTests {
                     <title>pending</title><script>
                     const x = new XMLHttpRequest(), counts = [];
                     x.upload.onprogress = e => counts.push(e.loaded);
-                    x.onloadend = () => document.title = `${counts.length <= 2}/${counts.at(-1)}`;
+                    x.onloadend = () => document.title = `${counts.length <= 2 || counts.length}/${counts.at(-1)}`;
                     x.open("POST", "/");
                     x.send(new Uint8Array(\(size)));
                     </script>
