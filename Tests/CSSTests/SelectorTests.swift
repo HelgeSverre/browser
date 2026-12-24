@@ -171,13 +171,16 @@ import Testing
         }
         let css = (0..<2000).map { ".missing-\($0) a { color: red }" }.joined()
         let sheet = StyleSheet(css, viewportWidth: 800)
-        func cost(depth: Int) -> Duration {
+        func cost(depth: Int, _ work: (Node, Node) -> Void) -> Duration {
             let tree = link(depth: depth)
-            return withExtendedLifetime(tree.root) {
-                (0..<3).map { _ in ContinuousClock().measure { _ = sheet.match(tree.link) } }.min()!
-            }
+            return (0..<3).map { _ in ContinuousClock().measure { work(tree.root, tree.link) } }.min()!
         }
-        #expect(cost(depth: 400) < cost(depth: 4) * 20)
+        func match(_ root: Node, _ link: Node) { _ = sheet.match(link) }
+        #expect(cost(depth: 400, match) < cost(depth: 4, match) * 20)
+
+        let hover = StyleSheet(css.replacing(" a {", with: " a:hover {"), viewportWidth: 800)
+        func index(_ root: Node, _ link: Node) { _ = hover.userActionMatcher(in: root) }
+        #expect(cost(depth: 400, index) < cost(depth: 4, index) * 20)
     }
 
     @Test func hostSelectorsMatchOnlyFromTheirOwnShadowTree() throws {

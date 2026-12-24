@@ -300,6 +300,27 @@ struct AncestorFilter {
     }
 }
 
+/// Checks rules against the ancestors of one element. Many elements have no rule that names an
+/// ancestor, so the filter is built for the first one that does.
+struct AncestorCheck {
+    let node: Node
+    let shadowHost: Node?
+    private var filter: AncestorFilter?
+
+    init(_ node: Node, shadowHost: Node?) {
+        self.node = node
+        self.shadowHost = shadowHost
+    }
+
+    /// False when an ancestor that the selector names is missing, whatever state the element is in.
+    mutating func mayMatch(_ selector: Selector) -> Bool {
+        guard !selector.ancestorKeys.isEmpty else { return true }
+        let ancestors = filter ?? AncestorFilter(ancestorsOf: node, shadowHost: shadowHost)
+        filter = ancestors
+        return selector.ancestorKeys.allSatisfy(ancestors.mayContain)
+    }
+}
+
 enum RuleBucketKey: Hashable, Sendable {
     case universal
     case id(String)
