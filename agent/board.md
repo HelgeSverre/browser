@@ -48,6 +48,34 @@ item=$(gh api -X POST "$items" -f type=Issue -F id="$id" --jq '.id // .value.id'
 
 `gh api repos/HelgeSverre/browser/milestones --jq '.[] | [.number, .title] | @tsv'` lists the milestone numbers.
 
+## File a complaint
+
+When you finish a task, file what slowed you down: a flaky test, a broken script, a stale doc. File at most two per task, so pick the worst, and none if nothing did. Subagents pass theirs to the agent that owns the task. Leave the fix for later.
+
+First look for the same complaint. If it is open, comment there with what it cost you.
+
+```sh
+gh api -X GET repos/HelgeSverre/browser/issues -f labels=agent:complaint -f per_page=100 --paginate --jq '.[] | [.number, .title] | @tsv'
+```
+
+Otherwise write `body.md` with three headings: **What happened**, **How to reproduce it** and **What it cost**. Give the command, the output and the time or work lost. Complaints need no milestone.
+
+```sh
+reporter=js-shapes # your branch or a short role
+read -r issue id < <(gh api repos/HelgeSverre/browser/issues -f title='…' -F body=@body.md \
+  -f 'labels[]=agent:complaint' -f 'labels[]=area:tools' --jq '"\(.number) \(.id)"')
+item=$(gh api -X POST "$items" -f type=Issue -F id="$id" --jq '.id // .value.id' 2>/dev/null) ||
+  item=$(gh api -X GET "$items" -f q="$issue" --jq ".[] | select(.content.number == $issue) | .id")
+gh api --method PATCH "$items/$item" --input - --silent <<JSON
+{"fields":[{"id":460996518,"value":"f75ad846"},{"id":465369549,"value":"$reporter"},{"id":465369550,"value":"$(date +%F)"}]}
+JSON
+gh api "$items/$item?fields=460996518,465369549,465369550" --jq '[.content.number, (.fields[].value | if type == "object" then .raw // .name.raw else . end)] | @tsv'
+```
+
+The board usually adds a new issue by itself, and the second call then finds its card. If `item` is empty, wait a few seconds and repeat that call.
+
+This sets Status to Backlog, **Reported by** and **Reported on**. Leave **Agent** empty: it names whoever works on the fix. The [Complaints view](https://github.com/users/HelgeSverre/projects/3/views/8) lists open complaints, newest first.
+
 ## Update and verify
 
 Set `item` to the item ID, `owner` to a short role or branch name and `status` to an option ID from the table. Read the card back after every change.
