@@ -224,6 +224,7 @@ final class JSParser {
         let top = BlockState(isFunctionTop: goal == .script)
         state.blocks = [top]
         let program = JSProgramNode()
+        program.dynamicImportReferrer = sourceReferrer
         do {
             program.body = try statementList(directives: true) { $0 == .eof }
         } catch var failure as JSSyntaxFailure {

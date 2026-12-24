@@ -2,7 +2,8 @@ import Foundation
 
 /// The active script or module supplied to the host for a dynamic import request.
 package enum JSDynamicImportReferrer: Equatable {
-    case script(String?)
+    /// ECMA-262 §16.1.4. The host sets [[HostDefined]] to tell apart scripts with the same name.
+    case script(String?, hostDefined: Int? = nil)
     case module(String?)
 }
 

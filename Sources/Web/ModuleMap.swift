@@ -9,7 +9,7 @@ final class ModuleMap {
         let base: URL
         let credentials: ScriptCredentials
         let policy: ReferrerPolicy
-        var nonce: String? = nil
+        let options: ScriptFetchOptions
     }
 
     struct Request: Sendable {
@@ -47,6 +47,8 @@ final class ModuleMap {
     private var records: [String: JSModuleRecord] = [:]
     private var referrers: [String: Referrer] = [:]
     private var dependencies: [String: [JSString: String]] = [:]
+    /// The distinct fetch options of classic scripts, indexed by [[HostDefined]].
+    private var classicOptions: [ScriptFetchOptions] = []
 
     init(context: JSContext, resolver: ModuleResolver = ModuleResolver()) {
         self.context = context
@@ -60,7 +62,7 @@ final class ModuleMap {
         sourceStart: JSSourcePosition? = nil,
         credentials: ScriptCredentials,
         policy: ReferrerPolicy,
-        nonce: String? = nil
+        options: ScriptFetchOptions
     ) throws {
         let metadata = context.moduleMetadata(base: base, resolver: resolver)
         if base.scheme == "blob" { metadata["url"] = .string(identity) }
@@ -79,7 +81,20 @@ final class ModuleMap {
         }
         dependencies[identity] = resolved
         records[identity] = record
-        referrers[identity] = Referrer(base: base, credentials: credentials, policy: policy, nonce: nonce)
+        referrers[identity] = Referrer(
+            base: base,
+            credentials: credentials,
+            policy: policy,
+            options: options
+        )
+    }
+
+    /// Import requests from a classic script return this value to select its fetch options.
+    func hostDefined(for options: ScriptFetchOptions) -> Int {
+        let options = options.descendant()
+        if let index = classicOptions.firstIndex(of: options) { return index }
+        classicOptions.append(options)
+        return classicOptions.count - 1
     }
 
     func register(_ result: Result<Response, Error>, for request: Request) throws {
@@ -92,7 +107,7 @@ final class ModuleMap {
                 base: response.url,
                 credentials: request.referrer.credentials,
                 policy: response.referrerPolicy ?? request.referrer.policy,
-                nonce: request.referrer.nonce
+                options: request.referrer.options
             )
         } catch {
             failures[key] = error
@@ -103,11 +118,16 @@ final class ModuleMap {
     func beginImport(_ request: JSDynamicImportRequest, policy: ReferrerPolicy) throws -> DynamicImport {
         let parent: Referrer
         switch request.referrer {
-        case .script(let name):
+        case .script(let name, let hostDefined):
             guard let name, let base = URL(string: name) else {
                 throw JSError.type("Dynamic import has no source URL")
             }
-            parent = Referrer(base: base, credentials: .sameOrigin, policy: policy)
+            parent = Referrer(
+                base: base,
+                credentials: .sameOrigin,
+                policy: policy,
+                options: hostDefined.map { classicOptions[$0] } ?? .default
+            )
         case .module(let identity):
             guard let identity, let source = referrers[identity] else {
                 throw JSError.type("Dynamic import has no referring module")

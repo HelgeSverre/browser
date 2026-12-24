@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Layout
 import Networking
@@ -9,6 +10,18 @@ private let scriptSHA256 = "sha256-jMDGHIqnYPbQVUCBoN9NGXuHpWg7nfkbGhgISMO26bw="
 private let scriptSHA384 = "sha384-KgG0B7EFbhzrsMMepWsDlZeO8GrB+JTmQz9iodBEKW3IxSCSoMjqea8RKxK5MY1Z"
 private let scriptSHA512 =
     "sha512-/8GNvhJ4kkfKXZwjrRgV8gEs976064lu1dfAOwszkK+cS+B2En4ShkRptjhHweZd8/tOi6mHV8oDz5cpJAbazQ=="
+
+private let insertedScript = """
+    const s = document.createElement('script');
+    s.src = 'https://assets.example.test/allowed.js';
+    document.head.append(s);
+    """
+private let insertedText = """
+    const s = document.createElement('script');
+    s.text = 'document.title = "text"';
+    document.head.append(s);
+    """
+private let strictSelf = "'self' 'strict-dynamic'"
 
 @Suite("Page navigation session")
 struct NavigationSessionTests {
@@ -293,6 +306,11 @@ struct NavigationSessionTests {
         ("", "/script-hop", "'self'", false),
         ("", "/allowed.js", "'self' 'strict-dynamic'", false),
         ("nonce=AbC", "/raw.js", "", false),
+        ("integrity='\(scriptSHA256)'", "/site.js", "'\(scriptSHA256)' 'strict-dynamic'", true),
+        ("integrity='\(scriptSHA256)'", "/site.js", "'strict-dynamic'", false),
+        ("integrity='\(scriptSHA256) sha384-other'", "/site.js", "'\(scriptSHA256)'", false),
+        ("integrity=sha256-other", "/site.js", "'sha256-other'", false),
+        ("integrity=unknown-value", "/site.js", "'\(scriptSHA256)'", false),
     ])
     func scriptNoncesAndURLSourcesAreIndependentAlternatives(
         _ attributes: String,
@@ -311,6 +329,73 @@ struct NavigationSessionTests {
         )
         #expect((page.title != "initial") == allowed)
         #expect(page.diagnostics == (allowed ? [] : [.scriptPolicyRejected]))
+    }
+
+    /// CSP §8.2. The first script is trusted by a nonce, or by its hash alone.
+    @Test(arguments: [
+        ("nonce=good", insertedScript, "'strict-dynamic'", "", true),
+        ("nonce=good", insertedScript, "'Strict-Dynamic' 'none'", "", true),
+        ("", insertedScript, "'strict-dynamic'", "", true),
+        ("type=module nonce=good", insertedScript, "'strict-dynamic'", "", true),
+        ("nonce=good", insertedScript, "", "", false),
+        ("nonce=good", insertedScript, "'strict-dynamic'", "script-src 'nonce-good'", false),
+        ("nonce=good", insertedScript, "'strict-dynamic'", "script-src 'nonce-good' 'self'", false),
+        ("nonce=good", insertedScript, "'strict-dynamic'", "script-src * 'nonce-good'", true),
+        ("nonce=good", insertedText, "'strict-dynamic'", "", true),
+        ("nonce=good", insertedText, "'strict-dynamic'", "script-src * 'nonce-good'", false),
+        ("nonce=good", #"document.write("<script src='/allowed.js'><\/script>")"#, strictSelf, "", false),
+        ("nonce=good", #"document.write("<script>document.title = 1<\/script>")"#, strictSelf, "", false),
+        (
+            "nonce=good", #"document.write("<script nonce=good src='/allowed.js'><\/script>")"#, strictSelf,
+            "", true
+        ),
+        ("nonce=good", "import('/allowed.js')", strictSelf, "", true),
+        ("nonce=other", "import('/allowed.js')", strictSelf, "", false),
+        ("nonce=other", "import('/allowed.js')", "'self'", "", true),
+        ("type=module nonce=good", "import '/allowed.js'", strictSelf, "", true),
+        ("type=module", "import '/allowed.js'", strictSelf, "", false),
+        ("type=module", "import('/allowed.js')", strictSelf, "", false),
+        ("type=module", "import '/allowed.js'", "'self'", "", true),
+        (
+            "",
+            "const s = document.createElement('script'); s.text = `import('/allowed.js')`; document.head.append(s)",
+            strictSelf, "", true
+        ),
+        (
+            "",
+            "const s = document.createElement('script'); s.text = '0'; document.head.append(s); import('/allowed.js')",
+            strictSelf, "", false
+        ),
+        (
+            "",
+            """
+            const s = document.createElement('script');
+            s.src = "data:text/javascript,import('https://origin.example.test/allowed.js')";
+            document.head.append(s);
+            """,
+            strictSelf, "", true
+        ),
+    ])
+    func strictDynamicTrustsScriptsAddedByScriptsButNotByTheParser(
+        _ attributes: String,
+        _ source: String,
+        _ sources: String,
+        _ secondPolicy: String,
+        _ allowed: Bool
+    ) async throws {
+        let hash = Data(SHA256.hash(data: Data(source.utf8))).base64EncodedString()
+        let page = Page(
+            html: "<head><title>initial</title><script \(attributes)>\(source)</script></head>",
+            url: URL(string: "https://origin.example.test/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession(configuration: configuration())
+        try await page.prepare(
+            session: session,
+            policyHeaders: ["script-src 'nonce-good' 'sha256-\(hash)' \(sources)", secondPolicy]
+        )
+        try await drainImports(on: page, session: session)
+        #expect((page.title != "initial") == allowed)
     }
 
     @Test func inlineScriptNoncesRespectEveryPolicyAndLeaveHandlersBlocked() async throws {

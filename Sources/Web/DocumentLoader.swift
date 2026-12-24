@@ -35,6 +35,7 @@ final class DocumentLoader {
     private var cssImageInbox = DocumentInbox<CSSImageReply>()
     private var active: [RequestKey: Task<Void, Never>] = [:]
     private var elements: [ObjectIdentifier: Node] = [:]
+    private var scriptOptions: [ObjectIdentifier: ScriptFetchOptions] = [:]
     private var cssImageTargets: [URL: [String]] = [:]
     private var highPriority: [Pending] = []
     private var pending: [Pending] = []
@@ -55,6 +56,7 @@ final class DocumentLoader {
     func enqueue(_ script: DocumentScript, element: Node, address: String, base: URL, policy: ScriptPolicy) {
         let id = ObjectIdentifier(element)
         elements[id] = element
+        scriptOptions[id] = script.options
         let blob: BlobURLStore.Blob? =
             if let url = URL(string: address, relativeTo: base)?.absoluteURL,
                 url.scheme?.lowercased() == "blob"
@@ -71,6 +73,11 @@ final class DocumentLoader {
             }
         )
         if !element.forceAsync && element["async"] == nil { ordered.append(id) }
+    }
+
+    /// The options of a delivered script, fixed when it was prepared.
+    func takeScriptOptions(for element: Node) -> ScriptFetchOptions? {
+        scriptOptions.removeValue(forKey: ObjectIdentifier(element))
     }
 
     func enqueueResource(
@@ -270,6 +277,7 @@ final class DocumentLoader {
         highPriority.removeAll()
         pending.removeAll()
         elements.removeAll()
+        scriptOptions.removeAll()
         cssImageTargets.removeAll()
         ordered.removeAll()
         waiting.removeAll()
@@ -291,6 +299,8 @@ final class DocumentModules {
         map = ModuleMap(context: context, resolver: ModuleResolver(document: true))
     }
 
+    func hostDefined(for options: ScriptFetchOptions) -> Int { map.hostDefined(for: options) }
+
     func registerImportMap(_ source: String, base: URLRecord) throws {
         try map.resolver.merge(map.context.parseJSON(source), base: base)
     }
@@ -311,7 +321,7 @@ final class DocumentModules {
         case .inline(let text):
             source = text
         }
-        guard policy.allowsInlineScript(nonce: script.nonce, source: source) else {
+        guard policy.allowsInlineScript(source, options: script.options) else {
             throw BrowserSessionError.policyRejected
         }
         defer { nextInlineIdentity += 1 }
@@ -325,15 +335,14 @@ final class DocumentModules {
             },
             credentials: credentials,
             policy: policy.referrerPolicy,
-            nonce: script.nonce
+            options: script.options.descendant()
         )
         return identity
     }
 
     func prepareDependencies(
         of identity: String,
-        integrity: String = "",
-        nonce: String? = nil,
+        options: ScriptFetchOptions,
         credentials: ScriptCredentials,
         policy: ScriptPolicy,
         resources: inout Resources
@@ -342,7 +351,7 @@ final class DocumentModules {
             base: resources.base,
             credentials: credentials,
             policy: policy.referrerPolicy,
-            nonce: nonce
+            options: options.descendant()
         )
         let graph = ModuleMap.Graph(identity, from: parent)
         try await withThrowingTaskGroup(of: ModuleMap.Reply.self) { group in
@@ -351,8 +360,8 @@ final class DocumentModules {
                 try Task.checkCancellation()
                 while available > 0, let request = try map.takeRequest(in: graph) {
                     let metadata =
-                        request.url.absoluteString == graph.entry && !integrity.isEmpty
-                        ? integrity : map.resolver.integrityMetadata(for: request.url)
+                        request.url.absoluteString == graph.entry && !options.integrity.isEmpty
+                        ? options.integrity : map.resolver.integrityMetadata(for: request.url)
                     group.addTask { [resources] in
                         let result: Result<Response, Error>
                         do {

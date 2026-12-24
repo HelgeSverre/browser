@@ -3,16 +3,16 @@ import JavaScript
 
 extension ScriptBridge {
     /// CSP §4.2.3. Reports each policy that blocks an inline script or event handler.
+    /// Only a script element has fetch options.
     func reportInlineViolation(
         of directive: String,
         source: String,
-        nonce: String? = nil,
+        options: ScriptFetchOptions? = nil,
         element: Node?
     ) {
         for (policy, elements, attributes) in policy.scriptPolicies {
-            let isElement = directive == "script-src-elem"
-            guard let list = isElement ? elements : attributes, !list.allowsInline,
-                !isElement || !(list.matchesNonce(nonce) || list.matchesHash(source))
+            guard let list = options == nil ? attributes : elements,
+                !(options.map { list.allowsInlineScript(source, options: $0) } ?? list.allowsInline)
             else { continue }
             let includesSample = list.tokens.contains { $0.asciiLowercased == "'report-sample'" }
             fetches.reporting?.recordCSPViolation(

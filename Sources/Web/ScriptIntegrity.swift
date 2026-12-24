@@ -16,6 +16,27 @@ private enum ScriptHash: String, CaseIterable {
     }
 }
 
+/// SRI §3.3.2. Items with an unknown algorithm are not metadata.
+private func parseIntegrity(_ metadata: String) -> [(algorithm: ScriptHash, value: String)] {
+    let whitespace = CharacterSet(charactersIn: " \t\n\u{c}\r")
+    return metadata.unicodeScalars.split(whereSeparator: whitespace.contains).compactMap { item in
+        let expression = item.prefix { $0 != "?" }
+        let parts = expression.split(separator: "-", maxSplits: 2, omittingEmptySubsequences: false)
+        guard let algorithm = ScriptHash(rawValue: String(parts[0])) else { return nil }
+        return (algorithm, parts.count > 1 ? String(parts[1]) : "")
+    }
+}
+
+extension CSPSourceList {
+    /// CSP §6.7.2.4. The policy must list every hash that the response could match.
+    /// The integrity check on the response then enforces them.
+    func matchesIntegrity(_ metadata: String) -> Bool {
+        let hashes = parseIntegrity(metadata)
+        return !hashes.isEmpty
+            && hashes.allSatisfy { contains(algorithm: $0.algorithm.rawValue, value: $0.value) }
+    }
+}
+
 extension Response {
     func verifyScriptIntegrity(_ metadata: String, from document: URL) throws {
         guard !metadata.isEmpty else { return }
@@ -25,18 +46,11 @@ extension Response {
             isCORS || sameOrigin || url.scheme?.lowercased() == "data"
         else { throw BrowserSessionError.policyRejected }
 
-        let whitespace = CharacterSet(charactersIn: " \t\n\u{c}\r")
-        var candidates: [ScriptHash: [String]] = [:]
-        for item in metadata.unicodeScalars.split(whereSeparator: whitespace.contains) {
-            let expression = item.prefix { $0 != "?" }
-            let parts = expression.split(separator: "-", maxSplits: 2, omittingEmptySubsequences: false)
-            guard let algorithm = ScriptHash(rawValue: String(parts[0])) else { continue }
-            candidates[algorithm, default: []].append(parts.count > 1 ? String(parts[1]) : "")
-        }
+        let candidates = Dictionary(grouping: parseIntegrity(metadata), by: { $0.algorithm })
         for algorithm in ScriptHash.allCases {
             guard let expected = candidates[algorithm] else { continue }
             let actual = algorithm.digest(data)
-            guard expected.contains(where: { $0.utf8.elementsEqual(actual.utf8) }) else {
+            guard expected.contains(where: { $0.value.utf8.elementsEqual(actual.utf8) }) else {
                 throw BrowserSessionError.policyRejected
             }
             return

@@ -527,9 +527,19 @@ final class ScriptBridge {
         if pendingScrollEnds.count == 1 { scrollWake?.yield() }
     }
 
-    func evaluate(_ source: String, sourceName: String? = nil, sourceStart: JSSourcePosition? = nil) throws {
+    func evaluate(
+        _ source: String,
+        sourceName: String? = nil,
+        sourceStart: JSSourcePosition? = nil,
+        options: ScriptFetchOptions = .default
+    ) throws {
         _ = try context.reportingExceptions(to: events.reportThrownValue) {
-            try context.evaluate(source, sourceName: sourceName, sourceStart: sourceStart)
+            try context.evaluate(
+                source,
+                sourceName: sourceName,
+                sourceStart: sourceStart,
+                hostDefined: modules.hostDefined(for: options)
+            )
         }
     }
 

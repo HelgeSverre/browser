@@ -75,7 +75,7 @@ struct WorkerRequest: Sendable {
         network?.clientHints.isWorkerRequest = true
         if url.scheme == "blob" {
             guard let local = blob?.response(url: url, range: nil),
-                policy.allowsResolvedBlobScript(local, workerEntry: options)
+                policy.allowsResolvedBlobWorker(local, options: options)
             else { throw BrowserSessionError.policyRejected }
             response = local
         } else if let loader {
@@ -261,7 +261,8 @@ struct WorkerScript: Sendable {
             base: base,
             sourceStart: .init(address: base.absoluteString),
             credentials: options.credentials,
-            policy: policy.referrerPolicy
+            policy: policy.referrerPolicy,
+            options: .default
         )
         try map.loadDependencies(of: identity) { url, parent in
             try imports.load { try await fetchModule(url, from: parent) }
@@ -319,7 +320,7 @@ struct WorkerScript: Sendable {
         let response = try await imports.fetch {
             if url.scheme == "blob" {
                 guard let response = blob?.response(url: url, range: nil),
-                    policy.allowsResolvedBlobScript(response)
+                    policy.allowsResolvedBlobScript(response, options: .default)
                 else { throw BrowserSessionError.policyRejected }
                 return response
             }
@@ -328,7 +329,7 @@ struct WorkerScript: Sendable {
                 from: client,
                 credentials: credentials ?? .sameOrigin,
                 referrer: RequestReferrer(parent, policy: referrerPolicy),
-                requestPolicy: policy.externalScriptRequestPolicy(for: kind),
+                requestPolicy: policy.externalScriptRequestPolicy(for: kind, options: .default),
                 opaqueImport: credentials == nil,
                 destination: .script,
                 inspector: policy.network?.source(.script, from: parent, policy: "Script policy"),

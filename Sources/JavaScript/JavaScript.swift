@@ -220,12 +220,22 @@ public final class JSContext {
     }
 
     @discardableResult
-    package func evaluate(_ source: String, sourceName: String?, sourceStart: JSSourcePosition? = nil) throws
-        -> JSValue
-    {
+    package func evaluate(
+        _ source: String,
+        sourceName: String?,
+        sourceStart: JSSourcePosition? = nil,
+        hostDefined: Int? = nil
+    ) throws -> JSValue {
         try perform {
-            try interpreter.run(
-                try interpreter.parse(source, sourceName: sourceName, sourceStart: sourceStart)
+            var context = JSParser.EvalContext()
+            context.dynamicImportReferrer = .script(sourceName, hostDefined: hostDefined)
+            return try interpreter.run(
+                try interpreter.parse(
+                    source,
+                    sourceName: sourceName,
+                    sourceStart: sourceStart,
+                    context: context
+                )
             )
         }
     }

@@ -11,7 +11,7 @@ struct WorkerLoadingTests {
     private let document = URL(string: "https://scripts.example.test/dir/page#fragment")!
 
     private func load(_ script: String, policy: [String] = []) async throws -> Page {
-        let page = Page(html: "<script>\(script)</script>", url: document)
+        let page = Page(html: "<script nonce=good>\(script)</script>", url: document)
         try await page.prepare(session: session, policyHeaders: policy)
         return page
     }
@@ -226,6 +226,35 @@ struct WorkerLoadingTests {
         )
         try await drain(page, until: "xxx")
         #expect(WorkerTransport.requests.withLock { $0.isEmpty })
+    }
+
+    @Test(arguments: [
+        ("script-src 'nonce-good' 'strict-dynamic'", true),
+        ("script-src 'nonce-good' 'strict-dynamic', script-src 'nonce-good' 'self'", true),
+        ("script-src 'nonce-good' 'strict-dynamic', worker-src 'none'", false),
+        ("script-src 'nonce-good'", false),
+        ("script-src-elem 'nonce-good' 'strict-dynamic'; script-src 'none'", false),
+        ("script-src 'nonce-good' 'strict-dynamic'; worker-src 'strict-dynamic'", false),
+        ("script-src 'nonce-good' 'strict-dynamic'; child-src 'strict-dynamic'", false),
+        ("default-src 'nonce-good' 'strict-dynamic'", false),
+    ])
+    func strictDynamicStartsWorkersOnlyWhenScriptSourcesGovernThem(
+        _ policy: String,
+        _ allowed: Bool
+    ) async throws {
+        let page = try await load(
+            """
+            const code = "value = ''; importScripts(origin + '/lib/one.js'); postMessage(value)";
+            for (const path of ['start.js', URL.createObjectURL(new Blob([code]))]) {
+              const worker = new Worker(path);
+              worker.onmessage = () => document.title += 'm';
+              worker.onerror = () => document.title += 'x';
+            }
+            """,
+            policy: [policy]
+        )
+        try await drain(page, until: allowed ? "mm" : "xx")
+        #expect(WorkerTransport.requests.withLock { $0.isEmpty } == !allowed)
     }
 
     @Test func workerEntryRestrictionsApplyAtEveryHop() async throws {

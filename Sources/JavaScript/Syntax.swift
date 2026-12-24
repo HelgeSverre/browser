@@ -219,6 +219,7 @@ final class JSProgramNode {
     var hasTopLevelAwait = false
     var body: [JSStatement] = []
     var sourceName: String?
+    var dynamicImportReferrer: JSDynamicImportReferrer?
     var strict = false
     var varNames: [String] = []
     var declarations = JSDeclarations()

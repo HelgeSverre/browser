@@ -3090,7 +3090,9 @@ public final class Page {
         result: Result<Response, Error>,
         using bridge: ScriptBridge
     ) throws {
-        guard node.nodeDocument === document, scripts === bridge else { return }
+        guard let options = bridge.loader.takeScriptOptions(for: node),
+            node.nodeDocument === document, scripts === bridge
+        else { return }
         switch result {
         case .failure(let error):
             recordScriptLoadFailure(error)
@@ -3101,7 +3103,8 @@ public final class Page {
                     try bridge.evaluate(
                         String(decoding: response.data, as: UTF8.self),
                         sourceName: response.url.absoluteString,
-                        sourceStart: bridge.scriptStart(response)
+                        sourceStart: bridge.scriptStart(response),
+                        options: options
                     )
                 }
             }
@@ -3163,19 +3166,23 @@ public final class Page {
                 bridge.processImportMap(script)
                 return true
             }
-            guard bridge.policy.allowsInlineScript(nonce: script.nonce, source: source) else {
+            guard bridge.policy.allowsInlineScript(source, options: script.options) else {
                 record(.scriptPolicyRejected)
                 bridge.reportInlineViolation(
                     of: "script-src-elem",
                     source: source,
-                    nonce: script.nonce,
+                    options: script.options,
                     element: node
                 )
                 return true
             }
             bridge.runWithCheckpoint(at: node) {
                 performScriptOperation {
-                    try bridge.evaluate(source, sourceName: bridge.documentBaseURL?.href)
+                    try bridge.evaluate(
+                        source,
+                        sourceName: bridge.documentBaseURL?.href,
+                        options: script.options
+                    )
                 }
             }
         default:
@@ -3316,12 +3323,12 @@ public final class Page {
                 return
             }
         case .inline(let text):
-            guard policy.allowsInlineScript(nonce: script.nonce, source: text) else {
+            guard policy.allowsInlineScript(text, options: script.options) else {
                 record(.scriptPolicyRejected)
                 bridge.reportInlineViolation(
                     of: "script-src-elem",
                     source: text,
-                    nonce: script.nonce,
+                    options: script.options,
                     element: node
                 )
                 return
@@ -3336,7 +3343,12 @@ public final class Page {
             try withInsertionPoint(insertion, of: bridge) {
                 bridge.runWithCheckpoint(at: node) {
                     performScriptOperation {
-                        try bridge.evaluate(source, sourceName: sourceName, sourceStart: start)
+                        try bridge.evaluate(
+                            source,
+                            sourceName: sourceName,
+                            sourceStart: start,
+                            options: script.options
+                        )
                     }
                 }
                 if script.isExternal { try node.dispatchEvent(DOMEvent(type: "load")) }
@@ -3374,8 +3386,7 @@ public final class Page {
             let identity = try prepared.get()
             try await moduleLoader.prepareDependencies(
                 of: identity,
-                integrity: script.integrity,
-                nonce: script.nonce,
+                options: script.options,
                 credentials: credentials,
                 policy: policy,
                 resources: &resources

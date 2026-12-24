@@ -484,14 +484,17 @@ final class JSInterpreter {
 
     /// Runs a script in the global scope. Uncaught exceptions surface as `JSThrow` or `JSError`.
     func run(_ program: JSProgramNode) throws -> JSValue {
+        // The outer script is active again after a script that it runs synchronously.
+        let outerReferrer = activations > 0 ? globalScope.dynamicImportReferrer : nil
         beginActivation()
         let savedStrict = strict
         strict = program.strict
         defer {
             endActivation()
             strict = savedStrict
+            if let outerReferrer { globalScope.dynamicImportReferrer = outerReferrer }
         }
-        globalScope.dynamicImportReferrer = .script(program.sourceName)
+        globalScope.dynamicImportReferrer = program.dynamicImportReferrer
         try instantiateGlobalDeclarations(of: program)
         if case .normal(let value) = try executeList(program.body, in: globalScope) {
             return value ?? .undefined
