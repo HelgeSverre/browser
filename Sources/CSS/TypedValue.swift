@@ -1,5 +1,6 @@
 import DOM
 import Foundation
+import Platform
 
 /// CSS Typed OM 1 §5. The typed form of a property value.
 package enum CSSTypedValue: Sendable, Equatable {
@@ -186,18 +187,18 @@ extension CSSTypedValue {
     /// Whether scripts can name the property.
     package static func isProperty(_ name: String) -> Bool { isSupportedProperty(name) }
 
-    /// The text of a number as the value of a property. A number outside the range of the property
-    /// becomes a calculation, which is clamped when it is used. Nil if the type does not fit.
-    package static func text(_ value: CSSTypedNumber, for property: String) -> String? {
-        if property.hasPrefix("--") || CSSShorthands.names.contains(property) { return value.cssText }
+    /// A number as the value of a property. A number outside the range of the property becomes a
+    /// calculation, which is clamped when it is used. Nil if the type does not fit.
+    package static func adapted(_ value: CSSTypedNumber, to property: String) -> CSSTypedNumber? {
+        if property.hasPrefix("--") || CSSShorthands.names.contains(property) { return value }
         guard let grammar = NumericGrammar.properties[property], let type = value.type, grammar.accepts(type)
         else { return nil }
-        if case .unit(let number, _) = value,
+        if case .unit(let number, _) = value.root,
             !grammar.range.contains(number) || (grammar.isInteger && number != number.rounded())
         {
-            return CSSTypedNumber.math(.sum, [value]).cssText
+            return .math(.sum, [value])
         }
-        return value.cssText
+        return value
     }
 
     /// CSS Typed OM 1 §5. The typed form of each item of a valid property value.
@@ -244,7 +245,7 @@ extension CSSTypedValue {
         switch self {
         case .number(let number):
             let value = number.computed(pixels)
-            guard case .unit(let amount, let unit) = value,
+            guard case .unit(let amount, let unit) = value.root,
                 let range = NumericGrammar.properties[property]?.range
             else { return .number(value) }
             return .number(.unit(min(max(amount, range.lowerBound), range.upperBound), unit))
@@ -280,7 +281,12 @@ extension CSSUnparsedSegment {
         let name = CSSComponentScanner.strippingComments(String(body[..<(comma ?? body.endIndex)]))
             .trimmingCSSWhitespace()
         guard name.hasPrefix("--") else { return nil }
-        return .variable(name, fallback: comma.map { parse(String(body[body.index(after: $0)...])) })
+        let fallback = comma.map { String(body[body.index(after: $0)...]) }
+        // Without room for the nested variables, the text of the fallback stays in one piece.
+        return .variable(
+            name,
+            fallback: fallback.map { NativeStackLimit().hasSpace ? parse($0) : [.text($0)] }
+        )
     }
 
     /// The next `var(` outside strings and comments, with its closing parenthesis.
@@ -382,7 +388,9 @@ extension CSSTypedTransform {
         case "skewx": return numbers(.angle).map { .skewX($0[0]) }
         case "skewy": return numbers(.angle).map { .skewY($0[0]) }
         case "matrix", "matrix3d":
-            let elements = texts.compactMap { CSSTypedNumber(parsing: $0)?.converted(to: "number") }
+            let elements = texts.compactMap {
+                CSSTypedNumber(parsing: $0)?.converted(to: "number", checkpoint: {})
+            }
             guard elements.count == texts.count, elements.count == (name == "matrix" ? 6 : 16) else {
                 return nil
             }

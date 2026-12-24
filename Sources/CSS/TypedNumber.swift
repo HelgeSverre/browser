@@ -13,6 +13,9 @@ package struct CSSNumericType: Sendable, Equatable {
     package private(set) var powers: [Base: Int] = [:]
     package private(set) var percentHint: Base?
 
+    /// Web IDL gives scripts each power as a `long`, so a type with others does not exist.
+    fileprivate static let validPowers = Int(Int32.min)...Int(Int32.max)
+
     init() {}
 
     /// Returns nil for an unknown unit.
@@ -20,6 +23,20 @@ package struct CSSNumericType: Sendable, Equatable {
         if unit == "number" { return }
         guard let base = CSSUnit.base(of: unit) else { return nil }
         powers[base] = 1
+    }
+
+    /// The type of a calculation. Nil if the operands cannot be combined, or one of them has no type.
+    package init?(_ kind: CSSMathOperator, _ operands: [CSSNumericType?]) {
+        guard let first = operands.first, var result = first else { return nil }
+        if kind == .invert { result = result.inverted }
+        for operand in operands.dropFirst() {
+            guard let operand,
+                let combined = kind == .product
+                    ? Self.multiplying(result, operand) : Self.adding(result, operand)
+            else { return nil }
+            result = combined
+        }
+        self = result
     }
 
     /// Whether the value is `base`, alone or with percentages if those are allowed.
@@ -35,7 +52,7 @@ package struct CSSNumericType: Sendable, Equatable {
         raise(hint, by: power)
     }
 
-    private mutating func raise(_ base: Base, by power: Int) {
+    fileprivate mutating func raise(_ base: Base, by power: Int) {
         let sum = powers[base, default: 0] + power
         powers[base] = sum == 0 ? nil : sum
     }
@@ -69,6 +86,7 @@ package struct CSSNumericType: Sendable, Equatable {
     static func multiplying(_ first: Self, _ second: Self) -> Self? {
         guard var (result, second) = reconciled(first, second) else { return nil }
         for (base, power) in second.powers { result.raise(base, by: power) }
+        guard result.powers.values.allSatisfy(validPowers.contains) else { return nil }
         return result
     }
 
@@ -123,25 +141,86 @@ package enum CSSMathOperator: String, Sendable {
 }
 
 /// CSS Typed OM 1 §4.3. A number with a unit, or a calculation on such numbers.
-package indirect enum CSSTypedNumber: Sendable, Equatable {
-    case unit(Double, String)
-    case math(CSSMathOperator, [CSSTypedNumber])
+///
+/// The calculation is a list of steps, so that no operation has to recurse and an operand that occurs
+/// more than once is stored once. `checkpoint` parameters are called throughout a long operation and
+/// can end it with an error.
+package struct CSSTypedNumber: Sendable, Equatable {
+    package enum Step: Sendable {
+        case unit(Double, String)
+        /// The operands are positions of earlier steps.
+        case math(CSSMathOperator, [Int])
+    }
+
+    /// The last step gives the value.
+    package let steps: [Step]
+
+    /// `steps` cannot be empty.
+    package init(steps: [Step]) { self.steps = steps }
+
+    package static func unit(_ value: Double, _ unit: String) -> Self { Self(steps: [.unit(value, unit)]) }
 
     package static func number(_ value: Double) -> Self { .unit(value, "number") }
 
+    package static func math(_ kind: CSSMathOperator, _ operands: [Self]) -> Self {
+        var steps: [Step] = []
+        var positions: [Int] = []
+        for operand in operands {
+            let offset = steps.count
+            for step in operand.steps {
+                switch step {
+                case .unit: steps.append(step)
+                case .math(let kind, let operands): steps.append(.math(kind, operands.map { $0 + offset }))
+                }
+            }
+            positions.append(steps.count - 1)
+        }
+        steps.append(.math(kind, positions))
+        return Self(steps: steps)
+    }
+
+    package var root: Step { steps[steps.count - 1] }
+
     /// Nil if the operands cannot be combined.
     package var type: CSSNumericType? {
-        switch self {
-        case .unit(_, let unit): return CSSNumericType(unit: unit)
-        case .math(let kind, let operands):
-            guard let first = operands.first?.type else { return nil }
-            if kind == .invert { return first.inverted }
-            return operands.dropFirst().reduce(first) { result, operand in
-                guard let result, let type = operand.type else { return nil }
-                return kind == .product
-                    ? CSSNumericType.multiplying(result, type) : CSSNumericType.adding(result, type)
+        var types: [CSSNumericType?] = []
+        for step in steps {
+            switch step {
+            case .unit(_, let unit): types.append(CSSNumericType(unit: unit))
+            case .math(let kind, let operands):
+                types.append(CSSNumericType(kind, operands.map { types[$0] }))
             }
         }
+        return types[types.count - 1]
+    }
+
+    // MARK: Comparison
+
+    package static func == (first: Self, second: Self) -> Bool { first.equals(second, checkpoint: {}) }
+
+    /// CSS Typed OM 1 §4.3.4. Whether both have the same structure, units and numbers.
+    package func equals(_ other: Self, checkpoint: () throws -> Void) rethrows -> Bool {
+        struct Pair: Hashable {
+            let first: Int
+            let second: Int
+        }
+        var pending = [Pair(first: steps.count - 1, second: other.steps.count - 1)]
+        var seen = Set(pending)
+        while let pair = pending.popLast() {
+            try checkpoint()
+            switch (steps[pair.first], other.steps[pair.second]) {
+            case (.unit(let value, let unit), .unit(let otherValue, let otherUnit)):
+                guard value == otherValue, unit == otherUnit else { return false }
+            case (.math(let kind, let operands), .math(let otherKind, let otherOperands)):
+                guard kind == otherKind, operands.count == otherOperands.count else { return false }
+                for (first, second) in zip(operands, otherOperands) {
+                    let next = Pair(first: first, second: second)
+                    if seen.insert(next).inserted { pending.append(next) }
+                }
+            default: return false
+            }
+        }
+        return true
     }
 
     // MARK: Conversion
@@ -161,90 +240,120 @@ package indirect enum CSSTypedNumber: Sendable, Equatable {
         var type: CSSNumericType? {
             var result = CSSNumericType()
             for (unit, power) in units {
-                guard var factor = CSSNumericType(unit: unit) else { return nil }
-                if power < 0 { factor = factor.inverted }
-                for _ in 0..<abs(power) {
-                    guard let product = CSSNumericType.multiplying(result, factor) else { return nil }
-                    result = product
-                }
+                guard let base = CSSUnit.base(of: unit) else { return nil }
+                result.raise(base, by: power)
             }
             return result
         }
     }
 
-    private var sumValue: [Addend]? {
-        switch self {
-        case .unit(let value, let unit):
-            let (value, unit) = CSSUnit.canonicalized(value, unit)
-            return [Addend(value: value, units: unit == "number" ? [:] : [unit: 1])]
-        case .math(let kind, let operands):
-            var values: [[Addend]] = []
-            for operand in operands {
-                guard let value = operand.sumValue else { return nil }
-                values.append(value)
-            }
-            guard let first = values.first else { return nil }
-            switch kind {
-            case .sum:
-                var result: [Addend] = []
-                for addend in values.joined() {
-                    if let index = result.firstIndex(where: { $0.units == addend.units }) {
-                        result[index].value += addend.value
-                    } else {
-                        result.append(addend)
-                    }
-                }
-                guard var type = result[0].type else { return nil }
-                for addend in result.dropFirst() {
-                    guard let sum = addend.type.flatMap({ CSSNumericType.adding(type, $0) }) else {
-                        return nil
-                    }
-                    type = sum
-                }
-                return result
-            case .negate:
-                return first.map { Addend(value: -$0.value, units: $0.units) }
-            case .product:
-                return values.dropFirst().reduce(first) { left, right in
-                    left.flatMap { a in
-                        right.map { b in
-                            Addend(
-                                value: a.value * b.value,
-                                units: a.units.merging(b.units, uniquingKeysWith: +).filter { $0.value != 0 }
-                            )
-                        }
-                    }
-                }
-            case .invert:
-                guard first.count == 1 else { return nil }
-                return [Addend(value: 1 / first[0].value, units: first[0].units.mapValues(-))]
-            case .min, .max, .clamp:
-                guard values.allSatisfy({ $0.count == 1 && $0[0].units == first[0].units }) else {
-                    return nil
-                }
-                let numbers = values.map { $0[0].value }
-                let value =
-                    switch kind {
-                    case .min: numbers.min()!
-                    case .max: numbers.max()!
-                    default: Swift.max(numbers[0], Swift.min(numbers[1], numbers[2]))
-                    }
-                return [Addend(value: value, units: first[0].units)]
+    /// Addends with the same units become one.
+    private struct Sum {
+        private(set) var addends: [Addend] = []
+        private var positions: [[String: Int]: Int] = [:]
+
+        mutating func add(_ addend: Addend) {
+            if let position = positions[addend.units] {
+                addends[position].value += addend.value
+            } else {
+                positions[addend.units] = addends.count
+                addends.append(addend)
             }
         }
     }
 
+    private func sumValue(_ checkpoint: () throws -> Void) rethrows -> [Addend]? {
+        var lastUses = [Int](repeating: 0, count: steps.count)
+        for (position, step) in steps.enumerated() {
+            guard case .math(_, let operands) = step else { continue }
+            for operand in operands { lastUses[operand] = position }
+        }
+        var values: [[Addend]] = []
+        for (position, step) in steps.enumerated() {
+            try checkpoint()
+            switch step {
+            case .unit(let value, let unit):
+                let (value, unit) = CSSUnit.canonicalized(value, unit)
+                values.append([Addend(value: value, units: unit == "number" ? [:] : [unit: 1])])
+            case .math(let kind, let operands):
+                guard let value = try Self.combined(kind, operands.map { values[$0] }, checkpoint) else {
+                    return nil
+                }
+                values.append(value)
+                for operand in operands where lastUses[operand] == position { values[operand] = [] }
+            }
+        }
+        return values.last
+    }
+
+    private static func combined(
+        _ kind: CSSMathOperator,
+        _ values: [[Addend]],
+        _ checkpoint: () throws -> Void
+    ) rethrows -> [Addend]? {
+        guard let first = values.first else { return nil }
+        switch kind {
+        case .sum:
+            var result = Sum()
+            for addend in values.joined() { result.add(addend) }
+            guard var type = result.addends[0].type else { return nil }
+            for addend in result.addends.dropFirst() {
+                guard let sum = addend.type.flatMap({ CSSNumericType.adding(type, $0) }) else { return nil }
+                type = sum
+            }
+            return result.addends
+        case .negate:
+            return first.map { Addend(value: -$0.value, units: $0.units) }
+        case .product:
+            var result = first
+            for factor in values.dropFirst() {
+                var product = Sum()
+                for left in result {
+                    for right in factor {
+                        try checkpoint()
+                        let units = left.units.merging(right.units, uniquingKeysWith: +)
+                            .filter { $0.value != 0 }
+                        guard units.values.allSatisfy(CSSNumericType.validPowers.contains) else {
+                            return nil
+                        }
+                        product.add(Addend(value: left.value * right.value, units: units))
+                    }
+                }
+                result = product.addends
+            }
+            return result
+        case .invert:
+            guard first.count == 1 else { return nil }
+            return [Addend(value: 1 / first[0].value, units: first[0].units.mapValues(-))]
+        case .min, .max, .clamp:
+            guard values.allSatisfy({ $0.count == 1 && $0[0].units == first[0].units }) else { return nil }
+            let numbers = values.map { $0[0].value }
+            let value =
+                switch kind {
+                case .min: numbers.min()!
+                case .max: numbers.max()!
+                default: Swift.max(numbers[0], Swift.min(numbers[1], numbers[2]))
+                }
+            return [Addend(value: value, units: first[0].units)]
+        }
+    }
+
     /// The value in another unit, or nil if it has none.
-    package func converted(to unit: String) -> Double? {
-        if case .unit(let value, unit) = self { return value }
-        guard let sum = sumValue, sum.count == 1, let single = sum[0].single else { return nil }
+    package func converted(to unit: String, checkpoint: () throws -> Void) rethrows -> Double? {
+        if case .unit(let value, unit) = root { return value }
+        guard let sum = try sumValue(checkpoint), sum.count == 1, let single = sum[0].single else {
+            return nil
+        }
         return CSSUnit.convert(single.value, from: single.unit, to: unit)
     }
 
     /// The addends in the given units, or in the units they come in when there are none. Nil if an
     /// addend has no unit or fits none of the given ones.
-    package func addends(in units: [String]) -> [CSSTypedNumber]? {
-        guard let sum = sumValue else { return nil }
+    package func addends(
+        in units: [String],
+        checkpoint: () throws -> Void
+    ) rethrows -> [CSSTypedNumber]? {
+        guard let sum = try sumValue(checkpoint) else { return nil }
         var values: [(value: Double, unit: String)] = []
         for addend in sum {
             guard let single = addend.single else { return nil }
@@ -270,56 +379,71 @@ package indirect enum CSSTypedNumber: Sendable, Equatable {
 
     /// The computed value. `pixels` gives the size of a length in a relative unit.
     func computed(_ pixels: (Double, String) -> Double?) -> CSSTypedNumber {
-        let absolute = mappingUnits { value, unit in
-            if CSSUnit.base(of: unit) == .length, let length = pixels(value, unit) {
-                return .unit(length, "px")
+        let absolute = Self(
+            steps: steps.map { step in
+                guard case .unit(let value, let unit) = step else { return step }
+                if CSSUnit.base(of: unit) == .length, let length = pixels(value, unit) {
+                    return .unit(length, "px")
+                }
+                let (number, canonical) = CSSUnit.canonicalized(value, unit)
+                return .unit(number, canonical)
             }
-            let (value, unit) = CSSUnit.canonicalized(value, unit)
-            return .unit(value, unit)
+        )
+        guard case .math = absolute.root, let addends = absolute.addends(in: [], checkpoint: {}) else {
+            return absolute
         }
-        guard case .math = absolute, let addends = absolute.addends(in: []) else { return absolute }
         return addends.count == 1 ? addends[0] : .math(.sum, addends)
-    }
-
-    private func mappingUnits(_ transform: (Double, String) -> CSSTypedNumber) -> CSSTypedNumber {
-        switch self {
-        case .unit(let value, let unit): transform(value, unit)
-        case .math(let kind, let operands): .math(kind, operands.map { $0.mappingUnits(transform) })
-        }
     }
 
     // MARK: Serialization
 
-    /// CSS Typed OM 1 §6.7.
-    package var cssText: String { text(nested: false, bare: false) }
+    package var cssText: String { textGraph.text(checkpoint: {}) ?? "" }
 
-    private func text(nested: Bool, bare: Bool) -> String {
-        guard case .math(let kind, let operands) = self else {
-            guard case .unit(let value, let unit) = self else { return "" }
-            return Self.text(value, unit, nested: nested || bare)
+    /// CSS Typed OM 1 §6.7.
+    package var textGraph: CSSTextGraph {
+        func isFunction(_ kind: CSSMathOperator) -> Bool { [.min, .max, .clamp].contains(kind) }
+        func operand(_ position: Int, bare: Bool = false) -> [CSSTextGraph.Part] {
+            switch steps[position] {
+            case .unit(let value, let unit): return [.text(Self.text(value, unit, nested: true))]
+            case .math(let kind, _):
+                let node = CSSTextGraph.Part.node(position)
+                return bare || isFunction(kind) ? [node] : [.text("("), node, .text(")")]
+            }
         }
-        func wrapped(_ body: String) -> String {
-            bare ? body : (nested ? "(" : "calc(") + body + ")"
-        }
-        switch kind {
-        case .min, .max, .clamp:
-            let list = operands.map { $0.text(nested: true, bare: true) }.joined(separator: ", ")
-            return "\(kind.rawValue)(\(list))"
-        case .negate: return wrapped("-" + operands[0].text(nested: true, bare: false))
-        case .invert: return wrapped("1 / " + operands[0].text(nested: true, bare: false))
-        case .sum, .product:
-            var body = operands[0].text(nested: true, bare: false)
-            for operand in operands.dropFirst() {
-                switch (kind, operand) {
-                case (.sum, .math(.negate, let value)):
-                    body += " - " + value[0].text(nested: true, bare: false)
-                case (.product, .math(.invert, let value)):
-                    body += " / " + value[0].text(nested: true, bare: false)
-                default: body += (kind == .sum ? " + " : " * ") + operand.text(nested: true, bare: false)
+        var graph = CSSTextGraph()
+        for step in steps {
+            guard case .math(let kind, let operands) = step else {
+                guard case .unit(let value, let unit) = step else { continue }
+                graph.append([.text(Self.text(value, unit, nested: false))])
+                continue
+            }
+            var parts: [CSSTextGraph.Part]
+            switch kind {
+            case .min, .max, .clamp:
+                parts = [.text("\(kind.rawValue)(")]
+                for (index, position) in operands.enumerated() {
+                    if index > 0 { parts.append(.text(", ")) }
+                    parts += operand(position, bare: true)
+                }
+                parts.append(.text(")"))
+            case .negate: parts = [.text("-")] + operand(operands[0])
+            case .invert: parts = [.text("1 / ")] + operand(operands[0])
+            case .sum, .product:
+                parts = operand(operands[0])
+                for position in operands.dropFirst() {
+                    switch (kind, steps[position]) {
+                    case (.sum, .math(.negate, let value)): parts += [.text(" - ")] + operand(value[0])
+                    case (.product, .math(.invert, let value)): parts += [.text(" / ")] + operand(value[0])
+                    default: parts += [.text(kind == .sum ? " + " : " * ")] + operand(position)
+                    }
                 }
             }
-            return wrapped(body)
+            graph.append(parts)
         }
+        if case .math(let kind, _) = root, !isFunction(kind) {
+            graph.append([.text("calc("), .node(steps.count - 1), .text(")")])
+        }
+        return graph
     }
 
     private static func text(_ value: Double, _ unit: String, nested: Bool) -> String {
@@ -340,7 +464,7 @@ package indirect enum CSSTypedNumber: Sendable, Equatable {
         var parser = TypedNumberParser(text)
         guard let value = parser.component(), parser.isAtEnd, value.type != nil else { return nil }
         // A calculation stays one, so that it is still clamped to the range of the property.
-        if case .unit = value, text.utf8.contains(0x28) {
+        if case .unit = value.root, text.utf8.contains(0x28) {
             self = .math(.sum, [value])
         } else {
             self = value

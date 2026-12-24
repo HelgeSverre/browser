@@ -21,13 +21,34 @@ package struct FontFaceRule: Sendable {
     init?(body: String, media: MediaQuery?) {
         var family: String?
         var source: String?
-        for (name, value) in cssDescriptors(in: body) {
+        let descriptors = cssDescriptors(in: body)
+        for (name, value) in descriptors {
             switch name {
             case "font-family":
                 let names = cssFontFamilies(value)
                 if names.count == 1 { family = names[0] }
             case "src":
                 if let url = cssResourceURLs(in: value).first { source = url.value }
+            default: continue
+            }
+        }
+        guard let family, let source else { return nil }
+        self.family = family
+        self.source = source
+        self.media = media
+        apply(descriptors)
+    }
+
+    /// The rule for a font that a script supplies. Invalid descriptors have no effect.
+    package init(family: String, descriptors: [(name: String, value: String)]) {
+        self.family = family
+        source = ""
+        apply(descriptors)
+    }
+
+    private mutating func apply(_ descriptors: [(name: String, value: String)]) {
+        for (name, value) in descriptors {
+            switch name {
             case "unicode-range":
                 if let parsed = Self.parseUnicodeRanges(value) { unicodeRange = parsed.ranges }
             case "font-weight", "font-width":
@@ -64,10 +85,6 @@ package struct FontFaceRule: Sendable {
             default: continue
             }
         }
-        guard let family, let source else { return nil }
-        self.family = family
-        self.source = source
-        self.media = media
     }
 
     /// A `<percentage [0,∞]>`.

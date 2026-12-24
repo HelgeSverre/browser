@@ -44,7 +44,8 @@ extension ScriptBridge {
                 guard let self, let node, !unit.hasPrefix("cq") else { return nil }
                 func fontSize(_ element: Node?) -> Double {
                     let size = element.flatMap { computedStyle($0, nil)["font-size"] }
-                    return size.flatMap(CSSTypedNumber.init(parsing:))?.converted(to: "px") ?? 16
+                    return size.flatMap(CSSTypedNumber.init(parsing:))?.converted(to: "px", checkpoint: {})
+                        ?? 16
                 }
                 let lengths = CSSLength(
                     fontSize: fontSize(node),

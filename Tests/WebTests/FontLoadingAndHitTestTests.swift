@@ -93,6 +93,51 @@ struct FontLoadingAndHitTestTests {
         )
     }
 
+    @Test func addedFontFacesChangeLayoutWithTheirDescriptors() async throws {
+        let base64 = try Self.systemFontBytes().base64EncodedString()
+        let page = Page(
+            html: """
+                <p style="font: 10px Sample">a</p>
+                <script>
+                  const face = new FontFace("Sample", "url(data:font/ttf;base64,\(base64))", {
+                    ascentOverride: "100%", descentOverride: "50%", lineGapOverride: "0%"
+                  });
+                  const height = () => document.querySelector("p").offsetHeight;
+                  const fallback = height();
+                  const heights = [];
+                  document.fonts.add(face);
+                  heights.push(height() === fallback);
+                  face.load().then(() => {
+                    heights.push(height());
+                    face.sizeAdjust = "200%";
+                    heights.push(height());
+                    face.ascentOverride = "150%";
+                    heights.push(height());
+                    face.family = "Other";
+                    heights.push(height() === fallback);
+                    face.family = "Sample";
+                    heights.push(height());
+                    document.fonts.delete(face);
+                    heights.push(height() === fallback);
+                    document.fonts.add(face);
+                    heights.push(height());
+                    document.fonts.clear();
+                    heights.push(height() === fallback);
+                    document.title = heights.join();
+                  });
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 200, height: 200))
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true,15,30,40,true,40,true,40,true")
+    }
+
     @Test func fontFaceWrappersSurviveCollectionOnlyWhileReachable() async throws {
         let page = Page(
             html: """
