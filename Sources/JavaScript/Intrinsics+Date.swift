@@ -150,7 +150,12 @@ enum JSTime {
         let minutes = offset(atUTC: time) / 60_000
         var text = (minutes < 0 ? "-" : "+") + pad((abs(minutes) / 60).rounded(.down), 2)
         text += pad(abs(minutes).truncatingRemainder(dividingBy: 60), 2)
-        if let name = TimeZone.current.abbreviation(for: Date(timeIntervalSince1970: time / 1000)) {
+        let zone = TimeZone.current
+        let isDaylight = zone.isDaylightSavingTime(for: Date(timeIntervalSince1970: time / 1000))
+        if let name = zone.localizedName(
+            for: isDaylight ? .daylightSaving : .standard,
+            locale: Locale(identifier: "en_US")
+        ) {
             text += " (\(name))"
         }
         return text
@@ -517,11 +522,20 @@ extension JSInterpreter {
         // Conversions.
         let styles: [(String, JSTime.Style)] = [
             ("toString", .full), ("toDateString", .date), ("toTimeString", .time),
-            ("toLocaleString", .full), ("toLocaleDateString", .date), ("toLocaleTimeString", .time),
         ]
         for (name, style) in styles {
             method(prototype, name, 0) { interpreter, this, _, _ in
                 .string(JSTime.string(try interpreter.timeValue(this, name), style))
+            }
+        }
+        let localized: [(String, JSInterpreter.DateParts, JSInterpreter.DateParts)] = [
+            ("toLocaleString", .all, .all), ("toLocaleDateString", .date, .date),
+            ("toLocaleTimeString", .time, .time),
+        ]
+        for (name, required, defaults) in localized {
+            method(prototype, name, 0) { interpreter, this, arguments, _ in
+                let time = try interpreter.timeValue(this, name)
+                return try interpreter.localizedDate(time, arguments, required: required, defaults: defaults)
             }
         }
         method(prototype, "toUTCString", 0) { interpreter, this, _, _ in

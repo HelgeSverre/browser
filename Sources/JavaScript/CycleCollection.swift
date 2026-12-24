@@ -394,6 +394,7 @@ extension JSObject: JSReferenceHolder {
         if let captures { graph.visit(record: captures) }
         switch builtinSlots {
         case .numberFormat(let state): graph.visit(state.boundFormat)
+        case .intl(let record): graph.visit(record.bound)
         case .classElements(let state): graph.visit(record: state)
         case .iteration(let state): graph.visit(record: state)
         case .generator(let state): graph.visit(record: state)
