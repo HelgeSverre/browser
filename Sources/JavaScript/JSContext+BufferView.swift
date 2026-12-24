@@ -36,7 +36,7 @@ package struct JSBufferView {
 extension JSContext {
     package func bufferView(_ value: JSValue) throws -> JSBufferView {
         try perform {
-            let object = try interpreter.requireObject(value, "ArrayBufferView")
+            let object = try interpreter.bufferObject(of: value, operation: "ArrayBufferView")
             let kind: JSBufferView.Kind
             if let view = object.typedArray {
                 kind = .typedArray(view.elementKind)

@@ -10,6 +10,9 @@ package struct MediaPreferences: Sendable, Hashable {
     let reducedTransparency: Bool
     let increasedContrast: Bool
     let fullscreen: Bool
+    /// Device pixels per CSS pixel.
+    private(set) var scale = 1.0
+    private(set) var scripting = true
 
     package init(
         dark: Bool = false,
@@ -25,14 +28,17 @@ package struct MediaPreferences: Sendable, Hashable {
         self.fullscreen = fullscreen
     }
 
-    package func withFullscreen(_ fullscreen: Bool) -> Self {
-        .init(
+    package func updated(fullscreen: Bool, scale: Double, scripting: Bool) -> Self {
+        var result = Self(
             dark: dark,
             reducedMotion: reducedMotion,
             reducedTransparency: reducedTransparency,
             increasedContrast: increasedContrast,
             fullscreen: fullscreen
         )
+        result.scale = scale
+        result.scripting = scripting
+        return result
     }
 }
 
@@ -340,6 +346,53 @@ private final class MediaQueryParser {
     /// colour display without a colour lookup table or a monochrome mode.
     private static let capabilities: [String: Double] = ["color": 8, "color-index": 0, "monochrome": 0]
 
+    /// Media Queries 5 §4 to §6, and the pixel ratio features of the Compatibility standard.
+    private static let resolutions: [String: (MediaComparison, isRatio: Bool)] = [
+        "resolution": (.equal, false), "min-resolution": (.greaterThanOrEqual, false),
+        "max-resolution": (.lessThanOrEqual, false), "-webkit-device-pixel-ratio": (.equal, true),
+        "-webkit-min-device-pixel-ratio": (.greaterThanOrEqual, true),
+        "-webkit-max-device-pixel-ratio": (.lessThanOrEqual, true),
+    ]
+
+    private func resolution(
+        _ value: String,
+        _ comparison: MediaComparison,
+        isRatio: Bool,
+        reversed: Bool
+    ) -> MediaConditionExpression {
+        var number = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        var factor = 1.0
+        if !isRatio {
+            let units: [(String, Double)] = [("dppx", 1), ("dpcm", 2.54 / 96), ("dpi", 1.0 / 96), ("x", 1)]
+            guard let (unit, size) = units.first(where: { number.hasSuffix($0.0) }) else {
+                return .constant(.unknown)
+            }
+            number.removeLast(unit.count)
+            factor = size
+        }
+        guard let parsed = cssNumber(number) else { return .constant(.unknown) }
+        return .capability(
+            actual: preferences.scale,
+            value: parsed * factor,
+            comparison,
+            reversed: reversed
+        )
+    }
+
+    /// The accepted keywords of a feature and the one that describes this browser.
+    private func keywords(_ name: String) -> (values: [String], current: String)? {
+        switch name {
+        case "inverted-colors": (["none", "inverted"], "none")
+        case "color-gamut": (["srgb", "p3", "rec2020"], "srgb")
+        case "dynamic-range", "video-dynamic-range": (["standard", "high"], "standard")
+        case "update": (["none", "slow", "fast"], "fast")
+        case "scripting": (["none", "initial-only", "enabled"], preferences.scripting ? "enabled" : "none")
+        case "overflow-block": (["none", "scroll", "paged"], "scroll")
+        case "overflow-inline": (["none", "scroll"], "scroll")
+        default: nil
+        }
+    }
+
     /// Splits `min-`/`max-` prefixes from a capability feature name.
     private func capability(_ name: String) -> (actual: Double, comparison: MediaComparison)? {
         if let actual = Self.capabilities[name] { return (actual, .equal) }
@@ -363,6 +416,12 @@ private final class MediaQueryParser {
         if let (actual, comparison) = capability(name) {
             guard let integer = mediaInteger(value) else { return .constant(.unknown) }
             return .capability(actual: actual, value: integer, comparison, reversed: false)
+        }
+        if let (comparison, isRatio) = Self.resolutions[name] {
+            return resolution(value, comparison, isRatio: isRatio, reversed: false)
+        }
+        if let (values, current) = keywords(name) {
+            return .constant(values.contains(value) ? (value == current ? .true : .false) : .unknown)
         }
         switch name {
         case "grid":
@@ -447,6 +506,8 @@ private final class MediaQueryParser {
     }
 
     private func booleanFeature(_ name: String) -> MediaConditionExpression {
+        if name == "resolution" || name == "-webkit-device-pixel-ratio" { return .constant(.true) }
+        if let (_, current) = keywords(name) { return .constant(current == "none" ? .false : .true) }
         switch name {
         case "width": return .width(0, .greaterThan, false)
         case "height": return .height(0, .greaterThan, false)
@@ -487,6 +548,8 @@ private final class MediaQueryParser {
                 return .constant(.unknown)
             }
             return .capability(actual: actual, value: integer, comparison, reversed: reversed)
+        case "resolution":
+            return resolution(value, comparison, isRatio: false, reversed: reversed)
         default:
             return .constant(.unknown)
         }
@@ -515,6 +578,11 @@ private final class MediaQueryParser {
             return .conjunction(
                 .capability(actual: actual, value: lower, lowerComparison, reversed: true),
                 .capability(actual: actual, value: upper, upperComparison, reversed: false)
+            )
+        case "resolution":
+            return .conjunction(
+                resolution(lowerValue, lowerComparison, isRatio: false, reversed: true),
+                resolution(upperValue, upperComparison, isRatio: false, reversed: false)
             )
         case "aspect-ratio":
             guard let lower = parseMediaRatio(lowerValue), let upper = parseMediaRatio(upperValue)

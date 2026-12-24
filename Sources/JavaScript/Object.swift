@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 struct JSAccessor {
     let getter: () -> JSValue
@@ -48,11 +49,39 @@ enum JSIntegerIndexedKey {
 }
 
 /// A unique Symbol value. Symbols use identity semantics.
-public final class JSSymbol: Hashable, CustomStringConvertible {
+public final class JSSymbol: Hashable, CustomStringConvertible, Sendable {
     /// The `[[Description]]` of the symbol.
     let label: String?
+    /// Whether `Symbol.for` made the symbol, with the description as its key.
+    let isRegistered: Bool
 
-    init(_ label: String?) { self.label = label }
+    init(_ label: String?, isRegistered: Bool = false) {
+        self.label = label
+        self.isRegistered = isRegistered
+    }
+
+    private struct Registry {
+        struct Entry { weak var symbol: JSSymbol? }
+        var entries: [String: Entry] = [:]
+        var sweepCount = 64
+    }
+
+    private static let registry = Mutex(Registry())
+
+    /// ECMAScript §20.4.2.2. All realms share the GlobalSymbolRegistry. No script can tell when an
+    /// unreferenced symbol is made again.
+    static func registered(_ key: String) -> JSSymbol {
+        registry.withLock { registry in
+            if let symbol = registry.entries[key]?.symbol { return symbol }
+            if registry.entries.count >= registry.sweepCount {
+                registry.entries = registry.entries.filter { $0.value.symbol != nil }
+                registry.sweepCount = max(64, registry.entries.count * 2)
+            }
+            let symbol = JSSymbol(key, isRegistered: true)
+            registry.entries[key] = .init(symbol: symbol)
+            return symbol
+        }
+    }
 
     public var description: String { "Symbol(\(label ?? ""))" }
 
@@ -301,7 +330,7 @@ public final class JSObject: CustomStringConvertible {
     /// Private fields, methods and accessors. Methods are data properties that are not writable.
     var privateElements = [JSPrivateName: JSProperty]()
     /// The time value of a `Date`.
-    var dateValue: Double?
+    package internal(set) var dateValue: Double?
     /// A built-in constructor creates one of these records. Sharing a discriminated
     /// slot avoids reserving a pointer per built-in on every plain object and closure.
     enum BuiltinSlots {

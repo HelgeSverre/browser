@@ -37,7 +37,10 @@ extension Array where Element == JSValue {
 }
 
 /// The well-known symbols of a realm.
-struct JSWellKnownSymbols {
+/// ECMAScript §6.1.5.1. All realms share these symbols.
+struct JSWellKnownSymbols: Sendable {
+    static let shared = Self()
+
     let iterator = JSSymbol("Symbol.iterator")
     let asyncIterator = JSSymbol("Symbol.asyncIterator")
     let dispose = JSSymbol("Symbol.dispose")
@@ -179,9 +182,7 @@ final class JSInterpreter {
     let dataViewPrototype: JSObject
     var mapPrototype: JSObject?
     var setPrototype: JSObject?
-    let symbols = JSWellKnownSymbols()
-    /// The global symbol registry behind `Symbol.for`.
-    var symbolRegistry: [String: JSSymbol] = [:]
+    let symbols = JSWellKnownSymbols.shared
     let errorPrototype: JSObject
     var nativeErrorPrototypes: [String: JSObject] = [:]
     let globalObject: JSObject
@@ -432,7 +433,6 @@ final class JSInterpreter {
         dynamicImportHandler = nil
         getCodeForEval = nil
         allowsEval = nil
-        symbolRegistry = [:]
         clearKeptObjects()
         discardJobs()
         evalFunction = nil

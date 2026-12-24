@@ -316,7 +316,8 @@ final class InlineFrameDocument {
             visibility: parent.visibility,
             clipboard: parent.clipboard,
             inheritedBaseURL: inheritedBaseURL,
-            initialBlank: markup == nil
+            initialBlank: markup == nil,
+            isSrcdoc: markup != nil
         )
         page.embeddingFrame = self
         page.mediaCapture = parent.mediaCapture
@@ -545,11 +546,11 @@ final class InlineFrameDocument {
         return scroll != previous
     }
 
-    func close() {
+    func close(removed: Bool = false) {
         guard !closed else { return }
         navigation = nil
         inlineLoad = nil
-        page.close()
+        if removed { page.leaveFrameTree() } else { page.close() }
         layout = nil
         painted = nil
         closed = true
@@ -564,6 +565,17 @@ extension Page {
     /// The provisional document can paint local styles before embedding
     /// policies exist. Scripted srcdoc uses the navigation path once they do.
     func prepareInlineFrameDocument(inheriting parent: Page, element: Node) {
+        installClientGeometry(viewport: nil)
+        clientGeometry?.measureInitialViewport = { [weak self, weak parent, weak element] in
+            guard let self, let element,
+                let viewport = parent?.clientGeometry?.frameViewports()[ObjectIdentifier(element)]
+            else { return }
+            _ = viewportDidResize(
+                to: viewport.size,
+                scale: viewport.scale,
+                scrollbarStyle: viewport.scrollbarStyle
+            )
+        }
         let elements = document.descendants
         authorSheets.begin(elements)
         for element in elements where element.tag == "style" {
@@ -598,14 +610,44 @@ extension Page {
         windowDocument.frames = []
     }
 
+    /// HTML §7.3.1.6. Removing a frame ends its document, but same-origin scripts that saved its
+    /// window or objects keep them.
+    func leaveFrameTree() {
+        for frame in inlineFrames.values { frame.close(removed: true) }
+        let parent = embeddingFrame?.parent
+        var root = parent
+        while let next = root?.embeddingFrame?.parent { root = next }
+        var pending = [root].compactMap { $0 }
+        var views: [WindowProxy] = []
+        while let page = pending.popLast() {
+            guard page !== self else { continue }
+            pending += page.inlineFrames.values.map(\.page)
+            guard page.windowDocument.origin == windowDocument.origin, let realm = page.windowRealm,
+                let view = realm.releaseProxy(for: windowDocument.window)
+            else { continue }
+            views.append(view)
+            // A script can read the window for the first time after the removal.
+            if windowRealm == nil, let session = realm.frames?.session {
+                _ = try? ensureWindowRealm(using: session)
+            }
+        }
+        parent?.detachedFrames.union(detachedFrames)
+        guard let realm = windowRealm, !views.isEmpty || realm.hold != nil else { return close() }
+        let hold = realm.shareHold()
+        hold.page = self
+        for view in views { view.hold = hold }
+        parent?.detachedFrames.add(self)
+        detach()
+    }
+
     /// Regular moves disconnect frames, even when reinserted in the same task.
     /// Atomic moves do not run the DOM removal steps. Check shadow hosts too.
     private func retireFrames(in subtree: Node) {
         guard subtree.isElement else { return }
-        inlineFrames.removeValue(forKey: ObjectIdentifier(subtree))?.close()
+        inlineFrames.removeValue(forKey: ObjectIdentifier(subtree))?.close(removed: true)
         guard subtree.shadowRoot != nil || subtree.children.contains(where: { $0.isElement }) else { return }
         for (id, frame) in inlineFrames where subtree.isHostIncludingInclusiveAncestor(of: frame.element) {
-            inlineFrames.removeValue(forKey: id)?.close()
+            inlineFrames.removeValue(forKey: id)?.close(removed: true)
         }
     }
 
@@ -649,7 +691,7 @@ extension Page {
         let active = Set(frames.map(ObjectIdentifier.init))
         let stale = inlineFrames.keys.filter { !active.contains($0) }
         for id in stale {
-            inlineFrames.removeValue(forKey: id)?.close()
+            inlineFrames.removeValue(forKey: id)?.close(removed: true)
         }
         lazy var inheritedBaseURL = linkBaseURL
         for frame in frames {

@@ -73,6 +73,14 @@ final class ScriptBridge {
         keyOptions: [.weakMemory, .objectPointerPersonality],
         valueOptions: .strongMemory
     )
+    /// Finds the proxy of a removed frame's window for as long as a script refers to it.
+    let windowViews = NSMapTable<WindowIdentity, WindowProxy>(
+        keyOptions: [.weakMemory, .objectPointerPersonality],
+        valueOptions: .weakMemory
+    )
+    weak var hold: RealmHold?
+    /// The document left the frame tree, but scripts of other documents still refer to this realm.
+    private(set) var isDetached = false
     var frames: FrameAccess?
     let frameObjects = NSMapTable<JSObject, JSObject>(
         keyOptions: [.weakMemory, .objectPointerPersonality],
@@ -887,7 +895,26 @@ final class ScriptBridge {
         }
     }
 
+    /// Ends everything the document started and leaves its objects usable.
+    func detach() {
+        stop()
+        isDetached = true
+    }
+
     func close() {
+        if !isDetached { stop() }
+        isDetached = false
+        windowProxies.removeAllObjects()
+        frameObjects.removeAllObjects()
+        attributeInterfaces.close()
+        canvases.close()
+        cachedFileSnapshots.removeAll()
+        context.invalidate()
+        objects.removeAll()
+        styleSheetObjects.removeAll()
+    }
+
+    private func stop() {
         isClosed = true
         endAutomationWaits()
         video.close()
@@ -921,9 +948,6 @@ final class ScriptBridge {
         animations.close()
         windowDocument.listening.store(false, ordering: .releasing)
         windowDocument.inbox.removeAll { _ in true }
-        windowProxies.removeAllObjects()
-        frameObjects.removeAllObjects()
-
         closeStorage()
         clipboardChanges.removeAll { _ in true }
         deliverClipboardChange = nil
@@ -938,15 +962,9 @@ final class ScriptBridge {
         mutationObservers.close()
         intersectionObservers.close()
         resizeObservers.close()
-        attributeInterfaces.close()
-        canvases.close()
         wakeLock?.close()
         wakeLock = nil
         automation.releaseAll()
-        cachedFileSnapshots.removeAll()
-        context.invalidate()
-        objects.removeAll()
-        styleSheetObjects.removeAll()
     }
 
     func attributeDidChange(_ name: String, on node: Node, updatesFormOwners: Bool = true) {

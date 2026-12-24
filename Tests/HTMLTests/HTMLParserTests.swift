@@ -201,6 +201,29 @@ struct HTMLParserTests {
         #expect(cells[1].textContent == "next")
     }
 
+    @Test func svgElementsRegainTheirCapitalsAndCloseInAnyCase() throws {
+        let document = HTMLParser.parse(
+            "<svg><CLIPPATH><rect/></clipPath><lineargradient></LINEARGRADIENT><g></g></svg><clippath></clippath>"
+        )
+        let svg = try #require(document.descendants.first { $0.tag == "svg" })
+        #expect(svg.children.map(\.tag) == ["clipPath", "linearGradient", "g"])
+        #expect(document.descendants.contains { $0.tag == "clippath" && $0.namespace == .html })
+    }
+
+    @Test func contentMovedOutOfATableKeepsItsOwnChildren() throws {
+        let document = HTMLParser.parse("<!doctype html><table>a<b>c</b><tr><td>d</td></tr></table>")
+        let body = try #require(document.descendants.first { $0.tag == "body" })
+        #expect(body.children.map(\.tag) == ["#text", "b", "table"])
+        #expect(body.children[1].textContent == "c")
+        #expect(body.textContent == "acd")
+    }
+
+    @Test func srcdocDocumentsNeverUseQuirksMode() {
+        #expect(HTMLParser.parse("<p>a").quirksMode)
+        #expect(!HTMLParser.parse("<p>a", isSrcdoc: true).quirksMode)
+        #expect(!HTMLParser.parse("<!doctype other><p>a", isSrcdoc: true).quirksMode)
+    }
+
     @Test("attaches declarative shadow roots with options and case-insensitive modes")
     func declarativeShadowRootModesAndOptions() throws {
         let document = HTMLParser.parse(
