@@ -65,7 +65,7 @@ extension JSInterpreter {
     }
 
     func installIteration() {
-        let iteratorPrototype = makeObject()
+        iteratorPrototype = makeObject()
         symbolMethod(
             iteratorPrototype,
             symbols.iterator,
@@ -134,7 +134,7 @@ extension JSInterpreter {
             let index = state.index
             let length: Double
             if let view = target.typedArray {
-                guard !view.isDetached else { throw JSError.type("ArrayBuffer is detached") }
+                try view.requireInBounds()
                 length = Double(view.length)
             } else {
                 length = try interpreter.lengthOfArrayLike(target)
@@ -161,8 +161,10 @@ extension JSInterpreter {
             makeBuiltin(name, 0) { interpreter, this, _, _ in
                 let target = try interpreter.toObject(this)
                 if typed {
-                    guard let view = target.typedArray, !view.isDetached else {
-                        throw JSError.type("TypedArray.prototype.\(name) requires an attached typed array")
+                    guard let view = target.typedArray, !view.isOutOfBounds else {
+                        throw JSError.type(
+                            "TypedArray.prototype.\(name) requires a typed array within its buffer"
+                        )
                     }
                 }
                 let iterator = interpreter.makeObject(prototype: arrayIteratorPrototype)

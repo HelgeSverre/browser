@@ -34,6 +34,8 @@ package struct ClientBox {
     package var scrollOffset: CGPoint = .zero
     package var scrollSize: CGSize = .zero
     package var scrollsViewport = false
+    /// Maps the content box of an outermost `svg` element to viewport coordinates.
+    package var svgTransform: CGAffineTransform?
     weak var scrollContainer: Box?
 }
 
@@ -171,6 +173,10 @@ extension Box {
                 } else {
                     boxes[id, default: ClientBox()].rects.append(mappedBounds)
                     if box.usesTextControl || box.node.isRangeInput { boxes[id]?.control = box }
+                    if box.node.tag == "svg" {
+                        let origin = space.map(box.contentBox(in: local)).origin
+                        boxes[id]?.svgTransform = boxTransform.affine(from: origin)
+                    }
                     if !box.isInlineContainer {
                         // CSSOM View measures the padding edge before transforms.
                         let padding = local.inset(by: box.border).size
@@ -245,5 +251,24 @@ extension Box {
             offsets: initial
         )
         return boxes
+    }
+}
+
+extension Transform3D {
+    /// The map from coordinates relative to `origin`. Perspective has no affine equivalent, so
+    /// it contributes the scale and direction at the origin itself.
+    fileprivate func affine(from origin: CGPoint) -> CGAffineTransform? {
+        guard let start = project(origin),
+            let x = project(CGPoint(x: origin.x + 1, y: origin.y)),
+            let y = project(CGPoint(x: origin.x, y: origin.y + 1))
+        else { return nil }
+        return CGAffineTransform(
+            a: x.x - start.x,
+            b: x.y - start.y,
+            c: y.x - start.x,
+            d: y.y - start.y,
+            tx: start.x,
+            ty: start.y
+        )
     }
 }

@@ -56,6 +56,8 @@ public struct Response: Sendable {
     package fileprivate(set) var timingAllowOrigin: [String] = []
     package fileprivate(set) var timingAllowPassed: Bool?
     package fileprivate(set) var contentEncoding: String = ""
+    /// Unfiltered, since Timing-Allow-Origin decides who sees these values, not CORS.
+    package fileprivate(set) var serverTiming: [String] = []
     package fileprivate(set) var contentLength: Int64?
     package var acceptedClientHints: Set<ClientHint> = []
     package fileprivate(set) var redirected = false
@@ -1110,6 +1112,7 @@ public actor BrowserSession {
                 let taoHeaders = fields["timing-allow-origin"] ?? []
                 response.timingAllowOrigin = taoHeaders
                 response.contentEncoding = fields["content-encoding"]?.first?.lowercased() ?? ""
+                response.serverTiming = fields["server-timing"] ?? []
                 response.contentLength = fields["content-length"]?.first.flatMap(Int64.init)
                 if checkTimingAccess {
                     let sameOriginHop =

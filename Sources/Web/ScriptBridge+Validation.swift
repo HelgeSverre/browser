@@ -47,6 +47,12 @@ extension ScriptBridge {
         }
     }
 
+    func makeValidityState(for control: Node, prototype: JSObject) -> JSValue {
+        let state = context.makeHostObject(prototype: prototype)
+        state.hostState = ValidityState(control)
+        return .object(state)
+    }
+
     func installValidation(_ prototype: JSHostInterface, kind: WebInterface, validityPrototype: JSObject) {
         prototype.method("checkValidity", length: 0) { [weak self] receiver, _ in
             guard let self else { return .undefined }
@@ -77,10 +83,9 @@ extension ScriptBridge {
             }
             let control = try wrappedElement(receiver, as: kind)
             if let state = cache[object] { return state }
-            let state = context.makeHostObject(prototype: validityPrototype)
-            state.hostState = ValidityState(control)
-            cache[object] = .object(state)
-            return .object(state)
+            let state = makeValidityState(for: control, prototype: validityPrototype)
+            cache[object] = state
+            return state
         }
         prototype.getter("validationMessage") { [weak self] receiver in
             guard let self else { return .undefined }

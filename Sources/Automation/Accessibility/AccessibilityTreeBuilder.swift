@@ -429,14 +429,14 @@ private struct TreeBuilder {
 
         // disabled
         if HTMLAAM.isDisabledFormControl(node)
-            || node["aria-disabled"].map(HTMLAAM.asciiLowercased) == "true"
+            || node.ariaValue("aria-disabled").map(HTMLAAM.asciiLowercased) == "true"
         {
             props.append(AutomationAXProperty(name: "disabled", type: "boolean", value: .bool(true)))
         }
 
         // readonly
         let isReadOnly: Bool = {
-            if let aria = node["aria-readonly"].map(HTMLAAM.asciiLowercased) {
+            if let aria = node.ariaValue("aria-readonly").map(HTMLAAM.asciiLowercased) {
                 if aria == "true" { return true }
                 if aria == "false" { return false }
             }
@@ -452,7 +452,7 @@ private struct TreeBuilder {
         // editable
         let isDisabled =
             HTMLAAM.isDisabledFormControl(node)
-            || node["aria-disabled"].map(HTMLAAM.asciiLowercased) == "true"
+            || node.ariaValue("aria-disabled").map(HTMLAAM.asciiLowercased) == "true"
         if !isDisabled && !isReadOnly {
             if HTMLAAM.isContentEditable(node) {
                 props.append(
@@ -481,7 +481,7 @@ private struct TreeBuilder {
 
         // required
         let isRequired: Bool = {
-            if let aria = node["aria-required"].map(HTMLAAM.asciiLowercased) {
+            if let aria = node.ariaValue("aria-required").map(HTMLAAM.asciiLowercased) {
                 if aria == "true" { return true }
                 if aria == "false" { return false }
             }
@@ -509,7 +509,7 @@ private struct TreeBuilder {
             props.append(
                 AutomationAXProperty(name: "selected", type: "boolean", value: .bool(selected))
             )
-        } else if let ariaSelected = node["aria-selected"].map(HTMLAAM.asciiLowercased),
+        } else if let ariaSelected = node.ariaValue("aria-selected").map(HTMLAAM.asciiLowercased),
             ariaSelected == "true" || ariaSelected == "false"
         {
             props.append(
@@ -522,7 +522,7 @@ private struct TreeBuilder {
         }
 
         // expanded
-        if let ariaExpanded = node["aria-expanded"].map(HTMLAAM.asciiLowercased),
+        if let ariaExpanded = node.ariaValue("aria-expanded").map(HTMLAAM.asciiLowercased),
             ariaExpanded == "true" || ariaExpanded == "false"
         {
             props.append(
@@ -546,7 +546,7 @@ private struct TreeBuilder {
         }
 
         // pressed
-        if let ariaPressed = node["aria-pressed"].map(HTMLAAM.asciiLowercased),
+        if let ariaPressed = node.ariaValue("aria-pressed").map(HTMLAAM.asciiLowercased),
             ariaPressed == "true" || ariaPressed == "false" || ariaPressed == "mixed"
         {
             props.append(
@@ -555,7 +555,7 @@ private struct TreeBuilder {
         }
 
         // level
-        if let ariaLevel = node["aria-level"].flatMap(HTMLAAM.parseHTMLInteger), ariaLevel > 0 {
+        if let ariaLevel = node.ariaValue("aria-level").flatMap(HTMLAAM.parseHTMLInteger), ariaLevel > 0 {
             props.append(
                 AutomationAXProperty(name: "level", type: "integer", value: .int(ariaLevel))
             )
@@ -564,9 +564,9 @@ private struct TreeBuilder {
         }
 
         // multiline
-        if node["aria-multiline"].map(HTMLAAM.asciiLowercased) == "true"
+        if node.ariaValue("aria-multiline").map(HTMLAAM.asciiLowercased) == "true"
             || (isHTML && tag == "textarea"
-                && node["aria-multiline"].map(HTMLAAM.asciiLowercased) != "false")
+                && node.ariaValue("aria-multiline").map(HTMLAAM.asciiLowercased) != "false")
         {
             props.append(
                 AutomationAXProperty(name: "multiline", type: "boolean", value: .bool(true))
@@ -574,9 +574,9 @@ private struct TreeBuilder {
         }
 
         // multiselectable
-        if node["aria-multiselectable"].map(HTMLAAM.asciiLowercased) == "true"
+        if node.ariaValue("aria-multiselectable").map(HTMLAAM.asciiLowercased) == "true"
             || (isHTML && tag == "select" && node["multiple"] != nil
-                && node["aria-multiselectable"].map(HTMLAAM.asciiLowercased) != "false")
+                && node.ariaValue("aria-multiselectable").map(HTMLAAM.asciiLowercased) != "false")
         {
             props.append(
                 AutomationAXProperty(
@@ -588,7 +588,7 @@ private struct TreeBuilder {
         }
 
         // invalid
-        if let rawInvalid = node["aria-invalid"] {
+        if let rawInvalid = node.ariaValue("aria-invalid") {
             let value = HTMLAAM.asciiLowercased(HTMLAAM.collapseASCIIWhitespace(rawInvalid))
             if !value.isEmpty {
                 props.append(
@@ -598,7 +598,7 @@ private struct TreeBuilder {
         }
 
         // modal
-        if node["aria-modal"].map(HTMLAAM.asciiLowercased) == "true" {
+        if node.ariaValue("aria-modal").map(HTMLAAM.asciiLowercased) == "true" {
             props.append(AutomationAXProperty(name: "modal", type: "boolean", value: .bool(true)))
         }
 
@@ -611,7 +611,7 @@ private struct TreeBuilder {
         }
 
         // haspopup
-        if let rawHasPopup = node["aria-haspopup"] {
+        if let rawHasPopup = node.ariaValue("aria-haspopup") {
             let value = HTMLAAM.asciiLowercased(HTMLAAM.collapseASCIIWhitespace(rawHasPopup))
             if !value.isEmpty && value != "false" {
                 props.append(
@@ -621,7 +621,8 @@ private struct TreeBuilder {
         }
 
         // autocomplete
-        if let rawAutocomplete = node["aria-autocomplete"] ?? (isHTML ? node["autocomplete"] : nil) {
+        if let rawAutocomplete = node.ariaValue("aria-autocomplete") ?? (isHTML ? node["autocomplete"] : nil)
+        {
             let value = HTMLAAM.asciiLowercased(HTMLAAM.collapseASCIIWhitespace(rawAutocomplete))
             if !value.isEmpty {
                 props.append(
@@ -638,7 +639,7 @@ private struct TreeBuilder {
     }
 
     private func checkedState(for node: Node, role: String) -> String? {
-        if let aria = node["aria-checked"].map(HTMLAAM.asciiLowercased),
+        if let aria = node.ariaValue("aria-checked").map(HTMLAAM.asciiLowercased),
             aria == "true" || aria == "false" || aria == "mixed"
         {
             return aria
@@ -666,9 +667,9 @@ private struct TreeBuilder {
         let tag = HTMLAAM.asciiLowercased(node.tag)
         let isHTML = node.namespace == .html
 
-        var minVal = HTMLAAM.parseHTMLDouble(node["aria-valuemin"])
-        var maxVal = HTMLAAM.parseHTMLDouble(node["aria-valuemax"])
-        var nowVal = HTMLAAM.parseHTMLDouble(node["aria-valuenow"])
+        var minVal = HTMLAAM.parseHTMLDouble(node.ariaValue("aria-valuemin"))
+        var maxVal = HTMLAAM.parseHTMLDouble(node.ariaValue("aria-valuemax"))
+        var nowVal = HTMLAAM.parseHTMLDouble(node.ariaValue("aria-valuenow"))
 
         if isHTML && tag == "input" && HTMLAAM.inputType(of: node) == "range" {
             let resolvedMin = minVal ?? HTMLAAM.parseHTMLDouble(node["min"]) ?? 0
@@ -716,7 +717,7 @@ private struct TreeBuilder {
                 AutomationAXProperty(name: "valuenow", type: "number", value: .double(nowVal))
             )
         }
-        if let valueText = node["aria-valuetext"] {
+        if let valueText = node.ariaValue("aria-valuetext") {
             let collapsed = HTMLAAM.collapseASCIIWhitespace(valueText)
             if !collapsed.isEmpty {
                 props.append(

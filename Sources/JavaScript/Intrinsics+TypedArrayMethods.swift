@@ -5,16 +5,14 @@ extension JSInterpreter {
         guard let view = object.typedArray else {
             throw JSError.type("\(operation) requires a typed array")
         }
-        guard !view.isDetached else {
-            throw JSError.type("ArrayBuffer is detached")
-        }
+        try view.requireInBounds()
         return (object, view)
     }
 
     /// `TypedArrayCreate` with a single length argument.
     func typedArrayCreate(_ constructor: JSObject, length: Int, operation: String) throws -> JSObject {
         let result = try constructObject(constructor, [.number(Double(length))])
-        guard let view = result.typedArray, !view.isDetached, view.length >= length else {
+        guard let view = result.typedArray, !view.isOutOfBounds, view.length >= length else {
             throw JSError.type("\(operation) requires a typed array of sufficient length")
         }
         return result
@@ -113,8 +111,7 @@ extension JSInterpreter {
 
     private func sortedTypedArrayValues(
         _ view: JSTypedArray,
-        comparator: JSValue,
-        checkDetached: Bool
+        comparator: JSValue
     ) throws -> [JSValue] {
         var values: [JSValue] = []
         values.reserveCapacity(view.length)
@@ -129,9 +126,6 @@ extension JSInterpreter {
         }
         return try stableSortTypedArray(values) { left, right in
             let result = try toNumber(try call(comparator, this: .undefined, [left, right]))
-            if checkDetached, view.isDetached {
-                throw JSError.type("ArrayBuffer is detached")
-            }
             return result.isNaN ? 0 : result
         }
     }
@@ -480,9 +474,10 @@ extension JSInterpreter {
             let target = Int(try interpreter.relativeIndex(arguments.at(0), length: length, fallback: 0))
             let start = Int(try interpreter.relativeIndex(arguments.at(1), length: length, fallback: 0))
             let end = Int(try interpreter.relativeIndex(arguments.at(2), length: length, fallback: length))
-            let count = min(end - start, view.length - target)
-            if count > 0 {
-                guard !view.isDetached else { throw JSError.type("ArrayBuffer is detached") }
+            if min(end - start, Int(length) - target) > 0 {
+                // Argument conversion can shrink the view. Copy the part that remains.
+                try view.requireInBounds()
+                let count = max(min(end - start, view.length - start, view.length - target), 0)
                 let width = view.elementKind.byteWidth
                 let fromByte = view.byteOffset + start * width
                 let toByte = view.byteOffset + target * width
@@ -504,10 +499,9 @@ extension JSInterpreter {
             )
             let sorted = try interpreter.sortedTypedArrayValues(
                 view,
-                comparator: comparator,
-                checkDetached: true
+                comparator: comparator
             )
-            guard !view.isDetached else { throw JSError.type("ArrayBuffer is detached") }
+            // The comparator can detach or shrink the view. Writes past its end have no effect.
             for (index, value) in sorted.enumerated() {
                 try interpreter.step()
                 try view.setElement(at: index, to: value)
@@ -549,8 +543,7 @@ extension JSInterpreter {
             let result = try interpreter.typedArrayCreateSameType(view.elementKind, length: view.length)
             let sorted = try interpreter.sortedTypedArrayValues(
                 view,
-                comparator: comparator,
-                checkDetached: false
+                comparator: comparator
             )
             if let target = result.typedArray {
                 for (index, value) in sorted.enumerated() {
@@ -567,14 +560,19 @@ extension JSInterpreter {
             let relative = try interpreter.toIntegerOrInfinity(arguments.at(0))
             let actual = relative >= 0 ? relative : Double(length) + relative
             let numericValue = try view.elementKind.convert(arguments.at(1), in: interpreter)
-            guard !view.isDetached, actual >= 0, actual < Double(length) else {
+            guard actual >= 0, actual < Double(view.length), !view.isOutOfBounds else {
                 throw JSError.range("invalid typed array index")
             }
             let result = try interpreter.typedArrayCreateSameType(view.elementKind, length: length)
             if let target = result.typedArray {
-                let range = view.byteOffset..<(view.byteOffset + view.byteLength)
+                let count = min(length, view.length) * view.elementKind.byteWidth
+                let range = view.byteOffset..<(view.byteOffset + count)
                 try target.buffer.replaceBytes(try view.buffer.copiedBytes(in: range), at: target.byteOffset)
-                try target.setElement(at: Int(actual), to: numericValue)
+                // Elements that a conversion removed read as undefined.
+                for index in stride(from: view.length, to: length, by: 1) {
+                    _ = try interpreter.typedArraySet(result, index: index, value: .undefined)
+                }
+                if actual < Double(length) { try target.setElement(at: Int(actual), to: numericValue) }
             }
             return .object(result)
         }

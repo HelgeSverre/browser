@@ -13,7 +13,6 @@ final class DocumentFonts {
     var policy: ScriptPolicy?
     private let now: @Sendable () -> ContinuousClock.Instant
     private var files: [String: FontFile] = [:]
-    private var dynamicFaces: [String: [FontFile]] = [:]
     private var failed = Set<String>()
     private var pending = Set<String>()
     private var active = Set<String>()
@@ -53,40 +52,7 @@ final class DocumentFonts {
                 result[rule.family, default: []].append(file.data)
             }
         }
-        for (family, dynamicFiles) in dynamicFaces {
-            for file in dynamicFiles {
-                result[family, default: []].append(file.data)
-            }
-        }
         return result
-    }
-
-    /// Register a dynamically loaded `FontFace` binary payload for this document.
-    /// Returns `false` if the data does not contain any valid font descriptors.
-    @discardableResult
-    func registerDynamicFace(_ data: Data, for family: String, key sourceKey: String? = nil) -> Bool {
-        let file = FontFile(data)
-        let normalized = family.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalized.isEmpty, !data.isEmpty else { return false }
-        dynamicFaces[normalized, default: []].append(file)
-        if let sourceKey {
-            let id = key(sourceKey)
-            files[id] = file
-            failed.remove(id)
-        }
-        return true
-    }
-
-    func hasLoaded(_ source: String) -> Bool {
-        files[key(source)] != nil
-    }
-
-    func hasFailed(_ source: String) -> Bool {
-        failed.contains(key(source))
-    }
-
-    func loadedData(for source: String) -> Data? {
-        files[key(source)]?.data
     }
 
     private func batch(_ paths: Set<String>, policy: ScriptPolicy)

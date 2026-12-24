@@ -5,7 +5,7 @@ extension Node {
         switch tag {
         case "button", "meter", "output", "progress", "select", "textarea": return true
         case "input": return inputType != "hidden"
-        default: return false
+        default: return isFormAssociatedCustomElement
         }
     }
 

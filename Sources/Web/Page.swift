@@ -47,6 +47,7 @@ public final class Page {
     package private(set) var gemini: GeminiVisit?
     /// What the content blocker stopped on this page and in its frames.
     package var blockedRequests: BlockedRequests? { documentNetwork?.filter?.blocked }
+    package var gamepads = GamepadDevices.system
     private var requestedHidden = false
     public let document: Node
     let location: DocumentLocation
@@ -349,13 +350,24 @@ public final class Page {
                 }
             }
         } else {
+            var rootFontSize: String?
             for ancestor in node.flatTreeElementAncestors.reversed() {
                 parentStyle = inherited
                 // Reuse the base cascade of connected ancestors already read
                 // under these inputs. Animation overlays belong to the target.
-                inherited =
-                    computedStyles[.init(ancestor, pseudo: nil)]
-                    ?? sheet.style(for: ancestor, inheriting: inherited)
+                if let cached = computedStyles[.init(ancestor, pseudo: nil)] {
+                    inherited = cached
+                } else {
+                    let parentFontSize = inherited["font-size"]
+                    inherited = sheet.style(for: ancestor, inheriting: inherited)
+                    absolutizeInheritedLengths(
+                        in: &inherited,
+                        parentFontSize: parentFontSize,
+                        rootFontSize: rootFontSize,
+                        viewport: clientGeometry?.viewport?.size ?? .zero
+                    )
+                }
+                rootFontSize = rootFontSize ?? inherited["font-size"] ?? "16px"
                 if hiddenRoot == nil, inherited["display"] == "none" {
                     hiddenRoot = ancestor
                 }
@@ -503,6 +515,9 @@ public final class Page {
         interaction.requestCloseDialog = { [weak self] dialog in
             try self?.requestCloseDialog(dialog)
         }
+        document.performDialogCommand = { [weak self] dialog, command, button in
+            self?.performDialogCommand(command, on: dialog, button: button)
+        }
         document.installControlValidators()
         document.selectorStateDidChange = { [weak self] requiresLayout in
             self?.synchronizeFullscreenDisplayMode()
@@ -560,20 +575,21 @@ public final class Page {
         return style["display"] != "contents" && !["hidden", "collapse"].contains(style["visibility"])
     }
 
-    func requestCloseDialog(_ dialog: Node, returnValue: DOMString? = nil) throws {
+    func requestCloseDialog(_ dialog: Node, returnValue: DOMString? = nil, source: Node? = nil) throws {
         try performDialogRequestClose(dialog) {
-            closeDialog(dialog, returnValue: returnValue)
+            closeDialog(dialog, returnValue: returnValue, source: source)
         }
     }
 
-    func closeDialog(_ dialog: Node, returnValue: DOMString? = nil) {
+    func closeDialog(_ dialog: Node, returnValue: DOMString? = nil, source: Node? = nil) {
         if let scripts {
-            scripts.closeDialog(dialog, returnValue: returnValue)
+            scripts.closeDialog(dialog, returnValue: returnValue, source: source)
             return
         }
         performDialogClose(
             dialog,
             returnValue: returnValue,
+            source: source,
             removeOpenAttribute: { $0.removeAttribute("open") },
             restoreFocus: { dialog, previous in
                 if dialog.root(composed: true) === document {
@@ -751,6 +767,11 @@ public final class Page {
         }
     }
 
+    /// CSS Font Loading §4.3. The faces that scripts add follow the ones of the style sheets.
+    private func fontSources(for sheet: StyleSheet) -> [FontSource] {
+        (documentFonts?.sources(for: sheet.fontFaces) ?? []) + (scripts?.documentFontFaces?.sources ?? [])
+    }
+
     private func layoutTree(for viewport: LayoutViewport) -> PreparedLayout {
         let sheet = styleSheet
         defer { preparedLayout = nil }
@@ -764,7 +785,7 @@ public final class Page {
             sheet: sheet,
             viewport: viewport.size,
             images: images,
-            fontSources: documentFonts?.sources(for: sheet.fontFaces) ?? [],
+            fontSources: fontSources(for: sheet),
             scale: viewport.scale,
             scrollbarStyle: viewport.scrollbarStyle,
             scrollOffsets: scrollOffsets,
@@ -1673,6 +1694,7 @@ public final class Page {
             network.timing?.mark(.loadEventStart, at: frameClock())
             try bridge?.windowTarget.dispatchEvent(DOMEvent(type: "load"), targetOverride: document)
             network.timing?.mark(.loadEventEnd, at: frameClock())
+            try bridge?.showPage()
             windowDocument.didLoad(at: frameClock())
             bridge?.performance.queueNavigationEntry()
         }
@@ -1780,6 +1802,7 @@ public final class Page {
         )
         bridge.mediaCapture = mediaCapture
         bridge.permissions = permissions
+        bridge.gamepads.devices = gamepads
         bridge.dialogHandler = { [weak self] request in
             self?.automationOptions.dialogHandler?(request) ?? PageDialogResponse(accept: false)
         }
@@ -2216,6 +2239,7 @@ public final class Page {
             scripts.windowDocument.inbox.observe { wake.yield() }
             scripts.storageEvents.observe { wake.yield() }
             scripts.clipboardChanges.observe { wake.yield() }
+            scripts.navigatorChanges.observe { wake.yield() }
             scripts.mediaSources.observe(wake)
             scripts.workers?.observe(wake)
             scripts.canvases.observe { wake.yield() }
@@ -2231,6 +2255,7 @@ public final class Page {
                 fetching =
                     fetching || scripts.intersectionObservers.hasTargets || scripts.resizeObservers.hasTargets
                     || scripts.eventListeners.observes("scroll") || scripts.eventListeners.observes("storage")
+                    || scripts.eventListeners.observes("scrollend")
                     || windowDocument.window.hasPeers
             }
         }
@@ -2723,7 +2748,7 @@ public final class Page {
                 document,
                 sheet: sheet,
                 viewport: target.size,
-                fontSources: fonts.sources(for: sheet.fontFaces),
+                fontSources: fontSources(for: sheet),
                 scale: target.scale,
                 scrollbarStyle: target.scrollbarStyle,
                 scrollOffsets: scrollOffsets,
@@ -2792,7 +2817,7 @@ public final class Page {
             let loaded = try await fonts.load(paths)
             guard documentFonts === fonts else { throw CancellationError() }
             if !loaded { record(.resourceLoadFailure) }
-            tree.updateFonts(fonts.sources(for: sheet.fontFaces))
+            tree.updateFonts(fontSources(for: sheet))
             clientGeometry?.invalidate()
             paths = tree.requestedFonts()
         }
@@ -3114,6 +3139,12 @@ public final class Page {
             }
             guard bridge.policy.allowsInlineScript(nonce: script.nonce, source: source) else {
                 record(.scriptPolicyRejected)
+                bridge.reportInlineViolation(
+                    of: "script-src-elem",
+                    source: source,
+                    nonce: script.nonce,
+                    element: node
+                )
                 return true
             }
             bridge.runWithCheckpoint(at: node) {
@@ -3256,6 +3287,12 @@ public final class Page {
         case .inline(let text):
             guard policy.allowsInlineScript(nonce: script.nonce, source: text) else {
                 record(.scriptPolicyRejected)
+                bridge.reportInlineViolation(
+                    of: "script-src-elem",
+                    source: text,
+                    nonce: script.nonce,
+                    element: node
+                )
                 return
             }
             source = text
@@ -3368,7 +3405,7 @@ public final class Page {
 
     func performTask(
         using bridge: ScriptBridge,
-        cookies: CookieView,
+        cookies: CookieView?,
         currentScript: Node? = nil,
         _ operation: () throws -> Void
     ) -> [ScriptCookieWrite] {

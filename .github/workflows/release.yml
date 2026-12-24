@@ -100,6 +100,9 @@ jobs:
           codesign --verify --deep --strict dist/Browser.app
           test "$(plutil -extract CFBundleIdentifier raw dist/Browser.app/Contents/Info.plist)" = no.helgesverre.browser
           test "$(plutil -extract CFBundleShortVersionString raw dist/Browser.app/Contents/Info.plist)" = "$(<VERSION)"
+      - name: Drive the bundled browser through remote control
+        timeout-minutes: 5
+        run: Tools/RemoteControl.sh
       - name: Archive for signing
         if: steps.tag.outputs.channel != 'candidate'
         run: ditto -c -k --keepParent dist/Browser.app dist/Browser.zip

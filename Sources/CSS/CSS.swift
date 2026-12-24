@@ -1647,6 +1647,7 @@ private let svgPaintProperties: Set<String> = [
 private let svgPresentationProperties = svgPaintProperties.union([
     "color", "display", "visibility", "opacity",
     "font-family", "font-size", "font-style", "font-weight", "text-anchor",
+    "letter-spacing", "word-spacing", "direction",
 ])
 private let svgViewportProperties = svgPresentationProperties.union(["width", "height"])
 
@@ -1667,6 +1668,9 @@ package func svgPresentationValue(_ raw: String, for name: String) -> String? {
     }
     if ["width", "height", "font-size"].contains(name), let number = cssNumber(value.text) {
         return number >= 0 ? value.text + "px" : nil
+    }
+    if ["letter-spacing", "word-spacing"].contains(name), cssNumber(value.text) != nil {
+        return value.text + "px"
     }
     return CSSPropertyValue.normalized(value.text, for: name)
 }

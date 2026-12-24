@@ -272,6 +272,20 @@ extension JSContext {
         }
     }
 
+    /// A callable host object that ECMAScript B.3.6 lets act like `undefined`. It has no
+    /// properties of its own.
+    package func makeUndetectableFunction(
+        prototype: JSObject,
+        _ call: @escaping ([JSValue]) throws -> JSValue
+    ) -> JSObject {
+        let object = makeHostFunction("", length: 0, call)
+        object.removeOwn("name")
+        object.removeOwn("length")
+        object.prototype = prototype
+        object.isHTMLDDA = true
+        return object
+    }
+
     package func bigInt(_ value: JSValue) throws -> JSBigInt {
         try requireLive()
         return try interpreter.toBigInt(value)

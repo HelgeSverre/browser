@@ -154,11 +154,11 @@ enum AccessibleName {
     ) -> String? {
         guard HTMLAAM.isElement(node) else { return nil }
 
-        if let raw = node["aria-describedby"] {
+        if let targets = references("aria-describedby", of: node, index: index) {
             var visited = Set<ObjectIdentifier>()
             visited.insert(ObjectIdentifier(node))
-            let parts = resolveIDReferences(
-                raw,
+            let parts = resolveReferences(
+                targets,
                 from: node,
                 index: index,
                 computedStyle: computedStyle,
@@ -168,7 +168,7 @@ enum AccessibleName {
             if !combined.isEmpty { return combined }
         }
 
-        if let ariaDescription = node["aria-description"] {
+        if let ariaDescription = node.ariaValue("aria-description") {
             let collapsed = HTMLAAM.collapseASCIIWhitespace(ariaDescription)
             if !collapsed.isEmpty { return collapsed }
         }
@@ -191,9 +191,9 @@ enum AccessibleName {
     ) -> (name: String, source: String)? {
         guard HTMLAAM.isElement(node) else { return nil }
 
-        if let raw = node["aria-labelledby"] {
-            let parts = resolveIDReferences(
-                raw,
+        if let targets = references("aria-labelledby", of: node, index: index) {
+            let parts = resolveReferences(
+                targets,
                 from: node,
                 index: index,
                 computedStyle: computedStyle,
@@ -205,7 +205,7 @@ enum AccessibleName {
             }
         }
 
-        if let label = node["aria-label"] {
+        if let label = node.ariaValue("aria-label") {
             let collapsed = HTMLAAM.collapseASCIIWhitespace(label)
             if !collapsed.isEmpty {
                 return (collapsed, "attribute")
@@ -256,9 +256,9 @@ enum AccessibleName {
         defer { visited.remove(id) }
 
         // Step 2B: aria-labelledby
-        if allowLabelledBy, let raw = node["aria-labelledby"] {
-            let parts = resolveIDReferences(
-                raw,
+        if allowLabelledBy, let targets = references("aria-labelledby", of: node, index: index) {
+            let parts = resolveReferences(
+                targets,
                 from: node,
                 index: index,
                 computedStyle: computedStyle,
@@ -272,7 +272,7 @@ enum AccessibleName {
         }
 
         // Step 2C: aria-label
-        if let label = node["aria-label"] {
+        if let label = node.ariaValue("aria-label") {
             let collapsed = HTMLAAM.collapseASCIIWhitespace(label)
             if !collapsed.isEmpty {
                 return ComputationResult(name: collapsed, source: "attribute", usedTitle: false)
@@ -322,8 +322,13 @@ enum AccessibleName {
         return nil
     }
 
-    private static func resolveIDReferences(
-        _ rawIDs: String,
+    private static func references(_ attribute: String, of node: Node, index: LookupIndex) -> [Node]? {
+        if let elements = node.ariaReferenceOverride(attribute) { return elements }
+        return node[attribute].map { HTMLAAM.splitASCIIWhitespace($0).compactMap { index.elementsByID[$0] } }
+    }
+
+    private static func resolveReferences(
+        _ targets: [Node],
         from origin: Node,
         index: LookupIndex,
         computedStyle: ((Node) -> [String: String])?,
@@ -332,8 +337,7 @@ enum AccessibleName {
     ) -> [String] {
         var parts: [String] = []
         let originID = ObjectIdentifier(origin)
-        for token in HTMLAAM.splitASCIIWhitespace(rawIDs) {
-            guard let target = index.elementsByID[token] else { continue }
+        for target in targets {
             let targetID = ObjectIdentifier(target)
             let isAllowedSelf = allowSelfReference && targetID == originID
             if isAllowedSelf {
@@ -725,7 +729,7 @@ enum AccessibleName {
         computedStyle: ((Node) -> [String: String])?
     ) -> Bool {
         guard HTMLAAM.isElement(node) else { return false }
-        if node["aria-hidden"].map(HTMLAAM.asciiLowercased) == "true" { return true }
+        if node.ariaValue("aria-hidden").map(HTMLAAM.asciiLowercased) == "true" { return true }
         if node["hidden"] != nil { return true }
         if let style = computedStyle?(node) {
             if HTMLAAM.isDisplayNone(style) { return true }

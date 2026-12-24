@@ -9,6 +9,7 @@ final class ScriptAudioContextState: ScriptEventTarget {
     let listeners: ScriptEventListeners
     fileprivate(set) weak var object: JSObject?
     fileprivate var destination: JSObject?
+    var listener: JSObject?
     /// Started sources stay alive until they finish, so that `ended` can fire.
     fileprivate var playing: [(id: AudioGraph.NodeID, node: JSObject)] = []
     /// The state script sees. Changes made by rendering arrive in a document task.
@@ -26,6 +27,7 @@ final class ScriptAudioContextState: ScriptEventTarget {
     func visitReferences(_ graph: inout JSReferenceGraph) {
         listeners.visitReferences(&graph)
         graph.visit(destination.map(JSValue.object))
+        graph.visit(listener.map(JSValue.object))
         playing.claimStorage()
         for (_, node) in playing { graph.visit(.object(node)) }
         transitions.claimStorage()
@@ -35,6 +37,7 @@ final class ScriptAudioContextState: ScriptEventTarget {
     func releaseReferences() {
         listeners.removeAll()
         destination = nil
+        listener = nil
         playing = []
         transitions = []
     }
@@ -311,8 +314,9 @@ final class ScriptWebAudio {
                 )
                 return .object(wrap(buffer, in: context))
             }
-            for (name, kind) in ScriptAudioNodes.factories {
-                interface.method(name, length: 0) { [nodes] receiver, arguments in
+            interface.getter("listener") { [nodes] in .object(try nodes.listener(of: Self.require($0).1)) }
+            for (name, length, kind) in ScriptAudioNodes.factories {
+                interface.method(name, length: length) { [nodes] receiver, arguments in
                     .object(try nodes.make(kind, in: Self.require(receiver).0, arguments: arguments))
                 }
             }

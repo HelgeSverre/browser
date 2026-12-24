@@ -77,7 +77,7 @@ struct AudioSchedule: Sendable {
 
     /// Seconds to frames. A time computed from a frame number can miss it by
     /// a rounding error, which must not delay the source by a whole frame.
-    fileprivate static func position(_ time: Double, _ sampleRate: Double) -> Double {
+    static func position(_ time: Double, _ sampleRate: Double) -> Double {
         let position = time * sampleRate
         let nearest = position.rounded()
         return abs(position - nearest) < 1e-6 ? nearest : position
@@ -289,6 +289,12 @@ struct AudioGraph: Sendable {
 
     struct NodeID: Hashable, Sendable { fileprivate let value: Int }
 
+    /// One output of a node. Only a splitter has more than the first.
+    struct Output: Hashable, Sendable {
+        let node: NodeID
+        var index = 0
+    }
+
     struct ParamID: Hashable, Sendable {
         let node: NodeID
         let index: Int
@@ -305,9 +311,12 @@ struct AudioGraph: Sendable {
         case destination
         case gain
         case merger
+        /// Offers each channel of its input as an output of its own.
+        case splitter
         case constant(AudioSchedule)
         case oscillator(AudioOscillator)
         case buffer(AudioBufferPlayer)
+        case effect(any AudioEffect)
     }
 
     struct Param: Sendable {
@@ -339,15 +348,22 @@ struct AudioGraph: Sendable {
     /// One block of a parameter. A constant block stores a single value.
     struct Signal {
         fileprivate var values: [Float]
+
+        init(_ value: Float) { values = [value] }
+        fileprivate init(values: [Float]) { self.values = values }
+
+        var isConstant: Bool { values.count == 1 }
         subscript(offset: Int) -> Float { values.count == 1 ? values[0] : values[offset] }
     }
 
     private struct Node: Sendable {
         var processor: Processor
         var channels: Channels
-        var inputs: [[NodeID]]
+        var inputs: [[Output]]
         var params: [Param]
-        var paramInputs: [[NodeID]]
+        var paramInputs: [[Output]]
+        /// The node that describes where a panner is heard from.
+        var listener: NodeID?
         var output = AudioBus.silence
         /// Script can still reach the node.
         var isHeld = true
@@ -358,7 +374,7 @@ struct AudioGraph: Sendable {
                 case .constant(let schedule): schedule
                 case .oscillator(let oscillator): oscillator.schedule
                 case .buffer(let player): player.schedule
-                case .destination, .gain, .merger: nil
+                case .destination, .gain, .merger, .splitter, .effect: nil
                 }
             }
             set {
@@ -371,10 +387,34 @@ struct AudioGraph: Sendable {
                 case .buffer(var player):
                     player.schedule = newValue
                     processor = .buffer(player)
-                case .destination, .gain, .merger: break
+                case .destination, .gain, .merger, .splitter, .effect: break
                 }
             }
         }
+
+        var hasEffect: Bool {
+            if case .effect = processor { return true }
+            return false
+        }
+
+        /// The effect still has something to say after its input went silent.
+        var isRinging: Bool {
+            if case .effect(let effect) = processor { return effect.isRinging }
+            return false
+        }
+
+        var isDelay: Bool {
+            if case .effect(let effect) = processor { return effect is AudioDelay }
+            return false
+        }
+    }
+
+    private enum Step: Sendable {
+        case process
+        /// The node is on a cycle that no delay breaks.
+        case mute
+        /// The two halves of a delay that breaks a cycle.
+        case readDelay, writeDelay
     }
 
     let sampleRate: Double
@@ -383,7 +423,7 @@ struct AudioGraph: Sendable {
     private var nodes: [NodeID: Node] = [:]
     private var nextID = 0
     /// Nodes in dependency order, rebuilt after the connections change.
-    private var order: [(node: NodeID, isMuted: Bool)]?
+    private var order: [(node: NodeID, step: Step)]?
     private var released = 0
 
     init(sampleRate: Double) { self.sampleRate = sampleRate }
@@ -392,6 +432,8 @@ struct AudioGraph: Sendable {
     var nodeCount: Int { nodes.count }
     /// A source is playing or waiting for its start time.
     var isPlaying: Bool { nodes.values.contains { $0.schedule?.isPlaying == true } }
+    /// Skipping ahead would lose something: a source plays or an effect still rings.
+    var isSounding: Bool { nodes.values.contains { $0.schedule?.isPlaying == true || $0.isRinging } }
 
     // MARK: Nodes
 
@@ -429,22 +471,26 @@ struct AudioGraph: Sendable {
         var consumers: [NodeID: [NodeID]] = [:]
         for (id, node) in nodes {
             for sources in node.inputs + node.paramInputs {
-                for source in sources { consumers[source, default: []].append(id) }
+                for source in sources { consumers[source.node, default: []].append(id) }
             }
         }
         var reachable = Set<NodeID>()
-        var visiting = nodes.filter { $0.value.isHeld || $0.value.schedule?.isPlaying == true }.map(\.key)
+        var visiting = nodes.filter { _, node in
+            node.isHeld || node.schedule?.isPlaying == true || node.isRinging
+        }.map(\.key)
         while let id = visiting.popLast() {
-            if reachable.insert(id).inserted { visiting += consumers[id] ?? [] }
+            guard reachable.insert(id).inserted else { continue }
+            visiting += consumers[id] ?? []
+            if let listener = nodes[id]!.listener { visiting.append(listener) }
         }
         guard reachable.count < nodes.count else { return }
         nodes = nodes.filter { reachable.contains($0.key) }
         for id in reachable {
             for index in nodes[id]!.inputs.indices {
-                nodes[id]!.inputs[index].removeAll { !reachable.contains($0) }
+                nodes[id]!.inputs[index].removeAll { !reachable.contains($0.node) }
             }
             for index in nodes[id]!.paramInputs.indices {
-                nodes[id]!.paramInputs[index].removeAll { !reachable.contains($0) }
+                nodes[id]!.paramInputs[index].removeAll { !reachable.contains($0.node) }
             }
         }
         order = nil
@@ -484,6 +530,26 @@ struct AudioGraph: Sendable {
 
     func output(of id: NodeID) -> AudioBus { nodes[id]?.output ?? .silence }
 
+    func effect<Effect: AudioEffect>(_ id: NodeID, as _: Effect.Type) -> Effect? {
+        guard case .effect(let effect) = nodes[id]?.processor else { return nil }
+        return effect as? Effect
+    }
+
+    mutating func updateEffect<Effect: AudioEffect>(
+        _ id: NodeID,
+        as _: Effect.Type,
+        _ update: (inout Effect) -> Void
+    ) {
+        guard var effect = effect(id, as: Effect.self) else { return }
+        update(&effect)
+        nodes[id]!.processor = .effect(effect)
+    }
+
+    mutating func setListener(_ listener: NodeID, of id: NodeID) {
+        nodes[id]?.listener = listener
+        order = nil
+    }
+
     // MARK: Scheduling
 
     func isStarted(_ id: NodeID) -> Bool { nodes[id]?.schedule?.start != nil }
@@ -505,46 +571,55 @@ struct AudioGraph: Sendable {
 
     // MARK: Connections
 
-    mutating func connect(_ source: NodeID, to id: NodeID, input: Int) {
+    mutating func connect(_ source: Output, to id: NodeID, input: Int) {
         guard nodes[id]?.inputs[input].contains(source) == false else { return }
         nodes[id]!.inputs[input].append(source)
         order = nil
     }
 
-    mutating func connect(_ source: NodeID, to param: ParamID) {
+    mutating func connect(_ source: Output, to param: ParamID) {
         guard nodes[param.node]?.paramInputs[param.index].contains(source) == false else { return }
         nodes[param.node]!.paramInputs[param.index].append(source)
         order = nil
     }
 
-    mutating func disconnect(_ source: NodeID) {
+    /// Without an output, these disconnect every output of the source.
+    mutating func disconnect(_ source: NodeID, output: Int? = nil) {
         for id in nodes.keys {
-            _ = disconnect(source, from: id)
+            _ = disconnect(source, output: output, from: id)
             for index in nodes[id]!.paramInputs.indices {
-                _ = disconnect(source, from: ParamID(node: id, index: index))
+                _ = disconnect(source, output: output, from: ParamID(node: id, index: index))
             }
         }
     }
 
     /// Returns false when there was no such connection.
-    mutating func disconnect(_ source: NodeID, from id: NodeID, input: Int? = nil) -> Bool {
+    mutating func disconnect(
+        _ source: NodeID,
+        output: Int? = nil,
+        from id: NodeID,
+        input: Int? = nil
+    ) -> Bool {
         var found = false
         for index in nodes[id]?.inputs.indices ?? 0..<0 where input == nil || input == index {
-            guard let position = nodes[id]!.inputs[index].firstIndex(of: source) else { continue }
-            nodes[id]!.inputs[index].remove(at: position)
-            found = true
+            if Self.remove(source, output, from: &nodes[id]!.inputs[index]) { found = true }
         }
         if found { order = nil }
         return found
     }
 
-    mutating func disconnect(_ source: NodeID, from param: ParamID) -> Bool {
-        guard let position = nodes[param.node]?.paramInputs[param.index].firstIndex(of: source) else {
-            return false
-        }
-        nodes[param.node]!.paramInputs[param.index].remove(at: position)
+    mutating func disconnect(_ source: NodeID, output: Int? = nil, from param: ParamID) -> Bool {
+        guard nodes[param.node] != nil,
+            Self.remove(source, output, from: &nodes[param.node]!.paramInputs[param.index])
+        else { return false }
         order = nil
         return true
+    }
+
+    private static func remove(_ source: NodeID, _ output: Int?, from inputs: inout [Output]) -> Bool {
+        let count = inputs.count
+        inputs.removeAll { $0.node == source && (output == nil || $0.index == output) }
+        return inputs.count < count
     }
 
     // MARK: Rendering
@@ -553,12 +628,25 @@ struct AudioGraph: Sendable {
     mutating func render() -> [NodeID] {
         let order = self.order ?? makeOrder()
         self.order = order
+        let sampleRate = sampleRate
         var finished: [NodeID] = []
-        for (id, isMuted) in order {
+        for (id, step) in order {
+            if step == .writeDelay {
+                let input = mix(nodes[id]!.inputs[0], as: nodes[id]!.channels)
+                withEffect(id, as: AudioDelay.self) { $0.write(input) }
+                continue
+            }
             let params = nodes[id]!.params.indices.map { signal(for: ParamID(node: id, index: $0)) }
             let wasPlaying = nodes[id]!.schedule?.isPlaying == true
-            let output = process(id, params: params)
-            nodes[id]!.output = isMuted ? .silence : output
+            var output = AudioBus.silence
+            if step == .readDelay {
+                withEffect(id, as: AudioDelay.self) { delay in
+                    output = delay.read(delay: params[0], sampleRate: sampleRate, isOnCycle: true)
+                }
+            } else {
+                output = process(id, params: params)
+            }
+            nodes[id]!.output = step == .mute ? .silence : output
             guard wasPlaying else { continue }
             nodes[id]!.schedule?.finishIfStopped(by: frame + Self.quantum, sampleRate: sampleRate)
             if nodes[id]!.schedule?.isFinished == true { finished.append(id) }
@@ -571,13 +659,19 @@ struct AudioGraph: Sendable {
         return finished
     }
 
-    /// Pass the time up to a frame while nothing plays. Every output is silent
-    /// then, so only the last quantum is rendered, for its parameter values.
+    /// Pass the time up to a frame while nothing sounds. Every output is constant
+    /// then, so only the last quantum is rendered, for its parameter values, and
+    /// as many before it as an effect remembers.
     mutating func skip(to end: Int) {
         let quanta = (end - frame) / Self.quantum
         guard quanta > 0 else { return }
-        frame += (quanta - 1) * Self.quantum
-        _ = render()
+        let memory = nodes.values.lazy.map { node -> Int in
+            if case .effect(let effect) = node.processor { return effect.memory }
+            return 0
+        }.max()
+        let rendered = min(quanta, Swift.max(1, (memory ?? 0) / Self.quantum))
+        frame += (quanta - rendered) * Self.quantum
+        for _ in 0..<rendered { _ = render() }
     }
 
     /// Take over the observable progress of a finished copy of this graph.
@@ -586,10 +680,15 @@ struct AudioGraph: Sendable {
         for (id, node) in rendered.nodes where nodes[id] != nil {
             for index in node.params.indices { nodes[id]!.params[index].current = node.params[index].current }
             if node.schedule?.isFinished == true { nodes[id]!.schedule?.isFinished = true }
+            if case .effect(let progress) = node.processor, case .effect(var effect) = nodes[id]!.processor {
+                effect.adopt(progress)
+                nodes[id]!.processor = .effect(effect)
+            }
         }
     }
 
     private mutating func process(_ id: NodeID, params: [Signal]) -> AudioBus {
+        if nodes[id]!.hasEffect { return processEffect(id, params: params) }
         switch nodes[id]!.processor {
         case .destination: return mix(nodes[id]!.inputs[0], as: nodes[id]!.channels)
         case .gain:
@@ -606,6 +705,8 @@ struct AudioGraph: Sendable {
                 output.samples.replaceSubrange(start..<start + Self.quantum, with: input.channel(0))
             }
             return output
+        case .splitter: return mix(nodes[id]!.inputs[0], as: nodes[id]!.channels)
+        case .effect: preconditionFailure("processEffect handles every effect")
         case .constant(let schedule):
             let offsets = schedule.offsets(from: frame, sampleRate: sampleRate)
             guard !offsets.isEmpty else { return .silence }
@@ -633,8 +734,50 @@ struct AudioGraph: Sendable {
         }
     }
 
-    private func mix(_ sources: [NodeID], as channels: Channels) -> AudioBus {
-        let buses = sources.map { nodes[$0]!.output }
+    private mutating func processEffect(_ id: NodeID, params: [Signal]) -> AudioBus {
+        let input = nodes[id]!.inputs.first.map { mix($0, as: nodes[id]!.channels) } ?? .silence
+        let block = AudioBlock(
+            params: params,
+            sampleRate: sampleRate,
+            listener: nodes[id]!.listener.flatMap { nodes[$0]?.output }
+        )
+        var effect = takeEffect(id)
+        let output = effect.process(input, in: block)
+        nodes[id]!.processor = .effect(effect)
+        return output
+    }
+
+    /// Move an effect out of its node. As the only reference, it can change its
+    /// history in place.
+    private mutating func takeEffect(_ id: NodeID) -> any AudioEffect {
+        guard case .effect(let effect) = nodes[id]!.processor else {
+            preconditionFailure("Only effect nodes are asked for their effect")
+        }
+        nodes[id]!.processor = .gain
+        return effect
+    }
+
+    private mutating func withEffect<Effect: AudioEffect>(
+        _ id: NodeID,
+        as _: Effect.Type,
+        _ body: (inout Effect) -> Void
+    ) {
+        guard var effect = takeEffect(id) as? Effect else { return }
+        body(&effect)
+        nodes[id]!.processor = .effect(effect)
+    }
+
+    private func bus(_ source: Output) -> AudioBus {
+        let output = nodes[source.node]!.output
+        guard case .splitter = nodes[source.node]!.processor, output.isActive else { return output }
+        guard source.index < output.channelCount else { return .silence }
+        var channel = AudioBus(channelCount: 1)
+        channel.samples = Array(output.channel(source.index))
+        return channel
+    }
+
+    private func mix(_ sources: [Output], as channels: Channels) -> AudioBus {
+        let buses = sources.map(bus)
         guard buses.contains(where: \.isActive) else { return .silence }
         let widest = buses.lazy.map(\.channelCount).max() ?? 1
         let count =
@@ -674,18 +817,39 @@ struct AudioGraph: Sendable {
         return Signal(values: values)
     }
 
-    /// Tarjan's algorithm over each node's inputs yields dependencies first.
-    /// Nodes on a cycle are muted, because only a delay could break the cycle.
-    private func makeOrder() -> [(node: NodeID, isMuted: Bool)] {
+    /// Every node after the nodes it depends on. A delay on a cycle breaks it: the
+    /// delay plays earlier blocks before its input for this one exists. Nodes on
+    /// any other cycle are muted.
+    private func makeOrder() -> [(node: NodeID, step: Step)] {
+        func order(breaking delays: Set<NodeID>) -> [(node: NodeID, step: Step)] {
+            components { id in
+                let node = nodes[id]!
+                let inputs = delays.contains(id) ? node.paramInputs : node.inputs + node.paramInputs
+                return inputs.flatMap { $0.map(\.node) } + (node.listener.map { [$0] } ?? [])
+            }.flatMap { component in
+                component.members.map { id in
+                    (id, component.isCycle ? .mute : delays.contains(id) ? .readDelay : .process)
+                }
+            }
+        }
+        let direct = order(breaking: [])
+        let delays = Set(direct.filter { $0.step == .mute && nodes[$0.node]!.isDelay }.map(\.node))
+        guard !delays.isEmpty else { return direct }
+        let broken = order(breaking: delays)
+        return broken + broken.filter { $0.step == .readDelay }.map { ($0.node, .writeDelay) }
+    }
+
+    /// Tarjan's algorithm yields the strongly connected components, dependencies first.
+    private func components(
+        dependencies: (NodeID) -> [NodeID]
+    ) -> [(members: [NodeID], isCycle: Bool)] {
         struct Visit {
             let id: NodeID
             let sources: [NodeID]
             var next = 0
         }
-        func visit(_ id: NodeID) -> Visit {
-            Visit(id: id, sources: (nodes[id]!.inputs + nodes[id]!.paramInputs).flatMap { $0 })
-        }
-        var order: [(node: NodeID, isMuted: Bool)] = []
+        func visit(_ id: NodeID) -> Visit { Visit(id: id, sources: dependencies(id)) }
+        var components: [(members: [NodeID], isCycle: Bool)] = []
         var indices: [NodeID: Int] = [:]
         var lowest: [NodeID: Int] = [:]
         var component: [NodeID] = []
@@ -715,14 +879,11 @@ struct AudioGraph: Sendable {
                 if let parent = path.last?.id { lowest[parent] = min(lowest[parent]!, lowest[id]!) }
                 guard lowest[id] == indices[id], let start = component.lastIndex(of: id) else { continue }
                 let members = component[start...]
-                let isCycle = members.count > 1 || current.sources.contains(id)
-                for member in members {
-                    isOpen.remove(member)
-                    order.append((member, isCycle))
-                }
+                components.append((Array(members), members.count > 1 || current.sources.contains(id)))
+                isOpen.subtract(members)
                 component.removeSubrange(start...)
             }
         }
-        return order
+        return components
     }
 }

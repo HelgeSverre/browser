@@ -4,7 +4,7 @@ import JavaScript
 extension ScriptBridge {
     /// Enumeration restricts the IDL getter. The content attribute retains the
     /// exact spelling supplied to the setter, even for an unknown keyword.
-    private func reflectKeywords(
+    func reflectKeywords(
         _ name: String,
         _ keywords: Set<String>,
         missing: String = "",

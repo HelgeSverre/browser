@@ -199,6 +199,9 @@ public final class JSObject: CustomStringConvertible {
     /// Intrinsic prototypes are retained by the interpreter, so releasing a
     /// reference to one cannot trigger nested object destruction.
     var isIntrinsicPrototype = false
+    /// ECMAScript B.3.6, the [[IsHTMLDDA]] slot: the object acts like `undefined` in conditions,
+    /// `typeof` and loose comparisons.
+    var isHTMLDDA = false
     /// The position that the cycle pass `graphPass` gave this object. The fields above and
     /// this one share a word, which keeps the object the size it had without them.
     var graphPosition: Int32 = 0
@@ -315,6 +318,8 @@ public final class JSObject: CustomStringConvertible {
         case weakRef(JSWeakRef)
         case finalizationRegistry(JSFinalizationRegistry)
         case promise(JSPromise)
+        case iteratorHelper(JSIteratorHelper)
+        case wrappedIterator(JSIteratorRecord)
     }
 
     private(set) var builtinSlots: BuiltinSlots? {
@@ -345,6 +350,21 @@ public final class JSObject: CustomStringConvertible {
             return nil
         }
         set { builtinSlots = newValue.map(BuiltinSlots.regExpIteration) }
+    }
+    var iteratorHelper: JSIteratorHelper? {
+        get {
+            if case .iteratorHelper(let record) = builtinSlots { return record }
+            return nil
+        }
+        set { builtinSlots = newValue.map(BuiltinSlots.iteratorHelper) }
+    }
+    /// The iterator behind an object that `Iterator.from` created.
+    var wrappedIterator: JSIteratorRecord? {
+        get {
+            if case .wrappedIterator(let record) = builtinSlots { return record }
+            return nil
+        }
+        set { builtinSlots = newValue.map(BuiltinSlots.wrappedIterator) }
     }
     /// Owned bytes and detachment state for an ArrayBuffer object.
     var arrayBuffer: JSArrayBuffer? {
@@ -1217,7 +1237,7 @@ public final class JSObject: CustomStringConvertible {
             return property
         case .typedArray:
             guard case .index(let index)? = JSObject.integerIndexedKey(key), let view = typedArray,
-                !view.isDetached, index < view.length, let value = try? view.element(at: index)
+                !view.isOutOfBounds, index < view.length, let value = try? view.element(at: index)
             else { break }
             return JSProperty(slot: .data(value))
         default: break
@@ -1468,7 +1488,7 @@ public final class JSObject: CustomStringConvertible {
         if kind == .string, case .string(let text) = primitive {
             result.append(contentsOf: (0..<text.length).map { JSString(String($0)) })
         }
-        if kind == .typedArray, let view = typedArray, !view.isDetached {
+        if kind == .typedArray, let view = typedArray, !view.isOutOfBounds {
             result.append(contentsOf: (0..<view.length).map { JSString(String($0)) })
         }
         result.append(contentsOf: (0..<elements.count).map { JSString(String($0)) })

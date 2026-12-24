@@ -36,9 +36,11 @@ final class ScriptBridge {
     let displayCaptureRequests = ScriptMediaRequests<Result<ScriptDisplayCaptureResult, any Error>>()
     let audioOutputRequests = ScriptMediaRequests<Result<ScriptAudioOutputDevice, any Error>>()
     let webAudio = ScriptWebAudioTasks()
+    let gamepads = ScriptGamepads()
+    let mediaSession = ScriptMediaSession()
     lazy var mediaRequests: [any ScriptMediaRequestQueue] = [
         mediaCapturePermissions, displayCaptureRequests, audioOutputRequests, mediaEndRequests,
-        permissionGate, webAudio,
+        permissionGate, webAudio, gamepads, mediaSession,
     ]
     /// Set by the browser shell after it has recorded a per-origin media grant.
     /// It remains nil for every document until that explicit decision is made.
@@ -130,8 +132,12 @@ final class ScriptBridge {
     }
     var scrollWake: AsyncStream<Void>.Continuation?
     private var pendingScrolls: [Node] = []
-    var pendingDetailsToggles: Set<ObjectIdentifier> = []
+    var pendingToggles: [PendingToggle.Key: PendingToggle] = [:]
     private var scrollDeadline: ContinuousClock.Instant?
+    private var pendingScrollEnds: [Node] = []
+    private var scrollEndDeadline: ContinuousClock.Instant?
+    /// Positions arrive without a mark on the last one, so a scroll ends once they stop changing.
+    private static let scrollSettleTime = Duration.milliseconds(100)
     let rectangles: RectangleInterfaces
     let screen: ScriptScreen
     let visualViewportTarget = DOMEventTarget()
@@ -145,6 +151,12 @@ final class ScriptBridge {
     var wakeLock: ScriptWakeLock?
     let documentReferrer: String
     var titleChanged = false
+    /// HTML §7.4.6.1, a document's "page showing".
+    var isPageShowing = false
+    let navigatorChanges = DocumentInbox<NavigatorChange>()
+    let navigatorOverrides: NavigatorOverrides?
+    var networkObservation: UUID?
+    var announcedOnline = true
     let windowTarget: DOMEventTarget
     var window: JSObject { context.globalObject }
     var readyState: ReadyState = .loading
@@ -216,7 +228,12 @@ final class ScriptBridge {
     lazy var ruleInterfaces = RuleInterfaces(self)
     lazy var styleDeclarationPrototype = installStyleDeclarationPrototype()
     lazy var sheetPrototype = installStyleSheets()
+    /// The `document.fonts` of the document that this window shows, once a script has read it.
+    weak var documentFontFaces: ScriptFontFaceSet?
+    lazy var typedOM = TypedOMInterfaces(self)
+    lazy var stylePropertyMaps = installStylePropertyMaps()
     lazy var tokenListPrototype = installTokenListPrototype()
+    private(set) lazy var timeRangesPrototype = ScriptTimeRanges.install(in: context)
     lazy var locationPrototype = context.installHostInterface("Location")
     let textEncoding: TextEncodingInstaller
     let webAssembly: WebAssemblyHost
@@ -229,7 +246,10 @@ final class ScriptBridge {
     let clipboard: ClipboardBackend
     var viewportWidth: Double { Double(clientGeometry?.viewport?.size.width ?? 0) }
     let computedStyle: (Node, String?) -> [String: String]
-    var cookies: CookieView?
+    var cookies: CookieView? {
+        didSet { if let cookies { latestCookies = cookies } }
+    }
+    private(set) var latestCookies: CookieView?
     var writes: [ScriptCookieWrite] = []
     var parserInsertion: ParserInsertion?
 
@@ -265,6 +285,7 @@ final class ScriptBridge {
         self.policy = policy
         currentMediaPreferences = mediaPreferences ?? policy.mediaPreferences
         self.windowTarget = windowTarget
+        self.navigatorOverrides = navigatorOverrides
         timers = ScriptTimers(now: now)
         mediaPresentation = ScriptMediaPresentation(now: now)
         let origin = timeOrigin ?? now()
@@ -354,7 +375,11 @@ final class ScriptBridge {
             return ref
         }
         loader.installModules(modules) { [weak self] in self?.policy.referrerPolicy ?? .noReferrer }
-        if let timing = policy.network?.timing { performance.recordNavigation(timing) }
+        fetches.reporting?.document = document
+        if let timing = policy.network?.timing {
+            performance.recordNavigation(timing)
+            if url.isWebAddress { fetches.reporting?.documentStatus = timing.status }
+        }
         events.wrapNode = { [weak self] in self?.wrap($0) ?? .null }
         events.scrollOffset = { [weak self] in
             CGPoint(x: 0, y: self?.clientGeometry?.viewport?.scroll ?? 0)
@@ -362,10 +387,11 @@ final class ScriptBridge {
         events.targetOrigin = { [weak self] node in
             self?.clientGeometry?.box(for: node)?.rects.first?.origin
         }
-        events.installNativeProperties = { [weak self] in self?.installEventProperties(on: $0, for: $1) }
         events.afterCallback = { [weak self] in self?.checkpoint() }
         events.reportException = { [weak self] in self?.reportException($0) }
         events.reportThrownValue = { [weak self] in self?.reportThrownValue($0) }
+        // Scripts of one origin call into each other's realms, so each realm checks this itself.
+        context.setInterruptionCheck { UnloadBudget.isSpent }
         context.promiseRejectionTracker = { [weak self] event in
             self?.trackPromiseRejection(event)
         }
@@ -378,8 +404,8 @@ final class ScriptBridge {
         document.textSelectionDidChange = { [weak self] control, explicit in
             self?.queueSelectionEvents(on: control, explicit: explicit)
         }
-        document.queueDetailsToggle = { [weak self] details in
-            self?.queueDetailsToggleEvent(on: details)
+        document.queueToggleEvent = { [weak self] node, kind, details in
+            self?.queueToggleEvent(on: node, kind: kind, details: details)
         }
         context.hostObjectCache = self
         animations.bridge = self
@@ -390,6 +416,8 @@ final class ScriptBridge {
         selection.install(in: self)
         mediaSources.install(in: self)
         ScriptBeacon.install(on: shared.navigator, in: self)
+        gamepads.install(on: shared.navigator, in: self)
+        mediaSession.install(on: shared.navigator, in: self)
         let streams = ScriptMedia.installStreams(in: self, domException: shared.domException)
         if policy.isSecureContext {
             ScriptMedia.install(on: shared.navigator, in: self, using: streams)
@@ -419,6 +447,7 @@ final class ScriptBridge {
             )
         }
         installWindowNames()
+        installWindowMembers()
         location.install(
             document: host,
             window: window,
@@ -430,12 +459,14 @@ final class ScriptBridge {
         _ = styleDeclarationPrototype
         _ = ruleInterfaces
         _ = sheetPrototype
+        _ = stylePropertyMaps
         _ = tokenListPrototype
+        _ = timeRangesPrototype
         window.hostState = windowTarget
         for type in Self.globalEventHandlerTypes {
             eventListeners.installHandler(type, on: window, target: windowTarget)
         }
-        for type in ["unhandledrejection", "rejectionhandled"] {
+        for type in Self.windowEventHandlerTypes {
             eventListeners.installHandler(type, on: window, target: windowTarget)
         }
         document.measureDispatch = { [weak performance] event, target in
@@ -449,8 +480,10 @@ final class ScriptBridge {
         }
         clientGeometry?.didScroll = { [weak self] node in
             self?.performance.endContentfulPaints()
-            guard let self, context.isExecuting || eventListeners.observes("scroll") else { return }
+            guard let self else { return }
             let target = node ?? document
+            scrollEndIsPending(for: target)
+            guard context.isExecuting || eventListeners.observes("scroll") else { return }
             guard !pendingScrolls.contains(where: { $0 === target }) else { return }
             pendingScrolls.append(target)
             if pendingScrolls.count == 1 {
@@ -458,6 +491,7 @@ final class ScriptBridge {
                 scrollWake?.yield()
             }
         }
+        observeNetworkStatus()
         installViewportMetrics()
         self.screen.install(in: self)
         installMediaQueries()
@@ -484,6 +518,13 @@ final class ScriptBridge {
             policy: { [weak self] in self?.policy ?? policy },
             loader: workerScriptLoader
         )
+    }
+
+    private func scrollEndIsPending(for target: Node) {
+        guard context.isExecuting || eventListeners.observes("scrollend") else { return }
+        if !pendingScrollEnds.contains(where: { $0 === target }) { pendingScrollEnds.append(target) }
+        scrollEndDeadline = timers.now() + Self.scrollSettleTime
+        if pendingScrollEnds.count == 1 { scrollWake?.yield() }
     }
 
     func evaluate(_ source: String, sourceName: String? = nil, sourceStart: JSSourcePosition? = nil) throws {
@@ -586,9 +627,15 @@ final class ScriptBridge {
         animationsDeadline: ContinuousClock.Instant?,
         includingVideo: Bool = true
     ) -> ContinuousClock.Instant? {
+        // A script can scroll first and listen later in the same task, but not after it.
+        if scrollEndDeadline != nil, !context.isExecuting, !eventListeners.observes("scrollend") {
+            scrollEndDeadline = nil
+            pendingScrollEnds.removeAll()
+        }
         var deadline = timers.nextDeadline
         if readyLoad != nil || screen.hasChanges { return now }
         if let scrollDeadline { deadline = min(deadline ?? scrollDeadline, scrollDeadline) }
+        if let scrollEndDeadline { deadline = min(deadline ?? scrollEndDeadline, scrollEndDeadline) }
         if let ready = intersectionObservers.deadline { deadline = min(deadline ?? ready, ready) }
         if let ready = resizeObservers.deadline { deadline = min(deadline ?? ready, ready) }
         if let reply = fetches.nextDeadline { deadline = min(deadline ?? reply, reply) }
@@ -605,6 +652,7 @@ final class ScriptBridge {
         if let ready = history.nextDeadline { deadline = min(deadline ?? ready, ready) }
         if let ready = storageEvents.nextDeadline { deadline = min(deadline ?? ready, ready) }
         if let ready = clipboardChanges.nextDeadline { deadline = min(deadline ?? ready, ready) }
+        if let ready = navigatorChanges.nextDeadline { deadline = min(deadline ?? ready, ready) }
         if let ready = animationsDeadline { deadline = min(deadline ?? ready, ready) }
         if !selectionEvents.isEmpty || imageRequests.hasEvents || windowDocument.inbox.nextDeadline != nil
             || workers?.hasEvents == true || canvases.hasFrames
@@ -675,6 +723,24 @@ final class ScriptBridge {
                 }
             }
             animationFrames.run(in: context, events: events)
+            return
+        }
+        if let ready = scrollEndDeadline, ready == next {
+            let targets = pendingScrollEnds
+            pendingScrollEnds.removeAll()
+            scrollEndDeadline = nil
+            for target in targets {
+                try target.dispatchEvent(DOMEvent(type: "scrollend", bubbles: target === document))
+                if target === document {
+                    try visualViewportTarget.dispatchEvent(DOMEvent(type: "scrollend"))
+                }
+            }
+            return
+        }
+        if let ready = navigatorChanges.nextDeadline, ready == next,
+            let change = navigatorChanges.take(before: ready)?.message
+        {
+            try deliverNavigatorChange(change)
             return
         }
         if let ready = resizeObservers.deadline, ready == next {
@@ -809,7 +875,10 @@ final class ScriptBridge {
                     try video.reconcile(in: self)
                     try mediaPresentation.reconcile(in: self)
                 }
-                guard result.pendingJobs == 0, promiseRejections.hasPending else { break }
+                // A rejection handler can cause the next rejection without end.
+                guard result.pendingJobs == 0, promiseRejections.hasPending,
+                    !context.interruptionRequested
+                else { break }
                 promiseRejections.notify()
             }
             canvases.realm.sendFrames()
@@ -825,6 +894,11 @@ final class ScriptBridge {
         mediaSources.close()
         pendingScrolls.removeAll()
         scrollDeadline = nil
+        pendingScrollEnds.removeAll()
+        scrollEndDeadline = nil
+        if let networkObservation { NetworkStatus.shared.remove(networkObservation) }
+        networkObservation = nil
+        navigatorChanges.removeAll { _ in true }
         eventListeners.removeAll()
         mediaQueryLists.removeAll()
         pendingMediaUpdate = nil
@@ -833,11 +907,12 @@ final class ScriptBridge {
             document.documentWindow = nil
             document.didAdoptElement = nil
             document.textSelectionDidChange = nil
-            document.queueDetailsToggle = nil
+            document.queueToggleEvent = nil
+            document.resetCustomControl = nil
         }
         selectionEvents.removeAll()
         pendingSelectionChanges.removeAll()
-        pendingDetailsToggles.removeAll()
+        pendingToggles.removeAll()
         context.promiseRejectionTracker = nil
         promiseRejections.close()
         timers.cancelAll()
@@ -874,7 +949,7 @@ final class ScriptBridge {
         styleSheetObjects.removeAll()
     }
 
-    func attributeDidChange(_ name: String, on node: Node) {
+    func attributeDidChange(_ name: String, on node: Node, updatesFormOwners: Bool = true) {
         let name = name.asciiLowercased
         updateContentHandler(name, on: node)
         if node.tag == "img", node.namespace == .html,
@@ -889,6 +964,7 @@ final class ScriptBridge {
         } else {
             invalidateLayout(rendering: node)
         }
+        if updatesFormOwners { customElements.updateFormOwners(afterChanging: name) }
     }
 
     /// Coalesce changes until the document gets a turn. Even without event
@@ -1101,8 +1177,7 @@ final class ScriptBridge {
             return .object(object)
         }
         guard node.isElement else { return .object(object) }
-        if node.namespace == .html, node.tag == "audio" { installAudio(on: object, node: node) }
-        if node.namespace == .html, node.tag == "video" { installVideo(on: object, node: node) }
+        if node.namespace == .html, node.tag == "audio" { retainAudioState(of: node, on: object) }
         if htmlInterface == .webHTMLVideoElement { _ = video.element(for: node) }
         return .object(object)
     }
@@ -1226,6 +1301,7 @@ extension ScriptBridge: JSHostObjectCache {
         }
         if let currentScript { retainTree(currentScript) }
         pendingScrolls.forEach(retainTree)
+        pendingScrollEnds.forEach(retainTree)
         for event in selectionEvents { retainTree(event.target) }
         mutationObservers.visitPendingNodes(retainTree)
         intersectionObservers.visitActiveNodes(retainTree)

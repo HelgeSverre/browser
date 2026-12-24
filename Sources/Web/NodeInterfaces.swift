@@ -141,11 +141,18 @@ final class NodeInterfaces {
             inheriting: node,
             configure: { [attributes] interface in
                 bridge.installElementPrototype(on: interface)
+                bridge.installComputedStyleMap(on: interface)
                 bridge.installAssignedSlot(on: interface)
                 bridge.installFullscreen(on: interface)
                 attributes.install(onElement: interface, in: bridge)
+                bridge.installAria(on: interface)
+                bridge.installTokenList("part", attribute: "part", on: interface) {
+                    [weak bridge] receiver in try bridge?.wrappedElement(from: receiver)
+                }
             }
         )
+        let validityPrototype = bridge.installValidityState()
+        let internals = bridge.installElementInternals(validityPrototype: validityPrototype)
         html = context.installHostInterface(
             "HTMLElement",
             inheriting: element,
@@ -161,10 +168,13 @@ final class NodeInterfaces {
                 bridge.installClick(on: $0)
                 bridge.installHTMLElementReflection(on: $0)
                 bridge.installElementPresentation(on: $0, namespace: .html)
+                bridge.installAttachInternals(on: $0, prototype: internals)
+                bridge.installPopover(on: $0)
             }
         )
         svg = SVGInterfaces(bridge, inheriting: element)
         mathML = context.installHostInterface("MathMLElement", inheriting: element) {
+            bridge.installGlobalEventHandlers(on: $0, namespace: .mathML)
             bridge.installElementPresentation(on: $0, namespace: .mathML)
             bridge.installDataset(on: $0, namespace: .mathML)
             bridge.installNonce(on: $0, namespace: .mathML)
@@ -177,7 +187,6 @@ final class NodeInterfaces {
             }
             return prototype
         }
-        let validityPrototype = bridge.installValidityState()
         for (kind, parent) in Self.htmlHierarchy {
             let inherited = installedPrototype(parent)
             if kind == .webHTMLCanvasElement {
@@ -208,6 +217,8 @@ final class NodeInterfaces {
                 }
                 switch kind {
                 case .webHTMLAnchorElement: bridge.installAnchorPrototype(interface)
+                case .webHTMLBodyElement, .webHTMLFrameSetElement:
+                    bridge.installWindowEventHandlers(on: interface, kind: kind)
                 case .webHTMLIFrameElement:
                     bridge.installFramePrototype(interface, kind: kind)
                     bridge.installSVGDocumentAccess(on: interface, kind: kind)
@@ -220,17 +231,23 @@ final class NodeInterfaces {
                 case .webHTMLImageElement: bridge.installImagePrototype(interface)
                 case .webHTMLMediaElement: bridge.installMediaPrototype(interface)
                 case .webHTMLVideoElement: bridge.installVideoPrototype(interface)
-                case .webHTMLButtonElement: bridge.installButtonPrototype(interface)
+                case .webHTMLButtonElement:
+                    bridge.installButtonPrototype(interface)
+                    bridge.installPopoverTarget(on: interface, kind: kind)
+                    bridge.installCommandButton(interface)
                 case .webHTMLDetailsElement: bridge.installDetailsPrototype(interface)
                 case .webHTMLDialogElement: bridge.installDialogPrototype(interface)
                 case .webHTMLInputElement, .webHTMLTextAreaElement:
                     bridge.installInputPrototype(interface, kind: kind)
+                    if kind == .webHTMLInputElement {
+                        bridge.installPopoverTarget(on: interface, kind: kind)
+                    }
                 case .webHTMLLabelElement: bridge.installLabelPrototype(interface)
                 case .webHTMLMetaElement: bridge.installMetaPrototype(interface)
                 case .webHTMLLinkElement:
                     bridge.installLinkPrototype(interface)
                     bridge.installOwnedStyleSheet(on: interface)
-                case .webHTMLStyleElement: bridge.installOwnedStyleSheet(on: interface)
+                case .webHTMLStyleElement: bridge.installStyleElement(on: interface)
                 case .webHTMLSelectElement, .webHTMLOptionElement, .webHTMLOptGroupElement:
                     bridge.installSelectionMembers(on: interface, kind: kind)
                 case .webHTMLScriptElement: bridge.installScriptPrototype(interface)

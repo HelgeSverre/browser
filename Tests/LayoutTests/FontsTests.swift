@@ -107,6 +107,30 @@ struct FontsTests {
         return try Data(contentsOf: url)
     }
 
+    @Test("Font face descriptors scale the glyphs and replace the metrics of the font")
+    func metricOverrides() throws {
+        let document = HTMLParser.parse("<p>a</p>")
+        let layout = LayoutEngine(
+            document,
+            css: """
+                @font-face { font-family: Sample; src: url(a); size-adjust: 200%; ascent-override: 100%;
+                    descent-override: 50%; line-gap-override: 0% }
+                p { font: 10px Sample }
+                """,
+            viewport: CGSize(width: 320, height: 100),
+            images: [:],
+            fonts: ["Sample": try [face("Menlo")]]
+        )
+        let result = layout.paint(scroll: 0)
+        let paragraph = try #require(document.descendants.first { $0.tag == "p" })
+        #expect(result.frames[ObjectIdentifier(paragraph)]?.height == 30)
+        let sizes = result.displayList.commands.compactMap { command -> CGFloat? in
+            guard case .text(_, let font, _, _, _) = command else { return nil }
+            return CTFontGetSize(font)
+        }
+        #expect(sizes == [20])
+    }
+
     @Test("Width matching prefers narrower faces through normal, then wider faces, before weight")
     func selectsStaticWidth() throws {
         let layout = LayoutEngine(

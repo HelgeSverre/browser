@@ -32,12 +32,14 @@ final class JSAsyncExecution: JSReferenceHolder {
     private final class AsyncCall: JSReferenceHolder {
         let promise: JSObject
         let functionName: String?
+        let function: ObjectIdentifier?
         var completed = false
         var failure: Error?
 
-        init(_ promise: JSObject, functionName: String?) {
+        init(_ promise: JSObject, frame: JSSourceFrame?) {
             self.promise = promise
-            self.functionName = functionName
+            functionName = frame?.functionName
+            function = frame?.function
         }
 
         func visitReferences(_ graph: inout JSReferenceGraph) { graph.visit(promise) }
@@ -69,7 +71,7 @@ final class JSAsyncExecution: JSReferenceHolder {
         self.call =
             parent?.call
             ?? capability.map {
-                AsyncCall($0.promise, functionName: interpreter.sourceStack?.current.functionName)
+                AsyncCall($0.promise, frame: interpreter.sourceStack?.current)
             }
         self.strict = strict
         self.generator = generator
@@ -1946,7 +1948,7 @@ final class JSAsyncExecution: JSReferenceHolder {
             return
         }
         guard let call, !call.completed else { return }
-        interpreter.sourceStack?.push(call.functionName)
+        interpreter.sourceStack?.push(call.functionName, call.function)
         defer { interpreter.sourceStack?.pop() }
         completion(result)
         if let failure = call.failure { throw failure }

@@ -58,7 +58,7 @@ func canvasSnapshot(_ backing: (any CanvasBackingContext)?, size: CanvasDimensio
     return (image, backing?.originClean ?? true)
 }
 
-private final class CanvasPatternState {
+final class CanvasPatternState {
     let image: CGImage
     let repetition: CanvasPatternRepetition
     let originClean: Bool
@@ -81,7 +81,7 @@ private final class CanvasPatternState {
     }
 }
 
-private final class CanvasGradient {
+final class CanvasGradient {
     private let shape: CanvasGradientPaint.Shape
     private var stops: [(offset: Double, color: GradientColor)] = []
     private var cachedPaint: CanvasGradientPaint?
@@ -141,7 +141,7 @@ private final class CanvasGradient {
     }
 }
 
-private enum CanvasStyle {
+enum CanvasStyle {
     case color(SIMD4<Float>)
     case pattern(JSObject, CanvasPatternState)
     case gradient(JSObject, CanvasGradient)
@@ -186,7 +186,7 @@ private enum CanvasStyle {
     }
 }
 
-private struct CanvasDrawingState {
+struct CanvasDrawingState {
     var transform: CGAffineTransform = .identity
     var clips: [CanvasClipPath] = []
     var fillStyle: CanvasStyle = .color(SIMD4<Float>(0, 0, 0, 1))
@@ -200,6 +200,12 @@ private struct CanvasDrawingState {
     var globalAlpha = 1.0
     var globalCompositeOperation = "source-over"
     var imageSmoothingEnabled = true
+    var imageSmoothingQuality = "low"
+    var shadowColor = SIMD4<Float>.zero
+    var shadowBlur = 0.0
+    var shadowOffsetX = 0.0
+    var shadowOffsetY = 0.0
+    var filter = CanvasFilter.none
     var text = CanvasTextState()
 
     var stroke: CanvasStroke {
@@ -279,69 +285,6 @@ private struct CanvasDrawingState {
     }
 }
 
-private struct CanvasTextState {
-    var font = CanvasFont.default
-    var align = "start"
-    var baseline = "alphabetic"
-    var direction = "inherit"
-}
-
-private struct CanvasFont {
-    static var `default`: CanvasFont {
-        CanvasFont(
-            css: "10px sans-serif",
-            size: 10,
-            weight: CSSFontWeight.normal,
-            coreText: resolvedSystemFont(
-                family: "sans-serif",
-                size: 10,
-                weight: CSSFontWeight.normal,
-                width: CSSFontWidth.normal,
-                italic: false
-            )
-        )
-    }
-
-    let css: String
-    let size: CGFloat
-    let weight: Double
-    let coreText: CTFont
-
-    static func parse(_ css: String, inheriting current: CanvasFont) -> CanvasFont? {
-        let source = css.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard
-            let parsed = CSSFontShorthand.parse(
-                source,
-                inheritedSize: Double(current.size),
-                inheritedWeight: current.weight
-            )
-        else { return nil }
-        return CanvasFont(
-            css: source,
-            size: CGFloat(parsed.size),
-            weight: parsed.weight,
-            coreText: resolvedSystemFont(
-                family: parsed.family,
-                size: parsed.size,
-                weight: parsed.weight,
-                width: parsed.width,
-                italic: parsed.italic
-            )
-        )
-    }
-}
-
-private func canvasTextLine(_ text: String, font: CTFont) -> CTLine {
-    let normalized = String(
-        text.unicodeScalars.map {
-            "\t\n\r\u{C}".unicodeScalars.contains($0) ? " " : Character($0)
-        }
-    )
-    return CTLineCreateWithAttributedString(
-        attributedText(normalized, font: font, spacing: .init())
-    )
-}
-
 private func canvasTextOffset(_ state: CanvasTextState, width: CGFloat) -> CGFloat {
     let rightToLeft = state.direction == "rtl"
     return switch state.align {
@@ -394,7 +337,7 @@ private final class CanvasTextMetrics {
 
     init?(text: String, state: CanvasTextState) {
         let font = state.font.coreText
-        let line = canvasTextLine(text, font: font)
+        let line = canvasTextLine(text, state: state)
         let advance = CTLineGetTypographicBounds(line, nil, nil, nil)
         guard advance.isFinite else { return nil }
 
@@ -432,7 +375,7 @@ private struct CanvasTextLayout {
         maxWidth: Double?
     ) {
         guard !text.isEmpty, state.text.font.size > 0 else { return nil }
-        let line = canvasTextLine(text, font: state.text.font.coreText)
+        let line = canvasTextLine(text, state: state.text)
         let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
         guard width.isFinite else { return nil }
         if let maxWidth, !maxWidth.isFinite || maxWidth <= 0 { return nil }
@@ -454,6 +397,8 @@ protocol CanvasSurface: AnyObject {
     var object: JSValue { get }
     /// What a text direction of "inherit" resolves to.
     var textDirection: String { get }
+    /// What relative lengths and `currentcolor` resolve to.
+    var fontStyleSource: CanvasFontStyleSource { get }
     var backing: (any CanvasBackingContext)? { get set }
     func didPaint()
     func close()
@@ -462,6 +407,8 @@ protocol CanvasSurface: AnyObject {
 /// Shared lifecycle and snapshot contract implemented by 2D and WebGL canvas contexts.
 protocol CanvasBackingContext: AnyObject {
     var originClean: Bool { get }
+    /// The size of a bitmap that does not follow the canvas's own dimensions.
+    var bitmapSize: CanvasDimensions? { get }
     func snapshotImage() -> CGImage?
     /// Replaces the bitmap with a transparent one and keeps the drawing state.
     func discardImage()
@@ -471,9 +418,13 @@ protocol CanvasBackingContext: AnyObject {
     func visitReferences(contextObject: JSObject, in graph: inout JSReferenceGraph)
 }
 
+extension CanvasBackingContext {
+    var bitmapSize: CanvasDimensions? { nil }
+}
+
 /// A dimension assignment resets the backing store synchronously, including
 /// assignments of the current value and changes made with setAttribute.
-private class CanvasContext: CanvasBackingContext, CanvasPathOwner {
+class CanvasContext: CanvasBackingContext, CanvasPathOwner {
     class var interfaceName: String { "CanvasRenderingContext2D" }
 
     let surface: any CanvasSurface
@@ -541,7 +492,8 @@ private class CanvasContext: CanvasBackingContext, CanvasPathOwner {
             transform: state.transform,
             alpha: state.globalAlpha,
             blendMode: state.cgBlendMode,
-            clips: state.clips
+            clips: state.clips,
+            effects: effects
         )
     }
 
@@ -555,7 +507,8 @@ private class CanvasContext: CanvasBackingContext, CanvasPathOwner {
             stroke: state.stroke,
             alpha: state.globalAlpha,
             blendMode: state.cgBlendMode,
-            clips: state.clips
+            clips: state.clips,
+            effects: effects
         )
     }
 
@@ -584,6 +537,7 @@ final class CanvasRealm {
     private var gradientPrototype: JSObject!
     private var elementContextPrototype: JSObject?
     private var offscreenContextPrototype: JSObject!
+    private var bitmapRendererPrototype: JSObject!
     private let imagePrototype: JSObject
     private(set) var offscreenPrototype: JSObject!
     private(set) var webgl: WebGLBindings!
@@ -676,6 +630,7 @@ final class CanvasRealm {
         }
         if isWindow { elementContextPrototype = installContext(ElementCanvasContext.self) }
         offscreenContextPrototype = installContext(OffscreenCanvasContext.self)
+        bitmapRendererPrototype = ImageBitmapRenderer.install(in: context)
         offscreenPrototype = OffscreenCanvas.install(in: self)
         events.ports.canvases = self
     }
@@ -687,6 +642,8 @@ final class CanvasRealm {
     ) {
         context.getter("canvas") { try Context.from($0).surface.object }
         Self.installStateProperties(for: Context.self, on: context, realm: self)
+        Self.installEffectProperties(for: Context.self, on: context, realm: self)
+        Self.installTextProperties(for: Context.self, on: context, realm: self)
         Self.installStateMethods(for: Context.self, on: context, realm: self)
         Self.installTransformMethods(for: Context.self, on: context, realm: self)
         Self.installRectAndPathMethods(for: Context.self, on: context, realm: self)
@@ -703,12 +660,17 @@ final class CanvasRealm {
         context.method("createLinearGradient", length: 4) { [weak self] receiver, arguments in
             guard let self else { return .undefined }
             _ = try Context.from(receiver)
-            return try self.createGradient(arguments, radial: false)
+            return try self.createGradient(arguments, .linear)
         }
         context.method("createRadialGradient", length: 6) { [weak self] receiver, arguments in
             guard let self else { return .undefined }
             _ = try Context.from(receiver)
-            return try self.createGradient(arguments, radial: true)
+            return try self.createGradient(arguments, .radial)
+        }
+        context.method("createConicGradient", length: 3) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            _ = try Context.from(receiver)
+            return try self.createGradient(arguments, .conic)
         }
         context.method("createImageData", length: 1) { [weak self] receiver, arguments in
             _ = try Context.from(receiver)
@@ -790,6 +752,19 @@ final class CanvasRealm {
             }
             let prototype = isWebGL2 ? webgl.context2Prototype : webgl.context1Prototype
             let object = context.makeHostObject(prototype: prototype)
+            object.hostState = state
+            surface.backing = state
+            return object
+        case "bitmaprenderer":
+            if let existing { return existing.hostState is ImageBitmapRenderer ? existing : nil }
+            var alpha = true
+            if case .object? = options, let options {
+                let field = try context.property("alpha", of: options)
+                if case .undefined = field {} else { alpha = field.isTruthy }
+            }
+            let surface = surface()
+            let state = ImageBitmapRenderer(surface: surface, alpha: alpha)
+            let object = context.makeHostObject(prototype: bitmapRendererPrototype)
             object.hostState = state
             surface.backing = state
             return object
@@ -963,9 +938,7 @@ final class CanvasRealm {
                 guard let realm else { return }
                 let target = try Context.from(receiver)
                 let font = try realm.context.string(value)
-                if let parsed = CanvasFont.parse(font, inheriting: target.state.text.font) {
-                    target.state.text.font = parsed
-                }
+                target.state.text.setFont(font)
             }
         )
         context.accessor(
@@ -1020,6 +993,11 @@ final class CanvasRealm {
             let target = try Context.from(receiver)
             if let saved = target.stack.popLast() { target.state = saved }
             return .undefined
+        }
+        // Contexts keep their pixels in memory for as long as they live, so none is ever lost.
+        context.method("isContextLost", length: 0) { receiver, _ in
+            _ = try Context.from(receiver)
+            return .boolean(false)
         }
         context.method("reset", length: 0) { receiver, _ in
             let target = try Context.from(receiver)
@@ -1135,6 +1113,7 @@ final class CanvasRealm {
     private static func resolvedTextState(for target: CanvasContext) -> CanvasTextState {
         var text = target.state.text
         if text.direction == "inherit" { text.direction = target.surface.textDirection }
+        text.resolveSpacing(relativeTo: { target.surface.fontStyleSource })
         return text
     }
 
@@ -1320,30 +1299,42 @@ final class CanvasRealm {
         return Int(result)
     }
 
-    private func createGradient(_ arguments: [JSValue], radial: Bool) throws -> JSValue {
-        let count = radial ? 6 : 4
-        guard arguments.count >= count else {
-            throw JSError.type("Gradient requires \(count) coordinates")
+    private enum GradientKind: Int {
+        case conic = 3
+        case linear = 4
+        case radial = 6
+
+        var argumentCount: Int { rawValue }
+    }
+
+    private func createGradient(_ arguments: [JSValue], _ kind: GradientKind) throws -> JSValue {
+        guard arguments.count >= kind.argumentCount else {
+            throw JSError.type("Gradient requires \(kind.argumentCount) coordinates")
         }
-        let values = try arguments.prefix(count).map { argument in
+        let values = try arguments.prefix(kind.argumentCount).map { argument in
             let value = try context.number(argument)
             guard value.isFinite else { throw JSError.type("Canvas gradient coordinates must be finite") }
             return value
         }
-        let start = CGPoint(x: values[0], y: values[1])
         let shape: CanvasGradientPaint.Shape
-        if radial {
+        switch kind {
+        case .conic:
+            shape = .conic(center: CGPoint(x: values[1], y: values[2]), angle: values[0])
+        case .linear:
+            shape = .linear(
+                start: CGPoint(x: values[0], y: values[1]),
+                end: CGPoint(x: values[2], y: values[3])
+            )
+        case .radial:
             guard values[2] >= 0 && values[5] >= 0 else {
                 throw JSHostException("IndexSizeError", "Gradient radii cannot be negative")
             }
             shape = .radial(
-                start: start,
+                start: CGPoint(x: values[0], y: values[1]),
                 startRadius: values[2],
                 end: CGPoint(x: values[3], y: values[4]),
                 endRadius: values[5]
             )
-        } else {
-            shape = .linear(start: start, end: CGPoint(x: values[2], y: values[3]))
         }
         let object = context.makeHostObject(prototype: gradientPrototype)
         object.hostState = CanvasGradient(shape: shape)
@@ -1464,7 +1455,8 @@ final class CanvasRealm {
                 clips: target.state.clips,
                 alpha: target.state.globalAlpha,
                 blendMode: target.state.cgBlendMode,
-                smoothing: target.state.imageSmoothingEnabled
+                interpolation: target.state.interpolationQuality,
+                effects: target.effects
             )
         else { return }
         target.surface.didPaint()

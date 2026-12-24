@@ -755,7 +755,9 @@ final class Box {
     // can change the outer display type but preserves the inner layout mode.
     enum Positioning { case `static`, relative, absolute, fixed, other }
     let positioning: Positioning
-    var isTopLayer: Bool { !isGenerated && (node.isModalDialog || node.isFullscreenElement) }
+    var isTopLayer: Bool {
+        !isGenerated && (node.isModalDialog || node.isFullscreenElement || node.isPopoverOpen)
+    }
     var backdrop: Box?
     private(set) lazy var isFlex = display.contains("flex")
     private(set) lazy var isGrid = display.contains("grid")
@@ -1070,7 +1072,7 @@ final class Box {
         }
         // CSS Position 4 §Top Layer: top-layer elements and their ::backdrop
         // pseudo-elements are out of flow against the initial containing block.
-        if (!isGenerated && node.isModalDialog) || pseudoElement == "backdrop" {
+        if (!isGenerated && (node.isModalDialog || node.isPopoverOpen)) || pseudoElement == "backdrop" {
             if resolvedPositioning == .fixed || resolvedPositioning == .absolute {
                 positioning = resolvedPositioning
             } else {

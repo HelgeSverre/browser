@@ -349,9 +349,13 @@ import Testing
                       e.requestStart === 0 && e.responseStart === 0 &&
                       e.transferSize === 0 && e.encodedBodySize === 0 && e.decodedBodySize === 0 &&
                       e.nextHopProtocol === "" && e.responseStatus === 0 &&
+                      Object.isFrozen(e.serverTiming) && !e.serverTiming.length &&
                       e.startTime >= 0 && e.fetchStart >= 0 && e.responseEnd >= e.fetchStart && e.duration >= 0;
                     const isExposed = e =>
                       e.responseStatus === 200 && e.decodedBodySize === 5 && e.encodedBodySize === 5 &&
+                      e.serverTiming[0] instanceof PerformanceServerTiming && e.serverTiming === e.serverTiming &&
+                      JSON.stringify(e.toJSON().serverTiming) === '[{"name":"cache","duration":2.5,' +
+                        '"description":"warm"},{"name":"miss","duration":0,"description":""}]' &&
                       e.startTime >= 0 && e.fetchStart >= 0 && e.responseEnd >= e.fetchStart && e.duration >= 0;
                     document.title = [isZeroed(e1), isExposed(e2), isExposed(e3), isZeroed(e4)].join(",");
                   })();
@@ -441,7 +445,8 @@ import Testing
                       r instanceof Report &&
                       r.type === "csp-violation" &&
                       r.url === location.href &&
-                      b instanceof ReportBody &&
+                      b instanceof CSPViolationReportBody && b instanceof ReportBody &&
+                      Object.keys(b).length === 0 &&
                       b.documentURL === location.href &&
                       b.blockedURL === "https://blocked.example/first" &&
                       b.effectiveDirective === "connect-src" &&
@@ -480,6 +485,7 @@ private final class ResourceAndReportingProtocol: URLProtocol, @unchecked Sendab
     override func startLoading() {
         let url = request.url!
         var headers: [String: String] = ["Content-Type": "text/plain"]
+        headers["Server-Timing"] = "cache;desc=\"warm\";dur=2.5, miss"
         if url.host == "other.example" {
             headers["Access-Control-Allow-Origin"] = "*"
             switch url.path {
