@@ -1,6 +1,6 @@
 # macOS release
 
-The [CI workflow](../.github/workflows/ci.yml) uses a debug build on macOS 26 Apple Silicon. A retry uses the Intel pool with an optimized build to keep the full conformance run within its time budget. Browser checks run serially so AppKit and Core Text initialization cannot compete with the Test262 runner. The pinned corpus runs in a separate step using the same build. The release path stays on Apple Silicon and builds with the newest released Swift. The [release workflow](../.github/workflows/release.yml) installs the swift.org toolchain named in `.swift-version`, checks the package signature and the selected compiler, runs optimized tests and checks code generation, then invokes the [acceptance suite](../Tools/Acceptance.swift). Both jobs verify the generated web specification and public suffix files.
+The [CI workflow](../.github/workflows/ci.yml) uses a debug build on macOS 26 Apple Silicon. A retry uses the Intel pool with an optimized build to keep the full conformance run within its time budget. Browser checks run serially so AppKit and Core Text initialization cannot compete with the Test262 runner. The pinned corpus runs in a separate step using the same build. The release path stays on Apple Silicon and builds with the newest released Swift. The [release workflow](../.github/workflows/release.yml) installs the swift.org toolchain named in `.swift-version`, checks the package signature and the selected compiler, runs optimized tests and checks code generation, then invokes the [acceptance suite](../Tools/Acceptance.swift). Last it starts the bundled app and drives it through [remote control](../Tools/RemoteControl.sh), with windows and headless. Both jobs verify the generated web specification and public suffix files.
 
 ## Offline checks and private inputs
 
@@ -12,7 +12,7 @@ The runner checks each manifest before trusting asset paths, sizes, document dig
 
 ## Tagged builds
 
-An annotated source candidate such as `v0.1.0-rc.1` must point to a commit on main and use the version in `VERSION`. The workflow runs optimized tests, generated-file checks, self-contained visual checks and bundle verification. It skips private inputs, distribution archives, signing and publication. Increase the candidate number for another attempt.
+An annotated source candidate such as `v0.1.0-rc.1` must point to a commit on main and use the version in `VERSION`. The workflow runs optimized tests, generated-file checks, self-contained visual checks, bundle verification and the remote control check. It skips private inputs, distribution archives, signing and publication. Increase the candidate number for another attempt.
 
 Stable tags require the exact comparisons. To supply private inputs on GitHub-hosted runners, package the reviewed captures into one local archive with the two directories at its root.
 

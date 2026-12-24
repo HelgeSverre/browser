@@ -107,7 +107,7 @@ A normal launch opens no socket and writes no port file. With `--remote-debuggin
 - **Web pages are refused** with `403`: every request with an `Origin` header, with a `Sec-Fetch-Site` other than `none`, or with a `Host` that is a name other than `localhost`. Tools send none of these. Any program on this Mac can still connect, so use a separate profile.
 - **Limits:** 100 connections, 64 KiB for an HTTP head and for a body, 10 seconds for a request, 100 MiB for a message (close code 1009), 100 MiB of commands in progress, where each also counts as 1 KiB (close code 1008). A client with more than 64 MiB of unread output is disconnected when it reads nothing for 5 seconds, and in any case above 1 GiB.
 
-Attaching and enabling domains change nothing that the page can see. What a client sets ends when it disconnects, detaches or ends its session: viewport, media, user agent, touch, geolocation, offline, cache, headers, blocked URLs, permissions, download choices and preload scripts.
+Attaching and enabling domains change nothing that the page or the user can see (`AutomationPassiveTests` compares the window). What a client sets ends when it disconnects, detaches or ends its session: viewport, media, user agent, touch, geolocation, offline, cache, headers, blocked URLs, permissions, download choices and preload scripts.
 
 ## Supported protocol surface
 
@@ -168,6 +168,11 @@ Errors use the names of the specification: `invalid argument`, `unknown command`
 | Playwright (`playwright-core`) | 1.64.1 | Yes | Yes |
 | `agent-browser` | 0.45.0 | Yes | |
 | `browse` (WebDriver BiDi) | 0.5.1 | Yes | |
+
+### Checks
+
+- **Protocol and window tests** run with the other suites in the CI workflow: `agent/test -p AutomationTests` and `agent/test AutomationLaunchTests AutomationPassiveTests`.
+- **The real app:** `Tools/RemoteControl.sh` drives `dist/Browser.app` with windows and headless, using `agent/check-remote-control.swift`, and checks that a normal launch opens no port. The release workflow runs it for every tag, before signing.
 
 ## Downloads
 
