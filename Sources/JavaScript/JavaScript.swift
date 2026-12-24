@@ -310,6 +310,10 @@ public final class JSContext {
     }
 
     /// Creates a native Array, preserving the element values without interpolating source text.
+    package func makeDate(milliseconds: Double) -> JSObject {
+        interpreter.makeDate(time: milliseconds)
+    }
+
     package func makeArray(_ elements: [JSValue]) throws -> JSValue {
         try requireLive()
         for value in elements {
@@ -767,14 +771,17 @@ public final class JSContext {
 
     /// Install a host's named properties on the prototype chain so ordinary global
     /// bindings can shadow them without deleting or mutating the host's values.
+    /// Web IDL §3.7.4 puts them behind the global's interface prototype object.
     package func installGlobalNames(
         keys: @escaping () -> [String],
         value: @escaping (String) -> JSValue?
     ) {
-        let names = JSObject(prototype: globalObject.prototype)
+        let interface = globalObject.prototype
+        let names = JSObject(prototype: interface?.prototype)
         interpreter.realm.register(names)
+        interpreter.defineTag(names, "WindowProperties")
         names.defineLiveProperties(writable: true, keys: keys, value: value)
-        globalObject.prototype = names
+        if let interface { interface.prototype = names } else { globalObject.prototype = names }
     }
 
     /// Gives a host array-like object the standard Array iterator. The iterator

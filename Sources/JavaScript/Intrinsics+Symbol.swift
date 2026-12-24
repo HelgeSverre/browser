@@ -34,20 +34,13 @@ extension JSInterpreter {
         for (name, symbol) in wellKnown { constructor.defineOwn(name, .constant(.symbol(symbol))) }
 
         method(constructor, "for", 1) { interpreter, _, arguments, _ in
-            let key = try interpreter.toString(arguments.at(0))
-            if let existing = interpreter.symbolRegistry[key] { return .symbol(existing) }
-            let symbol = JSSymbol(key)
-            interpreter.symbolRegistry[key] = symbol
-            return .symbol(symbol)
+            .symbol(.registered(try interpreter.toString(arguments.at(0))))
         }
-        method(constructor, "keyFor", 1) { interpreter, _, arguments, _ in
+        method(constructor, "keyFor", 1) { _, _, arguments, _ in
             guard case .symbol(let symbol) = arguments.at(0) else {
                 throw JSError.type("Symbol.keyFor requires a Symbol")
             }
-            guard let label = symbol.label, interpreter.symbolRegistry[label] === symbol else {
-                return .undefined
-            }
-            return .string(label)
+            return symbol.isRegistered ? symbol.label.map(JSValue.string) ?? .undefined : .undefined
         }
 
         method(symbolPrototype, "toString", 0) { interpreter, this, _, _ in

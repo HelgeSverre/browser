@@ -85,18 +85,33 @@ extension JSContext {
                     property.slot = .accessor(getter: try wrap(get), setter: try wrap(set))
                 case .host(let accessor): property.slot = .data(try toLocal(accessor.getter()))
                 }
-                // A configurable view avoids installing foreign data on the
-                // shadow target. Arrays have their own fixed length property.
-                property.configurable = !(key == "length" && target.kind == .array)
                 return local.fromPropertyDescriptor(property)
             }
         }
-        for (key, length) in [("defineProperty", 3), ("setPrototypeOf", 2), ("preventExtensions", 1)] {
-            interpreter.method(handler, key, length) { _, _, _, _ in
-                _ = try access()
-                return .boolean(false)
+        interpreter.method(handler, "defineProperty", 3) { local, _, arguments, _ in
+            let key = try local.toPropertyKey(arguments[1])
+            var descriptor = try local.toPropertyDescriptor(arguments[2])
+            func own(_ function: JSObject?) throws -> JSObject? {
+                guard let function, case .object(let result) = try toOwner(.object(function)) else {
+                    return nil
+                }
+                return result
             }
+            descriptor.value = try descriptor.value.map(toOwner)
+            descriptor.getter = try own(descriptor.getter)
+            descriptor.setter = try own(descriptor.setter)
+            return try remote { .boolean(try $0.defineOwnProperty(object, key, descriptor)) }
         }
-        return try interpreter.makeProxy(.object(target), .object(handler))
+        interpreter.method(handler, "setPrototypeOf", 2) { _, _, arguments, _ in
+            let prototype = try toOwner(arguments[1])
+            return try remote { .boolean(try $0.setPrototype(of: .object(object), to: prototype)) }
+        }
+        interpreter.method(handler, "isExtensible", 1) { _, _, _, _ in
+            try remote { .boolean(try $0.isExtensible(object)) }
+        }
+        interpreter.method(handler, "preventExtensions", 1) { _, _, _, _ in
+            try remote { .boolean(try $0.preventExtensions(object)) }
+        }
+        return try interpreter.makeProxy(.object(target), .object(handler), isView: true)
     }
 }
