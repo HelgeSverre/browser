@@ -81,6 +81,7 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
     private let allowCaching: Bool
     private let networkHints: NetworkHints?
     private let timingForDocument: Bool
+    private let bodySent: (@Sendable (Int) -> Void)?
     private let transfer = Mutex(Transfer())
 
     init(
@@ -91,7 +92,8 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
         streaming: Bool,
         allowCaching: Bool = true,
         networkHints: NetworkHints? = nil,
-        timingForDocument: Bool = false
+        timingForDocument: Bool = false,
+        bodySent: (@Sendable (Int) -> Void)? = nil
     ) {
         self.downloadFolder = downloadFolder
         self.transfers = transfers
@@ -101,6 +103,7 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
         self.allowCaching = allowCaching
         self.networkHints = networkHints
         self.timingForDocument = timingForDocument
+        self.bodySent = bodySent
     }
 
     func load(_ task: URLSessionDataTask) async throws -> Received {
@@ -181,6 +184,16 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
 
     func urlSession(
         _ session: URLSession,
+        task: URLSessionTask,
+        didSendBodyData bytesSent: Int64,
+        totalBytesSent: Int64,
+        totalBytesExpectedToSend: Int64
+    ) {
+        bodySent?(Int(totalBytesSent))
+    }
+
+    func urlSession(
+        _ session: URLSession,
         dataTask: URLSessionDataTask,
         willCacheResponse proposedResponse: CachedURLResponse,
         completionHandler: @escaping @Sendable (CachedURLResponse?) -> Void
@@ -196,6 +209,8 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
         completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void
     ) {
         if timingForDocument { transfer.withLock { $0.responseStart = .now } }
+        // An empty body has no send callback, so the count is final only here.
+        bodySent?(Int(dataTask.countOfBytesSent))
         var pending: PendingDownload?
         if let downloadFolder, let http = response as? HTTPURLResponse, http.isDownload {
             // Attachments stream to disk outside any caller's in-memory size limit.
