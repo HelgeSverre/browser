@@ -176,7 +176,10 @@ extension SettingsPage {
     private static func state(_ status: FilterLists.Status?) -> String {
         guard let record = status?.record else { return "Not downloaded yet." }
         let rules = (status?.summary?.applied).map { "\(count($0))." }
-        guard let error = record.lastError else { return rules ?? "Not downloaded yet." }
+        // The rules are counted once the list is ready for use.
+        guard let error = record.lastError else {
+            return rules ?? (record.isDownloaded ? "Downloaded." : "Not downloaded yet.")
+        }
         return record.isDownloaded
             ? "\(rules ?? "") The last update failed: \(error)" : "The download failed: \(error)"
     }
