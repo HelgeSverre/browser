@@ -52,9 +52,11 @@ public final class Page {
     private var inheritedBaseURL: URL? { location.inheritedBaseURL }
     var baseHref: String?
 
-    var linkBaseURL: URL {
+    var linkBaseURL: URL { baseURL(href: baseHref) }
+
+    private func baseURL(href: String?) -> URL {
         let fallback = inheritedBaseURL ?? url
-        guard let href = baseHref, let base = URLRecord.resolve(href, relativeTo: fallback),
+        guard let href, let base = URLRecord.resolve(href, relativeTo: fallback),
             base.scheme != "javascript", base.scheme != "data"
         else { return fallback }
         return base
@@ -1480,6 +1482,11 @@ public final class Page {
         var deferred: [(Node, DocumentScript, ScriptPolicy)] = []
         var original = elements.makeIterator()
         var inserted: [Node] = []
+        // The tree is complete before scripts run. A base element that the
+        // parser would not have reached yet cannot affect a script.
+        var unreachedBases = Set(
+            elements.lazy.filter { $0.tag == "base" && $0.namespace == .html }.map(ObjectIdentifier.init)
+        )
         while let node = inserted.popLast() ?? original.next() {
             try Task.checkCancellation()
             bridge?.installContentHandlers(on: node)
@@ -1504,6 +1511,7 @@ public final class Page {
                 } else {
                     policy.applyParserPolicy(node)
                 }
+            case "base": unreachedBases.remove(ObjectIdentifier(node))
             case "script":
                 // An XML frame is parsed in isolation. Run inline XHTML scripts
                 // on the parent event loop once the frame can access its parent.
@@ -1514,7 +1522,14 @@ public final class Page {
                     break
                 }
                 guard let bridge, var script = node.prepareScript(in: document, parser: true) else { break }
-                if !script.canFetch(from: linkBaseURL) {
+                let base =
+                    unreachedBases.isEmpty
+                    ? linkBaseURL
+                    : baseURL(
+                        href: document.descendants.filter { !unreachedBases.contains(ObjectIdentifier($0)) }
+                            .firstBaseHref
+                    )
+                if !script.resolveAddress(against: base) {
                     // Preparation fails without a fetch and leaves the error event to a later task.
                     bridge.loader.enqueue(
                         script,
@@ -1533,7 +1548,7 @@ public final class Page {
                     script.moduleEntry = Result {
                         try bridge.modules.prepareEntry(
                             script,
-                            at: linkBaseURL,
+                            at: base,
                             credentials: credentials,
                             policy: bridge.policy
                         )
