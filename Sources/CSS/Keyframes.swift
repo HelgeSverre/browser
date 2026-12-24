@@ -44,7 +44,7 @@ struct KeyframesRule: Sendable {
             for rawDecl in CSSParser.declarations(String(body)) where !rawDecl.important {
                 let expanded =
                     rawDecl.name == "flex"
-                    ? Self.expandFlex(rawDecl.value)
+                    ? CSSParser.flexLonghands(rawDecl.value)
                     : [rawDecl]
                 for declaration in expanded {
                     let prop = declaration.name
@@ -128,7 +128,7 @@ struct KeyframesRule: Sendable {
                         if let substituted = resolver.substituting(decl.value) {
                             pendingExpansions[shorthand] =
                                 shorthand == "flex"
-                                ? Self.expandFlex(substituted)
+                                ? CSSParser.flexLonghands(substituted)
                                 : CSSParser.expand(name: shorthand, value: substituted, important: false)
                         } else {
                             pendingExpansions[shorthand] = []
@@ -197,8 +197,11 @@ struct KeyframesRule: Sendable {
             return CSSPropertyValue.normalized(trimmed, for: property)
         }
     }
+}
 
-    private static func expandFlex(_ value: String) -> [Declaration] {
+extension CSSParser {
+    /// CSS Flexbox 1 §7.1. The cascade keeps `flex` whole, so readers of one part expand it.
+    static func flexLonghands(_ value: String) -> [Declaration] {
         let trimmed = value.trimmingCharacters(in: .cssWhitespace)
         let lower = trimmed.lowercased()
         let longhands = ["flex-grow", "flex-shrink", "flex-basis"]
@@ -213,7 +216,7 @@ struct KeyframesRule: Sendable {
         if lower == "none" {
             return [
                 Declaration(name: "flex-grow", value: "0", important: false),
-                Declaration(name: "flex-shrink", value: "1", important: false),
+                Declaration(name: "flex-shrink", value: "0", important: false),
                 Declaration(name: "flex-basis", value: "auto", important: false),
             ]
         }

@@ -208,6 +208,68 @@ import Web
         )
     }
 
+    @Test func computedLengthsAreTheUsedValuesOfTheBox() async throws {
+        let page = Page(
+            html: """
+                <style>body { margin: 0 } #outer { width: 200px; font: 20px/1.5 serif }</style>
+                <div id=outer><div id=box style="width: 50%; margin: 1em 10%; padding: 5%; border: 2px none red">
+                <span id=text style="width: 40px">a</span></div>
+                <b id=placed style="position: absolute; left: 30px; width: 10px; height: 10px"></b></div>
+                <i id=hidden style="display: none; width: 50%"></i>
+                <script>
+                  const style = id => getComputedStyle(document.getElementById(id));
+                  const box = style('box');
+                  document.title = [box.width, box.marginLeft, box.marginTop, box.paddingTop, box.lineHeight,
+                    box.borderTopWidth, box.transformOrigin, style('text').width, style('placed').left,
+                    style('placed').display, style('hidden').width,
+                    document.getElementById('box').computedStyleMap().get('width')].join('|');
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 400, height: 300))
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "100px|20px|20px|10px|30px|0px|60px 25px|40px|30px|block|50%|50%")
+    }
+
+    @Test(arguments: [
+        ("margin: 1px 2px", "margin", "1px 2px"),
+        ("margin: 1px 2px 3px 2px", "margin", "1px 2px 3px"),
+        ("border: 1px solid red", "border", "1px solid rgb(255, 0, 0)"),
+        ("border: 1px solid red; border-left-width: 2px", "border", ""),
+        ("border-radius: 4px / 2px 3px", "border-radius", "4px / 2px 3px"),
+        ("outline: 2px solid red", "outline", "rgb(255, 0, 0) solid 2px"),
+        ("flex: 2", "flex", "2 1 0%"),
+        ("font: italic bold 20px/1.5 serif", "font", "italic 700 20px / 30px serif"),
+        ("overflow: hidden scroll", "overflow", "hidden scroll"),
+        ("transition: opacity 0s 1s", "transition", "opacity 0s 1s"),
+        ("animation: none", "animation", "none"),
+        ("grid-area: a", "grid-area", "a"),
+        ("color: red; text-shadow: 1px 2px", "text-shadow", "rgb(255, 0, 0) 1px 2px 0px"),
+        ("background: linear-gradient(red, blue) no-repeat", "background-repeat", "no-repeat"),
+    ])
+    func computedShorthandsCombineTheirLonghands(css: String, property: String, value: String) async throws {
+        let page = Page(
+            html: """
+                <p id=box style="\(css)"></p>
+                <script>
+                  const style = getComputedStyle(document.getElementById('box'));
+                  const names = [...style];
+                  if (names.length !== style.length || names.includes('margin') || !names.includes('margin-top') ||
+                      names.join() !== [...names].sort().join()) throw new Error('unexpected names');
+                  document.title = 'value:' + style.getPropertyValue('\(property)');
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "value:" + value)
+    }
+
     @Test func computedTransformResolvesToAMatrix() async throws {
         let page = Page(
             html: """
