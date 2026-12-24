@@ -158,14 +158,9 @@ extension Node {
     }
 
     private func numericFailures(_ text: String, type: String) -> ConstraintFailures {
-        func units(_ value: String?) -> Double? {
-            guard let value else { return nil }
-            if type == "number" { return HTMLNumber.parse(value) }
-            return TemporalInput(value, type: type)?.units
-        }
-        guard let value = units(text) else { return [] }
-        let minimum = units(self["min"])
-        let maximum = units(self["max"])
+        guard let value = inputUnits(text, type: type) else { return [] }
+        let minimum = inputUnits(self["min"], type: type)
+        let maximum = inputUnits(self["max"], type: type)
         var failures: ConstraintFailures = []
         if type == "time", let minimum, let maximum, minimum > maximum {
             // A reversed time interval crosses midnight. Values in the
@@ -175,11 +170,7 @@ extension Node {
             if let minimum, value < minimum { failures.insert(.rangeUnderflow) }
             if let maximum, value > maximum { failures.insert(.rangeOverflow) }
         }
-        guard self["step"]?.asciiLowercased != "any" else { return failures }
-        let base = minimum ?? units(self["value"]) ?? 0
-        let fallback: Double = type == "time" || type == "datetime-local" ? 60 : 1
-        let requested = HTMLNumber.parse(self["step"]) ?? fallback
-        let step = requested > 0 ? requested : fallback
+        guard let (base, step) = inputStep(type: type, minimum: minimum) else { return failures }
         if !Self.isStepAligned(value, base: base, step: step) { failures.insert(.stepMismatch) }
         return failures
     }

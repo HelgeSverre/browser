@@ -22,6 +22,8 @@ final class ClientGeometry {
     private var measurement: LayoutEngine?
     private var textChange: (parent: Node, previous: [Node])?
     private(set) var viewport: LayoutViewport?
+    /// A script can measure a frame before the embedding page first paints it.
+    var measureInitialViewport: (() -> Void)?
     private var boxes: [ObjectIdentifier: ClientBox]? {
         didSet { if boxes == nil { svgText = nil } }
     }
@@ -113,8 +115,24 @@ final class ClientGeometry {
         currentLayout()?.resizeBoxes(for: targets) ?? [:]
     }
 
-    func generatedSize(for node: Node, pseudoElement: String) -> CGSize? {
-        currentLayout()?.generatedSize(for: node, pseudoElement: pseudoElement)
+    /// The used values of an element's box, or of its generated box.
+    func usedBox(for node: Node, pseudoElement: String?) -> CSSUsedBox? {
+        if let pseudoElement {
+            return currentLayout()?.generatedBox(for: node, pseudoElement: pseudoElement)
+        }
+        guard let client = box(for: node), var used = client.used else { return nil }
+        if client.isAbsolutelyPositioned,
+            let container = client.offsetParent.flatMap({ box(for: $0)?.size }) ?? viewport?.size
+        {
+            let (left, top) = (client.offset.x - used.margin.left, client.offset.y - used.margin.top)
+            used.inset = (
+                top: top,
+                right: container.width - client.offset.x - used.borderSize.width - used.margin.right,
+                bottom: container.height - client.offset.y - used.borderSize.height - used.margin.bottom,
+                left: left
+            )
+        }
+        return used
     }
 
     func svgBoundingBox(of node: Node) -> CGRect? {
@@ -148,6 +166,15 @@ final class ClientGeometry {
         currentLayout()?.embeddedViewports() ?? [:]
     }
 
+    func resolveViewport() -> LayoutViewport? {
+        guard viewport == nil, let measure = measureInitialViewport else { return viewport }
+        measureInitialViewport = nil
+        measure()
+        // A frame without a box can get one later.
+        if viewport == nil { measureInitialViewport = measure }
+        return viewport
+    }
+
     private func currentLayout() -> LayoutEngine? {
         if let layout { return layout }
         if let measurement {
@@ -166,7 +193,7 @@ final class ClientGeometry {
             }
             self.measurement = nil
         }
-        guard let viewport else { return nil }
+        guard let viewport = resolveViewport() else { return nil }
         // Consecutive script reads and writes can share a synchronous measurement
         // until a style change, resize or real paint replaces it.
         measurement = rebuild(viewport)
@@ -181,7 +208,7 @@ final class ClientGeometry {
     }
 
     func box(for node: Node) -> ClientBox? {
-        guard let viewport, let layout = currentLayout() else { return nil }
+        guard let viewport = resolveViewport(), let layout = currentLayout() else { return nil }
         if boxes == nil {
             boxes = layout.clientBoxes(scroll: viewport.scroll)
         }

@@ -176,7 +176,7 @@ extension JSInterpreter {
     func canBeHeldWeakly(_ value: JSValue) -> Bool {
         switch value {
         case .object: return true
-        case .symbol(let symbol): return symbol.label.map { symbolRegistry[$0] !== symbol } ?? true
+        case .symbol(let symbol): return !symbol.isRegistered
         default: return false
         }
     }

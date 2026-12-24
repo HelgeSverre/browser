@@ -358,6 +358,10 @@ final class PerformanceTimeline {
         weak var timeline: PerformanceTimeline?
     }
 
+    private final class LegacyNavigation {
+        weak var timeline: PerformanceTimeline?
+    }
+
     // W3C Resource Timing §4.5: initial resource timing buffer size limit is 250.
     private static let defaultResourceTimingBufferSize: UInt32 = 250
     // W3C Event Timing §3.5 and §3.6. Shorter events are not buffered, and no observer can ask below 16.
@@ -388,6 +392,7 @@ final class PerformanceTimeline {
     private let performanceTarget = DOMEventTarget()
     private weak var performanceObject: JSObject?
     private var legacyTimingObject: JSObject?
+    private var legacyNavigationObject: JSObject?
     private let entryPrototype: JSObject
     private let measurePrototype: JSObject
     private var resourcePrototype: JSObject?
@@ -1055,6 +1060,11 @@ final class PerformanceTimeline {
                     _ = try checked(receiver)
                     return .object(timing)
                 }
+                let navigation = installLegacyNavigation()
+                interface.getter("navigation") { receiver in
+                    _ = try checked(receiver)
+                    return .object(navigation)
+                }
                 let counts = installEventCounts()
                 interface.getter("eventCounts") { receiver in
                     _ = try checked(receiver)
@@ -1126,6 +1136,46 @@ final class PerformanceTimeline {
         }
     }
 
+    /// Navigation Timing §7, which it keeps for compatibility.
+    private func installLegacyNavigation() -> JSObject {
+        if let legacyNavigationObject { return legacyNavigationObject }
+        let prototype = context.installHostInterface("PerformanceNavigation") { interface in
+            func timeline(_ receiver: JSValue) throws -> PerformanceTimeline {
+                guard case .object(let object) = receiver,
+                    let state = object.hostState as? LegacyNavigation,
+                    let timeline = state.timeline
+                else { throw JSError.type("Expected a PerformanceNavigation") }
+                return timeline
+            }
+            interface.defineConstants([
+                ("TYPE_NAVIGATE", .number(0)), ("TYPE_RELOAD", .number(1)),
+                ("TYPE_BACK_FORWARD", .number(2)), ("TYPE_RESERVED", .number(255)),
+            ])
+            let fields: [(String, (NavigationTiming?) -> Double)] = [
+                ("type", { $0?.legacyType ?? 0 }), ("redirectCount", { $0?.redirectCount ?? 0 }),
+            ]
+            for (name, read) in fields {
+                interface.getter(name) { .number(read(try timeline($0).navigation)) }
+            }
+            interface.method("toJSON", length: 0) { receiver, _ in
+                let source = try timeline(receiver)
+                let result = try source.context.makeObject()
+                for (name, read) in fields { result[name] = .number(read(source.navigation)) }
+                return .object(result)
+            }
+        }
+        let object = context.makeHostObject(prototype: prototype)
+        let state = LegacyNavigation()
+        state.timeline = self
+        object.hostState = state
+        legacyNavigationObject = object
+        return object
+    }
+
+    private var navigation: NavigationTiming? {
+        entries.first { $0.value.navigation != nil }?.value.navigation
+    }
+
     private func installLegacyTiming() -> JSObject {
         if let legacyTimingObject { return legacyTimingObject }
         let prototype = context.installHostInterface("PerformanceTiming") { interface in
@@ -1161,7 +1211,7 @@ final class PerformanceTimeline {
     }
 
     private func legacyTimingValue(for field: String) -> Double {
-        guard let navigation = entries.first(where: { $0.value.navigation != nil })?.value.navigation else {
+        guard let navigation else {
             return field == "navigationStart" ? clock.timeOrigin : 0
         }
         return navigation.legacyValue(for: field, timeOrigin: clock.timeOrigin)

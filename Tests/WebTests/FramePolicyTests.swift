@@ -1457,6 +1457,22 @@ struct FramePolicyTests {
                     array: list[0] === item && list[1] === marker && Array.isArray(list),
                     exception: thrown === marker,
                     constructor: new w.Array() instanceof w.Array,
+                    buffers: w.crypto.getRandomValues(new Uint8Array(3)).length === 3 &&
+                      new w.TextDecoder().decode(new TextEncoder().encode("ab")) === "ab" &&
+                      new TextDecoder().decode(run("new Uint8Array([99]).buffer")) === "c",
+                    symbols: w.Symbol.iterator === Symbol.iterator && w.Symbol.for("a") === Symbol.for("a") &&
+                      w.Symbol.keyFor(Symbol.for("a")) === "a" && w.Symbol("a") !== Symbol("a"),
+                    iteration: [...run("[1, 2]")].join() === "1,2" && new w.Map([[1, 2]]).get(1) === 2,
+                    definition: Object.defineProperty(w, "fixed", {value: 7}).fixed === 7 && run("fixed") === 7 &&
+                      Object.getOwnPropertyDescriptor(w, "fixed").configurable === false &&
+                      Object.defineProperty(item, "size", {get: () => 9, configurable: true}).size === 9,
+                    frozen: Object.isFrozen(Object.freeze(run("window.kept = {a: 1}"))) &&
+                      run("Object.isFrozen(kept)"),
+                    species: w.Array.prototype.slice.call([1, 2, 3], 1).join() === "2,3" &&
+                      Array.prototype.map.call(list, x => 1).join() === "1,1",
+                    window: w instanceof w.Window && Object.getPrototypeOf(w) === w.Window.prototype &&
+                      Object.prototype.toString.call(w) === "[object Window]",
+                    deletion: delete w.kept && run("typeof kept") === "undefined",
                     missing: !("absent" in w)
                   };
                   document.title = Object.keys(checks).filter(k => !checks[k]).join() || w.document.URL;
@@ -1486,6 +1502,173 @@ struct FramePolicyTests {
         defer { page.close() }
         try await page.prepare(session: BrowserSession())
         #expect(page.title == "new window")
+    }
+
+    @Test(arguments: ["", "srcdoc='<p>example</p>'"])
+    func aRemovedFrameKeepsItsRealm(attribute: String) async throws {
+        let page = Page(
+            html: """
+                <iframe \(attribute)></iframe><script>
+                addEventListener('load', () => {
+                  const frame = document.querySelector('iframe'), w = frame.contentWindow, d = w.document;
+                  const run = w.eval, mine = {count: 1};
+                  w.setTimeout(() => document.title += ':timer', 0);
+                  frame.remove();
+                  w.item = mine;
+                  run("item.count++; var list = [item]");
+                  const checks = {};
+                  for (const [name, check] of Object.entries({
+                    state: () => w.closed && w.parent === null && w.top === null && w.frameElement === null,
+                    location: () => w.location.href === "about:blank",
+                    document: () => w.document === d && d.defaultView === null && d.createElement("p").tagName === "P",
+                    builtIns: () => w.Array.prototype.slice.call([1, 2]).length === 2 && new w.Map([[1, 2]]).get(1) === 2,
+                    events: () => {
+                      let count = 0;
+                      w.addEventListener("example", e => { if (e.target === w) count++; });
+                      w.dispatchEvent(new w.Event("example"));
+                      return count === 1;
+                    },
+                    identity: () => w.list[0] === mine && mine.count === 2 && w.list instanceof w.Array,
+                    detached: () => frame.contentWindow === null && window.length === 0
+                  })) {
+                    try { checks[name] = check(); } catch (e) { checks[name + ' ' + e] = false; }
+                  }
+                  document.title = Object.keys(checks).filter(k => !checks[k]).join() || 'kept';
+                });
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "kept")
+        #expect(page.nextTaskDeadline == nil)
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func droppingTheLastReferenceReleasesARemovedFrame() async throws {
+        let page = Page(
+            html: """
+                <iframe></iframe><button></button><script>
+                let saved = frames[0], list = saved.Array.of(1);
+                document.querySelector('iframe').remove();
+                document.querySelector('button').onclick = () => { saved = list = null; };
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        weak var child: Page?
+        autoreleasepool { child = page.detachedFrames.allObjects.first }
+        let context = try #require(page.scripts?.context)
+        autoreleasepool { _ = context.collectCycles() }
+        #expect(child != nil)
+        _ = try context.evaluate("document.querySelector('button').click()")
+        autoreleasepool { _ = context.collectCycles() }
+        #expect(child == nil)
+    }
+
+    /// Frames that a script removes after both documents saved each other's objects.
+    private static let entangled = """
+        const enter = () => {
+          const frame = document.createElement('iframe');
+          document.body.append(frame);
+          const inner = frame.contentWindow, own = { list: inner.Array.of(1) };
+          own.window = () => inner;
+          own.read = inner.Function('own', 'this.saved = own; return () => saved').call(inner, own);
+          frame.remove();
+          return own;
+        };
+        """
+
+    @Test func collectingFreesOnlyRemovedFramesThatNoScriptCanReach() async throws {
+        let page = Page(
+            html: "<body><script>\(Self.entangled) enter(); let kept = enter(); enter();</script>",
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        let context = try #require(page.scripts?.context)
+        func removedFrames() -> Int { autoreleasepool { page.detachedFrames.allObjects.count } }
+        autoreleasepool { _ = context.collectCycles() }
+        #expect(removedFrames() == 1)
+        let works = try autoreleasepool {
+            try context.evaluate(
+                "kept.read() === kept && kept.list[0] === 1 && kept.window().Array.of(2)[0] === 2 && kept.window().closed"
+            )
+        }
+        guard case .boolean(true) = works else {
+            Issue.record("The kept frame no longer works")
+            return
+        }
+        try autoreleasepool { _ = try context.evaluate("kept = null") }
+        autoreleasepool { _ = context.collectCycles() }
+        #expect(removedFrames() == 0)
+    }
+
+    @Test(arguments: [
+        "document.querySelector('iframe').remove()", "document.querySelector('iframe').srcdoc = 'x'",
+    ])
+    func replacingAnEmbedderFreesTheFramesItRemoved(action: String) async throws {
+        let page = Page(
+            html: """
+                <iframe srcdoc="<body><script>\(Self.entangled) enter(); enter();</script>"></iframe><script></script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        weak var middle: Page?
+        weak var child: Page?
+        autoreleasepool {
+            middle = page.inlineFrames.values.first?.page
+            child = middle?.detachedFrames.allObjects.first
+        }
+        #expect(middle != nil && child != nil)
+        let context = try #require(page.scripts?.context)
+        try autoreleasepool { _ = try context.evaluate(action) }
+        try await page.prepare(session: BrowserSession())
+        autoreleasepool { _ = context.collectCycles() }
+        #expect(child == nil)
+        #expect(middle == nil)
+    }
+
+    @Test func aBlankFrameMeasuresItsWindowBeforeThePagePaints() async throws {
+        let page = Page(
+            html: """
+                <style>iframe { border: 0 }</style><iframe></iframe><iframe width=120 height=40></iframe><script>
+                document.title = [frames[0], frames[1]].map(w => w.innerWidth + 'x' + w.innerHeight).join();
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 640, height: 480))
+        )
+        #expect(page.title == "300x150,120x40")
+    }
+
+    @Test func aRemovedFrameEndsWithThePageThatSavedIt() async throws {
+        let page = Page(
+            html: """
+                <iframe></iframe><script>
+                const saved = frames[0];
+                document.querySelector('iframe').remove();
+                document.title = saved.Array.name;
+                </script>
+                """,
+            url: embedder
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "Array")
+        weak var child: Page?
+        autoreleasepool { child = page.detachedFrames.allObjects.first }
+        #expect(child != nil)
+        autoreleasepool { page.close() }
+        #expect(child == nil)
     }
 
     @Test func windowArgumentsAreConvertedBeforeOriginValidationAndSerialization() async throws {

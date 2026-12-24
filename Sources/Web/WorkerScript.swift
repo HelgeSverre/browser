@@ -112,7 +112,7 @@ struct WorkerRequest: Sendable {
             )
         policy.network = network
         policy.opaqueOrigin = self.policy.opaqueOrigin
-        policy.blobURLs = self.policy.blobURLs.worker()
+        policy.blobURLs = self.policy.blobURLs.peer()
         if let referrerPolicy = response.referrerPolicy { policy.referrerPolicy = referrerPolicy }
         return WorkerScript(
             identity: identity,

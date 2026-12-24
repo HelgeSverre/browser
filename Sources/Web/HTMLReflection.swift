@@ -109,6 +109,7 @@ extension ScriptBridge {
         let kind = WebInterface.webHTMLElement
         for name in ["title", "lang", "accessKey"] { reflectString(name, on: prototype, kind: kind) }
         for name in ["inert", "autofocus"] { reflectBoolean(name, on: prototype, kind: kind) }
+        installEditingAttributes(on: prototype)
         reflectKeywords("dir", ["ltr", "rtl", "auto"], on: prototype, kind: kind)
         reflectState("translate", on: "yes", off: "no", kind: kind, prototype: prototype) { node in
             for ancestor in sequence(first: node, next: \.parent) {
@@ -242,6 +243,7 @@ extension ScriptBridge {
         case .webHTMLAnchorElement, .webHTMLAreaElement:
             strings("target", "download", "ping", "rel", "hreflang", "type", "coords", "shape")
             reflectReferrerPolicy(on: prototype, kind: kind)
+            installRelationList(on: prototype, kind: kind, supported: Self.linkRelations)
             if kind == .webHTMLAnchorElement {
                 strings("charset", "rev", "name")
             } else {
@@ -254,6 +256,13 @@ extension ScriptBridge {
             installBaseHref(on: prototype)
         case .webHTMLLinkElement:
             strings("charset", "rev", "target")
+            installRelationList(on: prototype, kind: kind, supported: ["alternate", "icon", "stylesheet"])
+            installTokenList("sizes", attribute: "sizes", on: prototype) { [weak self] in
+                try self?.wrappedElement($0, as: kind)
+            }
+            installTokenList("blocking", attribute: "blocking", supported: ["render"], on: prototype) {
+                [weak self] in try self?.wrappedElement($0, as: kind)
+            }
             reflectKeywords(
                 "as",
                 [
@@ -318,6 +327,8 @@ extension ScriptBridge {
                 on: prototype,
                 kind: kind
             )
+            reflectFetchPriority(on: prototype, kind: kind)
+            installImagePlacement(on: prototype)
         case .webHTMLMediaElement:
             reflectKeywords(
                 "preload",
@@ -330,9 +341,11 @@ extension ScriptBridge {
             reflectKeywords("loading", ["lazy", "eager"], missing: "eager", on: prototype, kind: kind)
         case .webHTMLFormElement:
             reflectKeywords("autocomplete", ["on", "off"], missing: "on", on: prototype, kind: kind)
+            installRelationList(on: prototype, kind: kind, supported: Self.linkRelations)
         case .webHTMLInputElement:
             strings("accept", "alt", "dirName", "align", "useMap", "autocomplete")
             flags("switch")
+            installSuggestions(on: prototype)
             urls("src")
             unsigned("width", "height")
             reflectInteger(
@@ -344,6 +357,11 @@ extension ScriptBridge {
             )
         case .webHTMLTextAreaElement:
             strings("dirName", "wrap", "autocomplete")
+            prototype.getter("textLength") { [weak self] receiver in
+                guard let self else { return .undefined }
+                let node = try wrappedElement(receiver, as: kind)
+                return .number(Double(node.domControlValue.utf16Count))
+            }
             reflectInteger(
                 "cols",
                 defaultValue: 20,
@@ -358,7 +376,21 @@ extension ScriptBridge {
                 on: prototype,
                 kind: kind
             )
-        case .webHTMLSelectElement: strings("autocomplete")
+        case .webHTMLSelectElement:
+            strings("autocomplete")
+            prototype.getter("type") { [weak self] receiver in
+                guard let self else { return .undefined }
+                let multiple = try wrappedElement(receiver, as: kind)["multiple"] != nil
+                return .string(multiple ? "select-multiple" : "select-one")
+            }
+        case .webHTMLOptionElement:
+            prototype.getter("form") { [weak self] receiver in
+                guard let self else { return .undefined }
+                let option = try wrappedElement(receiver, as: kind)
+                let select = option.elementAncestors.dropFirst()
+                    .first { $0.namespace == .html && $0.tag == "select" }
+                return wrap(select?.formOwner)
+            }
         case .webHTMLOptGroupElement: strings("label")
         case .webHTMLProgressElement, .webHTMLMeterElement: installGaugeAttributes(on: prototype, kind: kind)
         default: break

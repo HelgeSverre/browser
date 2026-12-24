@@ -4,6 +4,7 @@ import ConformanceSupport
 import Interface
 import Networking
 import Profile
+import Synchronization
 import Testing
 
 @testable import Browser
@@ -462,6 +463,47 @@ extension ViewportTests {
             adBlocker.start()
             await eventually { title() == "Example list" }
             #expect(title() == "Example list")
+            withExtendedLifetime(window) {}
+        }
+    }
+
+    @Test func aListShowsItsDownloadBesideItsSwitch() async throws {
+        let busy = ("429 Too Many Requests\r\nContent-Type: text/plain", "Later")
+        let reply = Mutex(busy)
+        try await withLoopbackServer(reply: { _, _, _ in reply.withLock { $0 } }) { server in
+            let adBlocker = AdBlocker(
+                profile: UserProfile(),
+                catalogue: [CatalogueList("first", "First", "Ads", server.absoluteString)]
+            )
+            let (page, window) = try hostedPage(
+                .adBlocker,
+                settings: UserProfile().settings,
+                adBlocker: adBlocker
+            )
+            let row = try #require(try element("setting-filter-list-first-row", in: page) as? SettingsRow)
+            adBlocker.start()
+            await eventually { row.status?.mark == .failed }
+            #expect(row.status == SettingsRowStatus("Not downloaded", mark: .failed))
+            #expect(row.note?.hasPrefix("The server is busy. Trying again ") == true)
+
+            reply.withLock { $0 = ("200 OK\r\nContent-Type: text/plain", "||ads.example^") }
+            adBlocker.updateNow()
+            await eventually { row.status == SettingsRowStatus("1 rule") }
+            #expect(row.status == SettingsRowStatus("1 rule"))
+            #expect(row.note == nil)
+
+            reply.withLock { $0 = busy }
+            adBlocker.updateNow()
+            await eventually { row.status?.mark == .warning }
+            #expect(row.status == SettingsRowStatus("1 rule", mark: .warning))
+            #expect(
+                row.note?.hasPrefix("Couldn’t update. The server is busy. Using the copy from ") == true
+            )
+            #expect(row.help == "Ads.")
+
+            try press("setting-ad-blocker", in: page)
+            #expect(row.status == nil)
+            #expect(row.note == nil)
             withExtendedLifetime(window) {}
         }
     }

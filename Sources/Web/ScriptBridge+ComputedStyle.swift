@@ -4,10 +4,6 @@ import JavaScript
 import Layout
 
 extension ScriptBridge {
-    static let commonComputedNames = cssOMCommonProperties.union(["content", "margin"])
-        .union(cssOMInitialValues.keys)
-    private static let sortedCommonNames = commonComputedNames.sorted()
-
     func installComputedStyle() {
         window.defineHostFunction("getComputedStyle", length: 1) { [weak self] arguments in
             guard let self else { return .undefined }
@@ -31,33 +27,32 @@ extension ScriptBridge {
 
     /// The computed values for typed access. Unlike the resolved value, a transform stays a list.
     func computedValues(of node: Node) -> ComputedStyleReader {
-        let reader = computedStyleReader(for: node, pseudo: nil)
+        let reader = computedStyleReader(for: node, pseudo: nil, usesLayout: false)
         return ComputedStyleReader(
             names: reader.names,
             value: { [weak self, weak node] property in
                 if property == "transform", let self, let node {
-                    return computedStyle(node, nil)[property] ?? reader.value(property)
+                    return computedStyle(node, nil)[property] ?? "none"
                 }
-                return reader.value(property)
+                return StyleSheet.isShorthand(property) ? "" : reader.value(property)
             },
             pixels: { [weak self, weak node] value, unit in
                 guard let self, let node, !unit.hasPrefix("cq") else { return nil }
-                func fontSize(_ element: Node?) -> Double {
-                    let size = element.flatMap { computedStyle($0, nil)["font-size"] }
-                    return size.flatMap(CSSTypedNumber.init(parsing:))?.converted(to: "px", checkpoint: {})
-                        ?? 16
-                }
                 let lengths = CSSLength(
-                    fontSize: fontSize(node),
+                    fontSize: fontSize(of: node),
                     viewport: clientGeometry?.viewport?.size ?? .zero,
-                    rootFontSize: fontSize(node.flatTreeElementAncestors.last)
+                    rootFontSize: node.flatTreeElementAncestors.last.map(fontSize) ?? 16
                 )
                 return lengths.resolve(CSSTypedNumber.unit(value, unit).cssText, basis: 0)
             }
         )
     }
 
-    private func computedStyleReader(for node: Node?, pseudo: String?) -> ComputedStyleReader {
+    private func computedStyleReader(
+        for node: Node?,
+        pseudo: String?,
+        usesLayout: Bool = true
+    ) -> ComputedStyleReader {
         let read = { [weak self, weak node] (property: String) -> String in
             guard let self, let node else { return "" }
             var style = computedStyle(node, pseudo)
@@ -77,20 +72,14 @@ extension ScriptBridge {
                     }
                     return GeneratedContent.serialized(content) { node[$0] } ?? content
                 }
-                if property == "width" || property == "height",
-                    let size = clientGeometry?.generatedSize(for: node, pseudoElement: pseudo)
-                {
-                    let length = property == "width" ? size.width : size.height
-                    return JSValue.number(length).description + "px"
-                }
             }
-            return cssOMValue(property, in: style)
+            return resolvedValue(property, of: node, pseudo: pseudo, style: style, usesLayout: usesLayout)
         }
         let names = { [weak self, weak node] () -> [String] in
             guard let self, let node else { return [] }
             // Loops over a style read the names once per index, so only the element's own are sorted.
-            let others = computedStyle(node, pseudo).names.filter { !Self.commonComputedNames.contains($0) }
-            return Self.sortedCommonNames + others.sorted()
+            return CSSResolvedStyle.longhands
+                + computedStyle(node, pseudo).customProperties.keys.sorted()
         }
         return ComputedStyleReader(names: names, value: read)
     }
@@ -112,119 +101,52 @@ extension ScriptBridge {
         return declaration
     }
 
-    private func cssOMValue(_ property: String, in style: ComputedStyle) -> String {
-        if property == "overflow" {
-            let x = cssOMValue("overflow-x", in: style)
-            let y = cssOMValue("overflow-y", in: style)
-            return x == y ? x : x + " " + y
+    /// CSS Display 3 §2.7: floats, absolutely positioned boxes, the root element and the items of a
+    /// flex or grid container are block-level.
+    private func blockified(_ display: String, of node: Node, style: ComputedStyle) -> String {
+        guard display.hasPrefix("inline") else { return display }
+        let position = style["position"] ?? "static"
+        let isBlockLevel =
+            position == "absolute" || position == "fixed" || style["float"].map { $0 != "none" } == true
+            || node === document.firstElementChild
+            || node.flatTreeElementAncestors.dropFirst().first.map {
+                let parent = computedStyle($0, nil)["display"] ?? "inline"
+                return parent.hasSuffix("flex") || parent.hasSuffix("grid")
+            } == true
+        guard isBlockLevel else { return display }
+        return switch display {
+        case "inline", "inline-block": "block"
+        default: String(display.dropFirst("inline-".count))
         }
-        if property == "white-space" {
-            return serializedCSSWhiteSpace(
-                collapse: cssOMValue("white-space-collapse", in: style),
-                wrap: cssOMValue("text-wrap-mode", in: style),
-                trim: cssOMValue("white-space-trim", in: style)
-            )
-        }
-        if property == "-webkit-box-decoration-break" {
-            return cssOMValue("box-decoration-break", in: style)
-        }
-        if property.hasPrefix("-webkit-background-") {
-            return cssOMValue(String(property.dropFirst("-webkit-".count)), in: style)
-        }
-        let value = style[canonicalCSSProperty(property)] ?? cssOMInitialValues[property] ?? ""
-        // Simplify math whose result is already absolute without forcing layout.
-        // Expressions with percentages or other context-dependent units still
-        // need their reference box, and custom properties retain their tokens.
-        if !property.hasPrefix("--"), value.contains("("),
-            case .length(let pixels) = CSSLength.absoluteValue(value)
-        {
-            return JSValue.number(pixels).description + "px"
-        }
-        if property == "transform" {
+    }
+
+    private func resolvedValue(
+        _ property: String,
+        of node: Node,
+        pseudo: String?,
+        style: ComputedStyle,
+        usesLayout: Bool
+    ) -> String {
+        let box = { [weak self] in self?.clientGeometry?.usedBox(for: node, pseudoElement: pseudo) }
+        let resolved = CSSResolvedStyle(
+            style: style,
+            viewport: clientGeometry?.viewport?.size ?? .zero,
+            rootFontSize: { [self] in document.firstElementChild.map(fontSize) ?? 16 },
+            box: usesLayout ? box : nil
+        )
+        let value = resolved.value(for: property)
+        switch property {
+        case "display" where pseudo == nil: return blockified(value, of: node, style: style)
+        case "transform", "-webkit-transform":
             // CSSOM resolves a transform list to the matrix it computes to.
-            // Lengths that need the reference box keep their specified form.
             guard value != "none", let matrix = try? DOMMatrixValue(css: value) else { return value }
-            return (try? matrix.serialized()) ?? value
+            return (try? matrix.serialized(number: cssOMNumber)) ?? value
+        default: return value
         }
-        guard !property.hasPrefix("--"), property == "color" || property.hasSuffix("color") else {
-            return value
-        }
-        if value.lowercased() == "currentcolor", property != "color" {
-            return cssOMValue("color", in: style)
-        }
-        return serializedCSSColor(value) ?? value
+    }
+
+    private func fontSize(of element: Node) -> Double {
+        let size = computedStyle(element, nil)["font-size"]
+        return size.flatMap(CSSTypedNumber.init(parsing:))?.converted(to: "px", checkpoint: {}) ?? 16
     }
 }
-
-/// Initial values from each property's definition table. The pinned Webref
-/// snapshot carries syntax only, so properties scripts commonly test are listed here.
-private let cssOMInitialValues = [
-    "-webkit-text-fill-color": "currentcolor",
-    "animation-name": "none",
-    "animation-duration": "0s",
-    "animation-delay": "0s",
-    "animation-iteration-count": "1",
-    "animation-direction": "normal",
-    "animation-fill-mode": "none",
-    "animation-play-state": "running",
-    "animation-timing-function": "ease",
-    "backdrop-filter": "none",
-    "backface-visibility": "visible",
-    "background-clip": "border-box",
-    "background-image": "none",
-    "box-decoration-break": "slice",
-    "box-shadow": "none",
-    "clip-path": "none",
-    "filter": "none",
-    "isolation": "auto",
-    "mask-image": "none",
-    "mix-blend-mode": "normal",
-    "perspective": "none",
-    "rotate": "none",
-    "scale": "none",
-    "text-shadow": "none",
-    "text-transform": "none",
-    "transform-style": "flat",
-    "transition-property": "all",
-    "transition-duration": "0s",
-    "transition-delay": "0s",
-    "transition-timing-function": "ease",
-    "translate": "none",
-    "will-change": "auto",
-    "z-index": "auto",
-    "content": "normal",
-    "content-visibility": "visible",
-    "cursor": "auto",
-    "display": "inline",
-    "height": "auto",
-    "position": "static",
-    "top": "auto",
-    "right": "auto",
-    "bottom": "auto",
-    "left": "auto",
-    "max-height": "none",
-    "max-width": "none",
-    "box-sizing": "content-box",
-    "margin-top": "0px",
-    "margin-right": "0px",
-    "margin-bottom": "0px",
-    "margin-left": "0px",
-    "pointer-events": "auto",
-    "transform": "none",
-    "width": "auto",
-    "overflow-x": "visible",
-    "overflow-y": "visible",
-    "background-color": "transparent",
-    "image-rendering": "auto",
-    "color": "black",
-    "float": "none",
-    "opacity": "1",
-    "padding-top": "0px",
-    "padding-right": "0px",
-    "padding-bottom": "0px",
-    "padding-left": "0px",
-    "text-wrap-mode": "wrap",
-    "visibility": "visible",
-    "white-space-collapse": "collapse",
-    "white-space-trim": "none",
-]

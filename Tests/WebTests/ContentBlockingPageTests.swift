@@ -185,7 +185,7 @@ struct ContentBlockingPageTests {
         #expect(page.title == "none none block block none 7px")
         let (excluded, _) = try await load(html, rules: rules, excluding: ["page.example"])
         defer { excluded.close() }
-        #expect(excluded.title == "block flex block block block auto")
+        #expect(excluded.title == "block flex block block block 0px")
     }
 
     @Test func blockedImagesAndFramesTakeNoSpace() async throws {

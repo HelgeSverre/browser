@@ -108,7 +108,7 @@ extension ScriptBridge {
                 window.defineThrowingAccessor(
                     name,
                     getter: { [weak clientGeometry] in
-                        .number(clientGeometry?.viewport.map(value) ?? fallback)
+                        .number(clientGeometry?.resolveViewport().map(value) ?? fallback)
                     },
                     setter: { [weak context] value in context?.setGlobal(name, value: value) }
                 )
@@ -289,6 +289,13 @@ extension ScriptBridge {
     func installClientRects(on prototype: JSHostInterface) {
         installDimensions(.client, on: prototype)
         installDimensions(.scroll, on: prototype)
+        for (name, axis) in [("clientLeft", \CGPoint.x), ("clientTop", \CGPoint.y)] {
+            prototype.getter(name) { [weak self] receiver in
+                guard let self else { return .undefined }
+                let border = try measuredBox(receiver, kind: .client)?.borderOffset ?? .zero
+                return .number(border[keyPath: axis].rounded())
+            }
+        }
         for (name, axis) in [("scrollLeft", \CGPoint.x), ("scrollTop", \CGPoint.y)] {
             prototype.accessor(
                 name,

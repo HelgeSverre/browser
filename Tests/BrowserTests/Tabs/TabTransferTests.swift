@@ -119,7 +119,8 @@ extension ViewportTests {
         #expect(tab.host === target && tab.viewport === viewport)
         #expect(viewport.window === target.window && !viewport.isHidden)
         await settle(tab)
-        #expect(RequestLog.requested.isEmpty)
+        // The icon of the first load can still arrive after the move.
+        #expect(RequestLog.requested.subtracting(["/favicon.ico"]).isEmpty)
         #expect(tab.load == .idle && tab.title == "First")
         #expect(tab.current?.path == "/start" && tab.canGoBack)
         #expect(viewport.frameData?.request.scroll == 125)

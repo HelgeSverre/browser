@@ -362,7 +362,7 @@ extension JSInterpreter {
     /// Web IDL rejects resizable buffers for arguments without `[AllowResizable]`, which no
     /// caller has, so the range cannot change in between.
     func bufferSource(of value: JSValue, operation: String) throws -> JSBufferSource {
-        let object = try requireObject(value, operation)
+        let object = try bufferObject(of: value, operation: operation)
         let storage = object.arrayBuffer ?? object.typedArray?.buffer ?? object.dataView?.buffer
         if storage?.isResizable == true {
             throw JSError.type("\(operation) requires a buffer with a fixed length")
@@ -472,10 +472,17 @@ extension JSInterpreter {
         )
     }
 
+    /// A buffer or view can come from another realm.
+    func bufferObject(of value: JSValue, operation: String) throws -> JSObject {
+        let object = try requireObject(value, operation)
+        return object.resolvingView
+    }
+
     func typedArraySource(_ kind: JSTypedElementKind, of value: JSValue, operation: String) throws
         -> JSBufferSource
     {
-        let view = try typedArray(of: value, operation: operation)
+        let object = try bufferObject(of: value, operation: operation)
+        let view = try typedArray(of: .object(object), operation: operation)
         guard view.elementKind == kind else {
             throw JSError.type("\(operation) requires a \(kind.rawValue)")
         }

@@ -227,7 +227,33 @@ struct MediaStreamTests {
         try await waitForResult(on: page, session: session) { $0.title.contains("|") }
         #expect(page.title == "granted:videoinput,videoinput|granted:videoinput,videoinput|denied:")
         #expect(provider.requesters.allSatisfy { $0.site == "https://media.example.test" })
-        #expect(Set(provider.requesters.map(\.origin)).count == 3)
+        // The frame without the camera policy never asks for devices.
+        #expect(Set(provider.requesters.map(\.origin)).count == 2)
+    }
+
+    /// Media Capture §9.2: a page without a grant learns that a kind of input exists, not which.
+    @Test func devicesStayAnonymousUntilTheUserGrantsAccess() async throws {
+        let page = Page(
+            html: """
+                <script>
+                (async () => {
+                  const list = async () => (await navigator.mediaDevices.enumerateDevices())
+                    .filter(device => device.kind !== "audiooutput")
+                    .map(device => [device.kind, device.deviceId, device.label, device.groupId].join(":"));
+                  const before = await list();
+                  await navigator.mediaDevices.getUserMedia({ audio: true });
+                  document.title = before + "|" + (await list()).length;
+                })();
+                </script>
+                """,
+            url: URL(string: "https://media.example.test/")!
+        )
+        page.mediaCapture = TestCaptureProvider()
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        try await waitForResult(on: page, session: session) { $0.title.contains("|") }
+        #expect(page.title == "audioinput:::,videoinput:::|4")
     }
 
     @Test func userMediaRequestsAnExplicitShellGrantBeforeOpeningTheTrack() async throws {

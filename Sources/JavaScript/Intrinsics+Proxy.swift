@@ -2,10 +2,18 @@
 final class JSProxy {
     var target: JSObject?
     var handler: JSObject?
+    /// The host shows an object of another realm. That object keeps the invariants itself, and the
+    /// target is a placeholder.
+    let isView: Bool
+    /// What a view holds in another realm.
+    var foreign: JSForeignReference?
+    /// The object of another realm behind a view. Built-ins find its internal slots here.
+    var viewed: JSObject? { foreign?.object }
 
-    init(target: JSObject, handler: JSObject) {
+    init(target: JSObject, handler: JSObject, isView: Bool = false) {
         self.target = target
         self.handler = handler
+        self.isView = isView
     }
 }
 
@@ -58,7 +66,7 @@ extension JSInterpreter {
             case .null: prototype = nil
             default: throw JSError.type("the 'getPrototypeOf' trap must return an object or null")
             }
-            if try isExtensible(trap.target) { return prototype }
+            if try proxy.isView || isExtensible(trap.target) { return prototype }
             guard JSInterpreter.sameObject(prototype, try getPrototypeOf(trap.target)) else {
                 throw JSError.type("the 'getPrototypeOf' trap disagrees with a non-extensible target")
             }
@@ -72,7 +80,7 @@ extension JSInterpreter {
             let value = prototype.map(JSValue.object) ?? .null
             guard trap.function != nil else { return try setPrototype(of: .object(trap.target), to: value) }
             guard JSInterpreter.toBoolean(try trap.call(self, [value])) else { return false }
-            if try isExtensible(trap.target) { return true }
+            if try proxy.isView || isExtensible(trap.target) { return true }
             guard JSInterpreter.sameObject(prototype, try getPrototypeOf(trap.target)) else {
                 throw JSError.type("the 'setPrototypeOf' trap disagrees with a non-extensible target")
             }
@@ -86,7 +94,7 @@ extension JSInterpreter {
         return try withTrap(proxy, "isExtensible") { trap in
             guard trap.function != nil else { return try isExtensible(trap.target) }
             let result = JSInterpreter.toBoolean(try trap.call(self, []))
-            guard result == (try isExtensible(trap.target)) else {
+            guard try proxy.isView || result == isExtensible(trap.target) else {
                 throw JSError.type("the 'isExtensible' trap disagrees with its target")
             }
             return result
@@ -105,7 +113,7 @@ extension JSInterpreter {
         return try withTrap(proxy, "preventExtensions") { trap in
             guard trap.function != nil else { return try preventExtensions(trap.target) }
             let result = JSInterpreter.toBoolean(try trap.call(self, []))
-            if result, try isExtensible(trap.target) {
+            if result, !proxy.isView, try isExtensible(trap.target) {
                 throw JSError.type("the 'preventExtensions' trap left its target extensible")
             }
             return result
@@ -120,6 +128,10 @@ extension JSInterpreter {
         return try withTrap(proxy, "getOwnPropertyDescriptor") { trap in
             guard trap.function != nil else { return try getOwnProperty(trap.target, key) }
             let result = try trap.call(self, [key.value])
+            if proxy.isView {
+                if case .undefined = result { return nil }
+                return JSInterpreter.completed(try toPropertyDescriptor(result))
+            }
             let current = try getOwnProperty(trap.target, key)
             if case .undefined = result {
                 guard let current else { return nil }
@@ -186,6 +198,7 @@ extension JSInterpreter {
             guard trap.function != nil else { return try defineOwnProperty(trap.target, key, descriptor) }
             guard JSInterpreter.toBoolean(try trap.call(self, [key.value, descriptorObject(descriptor)]))
             else { return false }
+            if proxy.isView { return true }
             let current = try getOwnProperty(trap.target, key)
             let extensible = try isExtensible(trap.target)
             let fixes = descriptor.configurable == false
@@ -297,6 +310,7 @@ extension JSInterpreter {
                 }
                 keys.append(key)
             }
+            if proxy.isView { return keys }
             let extensible = try isExtensible(trap.target)
             var fixed: [JSPropertyKey] = []
             var configurable: [JSPropertyKey] = []
@@ -376,12 +390,12 @@ extension JSInterpreter {
     // MARK: Constructor
 
     /// `ProxyCreate`.
-    func makeProxy(_ target: JSValue, _ handler: JSValue) throws -> JSObject {
+    func makeProxy(_ target: JSValue, _ handler: JSValue, isView: Bool = false) throws -> JSObject {
         guard case .object(let targetObject) = target, case .object(let handlerObject) = handler else {
             throw JSError.type("a proxy needs an object as its target and as its handler")
         }
         let object = makeObject(prototype: nil)
-        object.proxy = JSProxy(target: targetObject, handler: handlerObject)
+        object.proxy = JSProxy(target: targetObject, handler: handlerObject, isView: isView)
         if targetObject.callable != nil {
             object.callable = .proxy(constructs: JSInterpreter.isConstructor(targetObject))
         }
@@ -412,13 +426,15 @@ extension JSInterpreter {
 
 extension JSContext {
     /// A host view whose visible properties and permissions may change between
-    /// calls. Only named assignments explicitly handled by the host can succeed.
+    /// calls. Only named assignments explicitly handled by the host can succeed. Everything else
+    /// goes to the object that `base` returns for a name, or for symbols and the prototype.
     package func makeHostProxy(
         keys: @escaping () throws -> [String],
         has: @escaping (String) throws -> Bool,
         read: @escaping (String) throws -> JSValue?,
         checkWrite: @escaping () throws -> Void,
-        write: @escaping (String, JSValue) throws -> Bool
+        write: @escaping (String, JSValue) throws -> Bool,
+        base: @escaping (String?) throws -> JSObject?
     ) throws -> JSObject {
         let handler = interpreter.makeObject(prototype: nil)
         let target = interpreter.makeObject(prototype: nil)
@@ -426,14 +442,30 @@ extension JSContext {
             guard case .string(let name) = key else { return nil }
             return try read(name.text)
         }
-        interpreter.method(handler, "get", 3) { _, _, args, _ in
-            try lookup(args[1]) ?? .undefined
+        func owner(of key: JSValue) throws -> JSObject? {
+            guard case .string(let name) = key else { return try base(nil) }
+            return try base(name.text)
         }
-        interpreter.method(handler, "has", 2) { _, _, args, _ in
-            guard case .string(let name) = args[1] else { return .boolean(false) }
+        interpreter.method(handler, "get", 3) { vm, _, args, _ in
+            if case .symbol(let symbol) = args[1] {
+                return try base(nil).map { try vm.get($0, .symbol(symbol)) } ?? .undefined
+            }
+            return try lookup(args[1]) ?? .undefined
+        }
+        interpreter.method(handler, "has", 2) { vm, _, args, _ in
+            guard case .string(let name) = args[1] else {
+                guard let object = try base(nil) else { return .boolean(false) }
+                return .boolean(try vm.hasProperty(object, vm.toPropertyKey(args[1])))
+            }
             return .boolean(try has(name.text))
         }
         interpreter.method(handler, "getOwnPropertyDescriptor", 2) { vm, _, args, _ in
+            if let object = try owner(of: args[1]) {
+                guard let property = try vm.getOwnProperty(object, vm.toPropertyKey(args[1])) else {
+                    return .undefined
+                }
+                return vm.fromPropertyDescriptor(property)
+            }
             guard let value = try lookup(args[1]) else { return .undefined }
             let descriptor = vm.makeObject(prototype: nil)
             descriptor["value"] = value
@@ -448,15 +480,26 @@ extension JSContext {
             guard case .string(let name) = args[1] else { return .boolean(false) }
             return .boolean(try write(name.text, args[2]))
         }
-        for (name, length) in [("defineProperty", 3), ("deleteProperty", 2)] {
-            interpreter.method(handler, name, length) { _, _, _, _ in
-                try checkWrite()
-                return .boolean(false)
+        interpreter.method(handler, "defineProperty", 3) { vm, _, args, _ in
+            try checkWrite()
+            guard let object = try owner(of: args[1]) else { return .boolean(false) }
+            let descriptor = try vm.toPropertyDescriptor(args[2])
+            return .boolean(try vm.defineOwnProperty(object, vm.toPropertyKey(args[1]), descriptor))
+        }
+        interpreter.method(handler, "deleteProperty", 2) { vm, _, args, _ in
+            try checkWrite()
+            guard let object = try owner(of: args[1]) else { return .boolean(false) }
+            return .boolean(try vm.deleteProperty(object, vm.toPropertyKey(args[1])))
+        }
+        interpreter.method(handler, "getPrototypeOf", 1) { vm, _, _, _ in
+            guard let object = try base(nil), let prototype = try vm.getPrototypeOf(object) else {
+                return .null
             }
+            return .object(prototype)
         }
         interpreter.method(handler, "setPrototypeOf", 2) { _, _, _, _ in .boolean(false) }
         interpreter.method(handler, "preventExtensions", 1) { _, _, _, _ in .boolean(false) }
-        return try interpreter.makeProxy(.object(target), .object(handler))
+        return try interpreter.makeProxy(.object(target), .object(handler), isView: true)
     }
 
     /// A dense Array proxy for observable host lists. Keeping values in the

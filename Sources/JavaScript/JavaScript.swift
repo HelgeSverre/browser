@@ -310,6 +310,10 @@ public final class JSContext {
     }
 
     /// Creates a native Array, preserving the element values without interpolating source text.
+    package func makeDate(milliseconds: Double) -> JSObject {
+        interpreter.makeDate(time: milliseconds)
+    }
+
     package func makeArray(_ elements: [JSValue]) throws -> JSValue {
         try requireLive()
         for value in elements {
@@ -491,6 +495,9 @@ public final class JSContext {
         try performMicrotaskCheckpoint { _ in }
     }
 
+    /// Promise jobs wait for a checkpoint. Script of another realm can queue them here.
+    package var hasQueuedJobs: Bool { interpreter.pendingJobCount > 0 }
+
     /// Consume the source details before another job can replace them.
     package func performMicrotaskCheckpoint(onUncaught: (JSError) -> Void) throws -> JSJobCheckpoint {
         try requireLive()
@@ -655,10 +662,18 @@ public final class JSContext {
     /// the interpreter can initiate a pass, without evicting host cache entries.
     @discardableResult
     package func collectCycles() -> JSCycleCollection {
-        guard !invalidated, interpreter.activations == 0 else {
-            return JSCycleCollection(examined: 0, reclaimed: 0)
-        }
+        guard canCollectCycles else { return JSCycleCollection(examined: 0, reclaimed: 0) }
         return interpreter.realm.collectCycles(in: interpreter, cache: hostObjectCache)
+    }
+
+    /// Whether no call into this context is running.
+    var canCollectCycles: Bool {
+        !invalidated && interpreter.activations == 0 && !interpreter.realm.collecting
+    }
+
+    /// Makes the next cycle pass due sooner, because scripts here now keep another realm alive.
+    package func countAllocations(of other: JSContext) {
+        interpreter.realm.countAllocations(of: other.interpreter.realm)
     }
 
     /// Installs an explicit bridge from JavaScript to the embedding application.
@@ -767,14 +782,17 @@ public final class JSContext {
 
     /// Install a host's named properties on the prototype chain so ordinary global
     /// bindings can shadow them without deleting or mutating the host's values.
+    /// Web IDL §3.7.4 puts them behind the global's interface prototype object.
     package func installGlobalNames(
         keys: @escaping () -> [String],
         value: @escaping (String) -> JSValue?
     ) {
-        let names = JSObject(prototype: globalObject.prototype)
+        let interface = globalObject.prototype
+        let names = JSObject(prototype: interface?.prototype)
         interpreter.realm.register(names)
+        interpreter.defineTag(names, "WindowProperties")
         names.defineLiveProperties(writable: true, keys: keys, value: value)
-        globalObject.prototype = names
+        if let interface { interface.prototype = names } else { globalObject.prototype = names }
     }
 
     /// Gives a host array-like object the standard Array iterator. The iterator

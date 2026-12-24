@@ -10,12 +10,14 @@ public enum HTMLParser {
     public static func parse(
         _ source: String,
         scriptingEnabled: Bool = true,
-        allowDeclarativeShadowRoots: Bool = true
+        allowDeclarativeShadowRoots: Bool = true,
+        isSrcdoc: Bool = false
     ) -> Node {
         var tokenizer = Tokenizer(source, scriptingEnabled: scriptingEnabled, trackLocations: true)
         let builder = Builder(
             scriptingEnabled: scriptingEnabled,
-            allowDeclarativeShadowRoots: allowDeclarativeShadowRoots
+            allowDeclarativeShadowRoots: allowDeclarativeShadowRoots,
+            isSrcdoc: isSrcdoc
         )
         tokenizer.tokenize { builder.consume($0) }
         return builder.finish()
@@ -857,6 +859,7 @@ final class Builder {
 
     private let scriptingEnabled: Bool
     private let allowDeclarativeShadowRoots: Bool
+    private let isSrcdoc: Bool
     private let document: Node
     private let fragmentContext: Node?
     private var initial = true
@@ -911,9 +914,11 @@ final class Builder {
     init(
         scriptingEnabled: Bool,
         fragmentContext: Node? = nil,
-        allowDeclarativeShadowRoots: Bool = false
+        allowDeclarativeShadowRoots: Bool = false,
+        isSrcdoc: Bool = false
     ) {
         self.scriptingEnabled = scriptingEnabled
+        self.isSrcdoc = isSrcdoc
         self.allowDeclarativeShadowRoots = allowDeclarativeShadowRoots
         self.fragmentContext = fragmentContext
         if let context = fragmentContext {
@@ -926,7 +931,8 @@ final class Builder {
             if context.namespace != .html || context.tag != "html" { body = document }
         } else {
             document = Node(tag: "#document")
-            document.quirksMode = true
+            // HTML §13.2.6.4.1. The author of a srcdoc document is not asked for a doctype.
+            document.quirksMode = !isSrcdoc
         }
         insertion = nil
         stack = [document]
@@ -938,6 +944,7 @@ final class Builder {
         self.insertion = insertion
         scriptingEnabled = true
         allowDeclarativeShadowRoots = true
+        isSrcdoc = false
         stack = ancestors
         for node in ancestors where node.tag == "table" { tableDepth += 1 }
         document = ancestors[0]
@@ -981,7 +988,7 @@ final class Builder {
             case .text(let text) where text.utf8.allSatisfy(Tokenizer.isASCIIWhitespace): return
             case .doctype(let name, let identifiers, let forceQuirks):
                 initial = false
-                document.quirksMode = forceQuirks || name != "html"
+                document.quirksMode = !isSrcdoc && (forceQuirks || name != "html")
                 let node = makeNode(tag: "#doctype", data: name)
                 node.doctypeIdentifiers = identifiers
                 document.append(node)
@@ -1225,7 +1232,7 @@ final class Builder {
             appendText(split == utf8.startIndex ? value : String(value[split...]))
             return
         }
-        if isInTableContext, !value.allSatisfy(\.isWhitespace) {
+        if isInTableContext, fostersContent, !value.allSatisfy(\.isWhitespace) {
             fosterText(value)
             return
         }
@@ -1289,7 +1296,10 @@ final class Builder {
     }
 
     private func closeThrough(_ tag: String) {
-        guard let index = scope.lastIndex(where: { $0.tag == tag }) else { return }
+        let matches: (Node) -> Bool = {
+            $0.tag == tag || ($0.namespace == .svg && $0.tag.asciiLowercased == tag)
+        }
+        guard let index = scope.lastIndex(where: matches) else { return }
         removeStackSubrange(index..<stack.count)
         if stack.isEmpty { resetStack([document]) }
     }
@@ -1389,8 +1399,13 @@ final class Builder {
         if stack.isEmpty { resetStack([document]) }
     }
 
+    /// HTML §13.2.6.1. Content inside an element that already moved out of the table stays in it.
+    private var fostersContent: Bool {
+        ["table", "colgroup", "tbody", "tfoot", "thead", "tr"].contains(current.tag)
+    }
+
     private func fosterAppend(_ node: Node) {
-        guard let tableIndex, let parent = stack[tableIndex].parent,
+        guard fostersContent, let tableIndex, let parent = stack[tableIndex].parent,
             let insertionIndex = parent.children.firstIndex(where: { $0 === stack[tableIndex] })
         else {
             append(node, to: current)
@@ -1419,7 +1434,8 @@ final class Builder {
     private func makeElement(_ tag: String, attributes: AttributeList) -> Node {
         let namespace = namespaceForStartTag(tag)
         let adjusted = namespace == .html ? attributes : attributes.adjustingForeignAttributes(in: namespace)
-        return makeNode(tag: tag, namespace: namespace, attributes: adjusted)
+        let name = namespace == .svg ? svgElementNames[tag] ?? tag : tag
+        return makeNode(tag: name, namespace: namespace, attributes: adjusted)
     }
 
     private func namespaceForStartTag(_ tag: String) -> NodeNamespace {
@@ -1434,7 +1450,7 @@ final class Builder {
         switch node.namespace {
         case .svg:
             switch node.tag {
-            case "desc", "foreignObject", "foreignobject", "title": return true
+            case "desc", "foreignObject", "title": return true
             default: return false
             }
         case .mathML:
@@ -1512,6 +1528,18 @@ final class Builder {
 
 // HTML §13.2.6. Restore the case lost during HTML tokenization only for
 // the SVG attribute names in the adjustment table.
+/// HTML §13.2.6.5. The tokenizer lowercases tag names, and these SVG elements have capitals.
+private let svgElementNames = Dictionary(
+    uniqueKeysWithValues: [
+        "altGlyph", "altGlyphDef", "altGlyphItem", "animateColor", "animateMotion", "animateTransform",
+        "clipPath", "feBlend", "feColorMatrix", "feComponentTransfer", "feComposite", "feConvolveMatrix",
+        "feDiffuseLighting", "feDisplacementMap", "feDistantLight", "feDropShadow", "feFlood", "feFuncA",
+        "feFuncB", "feFuncG", "feFuncR", "feGaussianBlur", "feImage", "feMerge", "feMergeNode",
+        "feMorphology", "feOffset", "fePointLight", "feSpecularLighting", "feSpotLight", "feTile",
+        "feTurbulence", "foreignObject", "glyphRef", "linearGradient", "radialGradient", "textPath",
+    ].map { ($0.lowercased(), $0) }
+)
+
 private let svgAttributeNames = Dictionary(
     uniqueKeysWithValues: [
         "attributeName", "attributeType", "baseFrequency", "baseProfile", "calcMode", "clipPathUnits",

@@ -154,7 +154,7 @@ package enum SVGImage {
                 let properties = sheet.style(for: child, inheriting: style.properties)
                 render(child, in: context, style: style.applying(properties), sheet: sheet, stack: stack)
             }
-        case "defs", "title", "desc", "metadata", "style", "script", "symbol", "marker", "clippath":
+        case "defs", "title", "desc", "metadata", "style", "script", "symbol", "marker", "clipPath":
             break
         case "path", "rect", "circle", "ellipse", "line", "polyline", "polygon":
             guard let path = path(for: node) else { return }

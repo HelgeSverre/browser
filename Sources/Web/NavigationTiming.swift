@@ -74,6 +74,11 @@ final class NavigationTiming: Sendable {
         }
     }
 
+    var redirectCount: Double { Double(fetch?.redirectCount ?? 0) }
+
+    /// The number that `PerformanceNavigation.type` has for this kind of navigation.
+    var legacyType: Double { type == "reload" ? 1 : type == "back_forward" ? 2 : 0 }
+
     // High Resolution Time's default 100 µs granularity keeps short fetch
     // phases useful without exposing the raw monotonic clock.
     private func timestamp(_ time: ContinuousClock.Instant?) -> Double {
@@ -105,7 +110,7 @@ final class NavigationTiming: Sendable {
             // Resource Timing substitutes 300 bytes for private HTTP headers.
             return .number(fetch?.cached == false ? Double(encodedSize) + 300 : 0)
         case "criticalCHRestart": return .number(timestamp(fetch?.restart))
-        case "redirectCount": return .number(Double(fetch?.redirectCount ?? 0))
+        case "redirectCount": return .number(redirectCount)
         case "workerMatchedSourceType", "workerFinalSourceType": return .string("")
         case "notRestoredReasons", "confidence": return .null
         default: return .number(0)

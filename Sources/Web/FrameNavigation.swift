@@ -149,6 +149,7 @@ final class FrameNavigation {
                 baseURL: URL? = nil,
                 failure: PageDiagnostic? = nil
             ) async throws -> Prepared {
+                let isSrcdoc = if case .inline = source { true } else { false }
                 var childContext = context
                 childContext.delivery = delivery
                 let child = Page(
@@ -159,6 +160,7 @@ final class FrameNavigation {
                     inlineFrameContext: childContext,
                     visibility: visibility,
                     inheritedBaseURL: baseURL,
+                    isSrcdoc: isSrcdoc,
                     document: content.document
                 )
                 child.mediaCapture = mediaCapture

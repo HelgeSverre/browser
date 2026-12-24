@@ -115,12 +115,12 @@ struct DOMMatrixValue: GeometryValue {
     var isIdentity: Bool { value == matrix_identity_double4x4 }
     var elements: [Double] { Self.elements.map { value[$0.1][$0.2] } }
 
-    func serialized() throws -> String {
+    func serialized(number: (Double) -> String = { JSValue.number($0).description }) throws -> String {
         let numbers = is2D ? Self.affine.map { value[$0.1][$0.2] } : elements
         guard numbers.allSatisfy(\.isFinite) else {
             throw JSHostException("InvalidStateError", "Cannot serialize a non-finite matrix")
         }
-        let body = numbers.map { JSValue.number($0).description }.joined(separator: ", ")
+        let body = numbers.map(number).joined(separator: ", ")
         return (is2D ? "matrix(" : "matrix3d(") + body + ")"
     }
 

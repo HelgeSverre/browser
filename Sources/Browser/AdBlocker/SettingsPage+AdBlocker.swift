@@ -4,12 +4,16 @@ import Networking
 
 extension SettingsPage {
     func adBlockerGroups() -> [(String, [SettingsRow])] {
-        [
+        func rows(_ section: CatalogueList.Section) -> [SettingsRow] {
+            adBlocker.catalogue.filter { $0.section == section }.map(listRow)
+        }
+        return [
             ("Blocking", [blockingRow(), updateRow()]),
-            ("Filter lists", adBlocker.catalogue.map(listRow) + addedListRows() + [addListRow()]),
+            ("Cookie and consent popups", rows(.consentPopups)),
+            ("Filter lists", rows(.adsAndTrackers) + addedListRows() + [addListRow()]),
             ("My filters", [userRulesRow()]),
             ("Sites where ads are allowed", allowedSiteRows()),
-        ]
+        ].filter { !$0.1.isEmpty }
     }
 
     private func blockingRow() -> SettingsRow {
@@ -37,9 +41,13 @@ extension SettingsPage {
             return
                 "Lists update by themselves. Last checked \(last.formatted(.relative(presentation: .named)))."
         }
-        return adBlockerRow("Updates", help: help, identifier: "setting-ad-blocker-update", control: button) {
-            [adBlocker] in button.isEnabled = adBlocker.isOn && !adBlocker.isUpdating
-        }
+        return adBlockerRow(
+            "Updates",
+            help: help,
+            identifier: "setting-ad-blocker-update",
+            control: button,
+            update: { [adBlocker] in button.isEnabled = adBlocker.isOn && !adBlocker.isUpdating }
+        )
     }
 
     private func listRow(_ list: CatalogueList) -> SettingsRow {
@@ -48,12 +56,10 @@ extension SettingsPage {
         control.onChange = { [adBlocker] in adBlocker.use(list, $0) }
         return adBlockerRow(
             list.title,
-            help: { [adBlocker] in
-                adBlocker.isUsed(list) && adBlocker.isOn
-                    ? "\(list.about). \(Self.state(adBlocker.statuses[list.id]))" : "\(list.about)."
-            },
+            help: { "\(list.about)." },
             identifier: "setting-filter-list-" + list.id,
-            control: control
+            control: control,
+            state: { [adBlocker] in adBlocker.isUsed(list) ? adBlocker.state(of: list.id) : nil }
         ) { [adBlocker] in control.isOn = adBlocker.isUsed(list) }
     }
 
@@ -71,15 +77,11 @@ extension SettingsPage {
             remove.automationIdentifier = "setting-added-list-\(index)-remove"
             return adBlockerRow(
                 title(),
-                help: { [adBlocker] in
-                    let host = "\(url.host(percentEncoded: false) ?? "")."
-                    return adBlocker.isUsed(url) && adBlocker.isOn
-                        ? "\(host) \(Self.state(adBlocker.statuses[id]))" : host
-                },
+                help: { "\(url.host(percentEncoded: false) ?? "")." },
                 identifier: "setting-added-list-\(index)",
-                control: RemovableControl(control, remove: remove),
-                keyView: control,
-                also: [remove]
+                control: control,
+                aside: remove,
+                state: { [adBlocker] in adBlocker.isUsed(url) ? adBlocker.state(of: id) : nil }
             ) { [adBlocker] in
                 control.isOn = adBlocker.isUsed(url)
                 control.label = title()
@@ -136,7 +138,7 @@ extension SettingsPage {
         return adBlockerRow(
             "Rules",
             help: { [adBlocker] in
-                let rules = Self.count(adBlocker.statuses[FilterLists.userListID]?.summary?.applied ?? 0)
+                let rules = AdBlocker.count(adBlocker.statuses[FilterLists.userListID]?.summary?.applied ?? 0)
                 return "\(rules) of your own."
             },
             identifier: "setting-my-filters",
@@ -169,14 +171,14 @@ extension SettingsPage {
         }
     }
 
-    /// A row whose title and help follow the state of the lists.
+    /// A row whose texts and status follow the state of the lists.
     private func adBlockerRow(
         _ title: @escaping @autoclosure () -> String,
         help: @escaping () -> String,
         identifier: String,
         control: NSView,
-        keyView: NSView? = nil,
-        also keyViews: [NSView] = [],
+        aside: NSView? = nil,
+        state: @escaping () -> AdBlocker.ListState? = { nil },
         update: @escaping () -> Void = {}
     ) -> SettingsRow {
         weak var shown: SettingsRow?
@@ -186,29 +188,69 @@ extension SettingsPage {
             help: help(),
             identifier: identifier,
             control: control,
-            keyView: keyView,
-            also: keyViews
+            also: aside.map { [$0] } ?? []
         ) { _ in
             shown?.title = title()
             shown?.help = help()
+            let state = state()
+            shown?.status = state?.status
+            shown?.note = state?.note
             update()
         }
+        let first = state()
+        made.status = first?.status
+        made.note = first?.note
+        made.aside = aside
         shown = made
         return made
     }
+}
 
-    private static func count(_ rules: Int) -> String {
+extension AdBlocker {
+    /// What the row of a list in use shows.
+    struct ListState {
+        var status: SettingsRowStatus
+        /// Why the list has a problem and what happens next.
+        var note: String?
+    }
+
+    static func count(_ rules: Int) -> String {
         rules == 1 ? "1 rule" : "\(rules.formatted()) rules"
     }
 
-    private static func state(_ status: FilterLists.Status?) -> String {
-        guard let record = status?.record else { return "Not downloaded yet." }
-        let rules = (status?.summary?.applied).map { "\(count($0))." }
-        // The rules are counted once the list is ready for use.
-        guard let error = record.lastError else {
-            return rules ?? (record.isDownloaded ? "Downloaded." : "Not downloaded yet.")
+    /// Nil while nothing is blocked, because no list is then in use.
+    func state(of id: String) -> ListState? {
+        guard isOn else { return nil }
+        let status = statuses[id]
+        let record = status?.record
+        guard let record, record.isDownloaded else {
+            guard let error = record?.lastError else {
+                return ListState(
+                    status: isUpdating
+                        ? SettingsRowStatus("Downloading", mark: .busy) : SettingsRowStatus("Not downloaded")
+                )
+            }
+            let next = record?.nextCheckAt.flatMap { date in
+                date > .now ? " Trying again \(date.formatted(.relative(presentation: .named)))." : nil
+            }
+            return ListState(
+                status: SettingsRowStatus("Not downloaded", mark: .failed),
+                note: error + (next ?? "")
+            )
         }
-        return record.isDownloaded
-            ? "\(rules ?? "") The last update failed: \(error)" : "The download failed: \(error)"
+        // The rules are counted once the list is ready for use.
+        guard let rules = status?.summary?.applied else {
+            return ListState(status: SettingsRowStatus("Preparing", mark: .busy))
+        }
+        guard let error = record.lastError else {
+            return ListState(status: SettingsRowStatus(Self.count(rules)))
+        }
+        let copy = record.checkedAt.map {
+            " Using the copy from \($0.formatted(.relative(presentation: .named)))."
+        }
+        return ListState(
+            status: SettingsRowStatus(Self.count(rules), mark: .warning),
+            note: "Couldn’t update. \(error)" + (copy ?? "")
+        )
     }
 }

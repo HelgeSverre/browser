@@ -74,11 +74,14 @@ public final class Page {
     let fullscreen = DocumentFullscreen()
     package var isFullscreen: Bool { document.fullscreenElement != nil }
     private var fullscreenDisplayMode = false
+    private var mediaScale = 1.0
     // Native observers can subscribe before script and frame loads start dispatching events.
     private(set) lazy var windowTarget = DOMEventTarget()
     // A same-origin embedder can observe a Window even when its document
     // cannot run scripts. Keep that realm out of the document task loop.
     private(set) var windowRealm: ScriptBridge?
+    /// Documents of removed frames that scripts still refer to. They end with this page at the latest.
+    let detachedFrames = NSHashTable<Page>(options: [.weakMemory, .objectPointerPersonality])
     var scripts: ScriptBridge? { permitsScripting ? windowRealm : nil }
     private(set) var clientGeometry: ClientGeometry?
     private var formControlsChanged = false
@@ -117,7 +120,8 @@ public final class Page {
     private var pendingResourceTimings: [PerformanceTimeline.ResourceTiming] = []
     private(set) var displayPreferences: ClientHintPreferences?
     private var mediaPreferences: MediaPreferences {
-        (displayPreferences?.mediaPreferences ?? .init()).withFullscreen(fullscreenDisplayMode)
+        (displayPreferences?.mediaPreferences ?? .init())
+            .updated(fullscreen: fullscreenDisplayMode, scale: mediaScale, scripting: permitsScripting)
     }
     package var isFullscreenDisplayMode: Bool { fullscreenDisplayMode }
     /// What the content blocker hides here. Known before the first paint, so that nothing moves later.
@@ -489,11 +493,12 @@ public final class Page {
         clipboard: ClipboardBackend = ClipboardBackend(),
         inheritedBaseURL: URL? = nil,
         initialBlank: Bool = false,
+        isSrcdoc: Bool = false,
         document committed: Node? = nil
     ) {
         self.visibility = visibility
         self.clipboard = clipboard
-        self.document = committed ?? HTMLParser.parse(html, scriptingEnabled: scripting)
+        self.document = committed ?? HTMLParser.parse(html, scriptingEnabled: scripting, isSrcdoc: isSrcdoc)
         authorSheets = DocumentStyleSheets(document: document)
         interaction = DocumentInteraction(document: document)
         self.scriptingEnabled = scripting
@@ -642,6 +647,21 @@ public final class Page {
 
     /// Detach document-owned listeners and release the script realm on replacement.
     public func close() {
+        stop()
+        windowRealm?.hold?.page = nil
+        windowRealm?.close()
+        windowRealm = nil
+        for page in detachedFrames.allObjects { page.close() }
+        detachedFrames.removeAllObjects()
+    }
+
+    /// Stop the document of a removed frame and keep its realm for the scripts that refer to it.
+    func detach() {
+        stop()
+        windowRealm?.detach()
+    }
+
+    private func stop() {
         documentNetwork = nil
         document.submitForm = nil
         plannedSubmissions.removeAll()
@@ -667,8 +687,6 @@ public final class Page {
         imageUpdate = nil
         if windowRealm == nil { loader.cancelAll() }
         windowDocument.window.detach(windowDocument)
-        windowRealm?.close()
-        windowRealm = nil
         pendingResourceTimings.removeAll()
         timeline.close()
         clientGeometry = nil
@@ -715,6 +733,7 @@ public final class Page {
     }
 
     func installClientGeometry(viewport: LayoutViewport?) {
+        if let viewport { mediaScale = viewport.scale }
         let geometry = ClientGeometry(viewport: viewport) { [weak self] viewport in
             self?.buildLayout(
                 viewport: viewport.size,
@@ -2053,7 +2072,13 @@ public final class Page {
         viewportWidth = size.width
         viewportHeight = size.height
         let resizedFrom = previous?.size == size ? nil : previous?.size
+        let scaleChanged = mediaScale != scale
+        mediaScale = scale
         if updatePreferences(preferences, resizedFrom: resizedFrom) { return true }
+        if scaleChanged {
+            invalidateMediaPreferences(resizedFrom: resizedFrom)
+            return true
+        }
         if widthChanged { updateMediaLinks() }
         if previous?.size != size || previous?.scale != scale {
             mediaEnvironmentDidChange(resizedFrom: resizedFrom)
@@ -3432,6 +3457,7 @@ public final class Page {
         if let resources = loader.resources { updateImages(resources: resources, policy: bridge.policy) }
         loader.startPending(policy: bridge.policy, now: bridge.timers.now)
         bridge.workers?.startPending(session: session)
+        bridge.frames?.startPendingRequests()
         windowDocument.flushCommands()
     }
 
