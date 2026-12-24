@@ -103,8 +103,13 @@ struct CosmeticRules: Sendable {
         hiding.selectors = hidden.subtracting(exceptions).map { keys[$0].text }.sorted()
         hiding.procedural = steps.subtracting(exceptions).map { keys[$0].text }.sorted()
         hiding.styles = styles.subtracting(exceptions).sorted().map { key in
-            let parts = keys[key].split(separator: 0, maxSplits: 1)
-            return HidingRules.Style(selector: parts[0].text, declarations: parts[1].text)
+            // Declarations hold no zero byte, but nothing keeps one out of a selector.
+            let bytes = keys[key]
+            let separator = bytes.lastIndex(of: 0) ?? bytes.endIndex
+            return HidingRules.Style(
+                selector: bytes[..<separator].text,
+                declarations: bytes[separator...].dropFirst().text
+            )
         }
     }
 }

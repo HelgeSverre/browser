@@ -1897,7 +1897,7 @@ extension URL {
     }
 }
 
-private func parseHTTPDate(_ text: String) -> Date? {
+func parseHTTPDate(_ text: String) -> Date? {
     for format in [
         "EEE, dd MMM yyyy HH:mm:ss zzz", "EEEE, dd-MMM-yy HH:mm:ss zzz", "EEE MMM d HH:mm:ss yyyy",
     ] {

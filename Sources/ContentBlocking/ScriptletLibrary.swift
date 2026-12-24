@@ -356,10 +356,11 @@ enum ScriptletLibrary {
             })
         }
 
-        const trackXHR = (props, matchesAll) => {
+        const trackXHR = (props, matchesAll, reset) => {
             const test = props === '' && matchesAll ? () => true : requestTest(props)
             const tracked = new WeakMap()
             wrap('XMLHttpRequest.prototype.open', (args, proceed, request) => {
+                reset?.(request)
                 const result = proceed()
                 let url = String(args[1])
                 try { url = new URL(url, document.baseURI).href } catch {}
@@ -373,7 +374,7 @@ enum ScriptletLibrary {
 
         const decode = (request, text) => {
             switch (request.responseType) {
-            case 'json': try { return parseJSON(text) } catch { return null }
+            case 'json': try { return text === '' ? {} : parseJSON(text) } catch { return null }
             case 'arraybuffer': return new TextEncoder().encode(text).buffer
             case 'blob': return new Blob([text])
             case 'document': return new DOMParser().parseFromString(text, 'text/html')
@@ -382,7 +383,12 @@ enum ScriptletLibrary {
         }
 
         const preventXHR = (props, directive, isTrusted) => {
-            const tracked = trackXHR(props, false)
+            // A page can use the same request again for another address.
+            const made = new WeakMap()
+            const tracked = trackXHR(props, false, request => {
+                for (const name of made.get(request) ?? []) delete request[name]
+                made.delete(request)
+            })
             wrap('XMLHttpRequest.prototype.send', (args, proceed, request) => {
                 const details = tracked.get(request)
                 if (!details) return proceed()
@@ -392,6 +398,7 @@ enum ScriptletLibrary {
                 }
                 if (request.responseType === '' || request.responseType === 'text') values.responseText = text
                 for (const name in values) defineProperty(request, name, {configurable: true, value: values[name]})
+                made.set(request, Object.keys(values))
                 const announce = () => {
                     request.dispatchEvent(new Event('readystatechange'))
                     for (const name of ['load', 'loadend']) {

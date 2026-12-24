@@ -311,6 +311,12 @@ import Testing
         #expect(rules.hidingRules(for: URL(string: "https://off.example/")!).hasNoStyles)
     }
 
+    @Test func aSelectorMayHoldAnyByte() {
+        let rules = engine("a.example##\0:style(color: red)")
+            .hidingRules(for: URL(string: "https://a.example/")!)
+        #expect(rules.styles.map(\.declarations) == ["color: red"])
+    }
+
     @Test func proceduralRules() {
         let rules = engine(
             "page.example#?#.a:has-text(x)",

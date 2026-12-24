@@ -2,6 +2,7 @@ import CSS
 import ContentBlocking
 import DOM
 import Foundation
+import Platform
 
 /// Runs a page's procedural rules. The page does so before each new layout, because a rule can depend on
 /// text and other content that no style sheet sees change.
@@ -27,9 +28,11 @@ final class ProceduralHiding {
             case .hide:
                 var next: [ObjectIdentifier: Node] = [:]
                 for node in found where !Self.isRoot(node) { next[ObjectIdentifier(node)] = node }
-                if program.readsStyle {
+                if program.readsBox {
                     // Hiding changes the style that the rule read, so its result would alternate.
-                    next.merge(hidden[index].filter { $0.value.nodeDocument === page.document }) { $1 }
+                    next.merge(hidden[index].filter { $0.value.root(composed: true) === page.document }) {
+                        $1
+                    }
                 }
                 hidden[index] = next
             case .remove:
@@ -106,9 +109,20 @@ extension ProceduralHiding {
 
         private var steps: [Step] = []
         let action: ProceduralSelector.Action
-        private(set) var readsStyle = false
+        /// Whether it reads a property whose computed value changes when the element has no box.
+        private(set) var readsBox = false
+
+        /// `display` itself, and those that `getComputedStyle()` resolves against the layout.
+        private static func dependsOnBox(_ property: String) -> Bool {
+            [
+                "display", "width", "height", "block-size", "inline-size", "top", "right", "bottom", "left",
+                "transform", "transform-origin", "perspective-origin", "line-height",
+            ].contains(property)
+                || ["margin", "padding", "inset", "grid-template"].contains { property.hasPrefix($0) }
+        }
 
         init?(_ source: ProceduralSelector, start: Start) {
+            guard NativeStackLimit().hasSpace else { return nil }
             action = source.action
             if start == .document {
                 switch source.steps.first {
@@ -144,10 +158,10 @@ extension ProceduralHiding {
                     guard let program = Program(inner, start: isWanted ? .descendants : .element) else {
                         return nil
                     }
-                    readsStyle = readsStyle || program.readsStyle
+                    readsBox = readsBox || program.readsBox
                     steps.append(.nested(program, expected: isWanted))
-                case .matchesStyle:
-                    readsStyle = true
+                case .matchesStyle(let property, _, _):
+                    readsBox = readsBox || Self.dependsOnBox(property)
                     steps.append(.test(step))
                 default: steps.append(.test(step))
                 }
@@ -178,6 +192,7 @@ extension ProceduralHiding {
                 while let candidate = ancestor, !selector.matches(candidate) { ancestor = candidate.parent }
                 return ancestor.map { [$0] } ?? []
             case .nested(let program, let expected):
+                guard NativeStackLimit().hasSpace else { return [] }
                 return program.elements(from: node, context).isEmpty != expected ? [node] : []
             case .test(.ancestor(let count)):
                 var ancestor: Node? = node

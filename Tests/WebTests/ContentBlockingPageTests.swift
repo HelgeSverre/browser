@@ -323,6 +323,40 @@ struct ContentBlockingPageTests {
         #expect(page.title == "10,10,0,10,0,keep,1,")
     }
 
+    @Test func anElementShowsAgainWhenItsStyleNoLongerMatches() async throws {
+        let (page, _) = try await load(
+            """
+            <style>div { height: 10px }</style><div id=a style="position: fixed"></div>
+            <div id=b style="width: 50px"></div>
+            <script>
+            const show = () => document.title = [a.offsetHeight, b.offsetHeight].join()
+            const change = () => a.style.position = 'static'
+            </script>
+            """,
+            rules: "page.example##div:matches-css(position: fixed)",
+            "page.example##div:matches-css(width: 50px)"
+        )
+        let bridge = try #require(page.scripts)
+        for (script, expected) in [("show()", "0,0"), ("change()", "0,0"), ("show()", "10,0")] {
+            _ = page.makeLayout(viewport: CGSize(width: 400, height: 300))
+            _ = try bridge.evaluate(script, sourceName: "test")
+            #expect(page.title == expected)
+        }
+    }
+
+    /// A rule must not keep what the page threw away.
+    @Test func removedElementsAreReleased() async throws {
+        let (page, _) = try await load(
+            "<p style='width: 50px'>text</p><script>const remove = () => document.querySelector('p').remove()</script>",
+            rules: "page.example##p:matches-css(width: 50px)"
+        )
+        weak var node = page.document.descendants.first { $0.tag == "p" }
+        #expect(node?.hidingReasons.isEmpty == false)
+        _ = try #require(page.scripts).evaluate("remove()", sourceName: "test")
+        _ = page.makeLayout(viewport: CGSize(width: 400, height: 300))
+        #expect(node?.hidingReasons.isEmpty != false)
+    }
+
     /// Each page writes what its scripts see to the title.
     @Test(arguments: [
         ("aopr, ads.key", "ads = {key: 1}; show('ran'); ads.key; show('not stopped')", "ran"),
@@ -359,6 +393,16 @@ struct ContentBlockingPageTests {
             "200 0"
         ),
         (
+            "no-xhr-if, /ads",
+            "const x = new XMLHttpRequest; x.open('GET', '/ads'); x.responseType = 'json'; x.onload = () => show(JSON.stringify(x.response)); x.send()",
+            "{}"
+        ),
+        (
+            "no-xhr-if, /ads",
+            "const x = new XMLHttpRequest; x.open('GET', '/ads'); x.onload = () => { show(x.responseText.length); x.onload = () => show(x.responseText); x.open('GET', '/data'); x.send() }; x.send()",
+            "0 data"
+        ),
+        (
             "json-prune, a.[].ad list.[-].ad, a",
             "show(JSON.stringify(JSON.parse('{\"a\":[{\"ad\":1,\"b\":2}],\"list\":[{\"ad\":1},{\"c\":1},{\"ad\":2}]}')))",
             "{\"a\":[{\"b\":2}],\"list\":[{\"c\":1}]}"
@@ -386,7 +430,7 @@ struct ContentBlockingPageTests {
             "trusted-replace-argument, String.prototype.includes, 0, json:\"b\", condition, a",
             "show('b'.includes('a'), 'b'.includes('c'))", "true false"
         ),
-        ("trusted-rpfr, *, none, /data", "fetch('/data').then(r => r.text()).then(show)", "none"),
+        ("trusted-rpfr, *, none, /text", "fetch('/text').then(r => r.text()).then(show)", "none"),
     ])
     func scriptlets(rule: String, script: String, expected: String) async throws {
         let (page, _) = try await load(
@@ -449,6 +493,7 @@ private final class FilteredPages: URLProtocol, @unchecked Sendable {
         case "/image.gif":
             headers["Content-Type"] = "image/gif"
             body = Data(base64Encoded: "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")!
+        case "/data": body = Data("data".utf8)
         case "/frame": body = Data("<img src=https://ads.example/image.gif>".utf8)
         case "/to-ads":
             status = 302

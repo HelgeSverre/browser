@@ -566,6 +566,7 @@ struct LineParser {
                 return .skipped(.invalidOption("style"))
             }
             let declarations = selector[(style + 7)...].dropLast().text
+            guard !declarations.allSatisfy(\.isWhitespace) else { return .skipped(.invalidOption("style")) }
             guard Self.isSafe(declarations) else { return .skipped(.unsafeStyle) }
             rule.action = .style(declarations)
             selector = selector[..<style]

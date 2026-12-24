@@ -229,6 +229,40 @@ import Testing
         }
     }
 
+    /// A date that the record cannot hold would stop the browser at every launch.
+    @Test func aServerCannotPutOffTheNextCheckForLong() async throws {
+        let month: TimeInterval = 30 * 24 * 3600
+        for wait in ["inf", "nan", "1e300", "99999999999999"] {
+            try await withServer([:]) { fixture in
+                fixture.server.reply(
+                    "HTTP/1.1 503 Busy\r\nRetry-After: \(wait)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    to: "a.txt"
+                )
+                await fixture.lists().use([fixture.subscription])
+                let next = try #require(await fixture.lists().status(of: "a").record?.nextCheckAt)
+                #expect(next <= fixture.server.now + month)
+            }
+        }
+        try await withServer(["a.txt": "! Expires: 999999999999 days\n||one.example^"]) { fixture in
+            await fixture.lists().use([fixture.subscription])
+            let next = try #require(await fixture.lists().status(of: "a").record?.nextCheckAt)
+            #expect(next <= fixture.server.now + month * 1.1)
+        }
+    }
+
+    @Test func aFailureAfterTheClockWasSetBackStillWaits() async throws {
+        try await withServer(["a.txt": "||one.example^"]) { fixture in
+            let lists = fixture.lists()
+            await lists.use([fixture.subscription])
+            fixture.server.advance(-24 * 3600)
+            fixture.server["a.txt"] = nil
+            _ = fixture.server.takeLog()
+            await lists.updateDue()
+            await lists.updateDue()
+            #expect(fixture.server.takeLog() == ["404 a.txt"])
+        }
+    }
+
     /// The record is written last, so files without one are leftovers of a crash.
     @Test func aCrashBeforeTheSwitchKeepsTheOldFiles() async throws {
         struct Crash: Error {}

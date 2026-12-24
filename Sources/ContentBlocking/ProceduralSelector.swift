@@ -1,4 +1,5 @@
 import Foundation
+import Platform
 
 /// Text or a regular expression in a rule's argument, such as `Sponsored` or `/sponsor(ed)?/i`.
 package struct TextTest: @unchecked Sendable {
@@ -71,8 +72,7 @@ package struct ProceduralSelector: Sendable {
     package private(set) var action = Action.hide
 
     package init?(_ text: String) {
-        var parser = Parser(text: Array(text))
-        guard let result = parser.parse(isNested: false) else { return nil }
+        guard let result = Parser(Array(text))?.parse() else { return nil }
         self = result
     }
 
@@ -88,11 +88,53 @@ extension ProceduralSelector {
         "nth-ancestor", "if", "if-not", "shadow",
     ]
 
+    /// Reads a selector in one pass that finds where each argument ends, and one that builds the steps. A
+    /// list can nest functions thousands deep, so neither pass reads an argument again for each level.
     private struct Parser {
-        let text: [Character]
-        var index = 0
+        private let text: [Character]
+        /// The closing parenthesis of each opening one.
+        private var ends: [Int: Int] = [:]
+        /// Where the functions that need steps start, in order.
+        private var stepStarts: [Int] = []
 
-        mutating func parse(isNested: Bool) -> ProceduralSelector? {
+        /// Nil when a parenthesis is not closed.
+        init?(_ text: [Character]) {
+            self.text = text
+            var open: [Int] = []
+            var index = 0
+            while index < text.count {
+                switch text[index] {
+                case ":":
+                    guard let name = Self.functionName(in: text, at: index) else {
+                        index += 1
+                        continue
+                    }
+                    let parenthesis = index + 1 + name.count
+                    if ProceduralSelector.names.contains(name) { stepStarts.append(index) }
+                    if ProceduralSelector.names.contains(name), name != "upward" {
+                        guard let end = Self.endOfText(in: text, from: parenthesis + 1) else { return nil }
+                        ends[parenthesis] = end
+                        index = end + 1
+                    } else {
+                        open.append(parenthesis)
+                        index = parenthesis + 1
+                    }
+                case "(":
+                    open.append(index)
+                    index += 1
+                case ")":
+                    if let start = open.popLast() { ends[start] = index }
+                    index += 1
+                default: index = Self.skip(in: text, from: index)
+                }
+            }
+            guard open.isEmpty else { return nil }
+        }
+
+        func parse() -> ProceduralSelector? { parse(text.indices, isNested: false) }
+
+        private func parse(_ range: Range<Int>, isNested: Bool) -> ProceduralSelector? {
+            guard NativeStackLimit().hasSpace else { return nil }
             var result = ProceduralSelector()
             var css = ""
             func flush() {
@@ -100,33 +142,46 @@ extension ProceduralSelector {
                 if !css.allSatisfy(\.isWhitespace) { result.steps.append(.css(css)) }
                 css = ""
             }
-            while index < text.count {
+            var index = range.lowerBound
+            while index < range.upperBound {
                 let start = index
                 switch text[index] {
                 case ",": return nil
                 case ":":
-                    guard functionName() != nil else {
+                    guard let name = Self.functionName(in: text, at: index) else {
                         index += 1
                         css.append(":")
                         continue
                     }
-                    guard let (name, argument) = function() else { return nil }
-                    let holdsSteps = ["has", "not"].contains(name) && Self.isProcedural(argument)
-                    guard holdsSteps || ProceduralSelector.names.contains(name) else {
-                        guard !Self.isProcedural(argument) else { return nil }
+                    let parenthesis = index + 1 + name.count
+                    guard let end = ends[parenthesis], end < range.upperBound else { return nil }
+                    let argument = (parenthesis + 1)..<end
+                    index = end + 1
+                    let hasSteps = hasSteps(in: argument)
+                    if ["has", "not"].contains(name), hasSteps {
+                        flush()
+                        guard let inner = parse(argument, isNested: true) else { return nil }
+                        result.steps.append(name == "has" ? .contains(inner) : .excludes(inner))
+                        continue
+                    }
+                    guard ProceduralSelector.names.contains(name) else {
+                        guard !hasSteps else { return nil }
                         css += String(text[start..<index])
                         continue
                     }
+                    guard !hasSteps else { return nil }
                     flush()
-                    if let action = Self.action(name, argument) {
+                    let value = Array(text[argument])
+                    if let action = Self.action(name, value) {
                         guard !isNested, index == text.count else { return nil }
                         result.action = action
                     } else {
-                        guard let step = Self.step(name, argument) else { return nil }
+                        guard let step = Self.step(name, value) else { return nil }
                         if let step { result.steps.append(step) }
                     }
                 default:
-                    guard skip() else { return nil }
+                    index = Self.skip(in: text, from: index)
+                    guard index <= range.upperBound else { return nil }
                     css += String(text[start..<index])
                 }
             }
@@ -134,45 +189,41 @@ extension ProceduralSelector {
             return result.steps.isEmpty ? nil : result
         }
 
-        static func isProcedural(_ argument: [Character]) -> Bool {
-            var parser = Parser(text: argument)
-            while parser.index < argument.count {
-                if argument[parser.index] == ":", let name = parser.functionName() {
-                    if ProceduralSelector.names.contains(name) { return true }
-                    guard let (_, inner) = parser.function() else { return false }
-                    if isProcedural(inner) { return true }
-                } else {
-                    guard parser.skip() else { return false }
+        private func hasSteps(in range: Range<Int>) -> Bool {
+            var low = 0
+            var high = stepStarts.count
+            while low < high {
+                let middle = (low + high) / 2
+                if stepStarts[middle] < range.lowerBound { low = middle + 1 } else { high = middle }
+            }
+            return low < stepStarts.count && stepStarts[low] < range.upperBound
+        }
+
+        static func isProcedural(_ text: [Character]) -> Bool {
+            var index = 0
+            while index < text.count {
+                if text[index] == ":", let name = functionName(in: text, at: index),
+                    ProceduralSelector.names.contains(name)
+                {
+                    return true
                 }
+                index = skip(in: text, from: index)
             }
             return false
         }
 
         /// The name in `:name(`.
-        private func functionName() -> String? {
+        private static func functionName(in text: [Character], at index: Int) -> String? {
             let name = text[(index + 1)...].prefix { $0.isASCII && ($0.isLetter || $0 == "-") }
             guard !name.isEmpty, name.endIndex < text.count, text[name.endIndex] == "(" else { return nil }
             return String(name)
         }
 
-        /// Reads `:name(argument)`, or returns nil when nothing closes it.
-        private mutating func function() -> (name: String, argument: [Character])? {
-            guard let name = functionName() else { return nil }
-            let end = index + 1 + name.count
-            index = end + 1
-            guard skipArgument(isSelector: !ProceduralSelector.names.contains(name) || name == "upward")
-            else { return nil }
-            return (name, Array(text[(end + 1)..<(index - 1)]))
-        }
-
-        /// Moves past the parenthesis that closes an argument. Free text can hold a lone quote.
-        private mutating func skipArgument(isSelector: Bool) -> Bool {
-            let start = index
-            let quote = index < text.count && !isSelector ? text[index] : " "
-            if quote == "\"" || quote == "'" {
-                guard skip() else { return false }
-            }
-            let isExpression = quote == "/"
+        /// The parenthesis that closes an argument of free text, which can hold a lone quote.
+        private static func endOfText(in text: [Character], from start: Int) -> Int? {
+            var index = start
+            let first = index < text.count ? text[index] : " "
+            if first == "\"" || first == "'" { index = skip(in: text, from: index) }
             var depth = 0
             while index < text.count {
                 switch text[index] {
@@ -181,36 +232,29 @@ extension ProceduralSelector {
                     depth += 1
                     index += 1
                 case ")":
-                    index += 1
-                    if depth == 0 { return true }
+                    if depth == 0 { return index }
                     depth -= 1
-                case "[" where isExpression && index > start:
+                    index += 1
+                case "[" where first == "/" && index > start:
                     // Parentheses in a character class do not nest.
                     index += 1
                     while index < text.count, text[index] != "]" { index += text[index] == "\\" ? 2 : 1 }
                     index += 1
-                case ":" where isSelector && functionName() != nil:
-                    guard function() != nil else { return false }
-                default:
-                    if isSelector {
-                        guard skip() else { return false }
-                    } else {
-                        index += 1
-                    }
+                default: index += 1
                 }
             }
-            return false
+            return nil
         }
 
-        /// Moves past one character, or past a whole string.
-        private mutating func skip() -> Bool {
-            let first = text[index]
-            index += first == "\\" ? 2 : 1
+        /// The index after one character, or after a whole string.
+        private static func skip(in text: [Character], from start: Int) -> Int {
+            let first = text[start]
+            var index = start + (first == "\\" ? 2 : 1)
             if first == "\"" || first == "'" {
                 while index < text.count, text[index] != first { index += text[index] == "\\" ? 2 : 1 }
                 index += 1
             }
-            return index <= text.count
+            return index
         }
 
         private static func action(_ name: String, _ argument: [Character]) -> Action? {
@@ -254,7 +298,7 @@ extension ProceduralSelector {
                 )
             case "upward", "nth-ancestor":
                 if let count = Int(text) { return count > 0 ? .some(.ancestor(count)) : nil }
-                guard name == "upward", !text.isEmpty, !isProcedural(argument) else { return nil }
+                guard name == "upward", !text.isEmpty else { return nil }
                 return .some(.closestAncestor(text))
             case "xpath":
                 // Lists mostly use XPath to go up some levels. This has no XPath engine for the rest.
@@ -263,10 +307,6 @@ extension ProceduralSelector {
             case "watch-attr", "watch-attrs":
                 // The steps run again after every kind of change.
                 return .some(nil)
-            case "has", "not":
-                var parser = Parser(text: argument)
-                guard let inner = parser.parse(isNested: true) else { return nil }
-                return .some(name == "has" ? .contains(inner) : .excludes(inner))
             default: return nil
             }
         }

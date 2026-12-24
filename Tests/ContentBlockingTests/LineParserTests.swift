@@ -110,6 +110,7 @@ import Testing
         ("a.example##.a:matches-prop(x)", .procedural),
         ("a.example##div:style(background: url(x))", .unsafeStyle),
         ("##div:style(color: red)", .invalidOption("style")),
+        ("a.example##div:style( )", .invalidOption("style")),
     ])
     func skippedLines(line: String, reason: FilterSkipReason) {
         #expect(parse(line) == .skipped(reason))
@@ -153,6 +154,15 @@ import Testing
             throw Failure(message: "not cosmetic")
         }
         #expect(old.selector.text == "div:has(> .x)")
+    }
+
+    /// Nesting has no limit of its own, so it must not use up the stack either.
+    @Test(arguments: [":not(", ":upward(", ":has(:has-text(x) "])
+    func deeplyNestedSelectorsEnd(function: String) {
+        let nested = String(repeating: function, count: 20_000) + "b" + String(repeating: ")", count: 20_000)
+        for selector in ["a" + nested, "a" + nested + ":has-text(x)"] {
+            _ = FilterEngine([FilterList(id: "a", text: "a.example##" + selector)])
+        }
     }
 
     @Test func metadata() {

@@ -281,7 +281,7 @@ A comma can appear inside `/regex/`, so split with care. The cancelled selector 
 | Action | Effect |
 | --- | --- |
 | none | `display: none !important` |
-| `:style(…)` | These declarations, each made important |
+| `:style(…)` | These declarations as written. Most lists add `!important` themselves |
 | `:remove()` | Removes the element |
 | `:remove-attr(…)`, `:remove-class(…)` | Removes attributes or classes |
 

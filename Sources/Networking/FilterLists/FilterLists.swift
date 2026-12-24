@@ -153,7 +153,9 @@ package actor FilterLists {
     private func isDue(_ subscription: FilterSubscription) -> Bool {
         guard let record = store.records[subscription.id], record.url == subscription.url else { return true }
         let now = now()
-        if let checked = record.checkedAt, checked > now { return true }
+        // Dates like these come from a clock that was wrong. A failure since then has set a new date.
+        if record.failures == 0, let checked = record.checkedAt, checked > now { return true }
+        if let next = record.nextCheckAt, next > now + Self.longestWait * 1.1 { return true }
         if let next = record.nextCheckAt, next > now {
             // A list that failed waits for its turn even when it has no files yet.
             guard record.failures == 0 else { return false }
@@ -178,6 +180,9 @@ package actor FilterLists {
     }
 
     private static let hour: TimeInterval = 3600
+    /// A mistake in a list or on its server must not end its updates, and a date thousands of years away
+    /// cannot be saved.
+    private static let longestWait: TimeInterval = 30 * 24 * hour
 
     /// Returns whether the list's rules changed.
     private func update(_ subscription: FilterSubscription, isForced: Bool) async -> Bool {
@@ -209,7 +214,7 @@ package actor FilterLists {
             record.failures = 0
             record.lastError = nil
             // Four hours protects the servers from a list that asks for more.
-            let interval = max(metadata.expires ?? 7 * 24 * Self.hour, 4 * Self.hour)
+            let interval = min(max(metadata.expires ?? 7 * 24 * Self.hour, 4 * Self.hour), Self.longestWait)
             record.nextCheckAt = now + interval * (1 + spread() / 10)
             if download.hasChanged {
                 try store.install(download.files, as: id, record)
@@ -224,7 +229,7 @@ package actor FilterLists {
             let delay = min(Self.hour * pow(2, Double(min(record.failures - 1, 8))), 24 * Self.hour)
             var retryAfter: TimeInterval = 0
             if case FilterListError.status(_, let wait?) = error { retryAfter = wait }
-            record.nextCheckAt = now() + max(delay, retryAfter)
+            record.nextCheckAt = now() + min(max(delay, retryAfter), Self.longestWait)
             try? store.update(id, record)
             return false
         }
@@ -270,6 +275,12 @@ package actor FilterLists {
         return download
     }
 
+    /// A `Retry-After` field holds seconds or a date.
+    private func delay(_ field: String) -> TimeInterval? {
+        if let seconds = UInt64(field.trimmingCharacters(in: .whitespaces)) { return TimeInterval(seconds) }
+        return parseHTTPDate(field)?.timeIntervalSince(now())
+    }
+
     /// Returns nil when the server says that the file has not changed.
     private func fetch(
         _ url: URL,
@@ -288,7 +299,7 @@ package actor FilterLists {
         guard http.statusCode == 200 else {
             throw FilterListError.status(
                 http.statusCode,
-                retryAfter: http.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
+                retryAfter: http.value(forHTTPHeaderField: "Retry-After").flatMap(delay)
             )
         }
         guard let first = data.first(where: { !$0.isASCIISpace }),
