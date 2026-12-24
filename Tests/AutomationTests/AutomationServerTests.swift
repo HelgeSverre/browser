@@ -261,8 +261,13 @@ struct AutomationServerTests {
         let createdID = try #require(created["id"]?.stringValue)
         #expect(created["url"]?.stringValue == "https://example.org/docs")
 
-        // GET /json/new defaults to about:blank
-        let (blankData, blankResp) = try await session.data(from: URL(string: "\(base)/json/new")!)
+        // /json/new defaults to about:blank. Like Chrome, only PUT opens a tab.
+        let newURL = URL(string: "\(base)/json/new")!
+        let (_, refusedResp) = try await session.data(from: newURL)
+        #expect((refusedResp as? HTTPURLResponse)?.statusCode == 404)
+        var blankRequest = URLRequest(url: newURL)
+        blankRequest.httpMethod = "PUT"
+        let (blankData, blankResp) = try await session.data(for: blankRequest)
         #expect((blankResp as? HTTPURLResponse)?.statusCode == 200)
         let blankTarget = try JSONValue.decode(blankData)
         #expect(blankTarget["url"]?.stringValue == "about:blank")
@@ -391,7 +396,7 @@ struct AutomationServerTests {
     }
 }
 
-private func waitUntil(
+func waitUntil(
     timeout: Duration = .seconds(3),
     _ predicate: () async -> Bool
 ) async throws {
@@ -450,7 +455,7 @@ private actor MockAutomationBackend: AutomationBackend {
         self.targets = initialTargets
     }
 
-    func setDownloadBehavior(_ behavior: AutomationDownloadBehavior) async throws {}
+    func setDownloadBehavior(_ behavior: AutomationDownloadBehavior?, userContextId: String?) async throws {}
 
     func cancelDownload(_ id: String) async throws {}
 

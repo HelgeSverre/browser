@@ -23,6 +23,8 @@ private final class HeadlessFrameProtocol: URLProtocol, @unchecked Sendable {
         let body: String
         if request.url?.path == "/embedding" {
             body = "<style>body{margin:0}</style><iframe src='https://frame.example.test/linked'></iframe>"
+        } else if request.url?.path == "/framed-file" {
+            body = "<style>body{margin:0}</style><iframe src='/file-link'></iframe>"
         } else if request.url?.path == "/strict" {
             body = "<style>body{margin:0}</style><iframe src='https://frame.other.test/up'></iframe>"
         } else if request.url?.path == "/up" {
@@ -457,7 +459,7 @@ struct HeadlessBrowserHostTests {
             )
         }
         let page = try await open("/file-link")
-        try await host.setDownloadBehavior(.allow(folder: chosen.path, namedByID: true))
+        try await host.setDownloadBehavior(.allow(folder: chosen.path, namedByID: true), userContextId: nil)
         for kind in [AutomationMouseEvent.Kind.pressed, .released] {
             try await host.dispatchMouseEvent(
                 targetId: target.id,
@@ -478,16 +480,17 @@ struct HeadlessBrowserHostTests {
         )
         #expect(try Data(contentsOf: file) == Data([0, 1, 127, 255]))
 
-        try await host.setDownloadBehavior(.deny)
+        try await host.setDownloadBehavior(.deny, userContextId: nil)
         let denied = try await open("/file")
         #expect(denied.isDownload && denied.errorText == "net::ERR_ABORTED")
-        #expect(try await finished().state == .canceled)
+        let refused = try await finished()
+        #expect(refused.state == .canceled && refused.received == 0 && refused.total == 4)
 
-        try await host.setDownloadBehavior(.allow(folder: chosen.path, namedByID: false))
+        try await host.setDownloadBehavior(.allow(folder: chosen.path, namedByID: false), userContextId: nil)
         #expect(try await open("/file-pending").isDownload)
         var pending: String?
         while pending == nil, let event = await events.next() {
-            if case .downloadStarted(_, let id, let url, _) = event {
+            if case .downloadStarted(_, _, _, let id, let url, _) = event {
                 #expect(url == "https://parent.example.test/file-pending")
                 pending = id
             }
@@ -505,6 +508,176 @@ struct HeadlessBrowserHostTests {
         await host.closeBrowser()
         #expect(try files(chosen) == [clicked.id])
         #expect(try files(standard).count == 1)
+    }
+
+    /// The transfer can begin while the document runs its own tasks or while a script waits.
+    @Test(arguments: [false, true])
+    func aFileLinkedFromAFrameIsSavedAndLeavesTheFrameInPlace(whileAScriptWaits: Bool) async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [HeadlessFrameProtocol.self]
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let host = HeadlessBrowserHost(defaultSession: BrowserSession(configuration: configuration))
+        defer { Task { await host.closeBrowser() } }
+        let target = try await host.createTarget(
+            url: "https://parent.example.test/framed-file",
+            width: 640,
+            height: 480,
+            userContextId: nil
+        )
+        try await host.setDownloadBehavior(
+            .allow(folder: folder.path, namedByID: false),
+            userContextId: "default"
+        )
+        let before = try await host.frameTree(targetId: target.id)
+        let frame = try #require(before.children.first)
+        #expect(frame.url == "https://parent.example.test/file-link")
+        var events = await host.events().makeAsyncIterator()
+        for kind in [AutomationMouseEvent.Kind.pressed, .released] {
+            try await host.dispatchMouseEvent(
+                targetId: target.id,
+                event: AutomationMouseEvent(kind: kind, x: 20, y: 20, button: "left")
+            )
+        }
+        if whileAScriptWaits {
+            _ = try await host.evaluate(
+                targetId: target.id,
+                frameId: nil,
+                expression: "new Promise(done => setTimeout(done, 300))",
+                awaitPromise: true,
+                returnByValue: true,
+                objectGroup: nil
+            )
+        }
+        var finished: AutomationDownload?
+        while finished == nil, let event = await events.next() {
+            if case .downloadStarted(let targetId, let frameId, let navigationId, _, let url, _) = event {
+                #expect(targetId == target.id && frameId == frame.id && navigationId == nil)
+                #expect(url == "https://parent.example.test/file")
+            }
+            if case .downloadChanged(let download) = event, download.state != .inProgress {
+                finished = download
+            }
+        }
+        let path = try #require(finished?.path)
+        #expect(try Data(contentsOf: URL(fileURLWithPath: path)) == Data([0, 1, 127, 255]))
+        #expect(try await host.frameTree(targetId: target.id) == before)
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false], [0, 1, 100])
+    func aScriptThatWaitsDoesNotHoldUpANavigationOrAClose(closes: Bool, after delay: Int) async throws {
+        let host = HeadlessBrowserHost()
+        defer { Task { await host.closeBrowser() } }
+        let target = try await host.createTarget(
+            url: "about:blank",
+            width: nil,
+            height: nil,
+            userContextId: nil
+        )
+        // The page always has a task that is due.
+        let waits = (0..<2).map { _ in
+            Task {
+                try await host.evaluate(
+                    targetId: target.id,
+                    frameId: nil,
+                    expression: """
+                        (() => {
+                            const { port1, port2 } = new MessageChannel();
+                            port1.onmessage = () => port2.postMessage(0);
+                            port2.postMessage(0);
+                        })();
+                        new Promise(() => {})
+                        """,
+                    awaitPromise: true,
+                    returnByValue: true,
+                    objectGroup: nil
+                )
+            }
+        }
+        try await Task.sleep(for: .milliseconds(delay))
+        if closes {
+            try await host.closeTarget(target.id)
+        } else {
+            _ = try await host.navigate(
+                targetId: target.id,
+                url: "data:text/html,<title>Next</title>",
+                frameId: nil,
+                waitUntil: .complete
+            )
+            #expect(await host.listTargets().first?.title == "Next")
+            // A script that came after the navigation waits in the new document.
+            try await host.closeTarget(target.id)
+        }
+        for wait in waits { await #expect(throws: AutomationError.self) { try await wait.value } }
+    }
+
+    @Test func emulatedMediaEndsWhenAClientClearsIt() async throws {
+        let host = HeadlessBrowserHost()
+        defer { Task { await host.closeBrowser() } }
+        let target = try await host.createTarget(
+            url: "about:blank",
+            width: nil,
+            height: nil,
+            userContextId: nil
+        )
+        func isDark() async throws -> JSONValue? {
+            try await host.evaluate(
+                targetId: target.id,
+                frameId: nil,
+                expression: "matchMedia('(prefers-color-scheme: dark)').matches",
+                awaitPromise: false,
+                returnByValue: true,
+                objectGroup: nil
+            ).result.value
+        }
+        let dark = AutomationEmulatedMedia(media: nil, features: ["prefers-color-scheme": "dark"])
+        try await host.setEmulatedMedia(targetId: target.id, media: dark)
+        #expect(try await isDark() == .bool(true))
+        try await host.setEmulatedMedia(targetId: target.id, media: AutomationEmulatedMedia())
+        #expect(try await isDark() == .bool(false))
+    }
+
+    @Test func aDownloadBehaviorHoldsForItsOwnContext() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let host = HeadlessBrowserHost(
+            downloadFolder: root,
+            sessionFactory: {
+                let configuration = URLSessionConfiguration.ephemeral
+                configuration.protocolClasses = [HeadlessFrameProtocol.self]
+                return BrowserSession(configuration: configuration)
+            }
+        )
+        defer { Task { await host.closeBrowser() } }
+        var events = await host.events().makeAsyncIterator()
+        func download(in context: String) async throws -> AutomationDownload {
+            _ = try await host.createTarget(
+                url: "https://parent.example.test/file",
+                width: 640,
+                height: 480,
+                userContextId: context
+            )
+            while let event = await events.next() {
+                if case .downloadChanged(let download) = event, download.state != .inProgress {
+                    return download
+                }
+            }
+            throw CancellationError()
+        }
+        func folder(_ download: AutomationDownload) -> String? {
+            download.path.map { URL(fileURLWithPath: $0).deletingLastPathComponent().lastPathComponent }
+        }
+        let other = try await host.createUserContext()
+        let shared = root.appending(path: "shared").path
+        try await host.setDownloadBehavior(.allow(folder: shared, namedByID: false), userContextId: nil)
+        try await host.setDownloadBehavior(.deny, userContextId: other)
+        #expect(folder(try await download(in: "default")) == "shared")
+        #expect(try await download(in: other).state == .canceled)
+        try await host.setDownloadBehavior(nil, userContextId: other)
+        #expect(folder(try await download(in: other)) == "shared")
+        await #expect(throws: AutomationError.userContextNotFound("missing")) {
+            try await host.setDownloadBehavior(.deny, userContextId: "missing")
+        }
     }
 
     @Test func aLinkFromAnotherSitesFrameSendsNoStrictCookies() async throws {

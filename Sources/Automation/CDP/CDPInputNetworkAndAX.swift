@@ -152,6 +152,7 @@ extension CDPRouter {
         switch command {
         case "enable":
             setDomainEnabled(.network, enabled: true, for: context)
+            try await backend.observeNetwork(targetId: try await resolveTargetId(for: context))
             return .object([:])
 
         case "disable":
@@ -225,19 +226,25 @@ extension CDPRouter {
                 }
                 headers[key] = stringValue
             }
-            try await backend.setExtraHTTPHeaders(targetId: targetId, headers: headers)
+            try await overrideClients.set(.headers, on: targetId, for: context.owner) { [backend, headers] in
+                try await backend.setExtraHTTPHeaders(targetId: targetId, headers: headers)
+            }
             return .object([:])
 
         case "setCacheDisabled":
             let targetId = try await resolveTargetId(for: context)
             let cacheDisabled = try params.requireBool("cacheDisabled")
-            try await backend.setCacheDisabled(targetId: targetId, disabled: cacheDisabled)
+            try await overrideClients.set(.cache, on: targetId, for: context.owner) { [backend] in
+                try await backend.setCacheDisabled(targetId: targetId, disabled: cacheDisabled)
+            }
             return .object([:])
 
         case "emulateNetworkConditions":
             let targetId = try await resolveTargetId(for: context)
             let offline = try params.requireBool("offline")
-            try await backend.setOffline(targetId: targetId, offline: offline)
+            try await overrideClients.set(.offline, on: targetId, for: context.owner) { [backend] in
+                try await backend.setOffline(targetId: targetId, offline: offline)
+            }
             return .object([:])
 
         case "setBlockedURLs":
@@ -264,7 +271,10 @@ extension CDPRouter {
                     }
                 }
             }
-            try await backend.setBlockedURLs(targetId: targetId, patterns: patterns)
+            try await overrideClients.set(.blockedURLs, on: targetId, for: context.owner) {
+                [backend, patterns] in
+                try await backend.setBlockedURLs(targetId: targetId, patterns: patterns)
+            }
             return .object([:])
 
         case "getResponseBody":
@@ -288,12 +298,14 @@ extension CDPRouter {
             let userAgent = try params.requireString("userAgent")
             let acceptLanguage = try params.optionalString("acceptLanguage")
             let platform = try params.optionalString("platform")
-            try await backend.setUserAgent(
-                targetId: targetId,
-                userAgent: userAgent,
-                acceptLanguage: acceptLanguage,
-                platform: platform
-            )
+            try await overrideClients.set(.userAgent, on: targetId, for: context.owner) { [backend] in
+                try await backend.setUserAgent(
+                    targetId: targetId,
+                    userAgent: userAgent,
+                    acceptLanguage: acceptLanguage,
+                    platform: platform
+                )
+            }
             return .object([:])
 
         case "setBypassServiceWorker":
@@ -306,6 +318,17 @@ extension CDPRouter {
 
     // MARK: - Storage Domain
 
+    /// The browser context that the command names, else the page of its session.
+    private func cookieOwner(_ params: CDPParams, _ context: CDPCommandContext) async throws -> String? {
+        guard let id = try params.optionalString("browserContextId") else {
+            return try resolveOptionalTargetId(for: context)
+        }
+        guard await backend.listUserContexts().contains(id) else {
+            throw AutomationError.userContextNotFound(id)
+        }
+        return id == "default" ? nil : id
+    }
+
     func handleStorageCommand(
         _ command: String,
         params: CDPParams,
@@ -313,12 +336,12 @@ extension CDPRouter {
     ) async throws -> JSONValue {
         switch command {
         case "getCookies":
-            let targetId = try resolveOptionalTargetId(for: context)
+            let targetId = try await cookieOwner(params, context)
             let cookies = try await backend.getCookies(targetId: targetId, urls: nil)
             return .object(["cookies": .array(cookies.map(CDPSerializer.cookie))])
 
         case "setCookies":
-            let targetId = try resolveOptionalTargetId(for: context)
+            let targetId = try await cookieOwner(params, context)
             let items = try params.requireArray("cookies")
             for item in items {
                 guard let object = item.objectValue else {
@@ -334,7 +357,7 @@ extension CDPRouter {
             return .object([:])
 
         case "clearCookies":
-            let targetId = try resolveOptionalTargetId(for: context)
+            let targetId = try await cookieOwner(params, context)
             try await backend.clearCookies(targetId: targetId)
             return .object([:])
 

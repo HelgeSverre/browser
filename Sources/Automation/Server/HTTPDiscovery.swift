@@ -11,11 +11,13 @@ public enum HTTPParseResult: Sendable, Equatable {
 /// and WebSocket upgrade handshakes.
 public enum HTTPWireCodec {
     private static let headerTerminator = Data("\r\n\r\n".utf8)
+    /// The largest request head, and the largest body. No endpoint needs either to be large.
+    static let maximumPartBytes = 64 << 10
 
     /// Attempts to parse a single HTTP/1.1 request from `buffer`.
     public static func parseRequest(_ buffer: Data) -> HTTPParseResult {
         guard let headerEndRange = buffer.range(of: headerTerminator) else {
-            return .incomplete
+            return buffer.count > maximumPartBytes ? .invalid("Request head is too large") : .incomplete
         }
 
         let headData = buffer[buffer.startIndex..<headerEndRange.lowerBound]
@@ -68,6 +70,9 @@ public enum HTTPWireCodec {
         if let rawLength = lowerToCanonical["content-length"].flatMap({ headers[$0] }) {
             guard let parsed = Int(rawLength.trimmingCharacters(in: .whitespaces)), parsed >= 0 else {
                 return .invalid("Invalid Content-Length header")
+            }
+            guard parsed <= maximumPartBytes else {
+                return .invalid("Request body is too large")
             }
             contentLength = parsed
         } else {
@@ -161,7 +166,7 @@ public struct HTTPDiscovery: Sendable {
             return handleVersion()
         case ("GET", "/json"), ("GET", "/json/list"):
             return await handleList()
-        case ("PUT", "/json/new"), ("GET", "/json/new"):
+        case ("PUT", "/json/new"):
             return await handleNew(query: request.query)
         case ("GET", "/json/protocol"):
             return handleProtocol()

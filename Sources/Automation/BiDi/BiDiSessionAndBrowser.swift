@@ -40,7 +40,7 @@ extension BiDiRouter {
     func handleSessionEnd(client: any WebSocketClient) async -> JSONValue {
         sessions.removeValue(forKey: client.id)
         subscriptions.removeAll { $0.clientID == client.id }
-        await permissionClients.release(client.id)
+        await release(client.id)
         return [:]
     }
 
@@ -73,8 +73,16 @@ extension BiDiRouter {
                 contexts: contexts.map(Set.init)
             )
         )
+        if eventList.contains(where: Self.isNetworkEvent) {
+            for target in await backend.listTargets() where contexts?.contains(target.id) ?? true {
+                // A tab can close meanwhile.
+                try? await backend.observeNetwork(targetId: target.id)
+            }
+        }
         return ["subscription": .string(subscriptionId)]
     }
+
+    static func isNetworkEvent(_ name: String) -> Bool { name == "network" || name.hasPrefix("network.") }
 
     func handleSessionUnsubscribe(
         params: [String: JSONValue],
@@ -139,6 +147,47 @@ extension BiDiRouter {
     func handleBrowserRemoveUserContext(params: [String: JSONValue]) async throws -> JSONValue {
         let id = try Self.requireString(params, key: "userContext")
         try await backend.removeUserContext(id)
+        return [:]
+    }
+
+    func handleBrowserSetDownloadBehavior(
+        params: [String: JSONValue],
+        client: any WebSocketClient
+    ) async throws -> JSONValue {
+        let behavior: AutomationDownloadBehavior?
+        switch params["downloadBehavior"] {
+        case .null?:
+            behavior = nil
+        case .object(let choice)?:
+            switch choice["type"]?.stringValue {
+            case "denied": behavior = .deny
+            case "allowed":
+                let folder = try Self.requireString(choice, key: "destinationFolder")
+                guard folder.hasPrefix("/") else {
+                    throw AutomationError.invalidParams(
+                        "Parameter 'destinationFolder' must be an absolute path"
+                    )
+                }
+                behavior = .allow(folder: folder, namedByID: false)
+            default:
+                throw AutomationError.invalidParams("Parameter 'type' must be 'allowed' or 'denied'")
+            }
+        default:
+            throw AutomationError.invalidParams("Parameter 'downloadBehavior' must be an object or null")
+        }
+
+        var contexts: [String?] = [nil]
+        if let ids = try Self.optionalStringArray(params, key: "userContexts") {
+            guard !ids.isEmpty else {
+                throw AutomationError.invalidParams(
+                    "Parameter 'userContexts', if provided, must not be empty"
+                )
+            }
+            let known = await backend.listUserContexts()
+            for id in ids where !known.contains(id) { throw AutomationError.userContextNotFound(id) }
+            contexts = ids
+        }
+        try await downloadClients.set(behavior, for: contexts, by: client.id)
         return [:]
     }
 }

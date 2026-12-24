@@ -3,6 +3,20 @@ import Foundation
 extension CDPRouter {
     // MARK: - Runtime Domain
 
+    /// The execution context that the command names, which must still exist in the page.
+    private func executionContext(_ key: String, _ params: CDPParams, of targetId: String) throws -> Int? {
+        var id = try params.optionalInt(key)
+        if id == nil, let unique = try params.optionalString("uniqueContextId") {
+            id = unique.hasPrefix("\(targetId)-") ? Int(unique.dropFirst(targetId.count + 1)) : nil
+            guard id != nil else { throw AutomationError.evaluationFailed("uniqueContextId not found") }
+        }
+        guard let id else { return nil }
+        if contextFrames[targetId]?[id] == nil, id != defaultContextId(for: targetId) {
+            throw AutomationError.evaluationFailed("Cannot find context with specified id")
+        }
+        return id
+    }
+
     func handleRuntimeCommand(
         _ command: String,
         params: CDPParams,
@@ -16,7 +30,7 @@ extension CDPRouter {
             let frame = try? await backend.frameTree(targetId: targetId)
             let frameId = frame?.id ?? targetId
             let origin = frame?.securityOrigin ?? "null"
-            contextFrames[contextId] = frameId
+            contextFrames[targetId, default: [:]][contextId] = frameId
             let contextJSON = CDPSerializer.executionContextDescription(
                 id: contextId,
                 targetId: targetId,
@@ -43,9 +57,9 @@ extension CDPRouter {
             let returnByValue = try params.optionalBool("returnByValue") ?? false
             let awaitPromise = try params.optionalBool("awaitPromise") ?? false
             let objectGroup = try params.optionalString("objectGroup")
-            let contextId = try params.optionalInt("contextId")
+            let contextId = try executionContext("contextId", params, of: targetId)
             _ = try params.optionalBool("userGesture")
-            let frameId = contextId.flatMap { contextFrames[$0] }
+            let frameId = contextId.flatMap { contextFrames[targetId]?[$0] }
             let eval = try await backend.evaluate(
                 targetId: targetId,
                 frameId: frameId,
@@ -70,8 +84,8 @@ extension CDPRouter {
             let returnByValue = try params.optionalBool("returnByValue") ?? false
             let awaitPromise = try params.optionalBool("awaitPromise") ?? false
             let objectGroup = try params.optionalString("objectGroup")
-            let executionContextId = try params.optionalInt("executionContextId")
-            let frameId = executionContextId.flatMap { contextFrames[$0] }
+            let executionContextId = try executionContext("executionContextId", params, of: targetId)
+            let frameId = executionContextId.flatMap { contextFrames[targetId]?[$0] }
             let eval = try await backend.callFunctionOn(
                 targetId: targetId,
                 frameId: frameId,

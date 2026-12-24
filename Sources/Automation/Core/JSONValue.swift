@@ -23,10 +23,7 @@ public enum JSONValue: Sendable, Equatable, Hashable {
     public var intValue: Int? {
         switch self {
         case .int(let value): value
-        case .double(let value)
-        where value.isFinite && value.rounded() == value && value >= Double(Int.min)
-            && value <= Double(Int.max):
-            Int(value)
+        case .double(let value): Int(exactly: value)
         default: nil
         }
     }
