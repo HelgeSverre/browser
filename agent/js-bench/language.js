@@ -3,6 +3,8 @@
 //
 // Prints one JSON object. Pass section or group names to run only those, and `ms=<n>` for the time
 // spent per sample: node language.js calls objects ms=20
+// `fill=<n>` instead repeats each section for n milliseconds and prints how often it ran, for a
+// caller that measures the process from outside.
 //
 // A section is a function that does a fixed amount of work and starts from the same state each time.
 (function (shellArguments) {
@@ -15,9 +17,10 @@
         : typeof process !== "undefined" && process.argv ? process.argv.slice(2)
         : Array.from(shellArguments);
     given = given.filter(function (a) { return !/\.js$/.test(a) && a !== "--"; });
-    var sampleTime = 25, sampleCount = 5;
+    var sampleTime = 25, sampleCount = 5, fill = 0;
     given = given.filter(function (a) {
         if (a.startsWith("ms=")) { sampleTime = Number(a.slice(3)); return false; }
+        if (a.startsWith("fill=")) { fill = Number(a.slice(5)); return false; }
         if (a.startsWith("samples=")) { sampleCount = Number(a.slice(8)); return false; }
         return true;
     });
@@ -770,6 +773,14 @@
             const start = clock(); let value;
             for (let i = 0; i < count; i++) { value = item.run(); if (value instanceof Promise) value = await value; }
             return { time: clock() - start, value };
+        }
+        if (fill) {
+            let runs = 0, size = 1, value;
+            for (const start = clock(); runs === 0 || clock() - start < fill; size *= 2) {
+                value = (await batch(size)).value;
+                runs += size;
+            }
+            return { runs, sum: String(value) };
         }
         const first = await batch(1);
         let count = 1, last = first;
