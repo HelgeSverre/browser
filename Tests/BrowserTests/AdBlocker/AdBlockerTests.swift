@@ -139,6 +139,15 @@ extension ViewportTests {
         }
     }
 
+    @Test(arguments: [(["en-US", "nb-NO"], true), (["da"], true), (["en-NO", "sv-SE"], false), ([], false)])
+    func aRegionalListStartsOnForReadersOfItsLanguages(languages: [String], isOn: Bool) throws {
+        let lists = CatalogueList.lists(for: languages)
+        #expect(try #require(lists.first { $0.id == "nordic" }).isOnByDefault == isOn)
+        #expect(
+            lists.filter { $0.id != "nordic" } == CatalogueList.lists(for: []).filter { $0.id != "nordic" }
+        )
+    }
+
     @Test func automationAndProfilesInMemoryStartWithoutTheAdBlocker() {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
