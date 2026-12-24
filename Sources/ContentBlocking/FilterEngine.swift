@@ -131,15 +131,6 @@ package final class FilterEngine: Sendable {
         return (file.list, file.bytes[start..<(start + Int(reference.length))].trimmed.text)
     }
 
-    /// How many rules every request must try. This sets the least that a request costs.
-    var unindexedCount: Int {
-        [important, blocking, exceptions, modifiers, modifierExceptions].map(\.unindexed.count).reduce(0, +)
-    }
-
-    func unindexedRules() -> [String] {
-        (important.unindexed + blocking.unindexed).map { describe(rules[Int($0)].reference).rule }
-    }
-
     // MARK: Requests
 
     package func decision(for request: FilterRequest) -> FilterDecision {
