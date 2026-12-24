@@ -15,6 +15,10 @@ package actor FilterLists {
     private let blocker: ContentBlocker
     private var store: FilterListStore
     private var subscriptions: [FilterSubscription] = []
+    /// Lists in use that have no readable files.
+    private var absent: Set<String> = []
+    /// Whether an earlier launch left lists to read.
+    package nonisolated let hasStoredLists: Bool
     private let session: URLSession
     private let now: @Sendable () -> Date
     private let spread: @Sendable () -> Double
@@ -39,7 +43,9 @@ package actor FilterLists {
         self.blocker = blocker
         self.now = now
         self.spread = spread
-        store = FilterListStore(directory: directory, isReadOnly: isReadOnly)
+        let store = FilterListStore(directory: directory, isReadOnly: isReadOnly)
+        self.store = store
+        hasStoredLists = store.records.values.contains(where: \.isDownloaded)
         // A cache of its own would answer 200 where the server said 304, and the lists need no cookies.
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
@@ -70,7 +76,8 @@ package actor FilterLists {
 
     // MARK: Choices
 
-    /// Uses these lists from now on. Stored ones apply at once and the others when they arrive.
+    /// Uses these lists from now on. Stored ones apply at once and the others when they arrive. A stored
+    /// list that is due waits for the schedule, so that a launch loads pages first.
     package func use(_ subscriptions: [FilterSubscription]) async {
         await serially { lists in
             lists.subscriptions = subscriptions
@@ -78,8 +85,11 @@ package actor FilterLists {
                 try? lists.store.remove(id)
             }
             lists.compile()
+            await lists.update(
+                subscriptions.filter { lists.absent.contains($0.id) && lists.isDue($0) },
+                isForced: false
+            )
         }
-        await updateDue()
     }
 
     package var userRules: String { store.userRules }
@@ -95,6 +105,7 @@ package actor FilterLists {
 
     private func compile() {
         var lists = subscriptions.compactMap { store.list($0.id) }
+        absent = Set(subscriptions.map(\.id)).subtracting(lists.map(\.id))
         let rules = store.userRules
         if !rules.isEmpty { lists.append(FilterList(id: Self.userListID, text: rules)) }
         blocker.install(FilterEngine(lists))
@@ -117,6 +128,11 @@ package actor FilterLists {
                 try? await Task.sleep(for: interval, clock: .continuous)
             }
         }
+    }
+
+    package func stopSchedule() {
+        schedule?.cancel()
+        schedule = nil
     }
 
     package func updateDue() async {

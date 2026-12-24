@@ -19,6 +19,7 @@ final class Browser: NSObject, NSApplicationDelegate {
     /// The user's settings, bookmarks and favorites. It is in memory unless `main()` chose a directory.
     let profile: UserProfile
     let downloads = DownloadList()
+    let adBlocker: AdBlocker
     /// The permission answers an automation client set. Every tab consults them before its own.
     let automationPermissions = AutomationPermissions()
     private(set) var windows: [BrowserWindow] = []
@@ -54,10 +55,13 @@ final class Browser: NSObject, NSApplicationDelegate {
         session: BrowserSession? = nil,
         profile: UserProfile = UserProfile(),
         appearance: Settings.ColorMode? = nil,
-        launchOptions: AutomationLaunchOptions = AutomationLaunchOptions()
+        launchOptions: AutomationLaunchOptions = AutomationLaunchOptions(),
+        filterCatalogue: [CatalogueList] = CatalogueList.standard
     ) {
         self.session = session ?? Self.makeSession(profile: profile)
         self.profile = profile
+        adBlocker = AdBlocker(profile: profile, catalogue: filterCatalogue)
+        adBlocker.attach(to: self.session)
         self.launchOptions = launchOptions
         windowSession = WindowSession(profile: profile)
         super.init()
@@ -121,6 +125,7 @@ final class Browser: NSObject, NSApplicationDelegate {
             launchOptions: launchOptions
         )
         app.delegate = delegate
+        delegate.adBlocker.start(override: launchOptions.adBlocking(for: profile))
         app.setActivationPolicy(.regular)
         withExtendedLifetime(delegate) { app.run() }
     }
@@ -167,26 +172,33 @@ final class Browser: NSObject, NSApplicationDelegate {
         sigint.resume()
 
         Task.detached {
-            let (defaultSession, storageDirectory, isReadOnly, downloadFolder) = await MainActor.run {
-                let session = makeSession(profile: profile)
-                ServerSetting.apply(profile, to: session)
-                let folder = profile.settings.value.downloadDirectory
-                return (session, profile.storageDirectory, profile.isReadOnly, folder)
-            }
+            let (defaultSession, storageDirectory, isReadOnly, downloadFolder, adBlocker) =
+                await MainActor.run {
+                    let session = makeSession(profile: profile)
+                    let adBlocker = AdBlocker(profile: profile)
+                    adBlocker.attach(to: session)
+                    adBlocker.start(override: options.adBlocking(for: profile))
+                    ServerSetting.apply(profile, to: session)
+                    let folder = profile.settings.value.downloadDirectory
+                    return (session, profile.storageDirectory, profile.isReadOnly, folder, adBlocker)
+                }
             let viewport = options.windowSize ?? CGSize(width: 1280, height: 800)
             let host = HeadlessBrowserHost(
                 defaultViewport: viewport,
                 defaultSession: defaultSession,
                 downloadFolder: downloadFolder,
                 sessionFactory: {
-                    BrowserSession(
+                    let session = BrowserSession(
                         storageDirectory: storageDirectory,
                         isReadOnly: isReadOnly,
                         persistsLocalStorage: false,
                         savedCookies: [],
                         writeCookies: nil
                     )
+                    adBlocker.attach(to: session)
+                    return session
                 },
+                setAdBlocking: { isOn in await adBlocker.setOverride(isOn) },
                 mediaCaptureFactory: {
                     #if DEBUG
                         if BrowserTestMediaCapture.isEnabled { return BrowserTestMediaCapture() }

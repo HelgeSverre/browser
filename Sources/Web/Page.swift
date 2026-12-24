@@ -44,6 +44,8 @@ public final class Page {
     package var permissions: (any ScriptPermissionProvider)?
     /// How the document arrived, for one from a Gemini server.
     package private(set) var gemini: GeminiVisit?
+    /// What the content blocker stopped on this page and in its frames.
+    package var blockedRequests: BlockedRequests? { documentNetwork?.filter?.blocked }
     private var requestedHidden = false
     public let document: Node
     let location: DocumentLocation

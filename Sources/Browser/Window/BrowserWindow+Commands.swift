@@ -124,6 +124,7 @@ extension BrowserWindow: NSMenuItemValidation {
         if item.action == #selector(moveTabFromMenu(_:)) { return tabs.count > 1 }
         if let enabled = validateTabCommand(item) { return enabled }
         if let enabled = developer.validate(item) { return enabled }
+        if item.action == #selector(toggleAdBlocking(_:)) { return validateAdBlocking(item) }
         if item.action == #selector(toggleBookmarksPanel(_:)) {
             item.state = bookmarksPosition == .side ? .on : .off
         }

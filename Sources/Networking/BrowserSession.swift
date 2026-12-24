@@ -153,7 +153,6 @@ public enum BrowserSessionError: Error, Sendable, Equatable {
     case corsRejected
     case offline
     case blockedByClient
-    case contentBlocked(BlockingRule)
 }
 
 /// Controls whether a script-initiated read may send and receive cookies.
@@ -416,7 +415,7 @@ public actor BrowserSession {
                 method: "GET"
             )
         {
-            throw BrowserSessionError.contentBlocked(rule)
+            throw ContentBlocked(url: url, rule: rule)
         }
         let secure =
             owner.scheme?.lowercased() == "https"
@@ -915,7 +914,7 @@ public actor BrowserSession {
                         method: method
                     ) {
                     case .load: break
-                    case .block(let rule): throw BrowserSessionError.contentBlocked(rule)
+                    case .block(let rule): throw ContentBlocked(url: current, rule: rule)
                     case .replace(let file): standIn = file
                     case .redirect(let address):
                         current = address

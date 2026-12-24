@@ -94,6 +94,7 @@ private actor MockAutomationBackend: AutomationBackend {
     var lastGeolocation: AutomationGeolocation?
     var permissions: [String] = []
     var downloadBehaviors: [AutomationDownloadBehavior] = []
+    var adBlocking: [Bool] = []
     var cancelledDownloads: [String] = []
     var navigationBecomesDownload = false
     var lastMouseEvent: (targetId: String, event: AutomationMouseEvent)?
@@ -252,6 +253,8 @@ private actor MockAutomationBackend: AutomationBackend {
     }
 
     func turnNavigationIntoDownload() { navigationBecomesDownload = true }
+
+    func setAdBlockingEnabled(_ isEnabled: Bool) async throws { adBlocking.append(isEnabled) }
 
     func setDownloadBehavior(_ behavior: AutomationDownloadBehavior) async throws {
         downloadBehaviors.append(behavior)
@@ -810,6 +813,27 @@ struct CDPProtocolTests {
         #expect(await backend.downloadBehaviors == chosen)
         await router.clientDisconnected(second.id)
         #expect(await backend.downloadBehaviors == chosen + [.standard])
+    }
+
+    @Test func aClientTurnsAdBlockingOnAndOff() async throws {
+        let backend = MockAutomationBackend()
+        let router = CDPRouter(backend: backend)
+        let client = MockWebSocketClient(path: "/devtools/page/page-1")
+        await router.clientConnected(client)
+        let method = "Page.setAdBlockingEnabled"
+        for (id, isOn) in [true, false].enumerated() {
+            let reply = try await sendCommand(
+                router,
+                client: client,
+                id: id,
+                method: method,
+                params: ["enabled": .bool(isOn)]
+            )
+            #expect(reply["error"] == nil)
+        }
+        let refused = try await sendCommand(router, client: client, id: 2, method: method, params: [:])
+        #expect(refused["error"]?["code"]?.intValue == -32602)
+        #expect(await backend.adBlocking == [true, false])
     }
 
     @Test func downloadEventsReachOnlyTheClientsThatAskedForThem() async throws {

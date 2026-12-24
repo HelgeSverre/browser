@@ -14,6 +14,21 @@ public struct BlockingRule: Equatable, Sendable {
     }
 }
 
+/// A rule of a filter list stopped a request.
+package struct ContentBlocked: LocalizedError, Equatable, Sendable {
+    package let url: URL
+    package let rule: BlockingRule
+
+    package init(url: URL, rule: BlockingRule) {
+        self.url = url
+        self.rule = rule
+    }
+
+    package var errorDescription: String? {
+        "The ad blocker stopped “\(url.host(percentEncoded: false) ?? url.absoluteString)”."
+    }
+}
+
 /// What the lists need to know about the page behind a request. A sandboxed or `about:blank` frame
 /// still belongs to its tab.
 package struct FilterContext: Sendable {

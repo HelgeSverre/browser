@@ -14,6 +14,7 @@ enum ServerQuestion: Equatable, Sendable {
     case exposedIdentity(IdentityWouldBeExposed)
     case identity(IdentityRequest)
     case login(LoginRequired)
+    case blocked(ContentBlocked)
 }
 
 struct LoginChoice: Equatable, Sendable {
@@ -64,6 +65,27 @@ struct ServerPrompts {
             network can see which identity you use. Nothing was sent.
             """,
             action: "Send Identity Anyway",
+            in: window,
+            answer: answer
+        )
+    }
+
+    /// Names the list whose rule stopped a page. True to open the page anyway.
+    var continueToBlocked: (ContentBlocked, String, NSWindow, @escaping Answer<Bool>) -> Void = {
+        blocked,
+        list,
+        window,
+        answer in
+        ServerPrompts.confirm(
+            "The ad blocker stopped “\(blocked.url.host(percentEncoded: false) ?? "")”",
+            """
+            A rule in \(list) matches this page:
+
+            \(blocked.rule.text)
+
+            If you continue, nothing is blocked on this site until you quit Browser.
+            """,
+            action: "Continue to Site",
             in: window,
             answer: answer
         )

@@ -176,7 +176,7 @@ struct ContentBlockingPageTests {
         session.contentBlocker.withLock { $0 = blocker }
         let url = URL(string: page)!
         let rule = BlockingRule(list: "test", text: "||page.example^")
-        await #expect(throws: BrowserSessionError.contentBlocked(rule)) {
+        await #expect(throws: ContentBlocked(url: url, rule: rule)) {
             try await Page.load(url, session: session).close()
         }
         blocker.continueTo(url)
