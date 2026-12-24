@@ -128,6 +128,58 @@ import Testing
         #expect(!word.matches(child))
     }
 
+    /// Selectors 4 §16. Each combinator reaches the ancestor or sibling that the rule names.
+    @Test(arguments: [
+        (".outer #middle > p a", true), ("SECTION a", true), ("p.missing a", false), ("#outer a", false),
+        ("i + a", true), (".outer i ~ a", true), (".missing i + a", false), ("i.outer + a", false),
+        (".café a", true), (".cafés a", false), ("foreignObject a", true), ("foreignobject a", false),
+        (":is(.outer) a", true), (":is(.missing) a", false), (":is(.missing, section) a", true),
+        (":not(.missing) a", true), (":is(.outer p) a", true), (":is(.missing p) a", false),
+        (":has(> i) a", true), ("[class~=outer] a", true), ("a a", false), ("a", true),
+    ])
+    func rulesFindTheirAncestors(selector: String, matches: Bool) throws {
+        let document = Node(tag: "#document")
+        let section = Node(tag: "section", attributes: ["class": "first\u{c}outer cafe\u{301}"])
+        let foreign = Node(tag: "foreignObject", namespace: .svg)
+        let middle = Node(tag: "div", attributes: ["id": "middle"])
+        let paragraph = Node(tag: "p")
+        let link = Node(tag: "a")
+        document.append(section)
+        section.append(foreign)
+        foreign.append(middle)
+        middle.append(paragraph)
+        paragraph.append(Node(tag: "i"))
+        paragraph.append(link)
+        let sheet = StyleSheet("\(selector) { color: red }", viewportWidth: 800)
+        #expect(sheet.style(for: link)["color"] == (matches ? "red" : nil))
+        #expect(try #require(ElementSelector(validating: selector)).matches(link) == matches)
+    }
+
+    /// The bound is far from both sides: walking the ancestors for each rule takes over 60 times longer.
+    @Test func rulesWithMissingAncestorsCostTheSameAtAnyDepth() {
+        func link(depth: Int) -> (root: Node, link: Node) {
+            let root = Node(tag: "div")
+            var parent = root
+            for _ in 1..<depth {
+                let child = Node(tag: "div")
+                parent.append(child)
+                parent = child
+            }
+            let link = Node(tag: "a")
+            parent.append(link)
+            return (root, link)
+        }
+        let css = (0..<2000).map { ".missing-\($0) a { color: red }" }.joined()
+        let sheet = StyleSheet(css, viewportWidth: 800)
+        func cost(depth: Int) -> Duration {
+            let tree = link(depth: depth)
+            return withExtendedLifetime(tree.root) {
+                (0..<3).map { _ in ContinuousClock().measure { _ = sheet.match(tree.link) } }.min()!
+            }
+        }
+        #expect(cost(depth: 400) < cost(depth: 4) * 20)
+    }
+
     @Test func hostSelectorsMatchOnlyFromTheirOwnShadowTree() throws {
         let document = Node(tag: "#document")
         let root = Node(tag: "html", attributes: ["class": "active"])

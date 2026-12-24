@@ -751,7 +751,13 @@ public struct StyleSheet: Sendable {
         }
         guard !buckets.isEmpty else { return [] }
         var matches: [SelectorRule] = []
+        var filter: AncestorFilter?
         buckets.forEachCandidate(for: node) { rule in
+            if !rule.selector.ancestorKeys.isEmpty {
+                let ancestors = filter ?? AncestorFilter(ancestorsOf: node, shadowHost: host)
+                filter = ancestors
+                guard rule.selector.ancestorKeys.allSatisfy(ancestors.mayContain) else { return }
+            }
             if rule.selector.matchesOriginating(node, shadowHost: host, visited: visited) {
                 matches.append(rule)
             }
