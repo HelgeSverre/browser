@@ -100,7 +100,7 @@ extension ScriptBridge {
     private static let cssOMProperties: [(idl: JSString, css: String)] = {
         var installed = cssOMReservedMembers
         var properties: [(idl: JSString, css: String)] = []
-        for name in CSSProperty.allCases.map(\.rawValue) + commonComputedNames.sorted() {
+        for name in CSSProperty.allCases.map(\.rawValue) + CSSResolvedStyle.longhands {
             for idl in cssOMPropertyNames(name) where installed.insert(idl).inserted {
                 properties.append((JSString(idl), name))
             }
@@ -170,6 +170,7 @@ extension ScriptBridge {
                 guard let property = arguments.first else { throw JSError.type("Missing property name") }
                 return .string(binding.remove(property: try context.string(property)))
             }
+            context.installArrayLikeIterator(on: interface.prototype)
             interface.method("item", length: 1) { [weak context] receiver, arguments in
                 guard let context else { return .null }
                 let state = try StyleDeclarationState.from(receiver)
@@ -340,17 +341,6 @@ extension ScriptBridge {
         return object
     }
 }
-
-let cssOMCommonProperties: Set<String> = [
-    "border", "padding", "box-sizing", "writing-mode", "inline-size", "block-size",
-    "background-color", "border-bottom-color", "border-left-color", "border-right-color", "border-top-color",
-    "color", "display", "float", "font-family", "font-size", "font-style", "font-weight", "height",
-    "font-width", "font-stretch", "line-height",
-    "margin-bottom", "margin-left", "margin-right", "margin-top", "opacity", "padding-bottom", "padding-left",
-    "padding-right", "padding-top", "position", "text-wrap-mode", "visibility", "white-space",
-    "white-space-collapse", "white-space-trim", "width", "z-index", "background-image",
-    "image-rendering", "overflow", "overflow-x", "overflow-y", "content-visibility", "transform",
-]
 
 func cssOMPropertyNames(_ name: String) -> [String] {
     if name == "float" { return [name, "cssFloat"] }

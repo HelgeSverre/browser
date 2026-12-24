@@ -1,3 +1,4 @@
+import CSS
 import DOM
 import Foundation
 import Graphics
@@ -114,8 +115,24 @@ final class ClientGeometry {
         currentLayout()?.resizeBoxes(for: targets) ?? [:]
     }
 
-    func generatedSize(for node: Node, pseudoElement: String) -> CGSize? {
-        currentLayout()?.generatedSize(for: node, pseudoElement: pseudoElement)
+    /// The used values of an element's box, or of its generated box.
+    func usedBox(for node: Node, pseudoElement: String?) -> CSSUsedBox? {
+        if let pseudoElement {
+            return currentLayout()?.generatedBox(for: node, pseudoElement: pseudoElement)
+        }
+        guard let client = box(for: node), var used = client.used else { return nil }
+        if client.isAbsolutelyPositioned,
+            let container = client.offsetParent.flatMap({ box(for: $0)?.size }) ?? viewport?.size
+        {
+            let (left, top) = (client.offset.x - used.margin.left, client.offset.y - used.margin.top)
+            used.inset = (
+                top: top,
+                right: container.width - client.offset.x - used.borderSize.width - used.margin.right,
+                bottom: container.height - client.offset.y - used.borderSize.height - used.margin.bottom,
+                left: left
+            )
+        }
+        return used
     }
 
     func svgBoundingBox(of node: Node) -> CGRect? {

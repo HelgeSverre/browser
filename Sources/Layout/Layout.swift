@@ -101,12 +101,12 @@ public final class LayoutEngine {
 
     /// CSSOM resolves a generated box's physical dimensions before transforms.
     /// Its parent in the box tree can differ from its originating element.
-    package func generatedSize(for node: Node, pseudoElement: String) -> CGSize? {
+    package func generatedBox(for node: Node, pseudoElement: String) -> CSSUsedBox? {
         var pending = [root]
         while let box = pending.popLast() {
             if box.pseudoElement == pseudoElement, box.node.parent === node {
                 guard !box.isInlineContainer, box.display != "contents" else { return nil }
-                return box["box-sizing"] == "border-box" ? box.frame.size : box.contentBox(in: box.frame).size
+                return box.used
             }
             if !box.isGenerated { pending.append(contentsOf: box.children) }
         }
@@ -692,6 +692,17 @@ public final class LayoutEngine {
     ) -> LayoutResult {
         LayoutEngine(document, css: css, viewport: viewport, images: images, fonts: fonts, scale: scale)
             .paint(scroll: scroll)
+    }
+}
+
+extension Box {
+    var used: CSSUsedBox {
+        var used = CSSUsedBox()
+        used.size = self["box-sizing"] == "border-box" ? frame.size : contentBox(in: frame).size
+        used.borderSize = frame.size
+        used.margin = (margin.top, margin.right, margin.bottom, margin.left)
+        used.padding = (padding.top, padding.right, padding.bottom, padding.left)
+        return used
     }
 }
 
