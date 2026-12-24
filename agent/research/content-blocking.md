@@ -398,7 +398,7 @@ There are no lists until the first download finishes. Do not hold up browsing fo
 | uBlock privacy, badware, unbreak, quick fixes | Same folder: `privacy`, `badware`, `unbreak`, `quick-fixes` | On |
 | Peter Lowe | `https://pgl.yoyo.org/adservers/serverlist.php?hostformat=hosts&showintro=1&mimetype=plaintext` | Off |
 | EasyList Cookie | `https://secure.fanboy.co.nz/fanboy-cookiemonster.txt` | Off |
-| Nordic | [DandelionSprout/adfilt](https://github.com/DandelionSprout/adfilt) | Offer when a preferred language is Nordic |
+| Nordic | [DandelionSprout/adfilt](https://github.com/DandelionSprout/adfilt) | On when a preferred language is one it covers |
 
 The unbreak list repairs sites that the other uBlock lists break, so enable them together. They rely on stand-ins, so do not suggest them before phase 1 has those. The catalogue is data in the Browser target. Users can add any HTTPS address.
 
