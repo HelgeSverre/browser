@@ -34,7 +34,8 @@ package final class BlobURLStore: Sendable {
             self.partition = partition
         }
 
-        package func worker() -> Environment {
+        /// Shares the URLs of the partition. Closing it removes only the URLs it created.
+        package func peer() -> Environment {
             Environment(store: store, partition: partition)
         }
 

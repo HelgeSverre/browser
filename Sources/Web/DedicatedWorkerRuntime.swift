@@ -16,7 +16,8 @@ package enum DedicatedWorkerTaskResult: Sendable, Equatable {
 
 package enum DedicatedWorkerEvent: Sendable, Equatable {
     case message(JSStructuredClone)
-    case startupError
+    /// The script did not load or parse. The page sees a plain event, the console the reason.
+    case startupError(String)
     case scriptError(ScriptErrorInfo)
 }
 

@@ -495,6 +495,9 @@ public final class JSContext {
         try performMicrotaskCheckpoint { _ in }
     }
 
+    /// Promise jobs wait for a checkpoint. Script of another realm can queue them here.
+    package var hasQueuedJobs: Bool { interpreter.pendingJobCount > 0 }
+
     /// Consume the source details before another job can replace them.
     package func performMicrotaskCheckpoint(onUncaught: (JSError) -> Void) throws -> JSJobCheckpoint {
         try requireLive()

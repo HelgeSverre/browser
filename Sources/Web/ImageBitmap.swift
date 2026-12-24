@@ -288,7 +288,7 @@ enum ImageBitmap {
         guard case .object(let object) = value else {
             throw JSError.type("Unsupported ImageBitmap source")
         }
-        if let blob = object.hostState as? ScriptBlob {
+        if let blob = object.resolvingView.hostState as? ScriptBlob {
             let image = try decodeBlob(blob, applyEXIF: options.orientation != .none)
             return (image, true)
         }

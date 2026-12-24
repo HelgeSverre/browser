@@ -56,7 +56,7 @@ final class ScriptBlob: JSImmutableClone {
 
         init(_ value: JSValue, in context: JSContext) throws {
             if case .object(let object) = value {
-                if let blob = object.hostState as? ScriptBlob {
+                if let blob = object.resolvingView.hostState as? ScriptBlob {
                     self = .blob(blob)
                     return
                 }
@@ -169,7 +169,8 @@ final class ScriptBlob: JSImmutableClone {
     }
 
     static func require(_ receiver: JSValue) throws -> ScriptBlob {
-        guard case .object(let object) = receiver, let blob = object.hostState as? ScriptBlob else {
+        guard case .object(let object) = receiver, let blob = object.resolvingView.hostState as? ScriptBlob
+        else {
             throw JSError.type("Expected a Blob")
         }
         return blob

@@ -641,6 +641,8 @@ final class ScriptBridge {
             pendingScrollEnds.removeAll()
         }
         var deadline = timers.nextDeadline
+        // A task of another frame can settle a promise of this one.
+        if !context.isExecuting, context.hasQueuedJobs { return now }
         if readyLoad != nil || screen.hasChanges { return now }
         if let scrollDeadline { deadline = min(deadline ?? scrollDeadline, scrollDeadline) }
         if let scrollEndDeadline { deadline = min(deadline ?? scrollEndDeadline, scrollEndDeadline) }
@@ -681,6 +683,8 @@ final class ScriptBridge {
     {
         let giveOthersTurn = lastTaskWasMedia
         lastTaskWasMedia = false
+        // The checkpoint after this task runs them.
+        if context.hasQueuedJobs { return }
         if let load = readyLoad {
             pendingLoad = nil
             try load()

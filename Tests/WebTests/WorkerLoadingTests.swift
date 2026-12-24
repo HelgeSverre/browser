@@ -209,6 +209,48 @@ struct WorkerLoadingTests {
         try await drain(page, until: keyword == "'unsafe-eval'" ? "6" : "EvalError")
     }
 
+    @Test func framesShareBlobURLsAndStartEachOthersRequests() async throws {
+        let page = try await load(
+            """
+            const code = "postMessage('ran')";
+            const run = (W, url) => new Promise(done => {
+              const worker = new W(url);
+              worker.onmessage = e => done(e.data);
+              worker.onerror = () => done("failed");
+            });
+            onload = async () => {
+              const url = URL.createObjectURL(new Blob([code]));
+              const other = document.body.appendChild(document.createElement("iframe"));
+              document.body.appendChild(document.createElement("iframe")).remove();
+              await new Promise(done => setTimeout(done));
+              const w = other.contentWindow;
+              document.title = [
+                await run(Worker, url),
+                await run(w.Worker, url),
+                await run(Worker, URL.createObjectURL(new w.Blob([code]))),
+                await run(Worker, w.URL.createObjectURL(new Blob([code]))),
+                (await (await w.fetch(url)).text()) === code,
+                await new Promise(done => w.setTimeout(done, 0, "resumed"))
+              ].join();
+            };
+            """
+        )
+        try await drain(page, until: "ran,ran,ran,ran,true,resumed")
+    }
+
+    @Test func consoleExplainsWhyAWorkerDidNotStart() async throws {
+        let page = try await load(
+            """
+            const worker = new Worker(URL.createObjectURL(new Blob(["0"])));
+            worker.onerror = e => document.title = e.type;
+            """,
+            policy: ["worker-src 'none'"]
+        )
+        defer { page.close() }
+        try await waitForTitle(page, "error")
+        #expect(page.console.snapshot.contains { $0.text.contains("worker did not start: policyRejected") })
+    }
+
     @Test func blobWorkerChecksTypeAndLifetimeBeforeExecution() async throws {
         let page = try await load(
             """

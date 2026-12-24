@@ -117,3 +117,8 @@ extension JSContext {
         return view
     }
 }
+
+extension JSObject {
+    /// The object of another realm that this one stands for, or the object itself.
+    package var resolvingView: JSObject { proxy?.viewed ?? self }
+}
