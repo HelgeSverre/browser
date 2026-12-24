@@ -155,6 +155,101 @@ struct ResourceLoadingTests {
         #expect(page.diagnostics == [.scriptPolicyRejected, .resourceLoadFailure])
     }
 
+    /// Logs events at script elements, in order, to the title.
+    private static let scriptEventLog = """
+        <title></title><script>
+        const log = text => document.title += '/' + text;
+        const seen = event => log(
+          event.target.id + ':' + event.type + (event.bubbles || document.currentScript ? '?' : '')
+        );
+        document.addEventListener('DOMContentLoaded', () => log('ready'));
+        window.onload = () => log('complete');
+        </script>
+        """
+
+    @Test(
+        "A parser-inserted script fires its event after it runs and before the next script",
+        arguments: [
+            "", "defer", "async", "type=module", "type=module async",
+        ]
+    )
+    func parserScriptEvents(attributes: String) async throws {
+        let session = moduleSession()
+        let scripts = [("a", "logs"), ("b", "missing"), ("c", "throw"), ("d", "invalid")].map { id, name in
+            "<script id=\(id) \(attributes) src=/\(name).js onload=seen(event) onerror=seen(event)></script>"
+        }
+        let page = Page(
+            html: Self.scriptEventLog + scripts.joined(),
+            url: URL(string: "https://example.test/")!
+        )
+        try await page.prepare(session: session)
+        let events = "/run/settled/a:load/b:error/c:load/d:load"
+        // An async script may run before or after the document is ready.
+        if attributes.contains("async") {
+            #expect(page.title.replacing("/ready", with: "") == events + "/complete")
+        } else {
+            #expect(page.title == events + "/ready/complete")
+        }
+        #expect(
+            Set(page.diagnostics) == [.resourceLoadFailure, .scriptRuntimeFailure, .scriptSyntaxFailure]
+        )
+    }
+
+    @Test("Only a script that could not be fetched fires an error, and only an external one fires load")
+    func moduleGraphAndInlineScriptEvents() async throws {
+        let session = moduleSession()
+        let page = Page(
+            html: Self.scriptEventLog + """
+                <script nonce=n id=classic onload=seen(event) onerror=seen(event)>1</script>
+                <script nonce=n id=module type=module onload=seen(event) onerror=seen(event)>1</script>
+                <script nonce=n id=bare type=module onload=seen(event) onerror=seen(event)>import 'x'</script>
+                <script nonce=n id=missing type=module onload=seen(event) onerror=seen(event)>
+                import './missing.js'</script>
+                <script id=nested type=module src=/fails.js onload=seen(event) onerror=seen(event)></script>
+                <script id=specifier type=module src=/bare.js onload=seen(event) onerror=seen(event)></script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        try await page.prepare(session: session)
+        #expect(page.title == "/missing:error/nested:error/specifier:load/ready/complete")
+    }
+
+    @Test func rejectedInlineScriptsFireNoEvents() async throws {
+        let page = Page(
+            html: Self.scriptEventLog.replacing("<script>", with: "<script nonce=n>") + """
+                <script id=classic>1</script><script id=module type=module>1</script>
+                <script nonce=n>
+                for (const id of ['classic', 'module']) document.getElementById(id).onerror = seen;
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        try await page.prepare(session: BrowserSession(), policyHeaders: ["script-src 'nonce-n'"])
+        #expect(page.title == "/ready/complete")
+        #expect(page.diagnostics == [.scriptPolicyRejected])
+    }
+
+    @Test("A source that is never fetched fires its error from a later task")
+    func unusableParserScriptSources() async throws {
+        let session = moduleSession()
+        let page = Page(
+            html: Self.scriptEventLog + """
+                <script id=empty src></script><script id=url src="https://["></script>
+                <script id=module type=module src></script><script id=map type=importmap src=/active.js></script>
+                <script>for (const script of document.querySelectorAll('[src]')) script.onerror = seen;</script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(
+            Set(page.title.split(separator: "/"))
+                == ["empty:error", "url:error", "module:error", "map:error", "ready", "complete"]
+        )
+        #expect(page.title.hasSuffix("complete"))
+        #expect(ModuleLoadingProtocol.paths.isEmpty)
+    }
+
     @Test func emptyScriptSourcesDoNotPreventLaterScriptsFromLoading() async throws {
         let session = moduleSession()
         let page = Page(
@@ -2369,6 +2464,13 @@ private final class ModuleLoadingProtocol: URLProtocol, @unchecked Sendable {
                     200, ["Content-Type": "text/javascript"],
                     "import * as leaf from './shared.js'; export { leaf }"
                 )
+            case "/logs.js":
+                (
+                    200, ["Content-Type": "text/javascript"],
+                    "log('run'); Promise.resolve().then(() => log('settled'))"
+                )
+            case "/invalid.js": (200, ["Content-Type": "text/javascript"], "let = ;")
+            case "/bare.js": (200, ["Content-Type": "text/javascript"], "import 'x'")
             case "/throw.js": (200, ["Content-Type": "text/javascript"], "throw { name: 'custom' }")
             case "/wildcard.js":
                 (200, ["Content-Type": "text/javascript", "Access-Control-Allow-Origin": "*"], "")

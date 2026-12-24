@@ -1514,6 +1514,17 @@ public final class Page {
                     break
                 }
                 guard let bridge, var script = node.prepareScript(in: document, parser: true) else { break }
+                if !script.canFetch(from: linkBaseURL) {
+                    // Preparation fails without a fetch and leaves the error event to a later task.
+                    bridge.loader.enqueue(
+                        script,
+                        element: node,
+                        address: "",
+                        base: url,
+                        policy: bridge.policy
+                    )
+                    break
+                }
                 if case .importMap = script.kind {
                     bridge.processImportMap(script)
                     break
@@ -3193,8 +3204,8 @@ public final class Page {
         if case .module(let credentials) = script.kind, let entry = script.moduleEntry {
             try await executeModule(
                 entry,
-                integrity: script.integrity,
-                nonce: script.nonce,
+                of: script,
+                at: node,
                 credentials: credentials,
                 using: bridge,
                 policy: policy,
@@ -3229,6 +3240,11 @@ public final class Page {
             } catch {
                 try Task.checkCancellation()
                 recordScriptLoadFailure(error)
+                try await runTask(using: bridge, session: resources.session) {
+                    try withInsertionPoint(insertion, of: bridge) {
+                        try node.dispatchEvent(DOMEvent(type: "error"))
+                    }
+                }
                 return
             }
         case .inline(let text):
@@ -3248,61 +3264,85 @@ public final class Page {
                 JSSourcePosition(address: url.absoluteString, line: $0.line, column: $0.column)
             }
         }
-        try await runTask(using: bridge, session: resources.session, currentScript: node) {
-            bridge.parserInsertion = insertion
-            defer {
-                insertion?.write("", final: true)
-                bridge.parserInsertion = nil
+        try await runTask(using: bridge, session: resources.session) {
+            try withInsertionPoint(insertion, of: bridge) {
+                bridge.runWithCheckpoint(at: node) {
+                    performScriptOperation {
+                        try bridge.evaluate(source, sourceName: sourceName, sourceStart: start)
+                    }
+                }
+                if script.isExternal { try node.dispatchEvent(DOMEvent(type: "load")) }
             }
-            try bridge.evaluate(source, sourceName: sourceName, sourceStart: start)
         }
+    }
+
+    /// A blocking script and its load or error event share one insertion point.
+    private func withInsertionPoint(
+        _ insertion: ParserInsertion?,
+        of bridge: ScriptBridge,
+        _ operation: () throws -> Void
+    ) rethrows {
+        bridge.parserInsertion = insertion
+        defer {
+            insertion?.write("", final: true)
+            bridge.parserInsertion = nil
+        }
+        try operation()
     }
 
     private func executeModule(
         _ prepared: Result<String, Error>,
-        integrity: String,
-        nonce: String?,
+        of script: DocumentScript,
+        at node: Node,
         credentials: ScriptCredentials,
         using bridge: ScriptBridge,
         policy: ScriptPolicy,
         resources: inout Resources
     ) async throws {
         let moduleLoader = bridge.modules
+        var event = script.isExternal ? "load" : nil
+        var entry: String?
         do {
-            let entry = try prepared.get()
+            let identity = try prepared.get()
             try await moduleLoader.prepareDependencies(
-                of: entry,
-                integrity: integrity,
-                nonce: nonce,
+                of: identity,
+                integrity: script.integrity,
+                nonce: script.nonce,
                 credentials: credentials,
                 policy: policy,
                 resources: &resources
             )
-            try await runTask(using: bridge, session: resources.session) {
-                try moduleLoader.evaluate(entry)
-            }
-        } catch BrowserSessionError.policyRejected, BrowserSessionError.corsRejected {
-            record(.scriptPolicyRejected)
-        } catch is CancellationError {
-            throw CancellationError()
+            entry = identity
         } catch {
-            if recordScriptSyntaxOrBudgetFailure(error) { return }
+            if error is CancellationError { throw error }
             try Task.checkCancellation()
-            record(.resourceLoadFailure)
+            if !recordScriptSyntaxOrBudgetFailure(error) { recordScriptLoadFailure(error) }
+            // A module that cannot be parsed or resolved still counts as loaded. Policy
+            // stops an inline module during preparation, which fires nothing.
+            let isLoaded = error is JSSyntaxDiagnostic || error is JSError
+            if !isLoaded, script.isExternal || (try? prepared.get()) != nil { event = "error" }
+        }
+        guard entry != nil || event != nil else { return }
+        try await runTask(using: bridge, session: resources.session) {
+            if let entry {
+                bridge.runWithCheckpoint(at: nil) {
+                    performScriptOperation { try moduleLoader.evaluate(entry) }
+                }
+            }
+            if let event { try node.dispatchEvent(DOMEvent(type: event)) }
         }
     }
 
     func runTask(
         using bridge: ScriptBridge?,
         session: BrowserSession,
-        currentScript: Node? = nil,
         _ operation: () throws -> Void
     ) async throws {
         try Task.checkCancellation()
         guard let bridge else { return try operation() }
         let cookies = await session.cookieView(for: url)
         try Task.checkCancellation()
-        let writes = performTask(using: bridge, cookies: cookies, currentScript: currentScript, operation)
+        let writes = performTask(using: bridge, cookies: cookies, operation)
         try await commit(writes, using: bridge, session: session)
     }
 
@@ -3353,7 +3393,6 @@ public final class Page {
     func performTask(
         using bridge: ScriptBridge,
         cookies: CookieView?,
-        currentScript: Node? = nil,
         _ operation: () throws -> Void
     ) -> [ScriptCookieWrite] {
         bridge.cookies = cookies
@@ -3362,7 +3401,7 @@ public final class Page {
             bridge.writes.removeAll()
         }
         withScriptCancellation(using: bridge) {
-            bridge.runWithCheckpoint(at: currentScript) { performScriptOperation(operation) }
+            bridge.runWithCheckpoint(at: nil) { performScriptOperation(operation) }
         }
         if bridge.styleAttributesChanged && !bridge.needsLayout { interaction.focus.reconcile() }
         if bridge.needsLayout { interaction.reconcile() }
