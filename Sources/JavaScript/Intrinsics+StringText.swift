@@ -123,11 +123,8 @@ extension JSInterpreter {
         }
         method(stringPrototype, "localeCompare", 1) { interpreter, this, arguments, _ in
             let text = try interpreter.thisString(this, "String.prototype.localeCompare")
-            let other = try interpreter.toString(arguments.at(0))
-            // Without locale data the order is that of the root collation, in which canonically
-            // equivalent strings are equal.
-            let order = text.text.compare(other, options: [], range: nil, locale: Locale(identifier: ""))
-            return .number(Double(order.rawValue))
+            let other = try interpreter.toJSString(arguments.at(0))
+            return .number(try interpreter.localeCompare(text, other, arguments.at(1), arguments.at(2)))
         }
         // Locale-specific case mappings need locale data, so these use the root mappings.
         for (name, isLower) in [

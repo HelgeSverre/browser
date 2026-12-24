@@ -180,6 +180,8 @@ final class JSInterpreter {
     let typedArrayPrototype: JSObject
     var typedArrayIntrinsics: [JSTypedElementKind: (prototype: JSObject, constructor: JSObject)] = [:]
     let dataViewPrototype: JSObject
+    /// The collator of `localeCompare` calls that name no locale.
+    var defaultCollator: JSCollator?
     var mapPrototype: JSObject?
     var setPrototype: JSObject?
     let symbols = JSWellKnownSymbols.shared
