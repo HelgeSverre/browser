@@ -1811,10 +1811,11 @@ final class Engine {
 
     private func buildGenerated(_ pseudoElement: String, for node: Node, parent: Box) -> Box? {
         guard let rules = sheet.matchGeneratedContent(node, pseudoElement: pseudoElement) else { return nil }
-        let style = cascadedStyle(for: node, parent: parent, rules: rules)
-        guard let content = generatedText(style["content"], on: node) else {
+        let cascaded = cascadedStyle(for: node, parent: parent, rules: rules)
+        guard let content = generatedText(cascaded["content"], on: node) else {
             return nil
         }
+        let style = resolvedFontSize(in: cascaded, parent: parent)
         let generated = Node(tag: "#generated")
         // The pseudo box is never inserted into `node.children`. Its private
         // parent link lets existing inline interaction lookup reach the
@@ -1828,7 +1829,7 @@ final class Engine {
             isGenerated: true,
             pseudoElement: pseudoElement
         )
-        box.hasViewportTypography = hasViewportTypography(style)
+        box.hasViewportTypography = hasViewportTypography(cascaded)
         if !content.isEmpty {
             let text = Node(tag: "#text", data: content)
             text.parent = generated
@@ -2002,7 +2003,7 @@ final class Engine {
             if update.attributesChanged, !box.hasViewportTypography, hasViewportTypography(cascaded) {
                 return false
             }
-            let updated = box.isGenerated ? cascaded : resolvedFontSize(in: cascaded, parent: parent)
+            let updated = resolvedFontSize(in: cascaded, parent: parent)
             if updated != box.cascadedStyle {
                 styleChanged = true
                 let changed = updated.changedNames(from: box.cascadedStyle)
