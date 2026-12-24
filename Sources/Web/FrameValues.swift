@@ -1,24 +1,26 @@
 import DOM
+import Foundation
 import JavaScript
 
 /// Keeps the document of a removed frame alive for the scripts that still refer to it.
 /// Every view of a realm shares one hold, so losing the last view releases the document.
-final class RealmHold {
+final class RealmHold: JSReferenceHolder {
     var page: Page?
+
+    func visitReferences(_ graph: inout JSReferenceGraph) {}
 }
 
 /// A view belongs to one document, even when its WindowProxy survives a navigation.
 private final class FrameObject {
     weak var owner: ScriptBridge?
     weak var local: ScriptBridge?
-    let value: JSObject
-    private let hold: RealmHold
+    let reference: JSForeignReference
+    var value: JSObject? { reference.object }
 
     init(_ value: JSObject, in owner: ScriptBridge, viewedBy local: ScriptBridge) {
         self.owner = owner
         self.local = local
-        self.value = value
-        hold = owner.shareHold()
+        reference = JSForeignReference(object: value, hold: owner.shareHold())
     }
 
     func realms() throws -> (local: ScriptBridge, owner: ScriptBridge) {
@@ -32,8 +34,10 @@ extension ScriptTrustedTypes {
     /// Only the browser’s same-origin forwarding wrapper can carry a foreign
     /// brand. Recheck the owning document just as a property read would.
     static func unwrapFrameValue(_ object: JSObject, as kind: Kind) -> String? {
-        guard let view = object.hostState as? FrameObject, let realms = try? view.realms() else { return nil }
-        return realms.owner.trustedTypes.unwrap(.object(view.value), as: kind)
+        guard let view = object.hostState as? FrameObject, let value = view.value,
+            let realms = try? view.realms()
+        else { return nil }
+        return realms.owner.trustedTypes.unwrap(.object(value), as: kind)
     }
 }
 
@@ -43,6 +47,18 @@ extension ScriptBridge {
         let hold = RealmHold()
         self.hold = hold
         return hold
+    }
+
+    func heldRealms() -> [JSHeldRealm] {
+        guard let page = frames?.page, page.windowRealm === self else { return [] }
+        return autoreleasepool {
+            page.detachedFrames.allObjects.compactMap { frame in
+                guard let realm = frame.windowRealm, realm.isDetached, let hold = realm.hold else {
+                    return nil
+                }
+                return JSHeldRealm(context: realm.context, hold: hold) { frame.close() }
+            }
+        }
     }
 
     /// Whether scripts here can use the objects of another realm. The two belong to one frame
@@ -87,8 +103,8 @@ extension ScriptBridge {
         where source.windowViews.object(forKey: window)?.object === object {
             return try proxy(for: window)
         }
-        if let view = object.hostState as? FrameObject, let owner = view.owner {
-            return try importValue(.object(view.value), from: owner)
+        if let view = object.hostState as? FrameObject, let owner = view.owner, let value = view.value {
+            return try importValue(.object(value), from: owner)
         }
         if let node = object.hostState as? Node {
             if node === source.document, let page = source.frames?.page {
@@ -108,7 +124,7 @@ extension ScriptBridge {
         if let cached = frameObjects.object(forKey: object) { return cached }
         let view = FrameObject(object, in: source, viewedBy: self)
         let proxy = try context.makeRealmProxy(
-            for: object,
+            for: view.reference,
             access: { try view.realms().owner.context },
             toLocal: { value in
                 let (local, owner) = try view.realms()

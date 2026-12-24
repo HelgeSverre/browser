@@ -25,7 +25,10 @@ final class WindowProxy {
     private weak var target: WindowIdentity?
     private(set) weak var object: JSObject?
     /// Set once the frame is gone, when its last same-origin document stays readable.
-    var hold: RealmHold?
+    var hold: RealmHold? {
+        get { object?.foreignReference?.hold as? RealmHold }
+        set { object?.foreignReference = newValue.map { JSForeignReference(hold: $0) } }
+    }
     private weak var lastDocument: WindowDocument?
     private var exceptions: JSHostExceptionType?
     private weak var fetchDocument: WindowDocument?

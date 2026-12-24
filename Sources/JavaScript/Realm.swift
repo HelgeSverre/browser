@@ -63,8 +63,8 @@ final class JSRealm {
     private var finalizationRegistryCompactionThreshold = 64
     private var allocationsSinceCollection = 0
     private var collectionInterval = JSRealm.minimumCollectionInterval
-    private var collecting = false
-    private(set) var needsIdleCollection = false
+    private(set) var collecting = false
+    fileprivate(set) var needsIdleCollection = false
 
     /// Whether enough has been allocated since the last cycle pass to justify another.
     var isDueForCollection: Bool { allocationsSinceCollection >= collectionInterval }
@@ -187,50 +187,105 @@ final class JSRealm {
     @discardableResult
     func collectCycles(in interpreter: JSInterpreter, cache: (any JSHostObjectCache)?) -> JSCycleCollection {
         guard !collecting else { return JSCycleCollection(examined: 0, reclaimed: 0) }
-        collecting = true
-        defer { collecting = false }
-        // An in-script pass preserves the host's caches and the turn's kept
-        // objects. Revisit those roots at the usual outermost boundary.
-        needsIdleCollection = interpreter.activations > 0
-        // A string that is still indexed is transcoded again, and any other one is let go.
-        interpreter.codeUnits.removeAll()
-        flushRecent()
-        objects.compact()
-        scopes.compact()
-        var savedObjects: [JSObject] = []
-        var savedScopes: [JSScope] = []
-        swap(&objects.entries, &savedObjects)
-        swap(&scopes.entries, &savedScopes)
-        let roots = interpreter.permanentObjects
-        var graph = JSReferenceGraph(
-            registeredCount: savedObjects.count + savedScopes.count + roots.count + 2
-        )
-        for object in roots { graph.enroll(object) }
-        graph.enroll(interpreter.globalObjectScope)
-        graph.enroll(interpreter.globalScope)
-        let objectsStart = graph.holderCount
-        for object in savedObjects { graph.enroll(object) }
-        let scopesStart = graph.holderCount
-        for scope in savedScopes { graph.enroll(scope) }
-        let scopesEnd = graph.holderCount
-        // Drop local strong references so `graph.holders` holds the sole tracked
-        // retain matching the calibration holder during reachability analysis.
-        savedObjects.removeAll(keepingCapacity: true)
-        savedScopes.removeAll(keepingCapacity: true)
-        let outcome = graph.releaseUnreachable(
-            cache: cache,
-            objectRange: objectsStart..<scopesStart,
-            scopeRange: scopesStart..<scopesEnd,
-            survivingObjects: &savedObjects,
-            survivingScopes: &savedScopes
-        )
-        swap(&objects.entries, &savedObjects)
-        swap(&scopes.entries, &savedScopes)
-        objects.updateCompactionThreshold()
-        scopes.updateCompactionThreshold()
-        allocationsSinceCollection = 0
+        var parts = [CollectedRealm(interpreter: interpreter, cache: cache)]
+        for held in cache?.heldRealms() ?? [] where held.context.canCollectCycles {
+            parts.append(
+                CollectedRealm(
+                    interpreter: held.context.interpreter,
+                    cache: held.context.hostObjectCache,
+                    held: held
+                )
+            )
+        }
+        for part in parts { part.realm.collecting = true }
+        defer { for part in parts { part.realm.collecting = false } }
+        for index in parts.indices { parts[index].takeRegistered() }
+        var graph = JSReferenceGraph(registeredCount: parts.reduce(0) { $0 + $1.count })
+        for index in parts.indices { parts[index].enroll(in: &graph) }
+        let regions = parts.map { part in
+            JSReferenceGraph.Region(
+                holders: part.range,
+                cache: part.cache,
+                hold: part.held?.hold.flatMap { graph.enroll(hold: $0) }
+            )
+        }
+        let (outcome, reachable) = graph.releaseUnreachable(in: regions)
+        for (index, region) in regions.enumerated() {
+            let isOpen = region.hold.map { reachable?[$0] ?? true } ?? true
+            parts[index].restore(from: graph, reachable: isOpen ? reachable : nil)
+            if !isOpen { parts[index].held?.close() }
+        }
         collectionInterval = max(JSRealm.minimumCollectionInterval, outcome.examined - outcome.reclaimed)
         return outcome
+    }
+
+    /// Counts the objects of a realm that this one now keeps alive as its own allocations.
+    func countAllocations(of other: JSRealm) {
+        allocationsSinceCollection += other.objects.entries.count + other.scopes.entries.count
+    }
+
+    /// One realm's share of a cycle pass.
+    private struct CollectedRealm {
+        let interpreter: JSInterpreter
+        let cache: (any JSHostObjectCache)?
+        var held: JSHeldRealm?
+        private var objects: [JSObject] = []
+        private var scopes: [JSScope] = []
+        private var objectRange = 0..<0
+        private(set) var range = 0..<0
+
+        init(interpreter: JSInterpreter, cache: (any JSHostObjectCache)?, held: JSHeldRealm? = nil) {
+            self.interpreter = interpreter
+            self.cache = cache
+            self.held = held
+        }
+
+        var realm: JSRealm { interpreter.realm }
+        /// The registered holders and the roots of the interpreter.
+        var count: Int { objects.count + scopes.count + 32 }
+
+        mutating func takeRegistered() {
+            // An in-script pass preserves the host's caches and the turn's kept
+            // objects. Revisit those roots at the usual outermost boundary.
+            realm.needsIdleCollection = interpreter.activations > 0
+            // A string that is still indexed is transcoded again, and any other one is let go.
+            interpreter.codeUnits.removeAll()
+            realm.flushRecent()
+            realm.objects.compact()
+            realm.scopes.compact()
+            swap(&realm.objects.entries, &objects)
+            swap(&realm.scopes.entries, &scopes)
+        }
+
+        mutating func enroll(in graph: inout JSReferenceGraph) {
+            let start = graph.holderCount
+            for object in interpreter.permanentObjects { graph.enroll(object) }
+            graph.enroll(interpreter.globalObjectScope)
+            graph.enroll(interpreter.globalScope)
+            let firstObject = graph.holderCount
+            for object in objects { graph.enroll(object) }
+            objectRange = firstObject..<graph.holderCount
+            for scope in scopes { graph.enroll(scope) }
+            range = start..<graph.holderCount
+            // Drop local strong references so `graph.holders` holds the sole tracked
+            // retain matching the calibration holder during reachability analysis.
+            objects.removeAll(keepingCapacity: true)
+            scopes.removeAll(keepingCapacity: true)
+        }
+
+        mutating func restore(from graph: JSReferenceGraph, reachable: [Bool]?) {
+            graph.survivors(in: objectRange, reachable: reachable, into: &objects)
+            graph.survivors(
+                in: objectRange.upperBound..<range.upperBound,
+                reachable: reachable,
+                into: &scopes
+            )
+            swap(&realm.objects.entries, &objects)
+            swap(&realm.scopes.entries, &scopes)
+            realm.objects.updateCompactionThreshold()
+            realm.scopes.updateCompactionThreshold()
+            realm.allocationsSinceCollection = 0
+        }
     }
 
     func releaseReferences() {

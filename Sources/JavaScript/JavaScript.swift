@@ -662,10 +662,18 @@ public final class JSContext {
     /// the interpreter can initiate a pass, without evicting host cache entries.
     @discardableResult
     package func collectCycles() -> JSCycleCollection {
-        guard !invalidated, interpreter.activations == 0 else {
-            return JSCycleCollection(examined: 0, reclaimed: 0)
-        }
+        guard canCollectCycles else { return JSCycleCollection(examined: 0, reclaimed: 0) }
         return interpreter.realm.collectCycles(in: interpreter, cache: hostObjectCache)
+    }
+
+    /// Whether no call into this context is running.
+    var canCollectCycles: Bool {
+        !invalidated && interpreter.activations == 0 && !interpreter.realm.collecting
+    }
+
+    /// Makes the next cycle pass due sooner, because scripts here now keep another realm alive.
+    package func countAllocations(of other: JSContext) {
+        interpreter.realm.countAllocations(of: other.interpreter.realm)
     }
 
     /// Installs an explicit bridge from JavaScript to the embedding application.
