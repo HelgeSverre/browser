@@ -126,6 +126,15 @@ package final class FilterEngine: Sendable {
         return (file.list, file.bytes[start..<(start + Int(reference.length))].trimmed.text)
     }
 
+    /// How many rules every request must try. This sets the least that a request costs.
+    var unindexedCount: Int {
+        [important, blocking, exceptions, modifiers, modifierExceptions].map(\.unindexed.count).reduce(0, +)
+    }
+
+    func unindexedRules() -> [String] {
+        (important.unindexed + blocking.unindexed).map { describe(rules[Int($0)].reference).rule }
+    }
+
     // MARK: Requests
 
     package func decision(for request: FilterRequest) -> FilterDecision {
@@ -332,9 +341,18 @@ struct RequestMatch {
         target = FilterHost(request.bytes[request.hostRange])
         targets = target.numbers(in: names)
         var tokens: [UInt32] = []
-        for token in request.bytes.split(whereSeparator: { !$0.isTokenByte }) {
-            let token = token.fingerprint
-            if !tokens.contains(token) { tokens.append(token) }
+        tokens.reserveCapacity(32)
+        var word = Fingerprint()
+        var isInWord = false
+        for byte in request.bytes + [0] {
+            if byte.isTokenByte {
+                word.add(byte)
+                isInWord = true
+            } else if isInWord {
+                if !tokens.contains(word.value) { tokens.append(word.value) }
+                word = Fingerprint()
+                isInWord = false
+            }
         }
         self.tokens = tokens
     }
@@ -399,6 +417,11 @@ struct PatternMatcher {
             }
             guard retryIndex >= 0, retryPosition < url.count else { return false }
             retryPosition += 1
+            // Most positions fail on the first byte, so pass over them quickly.
+            if retryIndex < pattern.count, pattern[retryIndex] != .character("^") {
+                let first = pattern[retryIndex]
+                while retryPosition < url.count, url[retryPosition] != first { retryPosition += 1 }
+            }
             position = retryPosition
             index = retryIndex
         }

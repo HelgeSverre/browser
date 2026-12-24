@@ -3,36 +3,53 @@
 typealias Bytes = ArraySlice<UInt8>
 
 extension UInt8 {
+    @inline(__always)
     static func character(_ scalar: Unicode.Scalar) -> UInt8 { UInt8(ascii: scalar) }
 
+    @inline(__always)
     var isASCIILetter: Bool { (self | 0x20) >= 0x61 && (self | 0x20) <= 0x7A }
+    @inline(__always)
     var isASCIIDigit: Bool { self >= 0x30 && self <= 0x39 }
+    @inline(__always)
     var isBlank: Bool { self == 0x20 || self == 0x09 }
+    @inline(__always)
     var asciiLowercased: UInt8 { self >= 0x41 && self <= 0x5A ? self | 0x20 : self }
 
-    /// Part of a token, the unit by which rules and addresses are indexed.
-    var isTokenByte: Bool { isASCIILetter || isASCIIDigit || self == .character("%") }
+    /// Part of a token, the unit by which rules and addresses are indexed. `%` is not, so that
+    /// `%2Fpixel` in a nested address has a word of its own.
+    @inline(__always)
+    var isTokenByte: Bool { isASCIILetter || isASCIIDigit }
 
     /// Matches `^` in a pattern.
+    @inline(__always)
     var isSeparator: Bool {
         !(isASCIILetter || isASCIIDigit || self == .character("_") || self == .character("-")
             || self == .character(".") || self == .character("%"))
     }
 
+    @inline(__always)
     var isHostByte: Bool {
         isASCIILetter || isASCIIDigit || self == .character("-") || self == .character(".")
             || self == .character("_")
     }
 }
 
+/// FNV-1a. Distributes short names well and needs no setup.
+struct Fingerprint {
+    private(set) var value: UInt32 = 2_166_136_261
+
+    @inline(__always)
+    mutating func add(_ byte: UInt8) { value = (value ^ UInt32(byte)) &* 16_777_619 }
+}
+
 extension Collection where Element == UInt8 {
     var text: String { String(decoding: self, as: UTF8.self) }
 
-    /// FNV-1a. Distributes short names well and needs no setup.
+    @inline(__always)
     var fingerprint: UInt32 {
-        var hash: UInt32 = 2_166_136_261
-        for byte in self { hash = (hash ^ UInt32(byte)) &* 16_777_619 }
-        return hash
+        var fingerprint = Fingerprint()
+        for byte in self { fingerprint.add(byte) }
+        return fingerprint.value
     }
 
     func starts(withText text: StaticString) -> Bool {

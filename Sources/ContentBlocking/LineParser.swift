@@ -522,13 +522,29 @@ struct LineParser {
         }
     }
 
-    private static let procedural = [
-        ":has-text(", ":matches-attr(", ":matches-css(", ":matches-css-before(", ":matches-css-after(",
-        ":matches-media(", ":matches-path(", ":matches-prop(", ":min-text-length(", ":others(", ":upward(",
-        ":watch-attr(", ":xpath(", ":remove(", ":remove-attr(", ":remove-class(", ":-abp-contains(",
-        ":-abp-properties(", ":contains(", ":nth-ancestor(", ":if(", ":if-not(", ":watch-attrs(",
-        ":shadow(", "[-abp-properties", "[-ext-",
+    /// Pseudo-classes that need more than CSS to evaluate.
+    private static let procedural: Set<String> = [
+        "has-text", "matches-attr", "matches-css", "matches-css-before", "matches-css-after", "matches-media",
+        "matches-path", "matches-prop", "min-text-length", "others", "upward", "watch-attr", "watch-attrs",
+        "xpath", "remove", "remove-attr", "remove-class", "-abp-contains", "-abp-properties", "contains",
+        "nth-ancestor", "if", "if-not", "shadow",
     ]
+
+    private static func isProcedural(_ selector: Bytes) -> Bool {
+        var index = selector.startIndex
+        while index < selector.endIndex {
+            defer { index += 1 }
+            if selector[index] == .character("["), selector[index...].starts(withText: "[-") { return true }
+            guard selector[index] == .character(":") else { continue }
+            let name = selector[(index + 1)...].prefix { $0.isASCIILetter || $0 == .character("-") }
+            if name.endIndex < selector.endIndex, selector[name.endIndex] == .character("("),
+                procedural.contains(name.text)
+            {
+                return true
+            }
+        }
+        return false
+    }
 
     private mutating func parseCosmetic(_ line: Bytes, _ separator: CosmeticSeparator) -> ParsedLine {
         guard !separator.isOtherSyntax else { return .skipped(.otherSyntax) }
@@ -553,35 +569,40 @@ struct LineParser {
         {
             return .cosmetic(rule)
         }
-        var selector = body.text
-        if selector.contains("-abp-has") {
-            selector = selector.replacingOccurrences(of: ":-abp-has(", with: ":has(")
-            for quote in ["\"", "'"] {
-                selector = selector.replacing(
-                    try! Regex(
-                        #"\[-abp-has=\#(quote)([^\#(quote)]*)\#(quote)\]"#,
-                        as: (Substring, Substring).self
-                    )
-                ) { ":has(\($0.output.1))" }
-            }
+        var selector = body
+        if selector.position(of: "-abp-has") != nil { selector = Self.modernized(selector) }
+        guard !Self.isProcedural(selector) else { return .skipped(.procedural) }
+        guard !selector.contains(.character("{")), !selector.contains(.character("}")) else {
+            return .skipped(.invalidSelector)
         }
-        guard !Self.procedural.contains(where: selector.contains) else { return .skipped(.procedural) }
-        guard !selector.contains("{"), !selector.contains("}") else { return .skipped(.invalidSelector) }
-        if let style = selector.range(of: ":style(", options: .backwards) {
-            guard selector.hasSuffix(")"), rule.sites.hasIncluded || rule.isException else {
+        if let style = selector.position(of: ":style(") {
+            guard selector.last == .character(")"), rule.sites.hasIncluded || rule.isException else {
                 return .skipped(.invalidOption("style"))
             }
-            let declarations = selector[style.upperBound...].dropLast()
+            let declarations = selector[(style + 7)...].dropLast().text
             guard Self.isSafe(declarations) else { return .skipped(.unsafeStyle) }
-            rule.action = .style(String(declarations))
-            selector = String(selector[..<style.lowerBound])
+            rule.action = .style(declarations)
+            selector = selector[..<style]
         }
-        rule.selector = Array(selector.utf8)[...]
+        rule.selector = selector
         return selector.isEmpty ? .skipped(.invalidSelector) : .cosmetic(rule)
     }
 
+    /// Adblock Plus had its own spelling of `:has()` before CSS defined one.
+    private static func modernized(_ selector: Bytes) -> Bytes {
+        var text = selector.text.replacingOccurrences(of: ":-abp-has(", with: ":has(")
+        for quote in ["\"", "'"] {
+            text = text.replacingOccurrences(
+                of: "\\[-abp-has=\(quote)([^\(quote)]*)\(quote)\\]",
+                with: ":has($1)",
+                options: .regularExpression
+            )
+        }
+        return Array(text.utf8)[...]
+    }
+
     /// A style that can load a file would let a list track its users.
-    private static func isSafe(_ declarations: Substring) -> Bool {
+    private static func isSafe(_ declarations: String) -> Bool {
         let text = declarations.lowercased()
         return !["url(", "image-set(", "\\", "//", "/*", "src("].contains(where: text.contains)
     }

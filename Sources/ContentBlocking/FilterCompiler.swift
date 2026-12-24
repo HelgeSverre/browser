@@ -21,16 +21,17 @@ struct CompiledRule: Sendable {
     var flags: RuleFlags
 }
 
-/// The parts that few rules have.
-struct RuleOptions: Sendable {
-    var source: HostCheck?
-    var target: HostCheck?
-    var top: HostCheck?
-    var allowedTargets: [UInt32]
-    var methods: [String]
-    var excludedMethods: [String]
-    var expression: NSRegularExpression?
-    var modifier: FilterModifier?
+/// The parts that few rules have. A class, because copying this many arrays for each candidate
+/// costs more than the test itself.
+final class RuleOptions: Sendable {
+    let source: HostCheck?
+    let target: HostCheck?
+    let top: HostCheck?
+    let allowedTargets: [UInt32]
+    let methods: [String]
+    let excludedMethods: [String]
+    let expression: NSRegularExpression?
+    let modifier: FilterModifier?
 
     init?(_ rule: NetworkRule) {
         source = HostCheck(rule.source)
@@ -48,6 +49,8 @@ struct RuleOptions: Sendable {
                 )
             else { return nil }
             self.expression = expression
+        } else {
+            expression = nil
         }
     }
 }

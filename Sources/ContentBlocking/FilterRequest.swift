@@ -65,9 +65,10 @@ struct FilterHost: Sendable {
         // A trailing dot names the same host.
         bytes = host.last == .character(".") ? host.dropLast() : host
         let name = bytes.text
-        let suffix = PublicSuffixRules.publicSuffix(for: name)
-        site = PublicSuffixRules.registrableDomain(for: name) ?? name
-        entity = suffix.flatMap { suffix in
+        let split = PublicSuffixRules.split(name)
+        site = split?.registrableDomain ?? name
+        entity = split.flatMap { split in
+            let suffix = split.publicSuffix
             guard suffix.utf8.count < name.utf8.count else { return nil }
             return (Array(name.utf8.dropLast(suffix.utf8.count)) + [.character("*")])[...]
         }
