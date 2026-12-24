@@ -387,23 +387,27 @@ final class ScriptMediaPresentation: @unchecked Sendable {
 }
 
 extension ScriptBridge {
-    func installVideo(on object: JSObject, node: Node) {
-        object.defineThrowingAccessor(
+    /// Only the video pipeline presents a stream, so `audio` lacks this member.
+    func installSourceObject(on prototype: JSHostInterface) {
+        prototype.accessor(
             "srcObject",
-            getter: { [weak self, weak object] in
-                guard let object else { return .null }
-                return self?.mediaPresentation.sourceObject(for: object) ?? .null
+            get: { [weak self] receiver in
+                _ = try self?.wrappedElement(receiver, as: .webHTMLVideoElement)
+                guard let self, case .object(let object) = receiver else { return .null }
+                return mediaPresentation.sourceObject(for: object)
             },
-            setter: { [weak self, weak object] value in
-                guard let self, let object else { return }
+            set: { [weak self] receiver, value in
+                guard let self else { return }
+                let node = try wrappedElement(receiver, as: .webHTMLVideoElement)
+                guard case .object(let object) = receiver else { return }
                 switch value {
-                case .null:
-                    self.mediaPresentation.detach(node: node, element: object)
+                case .null, .undefined:
+                    mediaPresentation.detach(node: node, element: object)
                 default:
-                    try self.mediaPresentation.bind(node: node, element: object, to: value)
+                    try mediaPresentation.bind(node: node, element: object, to: value)
                 }
-                try self.video.load(self.video.element(for: node), in: self)
-                self.needsLayout = true
+                try video.load(video.element(for: node), in: self)
+                needsLayout = true
             }
         )
     }

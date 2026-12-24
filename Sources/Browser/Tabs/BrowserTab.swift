@@ -537,9 +537,7 @@ final class BrowserTab: Hashable {
     }
 
     func failAutomationNavigation(_ error: Error) {
-        dismissPreview()
-        if page == nil { viewport.resumePageTasks() }
-        fail(error)
+        keepPage(after: error)
         if let current { addressText = shownAddress(for: current) }
     }
 
@@ -552,10 +550,16 @@ final class BrowserTab: Hashable {
 
     /// The response was a file, so the page shown before it stays.
     private func finishNavigation(as download: Download) {
-        dismissPreview()
         downloads.add(download, from: id)
-        load = .idle
+        keepPage()
+    }
+
+    /// The navigation is over and the page shown before it stays: a document, unless an internal
+    /// page is shown. A canceled navigation is no failure. The user may have chosen to stay.
+    private func keepPage(after error: Error? = nil) {
+        dismissPreview()
         if page == nil { viewport.resumePageTasks() }
+        if let error, !(error is CancellationError) { fail(error) } else { load = .idle }
     }
 
     /// Cancel the navigation that is loading and keep the page shown before it.
@@ -657,10 +661,7 @@ final class BrowserTab: Hashable {
                 if addressText == pendingAddress { revertAddress() }
             } catch {
                 guard let self, !Task.isCancelled else { return }
-                dismissPreview()
-                // The page that stays in place is a document unless an internal page is shown.
-                if self.page == nil { viewport.resumePageTasks() }
-                fail(error)
+                keepPage(after: error)
                 switch error {
                 case let change as ServerCertificateChanged: ask(.changedCertificate(change))
                 case let exposure as IdentityWouldBeExposed: ask(.exposedIdentity(exposure))

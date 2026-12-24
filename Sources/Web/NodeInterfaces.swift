@@ -174,6 +174,7 @@ final class NodeInterfaces {
         )
         svg = SVGInterfaces(bridge, inheriting: element)
         mathML = context.installHostInterface("MathMLElement", inheriting: element) {
+            bridge.installGlobalEventHandlers(on: $0, namespace: .mathML)
             bridge.installElementPresentation(on: $0, namespace: .mathML)
             bridge.installDataset(on: $0, namespace: .mathML)
             bridge.installNonce(on: $0, namespace: .mathML)
@@ -216,6 +217,8 @@ final class NodeInterfaces {
                 }
                 switch kind {
                 case .webHTMLAnchorElement: bridge.installAnchorPrototype(interface)
+                case .webHTMLBodyElement, .webHTMLFrameSetElement:
+                    bridge.installWindowEventHandlers(on: interface, kind: kind)
                 case .webHTMLIFrameElement:
                     bridge.installFramePrototype(interface, kind: kind)
                     bridge.installSVGDocumentAccess(on: interface, kind: kind)

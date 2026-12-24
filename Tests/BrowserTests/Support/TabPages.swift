@@ -114,6 +114,16 @@ final class TabPages: URLProtocol, @unchecked Sendable {
                 <style>body{margin:0} iframe{display:block;width:120px;height:60px;border:0}</style>
                 <a href="/behind"><iframe src="https://child.test/docs/start"></iframe></a>
                 """
+            case "/draft":
+                """
+                <title>Draft</title><p>Text</p>
+                <script>
+                  onbeforeunload = () => {
+                    localStorage.asked = Number(localStorage.asked ?? 0) + 1;
+                    return false;
+                  };
+                </script>
+                """
             case "/docs/start":
                 """
                 <base href="guides/">

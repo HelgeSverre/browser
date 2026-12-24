@@ -211,12 +211,13 @@ struct WebGLTypePrototypes {
     let transformFeedback: JSObject
 
     init(in context: JSContext) {
-        buffer = context.installHostInterface("WebGLBuffer")
-        framebuffer = context.installHostInterface("WebGLFramebuffer")
-        program = context.installHostInterface("WebGLProgram")
-        renderbuffer = context.installHostInterface("WebGLRenderbuffer")
-        shader = context.installHostInterface("WebGLShader")
-        texture = context.installHostInterface("WebGLTexture")
+        let object = context.installHostInterface("WebGLObject")
+        buffer = context.installHostInterface("WebGLBuffer", inheriting: object)
+        framebuffer = context.installHostInterface("WebGLFramebuffer", inheriting: object)
+        program = context.installHostInterface("WebGLProgram", inheriting: object)
+        renderbuffer = context.installHostInterface("WebGLRenderbuffer", inheriting: object)
+        shader = context.installHostInterface("WebGLShader", inheriting: object)
+        texture = context.installHostInterface("WebGLTexture", inheriting: object)
         uniformLocation = context.installHostInterface("WebGLUniformLocation")
         activeInfo = context.installHostInterface("WebGLActiveInfo") { info in
             info.getter("name") { .string(try WebGLActiveInfoState.from($0).info.name) }
@@ -234,10 +235,10 @@ struct WebGLTypePrototypes {
                 .number(Double(try WebGLShaderPrecisionFormatState.from($0).format.precision))
             }
         }
-        vertexArrayObject = context.installHostInterface("WebGLVertexArrayObject")
-        query = context.installHostInterface("WebGLQuery")
-        sampler = context.installHostInterface("WebGLSampler")
-        sync = context.installHostInterface("WebGLSync")
-        transformFeedback = context.installHostInterface("WebGLTransformFeedback")
+        vertexArrayObject = context.installHostInterface("WebGLVertexArrayObject", inheriting: object)
+        query = context.installHostInterface("WebGLQuery", inheriting: object)
+        sampler = context.installHostInterface("WebGLSampler", inheriting: object)
+        sync = context.installHostInterface("WebGLSync", inheriting: object)
+        transformFeedback = context.installHostInterface("WebGLTransformFeedback", inheriting: object)
     }
 }

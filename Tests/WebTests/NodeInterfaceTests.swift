@@ -679,6 +679,13 @@ import Web
                     fallback: new CSSVariableReferenceValue("--a"), toMatrix: new CSSScale(1, 1),
                     is2D: new CSSTransformValue([new CSSScale(1, 1)]), angle: new CSSRotate(CSS.deg(1)),
                     matrix: new CSSMatrixComponent(new DOMMatrix()), ax: new CSSSkewX(CSS.deg(1)),
+                    paused: document.createElement("audio"),
+                    srcObject: document.createElement("video"), start: document.createElement("video").buffered,
+                    onsourceopen: new MediaSource(), onaddsourcebuffer: new MediaSource().sourceBuffers,
+                    loaded: new ProgressEvent("x"), state: new PopStateEvent("x"), type: new Event("x"),
+                    persisted: new PageTransitionEvent("x"), violatedDirective: new SecurityPolicyViolationEvent("x"),
+                    returnValue: document.createEvent("BeforeUnloadEvent"), visible: locationbar,
+                    AddSearchProvider: external, currentTime: document.timeline, onpagehide: document.body,
                   };
                   const failures = [];
                   for (const [member, object] of Object.entries(samples)) {

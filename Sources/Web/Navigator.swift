@@ -88,7 +88,7 @@ enum Navigator: String {
                 return try frozen.get()
             }
             // HTML reports online unless the environment is known to be offline.
-            attribute("onLine") { .boolean(!(overrides?.offline ?? false)) }
+            attribute("onLine") { .boolean(overrides?.offline != true && NetworkStatus.shared.isOnline) }
             attribute("hardwareConcurrency") {
                 .number(Double(max(1, ProcessInfo.processInfo.processorCount)))
             }
@@ -289,6 +289,7 @@ enum Navigator: String {
             }
         }
 
+        let positions = GeolocationInterfaces(in: context)
         var geolocationInstance: JSObject!
         _ = context.installHostInterface("Geolocation") { interface in
             let state = GeolocationState()
@@ -322,21 +323,6 @@ enum Navigator: String {
                 return (successCallback, errorCallback)
             }
 
-            func makePosition(_ geo: PageGeolocationOverride, in context: JSContext) throws -> JSObject {
-                let coords = try context.makeObject()
-                coords["latitude"] = .number(geo.latitude)
-                coords["longitude"] = .number(geo.longitude)
-                coords["accuracy"] = .number(geo.accuracy)
-                coords["altitude"] = .null
-                coords["altitudeAccuracy"] = .null
-                coords["heading"] = .null
-                coords["speed"] = .null
-                let position = try context.makeObject()
-                position["coords"] = .object(coords)
-                position["timestamp"] = .number((Date().timeIntervalSince1970 * 1000).rounded())
-                return position
-            }
-
             func makeError(code: UInt16, _ message: String, in context: JSContext) -> JSObject {
                 let error = context.makeHostObject(prototype: errorPrototype)
                 error.hostState = GeolocationPositionErrorState(code: code, message: message)
@@ -366,7 +352,7 @@ enum Navigator: String {
                     }
                     timers.queueTask(for: owner) { context in
                         guard isCurrent() else { return }
-                        let position = try makePosition(geo, in: context)
+                        let position = positions.makePosition(geo, in: context)
                         _ = try context.invoke(success, arguments: [.object(position)])
                     }
                 }

@@ -163,6 +163,29 @@ struct FrameLinkTests {
         #expect(tree(page) == "/[/next /content]")
     }
 
+    @Test(arguments: [("beforeunload", false), ("unload", true)])
+    func aFrameThatItsOwnDocumentRemovesOnLeavingShowsNoOther(event: String, requested: Bool) async throws {
+        let page = try await load(
+            """
+            <iframe src=/content></iframe><script>
+              const frame = document.querySelector("iframe");
+              frame.onload = () => {
+                document.title += "loaded";
+                frame.contentWindow.eval("on\(event) = () => frameElement.remove()");
+              };
+            </script>
+            """
+        )
+        defer { page.close() }
+        let frame = try #require(document("/content", in: page)?.embeddingFrame)
+        #expect(try await click("/content", in: page) == "none")
+        #expect(tree(page) == "/")
+        #expect(frame.page.url.path == "/content")
+        #expect(!frame.isLoading)
+        #expect(FrameLinkPages.requests.withLock { $0.contains { $0.hasPrefix("/next") } } == requested)
+        #expect(page.title == "loaded")
+    }
+
     @Test func aFrameKeepsTheNameItWasCreatedWith() async throws {
         let page = try await load(menu: "")
         defer { page.close() }

@@ -91,12 +91,12 @@ extension ScriptBridge {
         }
     }
 
-    private func view(of framePage: Page?) throws -> JSValue {
+    func view(of framePage: Page?) throws -> JSValue {
         guard let framePage, frames?.resolve(framePage.windowDocument) === framePage else { return .null }
         return try proxy(for: framePage.windowDocument.window)
     }
 
-    private func documentState(_ receiver: JSValue) throws -> DocumentImplementation {
+    func documentState(_ receiver: JSValue) throws -> DocumentImplementation {
         guard case .object(let object) = receiver, case .object(let instance) = implementation[object],
             let state = instance.hostState as? DocumentImplementation
         else { throw JSError.type("Expected a Document") }
@@ -104,7 +104,7 @@ extension ScriptBridge {
     }
 
     /// The realm that runs a document. A document without a window has none.
-    private func realm(of state: DocumentImplementation) -> ScriptBridge? {
+    func realm(of state: DocumentImplementation) -> ScriptBridge? {
         state.document === document ? self : state.framePage?.scripts
     }
 
@@ -178,6 +178,8 @@ extension ScriptBridge {
             ("embeds", { $0.tag == "embed" }),
             ("plugins", { $0.tag == "embed" }),
             ("links", { ($0.tag == "a" || $0.tag == "area") && $0["href"] != nil }),
+            // HTML §16.3.3. Applets no longer exist, so this one stays empty.
+            ("applets", { _ in false }),
             ("anchors", { $0.tag == "a" && $0["name"] != nil }),
         ]
         for (name, matches) in collections {
@@ -201,6 +203,7 @@ extension ScriptBridge {
         installDocumentReflection(on: prototype)
         installDocumentState(on: prototype)
         installDocumentFullscreen(on: prototype)
+        installDocumentMembers(on: prototype)
         prototype.method("hasFocus", length: 0) { [weak self] receiver, _ in
             guard let self else { return .boolean(false) }
             let owner = try wrappedParent(receiver, as: .document)

@@ -1,3 +1,4 @@
+import DOM
 import Foundation
 import JavaScript
 
@@ -37,6 +38,10 @@ final class ReportingQueue {
                 result[name] = value.jsValue
             }
             return result
+        }
+
+        func value(of name: String) -> JSValue? {
+            fields.first { $0.0 == name }?.1.jsValue
         }
 
         static func read(_ receiver: JSValue) throws -> ReportBodyState {
@@ -97,11 +102,22 @@ final class ReportingQueue {
     private let reportBodySlot = JSHostSlot("body")
     private let observerCallbackSlot = JSHostSlot("callback")
     private let reportBodyPrototype: JSObject
+    private let violationBodyPrototype: JSObject
     private let reportPrototype: JSObject
     private var observers: [(object: JSObject, state: Observer)] = []
     private var bufferedReports: [String: [ReportData]] = [:]
     private var insertionOrder: [ReportData] = []
     private var deliveryScheduled = false
+    /// The document whose violations these are, or nil in a worker.
+    weak var document: Node?
+    /// The HTTP status of that document's response.
+    var documentStatus = 0
+
+    /// CSP §5.3, in the order of its interface definition.
+    private static let violationFields = [
+        "documentURL", "referrer", "blockedURL", "effectiveDirective", "originalPolicy", "sourceFile",
+        "sample", "disposition", "statusCode", "lineNumber", "columnNumber",
+    ]
 
     init(context: JSContext, events: EventInterfaces, timers: ScriptTimers) {
         self.context = context
@@ -112,6 +128,19 @@ final class ReportingQueue {
                 let state = try ReportBodyState.read(receiver)
                 guard let context else { return .undefined }
                 return .object(try state.toJSON(in: context))
+            }
+        }
+        violationBodyPrototype = context.installHostInterface(
+            "CSPViolationReportBody",
+            inheriting: reportBodyPrototype
+        ) { interface in
+            for name in Self.violationFields {
+                interface.getter(name) { receiver in
+                    guard let value = try ReportBodyState.read(receiver).value(of: name) else {
+                        throw JSError.type("Expected a CSPViolationReportBody")
+                    }
+                    return value
+                }
             }
         }
         reportPrototype = context.installHostInterface("Report") { [weak context, reportBodySlot] interface in
@@ -261,8 +290,32 @@ final class ReportingQueue {
         disposition: String = "enforce",
         statusCode: Int = 0,
         lineNumber: Int? = nil,
-        columnNumber: Int? = nil
+        columnNumber: Int? = nil,
+        element: Node? = nil
     ) {
+        let documentURL = CSPViolation.stripped(documentURL)
+        let blockedURL = blockedURL.map(CSPViolation.stripped)
+        let sourceFile = sourceFile.map(CSPViolation.stripped)
+        let statusCode = statusCode == 0 ? documentStatus : statusCode
+        let violation = CSPViolation(
+            documentURL: documentURL,
+            referrer: referrer ?? "",
+            blockedURL: blockedURL ?? "",
+            effectiveDirective: effectiveDirective,
+            originalPolicy: originalPolicy,
+            sourceFile: sourceFile ?? "",
+            sample: sample ?? "",
+            disposition: disposition,
+            statusCode: statusCode,
+            lineNumber: lineNumber ?? 0,
+            columnNumber: columnNumber ?? 0
+        )
+        // CSP §5.5. An element outside the document leaves the event to the document itself.
+        timers?.queueTask(for: self) { [weak self, weak element] _ in
+            guard let self, let events else { return }
+            let connected = element.flatMap { $0.root(composed: true) === self.document ? $0 : nil }
+            try events.dispatchViolation(violation, on: connected ?? document)
+        }
         let fields: [(String, FieldValue)] = [
             ("documentURL", .string(documentURL)),
             ("referrer", referrer.map(FieldValue.string) ?? .null),
@@ -284,12 +337,10 @@ final class ReportingQueue {
         let bodyObject: JSObject?
         if let fields = data.body {
             let state = ReportBodyState(fields)
-            let object = context.makeHostObject(prototype: reportBodyPrototype)
+            let object = context.makeHostObject(
+                prototype: data.type == "csp-violation" ? violationBodyPrototype : reportBodyPrototype
+            )
             object.hostState = state
-            for (name, value) in fields {
-                let jsValue = value.jsValue
-                object.defineAccessor(name, getter: { jsValue })
-            }
             bodyState = state
             bodyObject = object
         } else {

@@ -143,6 +143,7 @@ extension ScriptBridge {
             bridge.readyState = .complete
             try owner.dispatchEvent(DOMEvent(type: "readystatechange"))
             try bridge.windowTarget.dispatchEvent(DOMEvent(type: "load"), targetOverride: owner)
+            try bridge.showPage()
         }
     }
 

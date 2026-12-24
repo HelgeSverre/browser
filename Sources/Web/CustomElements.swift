@@ -56,6 +56,8 @@ final class CustomElements {
         bridge.document.resetCustomControl = { [weak self] in self?.invoke("formResetCallback", on: $0) }
     }
 
+    var object: JSValue { registry.map(JSValue.object) ?? .null }
+
     func forget(_ node: Node) {
         let id = ObjectIdentifier(node)
         attempted.remove(id)

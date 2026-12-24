@@ -223,6 +223,79 @@ struct AutomationLaunchTests {
             #expect(tab.page == .settings(.privacy))
         }
 
+        @Test func aDeclinedPromptKeepsThePageWithoutAnError() async throws {
+            let browser = AutomationLaunchTests.makeTestBrowser()
+            defer { for tab in browser.tabs { tab.close() } }
+            let tab = browser.openTab()
+            let targetId = tab.id.raw.uuidString
+            let adapter = BrowserAutomationAdapter(browser: browser)
+            func open(_ address: String) async throws {
+                _ = try await adapter.navigate(
+                    targetId: targetId,
+                    url: address,
+                    frameId: nil,
+                    waitUntil: .complete
+                )
+            }
+            func expectDraft() {
+                #expect(tab.page == nil)
+                #expect(tab.load == .idle)
+                #expect(tab.title == "Draft")
+                #expect(tab.addressText == "https://example.test/draft")
+            }
+            let events = await adapter.events()
+            let client = Task {
+                var answers = [false, false, false, true].makeIterator()
+                for await event in events {
+                    guard case .dialogOpening = event, let accept = answers.next() else { continue }
+                    // The event comes just before the dialog can take an answer.
+                    while !Task.isCancelled {
+                        do {
+                            try await adapter.handleDialog(
+                                targetId: targetId,
+                                accept: accept,
+                                promptText: nil
+                            )
+                            break
+                        } catch { await Task.yield() }
+                    }
+                }
+            }
+            defer { client.cancel() }
+
+            try await open("https://example.test/draft")
+            for kind in [AutomationMouseEvent.Kind.pressed, .released] {
+                try await adapter.dispatchMouseEvent(
+                    targetId: targetId,
+                    event: AutomationMouseEvent(kind: kind, x: 10, y: 10, button: "left")
+                )
+            }
+            for address in ["https://example.test/next", "about:settings/privacy"] {
+                await #expect(throws: AutomationError.navigationFailed("Navigation canceled")) {
+                    try await open(address)
+                }
+                expectDraft()
+            }
+            tab.addressText = "https://example.test/next"
+            tab.go()
+            await tab.loading?.value
+            expectDraft()
+
+            try await open("about:settings/privacy")
+            #expect(tab.page == .settings(.privacy))
+            // Each attempt to leave asked the document once.
+            try await open("https://example.test/next")
+            let asked = try await adapter.evaluate(
+                targetId: targetId,
+                frameId: nil,
+                expression: "localStorage.asked",
+                awaitPromise: false,
+                returnByValue: true,
+                objectGroup: nil
+            )
+            #expect(asked.result.value == .string("4"))
+        }
+
         @Test func aDocumentCannotOpenTheSettingsPage() async throws {
             let browser = AutomationLaunchTests.makeTestBrowser()
             defer { for tab in browser.tabs { tab.close() } }

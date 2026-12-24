@@ -1560,7 +1560,11 @@ extension Page {
         automationOptions.platformOverride = platform
         navigatorOverrides.userAgent = userAgent
         navigatorOverrides.platform = platform
-        navigatorOverrides.languages = acceptLanguage.map(Self.parseAcceptLanguage)
+        let languages = acceptLanguage.map(Self.parseAcceptLanguage)
+        if let scripts, navigatorOverrides.languages != languages {
+            scripts.navigatorChanges.post(.languages, at: scripts.timers.now())
+        }
+        navigatorOverrides.languages = languages
         for child in inlineFrames.values {
             child.page.automationSetUserAgent(
                 userAgent,
@@ -1573,6 +1577,7 @@ extension Page {
     package func automationSetOffline(_ offline: Bool) {
         automationOptions.offline = offline
         navigatorOverrides.offline = offline
+        if let scripts { scripts.navigatorChanges.post(.connectivity, at: scripts.timers.now()) }
         for child in inlineFrames.values {
             child.page.automationSetOffline(offline)
         }
