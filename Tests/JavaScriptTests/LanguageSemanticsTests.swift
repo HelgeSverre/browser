@@ -778,14 +778,19 @@ struct LanguageSemanticsTests {
             return .undefined
         }
         try context.evaluate(
-            "nest(); import('outer'); var later = () => import('later')",
+            """
+            nest(); import('outer');
+            var later = () => import('later');
+            var evaluated = () => eval("import('evaluated')");
+            """,
             sourceName: "same.js",
             hostDefined: 1
         )
-        try context.evaluate("later()", sourceName: "same.js", hostDefined: 3)
+        try context.evaluate("later(); evaluated()", sourceName: "same.js", hostDefined: 3)
         #expect(
-            requests.suffix(3).map(\.referrer) == [
+            requests.suffix(4).map(\.referrer) == [
                 .script("same.js", hostDefined: 2),
+                .script("same.js", hostDefined: 1),
                 .script("same.js", hostDefined: 1),
                 .script("same.js", hostDefined: 1),
             ]

@@ -101,7 +101,8 @@ extension JSParser {
         node.usesDirectEval = inner.usesDirectEval
         node.usesThis = inner.usesThis
         node.usesFunctionObject = inner.usesFunctionObject
-        node.usesDynamicImport = inner.usesDynamicImport
+        // Evaluated code can import too, and it takes the referrer of the function around it.
+        node.usesDynamicImport = inner.usesDynamicImport || inner.usesDirectEval
         node.isDirectCallable =
             node.kind == .normal && node.formals == nil && !node.usesArguments
             && !node.isGenerator && !node.isAsync
