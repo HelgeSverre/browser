@@ -173,6 +173,26 @@ struct MediaQueryTests {
         #expect(sheet.resized(to: portrait).style(for: node)["color"] == "black")
     }
 
+    @Test func displayFeaturesFollowTheScaleAndScripting() {
+        let sharp = MediaPreferences().updated(fullscreen: false, scale: 2, scripting: false)
+        for query in [
+            "(resolution: 2dppx)", "(min-resolution: 192dpi)", "(1x < resolution <= 2x)", "(resolution)",
+            "(-webkit-min-device-pixel-ratio: 1.5)", "(-webkit-device-pixel-ratio: 2)", "(scripting: none)",
+            "not (scripting)", "(color-gamut: srgb)", "(inverted-colors: none)", "(update: fast)",
+            "(overflow-block: scroll)", "(overflow-inline)", "(dynamic-range: standard)",
+        ] {
+            #expect(MediaQuery(query, preferences: sharp).matches(viewportWidth: 360), "\(query)")
+        }
+        for query in [
+            "(max-resolution: 1dppx)", "(-webkit-max-device-pixel-ratio: 1)", "(scripting)",
+            "(inverted-colors)",
+            "(resolution: 2)", "not (resolution: 2)", "not (update: often)",
+        ] {
+            #expect(!MediaQuery(query, preferences: sharp).matches(viewportWidth: 360), "\(query)")
+        }
+        #expect(MediaQuery("(resolution: 1x) and (scripting: enabled)").matches(viewportWidth: 360))
+    }
+
     @Test func deviceCapabilityFeaturesAndUnknownQueryLists() {
         let viewport = CGSize(width: 800, height: 600)
         #expect(MediaQuery("all and (min-color: 0)").matches(viewport: viewport))

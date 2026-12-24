@@ -94,20 +94,41 @@ extension ScriptBridge {
         property(
             "valueAsNumber",
             reflectsAttribute: false,
-            get: { node in
-                switch node.inputType {
-                case "range": return .number(node.rangeValue.value)
-                case "number": return .number(Double(node.controlValue) ?? .nan)
-                default: return .number(.nan)
-                }
-            },
+            get: { .number($0.controlNumber) },
             set: { context, node, value in
                 let number = try context.number(value)
                 guard !number.isInfinite else { throw JSError.type("Infinite input value") }
-                guard node.isRangeInput || node.inputType == "number" else {
+                switch node.inputType {
+                case "range", "number":
+                    node.setControlValue(number.isNaN ? "" : try context.string(.number(number)))
+                case "month": node.setControlMonths(number)
+                case "date", "week", "time", "datetime-local": node.setControlTime(number)
+                default:
                     throw JSHostException("InvalidStateError", "This input does not support numeric values")
                 }
-                node.setControlValue(number.isNaN ? "" : try context.string(.number(number)))
+            }
+        )
+        let dateTypes: Set<String> = ["date", "month", "week", "time"]
+        property(
+            "valueAsDate",
+            reflectsAttribute: false,
+            get: { [weak context] node in
+                guard dateTypes.contains(node.inputType), let time = node.controlTime, let context else {
+                    return .null
+                }
+                return .object(context.makeDate(milliseconds: time))
+            },
+            set: { _, node, value in
+                guard dateTypes.contains(node.inputType) else {
+                    throw JSHostException("InvalidStateError", "This input does not support dates")
+                }
+                switch value {
+                case .null, .undefined: node.setControlValue("")
+                case .object(let object):
+                    guard let time = object.dateValue else { fallthrough }
+                    node.setControlTime(time)
+                default: throw JSError.type("Expected a Date or null")
+                }
             }
         )
         for (name, sign) in [("stepUp", 1), ("stepDown", -1)] {
@@ -119,6 +140,7 @@ extension ScriptBridge {
                 case nil, .undefined: count = 1
                 case let value?: count = Int(try context.int32(value))
                 }
+                if node.stepControlValue(by: count * sign) { return .undefined }
                 let range = node.rangeValue
                 guard node.isRangeInput, range.step != nil else {
                     throw JSHostException("InvalidStateError", "This input does not support stepping")
