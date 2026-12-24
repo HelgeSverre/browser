@@ -404,56 +404,76 @@ package final class CanvasBitmap {
         transform: CGAffineTransform,
         in context: CGContext
     ) {
-        let tileW = CGFloat(pattern.image.width)
-        let tileH = CGFloat(pattern.image.height)
-        guard tileW > 0, tileH > 0 else { return }
+        var tile = CGSize(width: pattern.image.width, height: pattern.image.height)
+        guard tile.width > 0, tile.height > 0 else { return }
         let combined = pattern.transform.concatenating(transform)
         let determinant = combined.a * combined.d - combined.b * combined.c
         guard determinant != 0 && determinant.isFinite else { return }
         context.saveGState()
+        defer { context.restoreGState() }
         context.concatenate(combined)
         let bounds = context.boundingBoxOfClipPath
         guard !bounds.isEmpty, bounds.minX.isFinite, bounds.minY.isFinite,
             bounds.maxX.isFinite, bounds.maxY.isFinite
-        else {
-            context.restoreGState()
-            return
+        else { return }
+
+        let repeatsX = pattern.repetition == .repeatBoth || pattern.repetition == .repeatX
+        let repeatsY = pattern.repetition == .repeatBoth || pattern.repetition == .repeatY
+        // Tiles smaller than a pixel only contribute their average, so one draw covers all
+        // the tiles in a pixel. Filters draw large areas at a reduced scale.
+        var image = pattern.image
+        let matrix = context.ctm
+        let drawn = CGSize(
+            width: tile.width * hypot(matrix.a, matrix.b),
+            height: tile.height * hypot(matrix.c, matrix.d)
+        )
+        let averagesX = repeatsX && drawn.width < 1
+        let averagesY = repeatsY && drawn.height < 1
+        if averagesX || averagesY {
+            let average = Self.scaled(
+                image,
+                width: averagesX ? 1 : image.width,
+                height: averagesY ? 1 : image.height
+            )
+            guard let average else { return }
+            image = average
+            if averagesX { tile.width *= (1 / drawn.width).rounded(.up) }
+            if averagesY { tile.height *= (1 / drawn.height).rounded(.up) }
         }
-        let minCol: Int
-        let maxCol: Int
-        switch pattern.repetition {
-        case .repeatBoth, .repeatX:
-            minCol = Int(floor(bounds.minX / tileW))
-            maxCol = Int(ceil(bounds.maxX / tileW)) - 1
-        case .repeatY, .noRepeat:
-            minCol = 0
-            maxCol = 0
+
+        /// The origins of the tiles between two edges.
+        func origins(_ start: CGFloat, _ end: CGFloat, _ length: CGFloat, repeats: Bool) -> StrideTo<CGFloat>
+        {
+            guard repeats else { return stride(from: 0, to: length, by: length) }
+            return stride(from: floor(start / length) * length, to: end, by: length)
         }
-        let minRow: Int
-        let maxRow: Int
-        switch pattern.repetition {
-        case .repeatBoth, .repeatY:
-            minRow = Int(floor(bounds.minY / tileH))
-            maxRow = Int(ceil(bounds.maxY / tileH)) - 1
-        case .repeatX, .noRepeat:
-            minRow = 0
-            maxRow = 0
-        }
-        if minCol <= maxCol, minRow <= maxRow {
-            for row in minRow...maxRow {
-                let y = CGFloat(row) * tileH
-                for col in minCol...maxCol {
-                    let x = CGFloat(col) * tileW
-                    let tileRect = CGRect(x: x, y: y, width: tileW, height: tileH)
-                    context.saveGState()
-                    context.translateBy(x: 0, y: tileRect.minY + tileRect.maxY)
-                    context.scaleBy(x: 1, y: -1)
-                    context.draw(pattern.image, in: tileRect)
-                    context.restoreGState()
-                }
+        for y in origins(bounds.minY, bounds.maxY, tile.height, repeats: repeatsY) {
+            for x in origins(bounds.minX, bounds.maxX, tile.width, repeats: repeatsX) {
+                context.saveGState()
+                context.translateBy(x: 0, y: 2 * y + tile.height)
+                context.scaleBy(x: 1, y: -1)
+                context.draw(image, in: CGRect(origin: CGPoint(x: x, y: y), size: tile))
+                context.restoreGState()
             }
         }
-        context.restoreGState()
+    }
+
+    /// Averages the pixels that each pixel of the smaller image covers.
+    private static func scaled(_ image: CGImage, width: Int, height: Int) -> CGImage? {
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+            let context = CGContext(
+                data: nil,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width * 4,
+                space: space,
+                bitmapInfo: format.rawValue
+            )
+        else { return nil }
+        context.interpolationQuality = .medium
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()
     }
 
     package func fillPath(

@@ -65,13 +65,10 @@ struct CanvasFilter {
 }
 
 extension CanvasDrawingState {
-    static let smoothingQualities: [String: CGInterpolationQuality] = [
-        "low": .low, "medium": .medium, "high": .high,
-    ]
-
-    var interpolationQuality: CGInterpolationQuality {
-        imageSmoothingEnabled ? Self.smoothingQualities[imageSmoothingQuality] ?? .low : .none
-    }
+    /// Every `imageSmoothingQuality` uses the best filter. In a reduced image, the lower Core
+    /// Graphics qualities let detail finer than a pixel through as false patterns, and the
+    /// attribute's default is "low".
+    var interpolationQuality: CGInterpolationQuality { imageSmoothingEnabled ? .high : .none }
 
     /// A shadow needs a visible color, and an offset or a blur. Its deviation is half the blur.
     fileprivate var shadow: CastShadow? {
@@ -145,7 +142,7 @@ extension CanvasRealm {
         installKeyword(
             "imageSmoothingQuality",
             \.imageSmoothingQuality,
-            allowing: Set(CanvasDrawingState.smoothingQualities.keys),
+            allowing: ["low", "medium", "high"],
             for: Context.self,
             on: context,
             realm: realm

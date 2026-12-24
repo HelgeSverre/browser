@@ -260,6 +260,48 @@ import Web
         )
     }
 
+    @Test func longFilterListsKeepTheirSurfacesSmall() async throws {
+        try await expectPass(
+            """
+            const ctx = context(40, 2);
+            const draw = (filter, ...rectangles) => {
+              ctx.reset();
+              ctx.filter = filter;
+              ctx.beginPath();
+              for (const rectangle of rectangles) ctx.rect(...rectangle);
+              ctx.fill();
+            };
+            // The last of 25 shadows of shadows ends at x = 25. The rectangle on the right keeps
+            // the drawn area in reach of every stage.
+            draw('drop-shadow(301px 0 red) '.repeat(25), [-1e5, 0, 1e5 - 7500, 2], [1e5, 0, 1, 2]);
+            near('last shadow', pixel(ctx, 24, 0), [255, 0, 0, 255]);
+            near('after the last shadow', pixel(ctx, 25, 0), [0, 0, 0, 0]);
+
+            // Each stage doubles the number of areas that contribute to the canvas.
+            const distances = Array.from({ length: 24 }, (_, index) => `drop-shadow(${300 * 2 ** index}px 0 red)`);
+            draw(distances.join(' '), [3, 0, 2, 2], [-1e10, 0, 1, 2], [1e10, 0, 1, 2]);
+            near('shape', pixel(ctx, 3, 0), [0, 0, 0, 255]);
+            near('beside the shape', pixel(ctx, 5, 0), [0, 0, 0, 0], 1);
+
+            // The variances of consecutive blurs add up, with or without other functions between them.
+            for (const [filter, count, sigma] of [['blur(16px) ', 500, 16 * Math.sqrt(500)], ['blur(16px) opacity(1) ', 9, 48]]) {
+              draw(filter.repeat(count), [-5000, -5000, 5020, 10000]);
+              for (const x of [0, 19, 39])
+                near(`${count} blurs at ${x}`, [pixel(ctx, x, 1)[3]], [blurredEdge(x, 20, sigma)], 2);
+            }
+
+            // A wide blur reads an area that holds millions of pattern tiles.
+            const tile = context(2, 1);
+            tile.fillRect(0, 0, 1, 1);
+            ctx.reset();
+            ctx.filter = 'blur(3000px)';
+            ctx.fillStyle = ctx.createPattern(tile.canvas, 'repeat');
+            ctx.fillRect(-1e5, -1e5, 2e5, 2e5);
+            near('average of a pattern', pixel(ctx, 20, 1), [0, 0, 0, 127.5], 2);
+            """
+        )
+    }
+
     @Test func relativeFilterLengthsUseTheCanvasElementStyle() async throws {
         let page = Page(
             html: """
@@ -314,25 +356,36 @@ import Web
         )
     }
 
-    @Test func smoothingQualitySelectsAResamplingFilter() async throws {
+    @Test func smoothingRemovesDetailFinerThanAPixel() async throws {
         try await expectPass(
             """
+            // A wave that is too fine for the reduced image has to average out to its middle value.
             const source = context(48, 48);
-            for (let x = 0; x < 48; x += 5) source.fillRect(x, 0, 2, 48);
-            const ctx = context(7, 7);
+            for (let x = 0; x < 48; x++) {
+              const level = 127.5 + 120 * Math.sin(2 * Math.PI * (x + 0.5) / 2.4);
+              source.fillStyle = `rgb(${level}, ${level}, ${level})`;
+              source.fillRect(x, 0, 1, 48);
+            }
+            const ctx = context(16, 16);
+            const falsePattern = () => {
+              ctx.drawImage(source.canvas, 0, 0, 16, 16);
+              const { data } = ctx.getImageData(2, 8, 12, 1);
+              return Math.max(...data.filter((_, index) => index % 4 === 0).map(value => Math.abs(value - 127)));
+            };
             check('default', ctx.imageSmoothingQuality === 'low');
-            const scaled = quality => {
+            const errors = [falsePattern()];
+            check('default ' + errors, errors[0] < 10);
+            for (const quality of ['low', 'medium', 'high']) {
               ctx.save();
               ctx.imageSmoothingQuality = quality;
               ctx.imageSmoothingQuality = 'best';
               check('invalid quality', ctx.imageSmoothingQuality === quality);
-              ctx.drawImage(source.canvas, 0, 0, 7, 7);
+              errors.push(falsePattern());
               ctx.restore();
-              const pixels = ctx.getImageData(0, 0, 7, 7).data.join();
-              ctx.clearRect(0, 0, 7, 7);
-              return pixels;
-            };
-            check('filters', scaled('low') !== scaled('high'));
+            }
+            check('order ' + errors, errors.every((error, index) => !index || error <= errors[index - 1]));
+            ctx.imageSmoothingEnabled = false;
+            check('nearest pixels', falsePattern() > 50);
             check('restored', ctx.imageSmoothingQuality === 'low');
             check('context', ctx.isContextLost() === false);
             """
