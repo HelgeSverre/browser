@@ -209,6 +209,10 @@ import Testing
                 == "https://a.test/"
         )
         #expect(
+            result("$removeparam=t,important", "@@||a.test^$removeparam", url: "https://a.test/?t=1")
+                == "https://a.test/"
+        )
+        #expect(
             result("$removeparam=t", "$removeparam=u", url: "https://a.test/?t=1&u=2") == "https://a.test/"
         )
     }
@@ -230,6 +234,8 @@ import Testing
             ]
         )
         #expect(rules.addedFields(for: request("https://a.test/")).isEmpty)
+        let important = engine("||a.test^$csp=script-src 'none',important", "@@||a.test^$csp")
+        #expect(important.addedFields(for: request("https://a.test/", .document)).count == 1)
     }
 
     @Test func conditionsAndIncludes() {

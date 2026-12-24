@@ -158,7 +158,7 @@ package final class FilterEngine: Sendable {
         let cancelled = cancelledModifiers(&match)
         all(in: modifiers, &match) { rule, modifier in
             guard case .redirect(let name, let priority) = modifier,
-                !cancelled.contains(where: { Self.cancels($0, modifier) })
+                !Self.isCancelled(rule, modifier, by: cancelled)
             else { return }
             let isImportant = rule.flags.contains(.important)
             if let best, (best.isImportant ? 1 : 0, best.priority) >= (isImportant ? 1 : 0, priority) {
@@ -175,9 +175,9 @@ package final class FilterEngine: Sendable {
         var match = RequestMatch(request, names: names)
         let cancelled = cancelledModifiers(&match)
         var url: URL?
-        all(in: modifiers, &match) { _, modifier in
+        all(in: modifiers, &match) { rule, modifier in
             guard case .removeParameter(let value) = modifier,
-                !cancelled.contains(where: { Self.cancels($0, modifier) }),
+                !Self.isCancelled(rule, modifier, by: cancelled),
                 let result = QueryParameterFilter(value)?.apply(to: url ?? request.url)
             else { return }
             url = result
@@ -191,14 +191,14 @@ package final class FilterEngine: Sendable {
         var match = RequestMatch(request, names: names)
         let cancelled = cancelledModifiers(&match)
         var fields: [(name: String, value: String)] = []
-        all(in: modifiers, &match) { _, modifier in
+        all(in: modifiers, &match) { rule, modifier in
             let field: (name: String, value: String)
             switch modifier {
             case .contentSecurityPolicy(let value): field = ("content-security-policy", value)
             case .permissionsPolicy(let value): field = ("permissions-policy", value)
             default: return
             }
-            guard !cancelled.contains(where: { Self.cancels($0, modifier) }),
+            guard !Self.isCancelled(rule, modifier, by: cancelled),
                 !fields.contains(where: { $0 == field })
             else { return }
             fields.append(field)
@@ -210,6 +210,15 @@ package final class FilterEngine: Sendable {
         var found: [FilterModifier] = []
         all(in: modifierExceptions, &match) { _, modifier in found.append(modifier) }
         return found
+    }
+
+    /// No exception reaches a rule with `important`.
+    private static func isCancelled(
+        _ rule: CompiledRule,
+        _ modifier: FilterModifier,
+        by exceptions: [FilterModifier]
+    ) -> Bool {
+        !rule.flags.contains(.important) && exceptions.contains { cancels($0, modifier) }
     }
 
     /// An exception with a value cancels that value, and one without cancels all of its kind.
