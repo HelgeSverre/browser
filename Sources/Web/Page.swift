@@ -1104,7 +1104,8 @@ public final class Page {
                 options.auxiliary?.requestPolicy
                 ?? options.submission.map { submission in ResourceRequestPolicy { submission.allows($0) } }
                 ?? ResourceRequestPolicy { _ in true }
-            requestPolicy.filter = FilterContext(tab: url)
+            let opener = options.context?.isInitialBlank == true ? options.auxiliary : nil
+            requestPolicy.filter = FilterContext(tab: url, openedFrom: opener?.requestPolicy.filter)
             response = try await session.navigate(
                 to: url,
                 source: source,
@@ -2715,7 +2716,7 @@ public final class Page {
         if let tree, !deferFontsForObjects {
             try await loadRequestedFonts(in: tree, fonts: fonts, sheet: sheet)
         }
-        let files = try await imageFiles
+        let (files, blocked) = try await imageFiles
         guard documentFonts === fonts else { throw CancellationError() }
         cssImageRevision = CSSImageRevision(
             selectors: selectors,
@@ -2745,6 +2746,7 @@ public final class Page {
         try Task.checkCancellation()
         refreshResponsiveImages(requests)
         requests.finishInitial(nodes, notify: scripts != nil)
+        requests.forEachSelection { if blocked.contains($0.source) { _ = collapse($0.node) } }
         if let tree {
             if !images.isEmpty || !responsiveImages.isEmpty {
                 tree.updateImages(images, provider: imageProvider)
@@ -2934,6 +2936,15 @@ public final class Page {
         return refreshed
     }
 
+    /// Takes the space of an element away when a filter list blocked what it shows.
+    func collapse(_ element: Node, _ isCollapsed: Bool = true) -> Bool {
+        guard element.isCollapsed != isCollapsed else { return false }
+        element.isCollapsed = isCollapsed
+        preparedLayout = nil
+        clientGeometry?.invalidate()
+        return true
+    }
+
     private func finishImage(_ node: Node, result: Result<Response, Error>, needsLayout: inout Bool)
         -> ObjectIdentifier?
     {
@@ -2955,6 +2966,7 @@ public final class Page {
             loaded = true
             return applyImage(selection)
         }
+        if case .failure(let error) = result, error is ContentBlocked, collapse(node) { needsLayout = true }
         guard loaded else { return nil }
         preparedLayout = nil
         let refreshed = clientGeometry?.refreshImages(images, provider: imageProvider)

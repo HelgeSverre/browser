@@ -606,7 +606,8 @@ public struct StyleSheet: Sendable {
         fileprivate var scopedRules: [ScopedRules] = []
         fileprivate let inline: [Declaration]
         fileprivate let presentation: [Declaration]
-        /// The shared index hides the element. Its rules have no number among those of the sheet.
+        /// The element is collapsed, or the shared index hides it. Rules of the index have no number
+        /// among those of the sheet.
         fileprivate var isHidden = false
         package var isEmpty: Bool {
             !isHidden && rules.isEmpty && scopedRules.isEmpty && inline.isEmpty && presentation.isEmpty
@@ -681,7 +682,9 @@ public struct StyleSheet: Sendable {
             inline: pseudoElement == nil ? node.attributeList["style"].map(CSSParser.declarations) ?? [] : [],
             presentation: node.namespace == .svg && pseudoElement == nil ? svgPresentation(node) : []
         )
-        if !inShadow, let userStyles {
+        if node.isCollapsed {
+            result.isHidden = pseudoElement == nil
+        } else if !inShadow, let userStyles {
             result.isHidden = userStyles.hides(node, pseudoElement: pseudoElement)
         }
         // A nested component is both an element in its parent's tree and

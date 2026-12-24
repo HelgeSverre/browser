@@ -393,6 +393,10 @@ public final class Node: DOMEventTarget {
     // Local images continue through the ordinary image loader.
     package enum ObjectRepresentation { case local, pending, fallback, image, document }
     package var objectRepresentation: ObjectRepresentation = .local
+    /// The user's side blocked what this element shows, so the element takes no space.
+    package var isCollapsed = false {
+        didSet { if isCollapsed != oldValue { nodeDocument?.selectorRevision &+= 1 } }
+    }
     private var objectImageSource: String? {
         guard objectRepresentation == .local, let data = self["data"] else { return nil }
         if let type = self["type"], !type.isEmpty, !type.lowercased().hasPrefix("image/") { return nil }

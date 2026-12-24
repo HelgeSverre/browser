@@ -438,7 +438,8 @@ final class InlineFrameDocument {
         case .blocked:
             parent.record(.navigationPolicyRejected)
             return nil
-        case nil: break
+        case .filtered: _ = parent.collapse(element)
+        case nil: if prepared != nil { _ = parent.collapse(element, false) }
         }
         inlineLoad = nil
         if let failure = prepared?.failure { parent.record(failure) }
@@ -446,7 +447,7 @@ final class InlineFrameDocument {
             image = prepared?.image.flatMap { parent.decodedImage($0, width: nil, crop: true) }
             if image != nil {
                 element.objectRepresentation = .image
-            } else if prepared?.image != nil || prepared == nil {
+            } else if prepared?.image != nil || prepared?.transfer != nil || prepared == nil {
                 element.objectRepresentation = .fallback
             } else {
                 element.objectRepresentation = .document

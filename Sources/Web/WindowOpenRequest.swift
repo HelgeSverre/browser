@@ -83,7 +83,8 @@ struct WindowOpenRequest: Sendable {
                     return true
                 }
                 return Self.allowsAuxiliaryWindows(response)
-            }
+            },
+            filter: bridge.policy.network?.filter
         )
     }
 

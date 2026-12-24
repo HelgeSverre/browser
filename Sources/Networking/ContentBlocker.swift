@@ -18,10 +18,13 @@ public struct BlockingRule: Equatable, Sendable {
 package struct ContentBlocked: LocalizedError, Equatable, Sendable {
     package let url: URL
     package let rule: BlockingRule
+    /// The rule is about the window that a script opened, not about the page in it.
+    package let closesWindow: Bool
 
-    package init(url: URL, rule: BlockingRule) {
+    package init(url: URL, rule: BlockingRule, closesWindow: Bool = false) {
         self.url = url
         self.rule = rule
+        self.closesWindow = closesWindow
     }
 
     package var errorDescription: String? {
@@ -38,6 +41,14 @@ package struct FilterContext: Sendable {
     package var blocked: BlockedRequests
     /// Set where the request's destination does not tell, as for a beacon.
     package var types: FilterTypes?
+    /// The document whose script opened this window.
+    private(set) var opener: Opener?
+
+    struct Opener: Sendable {
+        let document: URL
+        let tab: URL
+        let blocked: BlockedRequests
+    }
 
     package init(tab: URL, blocked: BlockedRequests = BlockedRequests()) {
         document = tab
@@ -53,6 +64,12 @@ package struct FilterContext: Sendable {
         return copy
     }
 
+    /// The first page of a window that a script of `opener` opened.
+    package init(tab: URL, openedFrom opener: FilterContext?) {
+        self.init(tab: tab)
+        self.opener = opener.map { Opener(document: $0.document, tab: $0.tab, blocked: $0.blocked) }
+    }
+
     package func requesting(_ types: FilterTypes) -> Self {
         var copy = self
         copy.types = types
@@ -62,19 +79,13 @@ package struct FilterContext: Sendable {
 
 /// What the blocker stopped on one page, frames included.
 package final class BlockedRequests: Sendable {
-    private let requests = Mutex<(total: Int, addresses: Set<URL>)>((0, []))
+    private let count = Mutex(0)
 
     package init() {}
 
-    package var total: Int { requests.withLock { $0.total } }
-    package func contains(_ url: URL) -> Bool { requests.withLock { $0.addresses.contains(url) } }
+    package var total: Int { count.withLock { $0 } }
 
-    func add(_ url: URL) {
-        requests.withLock {
-            $0.total += 1
-            $0.addresses.insert(url)
-        }
-    }
+    func add() { count.withLock { $0 += 1 } }
 }
 
 /// Decides which requests leave. The sessions of a profile share one, and its rules can change while
@@ -83,6 +94,7 @@ package final class ContentBlocker: Sendable {
     enum Verdict: Sendable {
         case load
         case block(BlockingRule)
+        case closeWindow(BlockingRule)
         case replace(StandIn)
         /// The same address without its tracking parameters.
         case redirect(URL)
@@ -185,6 +197,9 @@ package final class ContentBlocker: Sendable {
         let types = context.types ?? destination.filterTypes
         // The user goes to a page, so the page itself decides whether its site is excluded.
         let isPage = types == .document
+        if isPage, let opener = context.opener, let rule = ruleClosingWindow(for: url, from: opener) {
+            return .closeWindow(rule)
+        }
         guard let engine = engine(for: isPage ? url : context.tab),
             let request = FilterRequest(
                 url: url,
@@ -196,15 +211,26 @@ package final class ContentBlocker: Sendable {
         else { return .load }
         switch engine.decision(for: request) {
         case .block(_, let standIn?) where !isPage:
-            context.blocked.add(url)
+            context.blocked.add()
             return .replace(standIn)
         case .block(let reference, _):
-            context.blocked.add(url)
+            context.blocked.add()
             let (list, rule) = engine.describe(reference)
             return .block(BlockingRule(list: list, text: rule))
         case .allow, .allowedByException:
             return engine.removingParameters(from: request).map(Verdict.redirect) ?? .load
         }
+    }
+
+    private func ruleClosingWindow(for url: URL, from opener: FilterContext.Opener) -> BlockingRule? {
+        // Either page's site can be excluded.
+        guard engine(for: url) != nil, let engine = engine(for: opener.tab),
+            let request = FilterRequest(url: url, source: opener.document, top: opener.tab, types: .popup),
+            case .block(let reference, _) = engine.decision(for: request)
+        else { return nil }
+        opener.blocked.add()
+        let (list, rule) = engine.describe(reference)
+        return BlockingRule(list: list, text: rule)
     }
 
     /// Response fields that the lists add to a page or frame. They can only restrict it further.

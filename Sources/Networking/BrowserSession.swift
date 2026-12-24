@@ -915,6 +915,8 @@ public actor BrowserSession {
                     ) {
                     case .load: break
                     case .block(let rule): throw ContentBlocked(url: current, rule: rule)
+                    case .closeWindow(let rule):
+                        throw ContentBlocked(url: current, rule: rule, closesWindow: true)
                     case .replace(let file): standIn = file
                     case .redirect(let address):
                         current = address

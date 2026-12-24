@@ -1,5 +1,6 @@
 import ContentBlocking
 import Foundation
+import Layout
 import Networking
 import Synchronization
 import Testing
@@ -25,7 +26,12 @@ struct ContentBlockingPageTests {
         blocker.isEnabled = true
         blocker.excludedSites = sites
         session.contentBlocker.withLock { $0 = blocker }
-        let page = try await Page.load(URL(string: page)!, session: session, networkLog: log)
+        let page = try await Page.load(
+            URL(string: page)!,
+            session: session,
+            viewport: LayoutViewport(size: CGSize(width: 400, height: 300)),
+            networkLog: log
+        )
         try await drainImports(on: page, session: session)
         for _ in 0..<200 where !isDone(page) {
             try await Task.sleep(for: .milliseconds(5))
@@ -59,10 +65,7 @@ struct ContentBlockingPageTests {
         #expect(page.title == "TypeError socket")
         // Not even a CORS preflight leaves.
         #expect(requests == ["https://ok.example/script.js", "https://page.example/"])
-        #expect(
-            page.documentNetwork?.filter?.blocked.contains(URL(string: "https://ads.example/image.gif")!)
-                == true
-        )
+        #expect(page.blockedRequests?.total == 8)
     }
 
     @Test(
@@ -181,6 +184,28 @@ struct ContentBlockingPageTests {
         let (excluded, _) = try await load(html, rules: rules, excluding: ["page.example"])
         defer { excluded.close() }
         #expect(excluded.title == "block flex block block block auto")
+    }
+
+    @Test func blockedImagesAndFramesTakeNoSpace() async throws {
+        let (page, _) = try await load(
+            """
+            <style>img, iframe { display: block !important; width: 90px; height: 50px; border: 0 }</style>
+            <img id=blocked src=https://ads.example/image.gif><img id=missing src=https://ok.example/none.gif>
+            <iframe id=frame src=https://ads.example/frame></iframe><iframe id=empty></iframe>
+            <script>
+            const height = id => document.getElementById(id).offsetHeight
+            const show = () => {
+                document.title = ['blocked', 'missing', 'frame', 'empty'].map(height).join(' ')
+                    + ' ' + getComputedStyle(blocked).display
+            }
+            blocked.onerror = missing.onerror = frame.onload = show
+            </script>
+            """,
+            rules: "||ads.example^",
+            until: { $0.title == "0 50 0 50 none" }
+        )
+        defer { page.close() }
+        #expect(page.title == "0 50 0 50 none")
     }
 
     @Test func aListCanTurnHidingOffForASite() async throws {

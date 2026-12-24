@@ -657,6 +657,10 @@ final class BrowserTab: Hashable {
             } catch {
                 guard let self, !Task.isCancelled else { return }
                 dismissPreview()
+                if let blocked = error as? ContentBlocked, blocked.closesWindow {
+                    host?.close(self)
+                    return
+                }
                 // The page that stays in place is a document unless an internal page is shown.
                 if self.page == nil { viewport.resumePageTasks() }
                 fail(error)

@@ -25,8 +25,9 @@ extension ViewportTests {
             log.add(path)
             let (type, text) =
                 switch path {
-                case "/list.txt": ("text/plain", "/ad.gif$image\n/harmful$document")
+                case "/list.txt": ("text/plain", "/ad.gif$image\n/harmful$document\n/offer$popup")
                 case "/harmful": ("text/html", "<title>Harmful</title>")
+                case "/opener": ("text/html", "<title>Opener</title><script>0</script>")
                 default: ("text/html", "<title>Page</title><img src=/ad.gif>")
                 }
             return ("200 OK\r\nContent-Type: \(type)", text)
@@ -107,6 +108,34 @@ extension ViewportTests {
             #expect(tab.title == "Harmful")
             // The answer ends with this browser and is not a saved choice.
             #expect(browser.adBlocker.choices.value.allowedSites.isEmpty)
+        }
+    }
+
+    @Test func aWindowThatAScriptOpensForABlockedPageCloses() async throws {
+        try await withAdServer { server, requests in
+            let browser = await adBrowser(server, UserProfile())
+            defer { for tab in browser.tabs { tab.close() } }
+            let (window, opener) = try openWindow(browser)
+            window.serverPrompts.continueToBlocked = { _, _, _, _ in Issue.record("asked about a window") }
+            opener.open(server.appending(path: "opener"))
+            await settle(opener)
+            // The page waits for messages while a window of its own is open, so the allowed one is last.
+            for (path, opens) in [("/offer", false), ("/allowed", true)] {
+                // Only a user's key or click lets a page open a window.
+                opener.viewport.keyDown(with: try keyEvent("a", code: 0, in: window.window!))
+                await opener.viewport.pageTasks?.value
+                let console = try #require(await opener.viewport.content.console)
+                await opener.viewport.evaluate("window.open('\(path)')", in: console)
+                await wait { requests().contains(path) || (!opens && opener.blockedRequests?.total == 1) }
+                await wait { browser.tabs.count == (opens ? 2 : 1) }
+                #expect(browser.tabs.count == (opens ? 2 : 1))
+                #expect(requests().contains(path) == opens)
+                #expect(opener.blockedRequests?.total == 1)
+            }
+            // The same address opens when the user goes there.
+            opener.open(server.appending(path: "offer"))
+            await wait { requests().contains("/offer") }
+            #expect(requests().contains("/offer"))
         }
     }
 
