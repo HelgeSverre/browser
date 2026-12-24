@@ -93,7 +93,7 @@ package struct Scriptlet: Hashable, Sendable {
         "abort-current-script", "abort-on-property-read", "abort-on-property-write", "abort-on-stack-trace",
         "adjust-setInterval", "adjust-setTimeout", "disable-newtab-links", "href-sanitizer", "json-prune",
         "json-prune-fetch-response", "json-prune-xhr-response", "noeval", "noeval-if", "nofab", "nowebrtc",
-        "popads-dummy", "popads.net", "prevent-addEventListener", "prevent-bab", "prevent-fetch",
+        "popads-dummy", "prevent-addEventListener", "prevent-bab", "prevent-fetch",
         "prevent-refresh", "prevent-requestAnimationFrame", "prevent-setInterval", "prevent-setTimeout",
         "prevent-window-open", "prevent-xhr", "remove-attr", "remove-class", "remove-cookie",
         "remove-node-text", "set-attr", "set-constant", "set-cookie", "set-local-storage-item",

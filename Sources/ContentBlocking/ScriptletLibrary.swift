@@ -722,9 +722,6 @@ enum ScriptletLibrary {
                     defineProperty(window, name, {configurable: true, get: () => value, set: noop})
                 }
             },
-            'popads.net'() {
-                for (const name of ['PopAds', 'popns']) trap(name, {write: abort})
-            },
             'trusted-suppress-native-method'(path, signature = '', how = 'abort', trace = '') {
                 const tests = split(signature, /\s*\|\s*/).map(part => pattern(part))
                 const isTrace = pattern(trace)
