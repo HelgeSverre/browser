@@ -291,7 +291,7 @@ An action needs a site. Reject `:style()` that contains `url(`, `image-set(`, a 
 
 These need script-like evaluation over the DOM: `:has-text`, `:matches-attr`, `:matches-css`, `:matches-css-before`, `:matches-css-after`, `:matches-media`, `:matches-path`, `:matches-prop`, `:min-text-length`, `:others`, `:upward`, `:watch-attr`, `:xpath`.
 
-A selector is procedural when it contains one of them at any depth, including inside `:has()` or `:not()`. Skip the whole rule until they are supported. Dropping only the operator would hide far too much.
+A selector is procedural when it contains one of them at any depth, including inside `:has()` or `:not()`. Skip the whole rule when one of its operators is not supported. Dropping only the operator would hide far too much. [Content blocking](content-blocking.md#procedural-hiding) lists the supported ones.
 
 ### Scriptlets
 

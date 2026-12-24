@@ -1,17 +1,62 @@
 # Content blocking
 
-Plan for a Swift content blocker that uses existing filter lists and keeps them current in the profile. Tracked in [issue 1606](https://github.com/HelgeSverre/browser/issues/1606).
+How the Swift content blocker uses existing filter lists and keeps them current in the profile, and why it works this way. Tracked in [issue 1606](https://github.com/HelgeSverre/browser/issues/1606).
 
 - [Filter list syntax](filter-list-syntax.md) says how to parse the lists.
 - [Content blocking engines](content-blocking-engines.md) describes `adblock-rust`, uBlock Origin and Ladybird.
 
-## Recommendation
+## Where things are
 
-1. Write our own parser and matcher in a new `ContentBlocking` target. Plain host rules go in a dictionary, everything else in token buckets.
-2. Check each request in `BrowserSession`, before a connection opens and again after each redirect.
-3. Hide elements with a shared rule index in a new **user** cascade origin. Do not generate a style sheet for each page.
-4. Keep raw lists in `<profile>/adblocker/` and compile them at launch. A compiled cache is not needed until a measurement says so.
-5. Ship network blocking, updates and plain hiding rules first. They cover about 93% of the rules in the measured lists.
+| Part | Source |
+| --- | --- |
+| Parser, matcher, stand-ins, scriptlets | `Sources/ContentBlocking`. No network or file access |
+| The check for each request | `ContentBlocker` and `BrowserSession` in `Sources/Networking` |
+| Storage and updates | `Sources/Networking/FilterLists` |
+| Hiding in the cascade | `HidingIndex` and `UserStyles` in `Sources/CSS` |
+| Procedural hiding, scriptlets and collapsed elements in a page | `Sources/Web` |
+| Settings, menu, blocked page, list catalogue | `Sources/Browser/AdBlocker` |
+
+- **Turned on** by default in a normal window. Off with `--headless`, with `--remote-debugging-port` and for a profile in memory, so that tests and page comparisons do not depend on the day's lists. `--ad-blocker=on` or `off` decides for one launch, and `Page.setAdBlockingEnabled` for a remote session.
+- **`FilterContext`** travels with `ResourceRequestPolicy`. It holds the document, the tab and, for a new window, the page that opened it. A frame without a host, such as `srcdoc`, follows the rules of its parent.
+- **Rules apply on reload.** An open page keeps what it already loaded.
+
+### Differences from the plan below
+
+The rest of this document is the plan as it was reviewed. The result differs here:
+
+| Plan | Result |
+| --- | --- |
+| Modifiers in phase 5 | Built with the matcher in phase 1, because they share its index |
+| Version folders named by date | Named by UUID |
+| Check for updates after the Mac wakes | A continuous clock, which counts the time asleep |
+| Blocked page in the tab | A question on the window, with the rule and its list |
+| `popup` rules | Close a window that a script opened. Our scripts can only open windows on their own origin, so these rules seldom matter. `popunder` and the exemption for a link that the user just clicked are not implemented |
+| Blocked images and frames keep their space | They take no space |
+| Procedural hiding and scriptlets later | Implemented, see below |
+| Exact lines of a list with `!#if` | An unknown condition keeps both branches, as in uBlock Origin |
+
+An animation that starts on a hidden element never runs, because the animation code passes over `display: none`.
+
+### Procedural hiding
+
+`ProceduralSelector` turns a selector such as `.card:has(span:has-text(Sponsored))` into steps. `ProceduralHiding` runs them once before each layout of the page, so many script changes cost one run.
+
+- Supported: `has-text`, `min-text-length`, `matches-attr`, `matches-css` and its `before` and `after` forms, `matches-path`, `upward`, `watch-attr`, `remove`, `remove-attr`, `remove-class`, and `has` and `not` around any of them. `xpath` works only for `..` paths.
+- A rule must name its sites. No generic rule in the measured lists needs steps.
+- `html` and `body` are never hidden or removed.
+- An element hidden because of its style stays hidden. Hiding it changes the style that the rule reads, so it would otherwise flicker.
+
+### Scriptlets
+
+`ScriptletLibrary` holds our own implementations, written from the public documentation of the syntax. A page evaluates the ones it needs before its own scripts, in the page's world.
+
+| Trust | Lists | May use |
+| --- | --- | --- |
+| None | Lists that the user adds by address | No scriptlets |
+| Scriptlets | EasyList, EasyPrivacy and other catalogue lists, and the user's own rules | Scriptlets whose arguments are limited to harmless values |
+| Full | uBlock lists | Also `trusted-` scriptlets, which put any value into a page |
+
+An `elemhide` exception does not stop scriptlets. `example.com#@#+js()` does.
 
 ## What the lists contain
 
@@ -24,8 +69,8 @@ Ten lists downloaded on 24 December 2026: EasyList, EasyPrivacy, EasyList Cookie
 | Generic hiding | 29,252 | 15.5% | 3 |
 | Site-specific hiding | 21,475 | 11.3% | 3 |
 | Hiding exceptions | 860 | 0.5% | 3 |
-| Scriptlets, including exceptions | 3,338 | 1.8% | Later |
-| Procedural hiding | 606 | 0.3% | Later |
+| Scriptlets, including exceptions | 3,338 | 1.8% | 6 |
+| Procedural hiding | 606 | 0.3% | 6 |
 | Hiding with an action, such as `:style()` | about 270 | 0.1% | 3 or later |
 | HTML and response header filters | 74 | under 0.1% | Not planned |
 | All rules | 189,271 | | |
@@ -380,7 +425,7 @@ Stand-ins must be our own files: an empty script, a transparent pixel, an empty 
 | A dropped exception blocks too much | Report skipped exceptions separately. Treat them as defects |
 | A hostile custom list | No scriptlets, `replace` or `urlskip` from custom lists. CSS values cannot load URLs |
 | A slow regular expression | Compile at first use, test cheap options first, record time per rule in debug builds |
-| A site detects blocking | Out of scope until redirect stand-ins and scriptlets exist |
+| A site detects blocking | Scriptlets from the uBlock lists |
 
 ## Phases
 
@@ -393,9 +438,7 @@ Each phase works on its own and gets its own issue.
 | 3. Hiding | User origin, shared index, exceptions, `:style()` | An author rule with `!important` or an animation cannot show a hidden element. A changed `data-*` attribute can hide one |
 | 4. Documents and windows | Blocked page with a way to continue, `popup` | A blocked navigation names its rule and can continue |
 | 5. Modifiers | `redirect-rule`, `removeparam`, `csp`, `permissions` | Each has a precedence test |
-| 6. Later | Procedural hiding, scriptlets | Decide after measuring what phases 1 to 5 miss |
-
-Until phase 4, do not block top-level documents. Blocked images and frames keep their space in the layout until a later change collapses them.
+| 6. Page programs | Procedural hiding, scriptlets | A page shows the effect of each scriptlet and each kind of step |
 
 ### Tests
 
