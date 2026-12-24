@@ -58,6 +58,8 @@ public final class NetworkLog: Sendable {
 
     private struct Storage {
         var recording = false
+        var observed = false
+        var keepsRequests: Bool { recording || observed }
         var preserve = false
         var bypass = false
         var nextNavigationID: UInt64 = 0
@@ -94,6 +96,13 @@ public final class NetworkLog: Sendable {
     package var isRecording: Bool {
         get { storage.withLock { $0.recording } }
         set { storage.withLock { $0.recording = newValue } }
+    }
+
+    /// Whether a remote control client reads the log. It is apart from `isRecording`, which the network
+    /// tool of the user owns.
+    package var isObserved: Bool {
+        get { storage.withLock { $0.observed } }
+        set { storage.withLock { $0.observed = newValue } }
     }
 
     package var preserveLog: Bool {
@@ -141,7 +150,7 @@ public final class NetworkLog: Sendable {
 
         private func mark(_ key: WritableKeyPath<Milestones, Duration?>) {
             log.update {
-                guard $0.recording else { return }
+                guard $0.keepsRequests else { return }
                 if $0.pending?.id == id {
                     $0.pending?.milestones[keyPath: key] = start.duration(to: .now)
                 } else if $0.activeID == id {
@@ -216,9 +225,9 @@ public final class NetworkLog: Sendable {
 
         package func begin(_ url: URL, method: String = "GET") -> Hop {
             let capture: Capture? = navigation.flatMap { navigation in
-                guard navigation.log.isRecording else { return nil }
+                guard navigation.log.storage.withLock({ $0.keepsRequests }) else { return nil }
                 return navigation.log.update { storage -> Capture? in
-                    guard storage.recording,
+                    guard storage.keepsRequests,
                         navigation.id == storage.activeID || navigation.id == storage.pending?.id
                     else { return nil }
                     let now = ContinuousClock.now

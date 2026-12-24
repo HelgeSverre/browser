@@ -130,6 +130,9 @@ public final class Page {
     var viewportWidth: Double = 0
     var viewportHeight: Double?
     package var automationOptions = PageAutomationOptions()
+    var untrackedDownloads: [FrameDownload] = []
+    /// A remote control command that has not started to wait for a promise yet ends too.
+    var endsAutomationWaits = false
     let navigatorOverrides = NavigatorOverrides()
     var selectedFiles: [ObjectIdentifier: [SelectedFile]] = [:]
     private var computedStyleInputs: (selectors: UInt64, sheets: UInt64, width: Double, height: Double?) = (
@@ -1839,6 +1842,14 @@ public final class Page {
         return bridge
     }
 
+    package struct FrameDownload: Sendable {
+        package let transfer: Download
+        /// The element that holds the frame.
+        package let frame: ObjectIdentifier
+        /// What a remote control client calls the frame.
+        package var automationID: String?
+    }
+
     package struct TaskUpdate: Sendable {
         package var needsLayout: Bool
         var needsPaint = false
@@ -1860,7 +1871,7 @@ public final class Page {
         package var hasWheelListeners = false
         package var hasNonPassiveWheelListeners = false
         /// A file that a link in a frame led to, for the host to track.
-        package var download: Download?
+        package var download: FrameDownload?
 
         /// Apply document changes to the retained layout and report whether the frame needs painting.
         package func applyLayout(to layout: inout LayoutEngine?) -> Bool {
@@ -2502,7 +2513,7 @@ public final class Page {
         var focus: FocusChange?
         var refreshedLayout: ObjectIdentifier?
         var imagesNeedLayout = false
-        var download: Download?
+        var download: FrameDownload?
         let wasFullscreen = isFullscreen
         func runDirectTask() throws {
             if let input {
@@ -2519,7 +2530,9 @@ public final class Page {
             } else if let arrival {
                 preparedLayout = nil
                 clientGeometry?.invalidate()
-                download = try arrival.finishNavigation(parent: self, session: session)
+                download = try arrival.finishNavigation(parent: self, session: session).map {
+                    FrameDownload(transfer: $0, frame: ObjectIdentifier(arrival.element))
+                }
             } else if let preload {
                 try preload.node.dispatchEvent(DOMEvent(type: preload.success ? "load" : "error"))
             }

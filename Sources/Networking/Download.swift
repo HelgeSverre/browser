@@ -53,6 +53,8 @@ public struct Download: Sendable {
     }
 
     public let filename: String
+    /// Absent when the server does not tell the size.
+    public let total: Int64?
     public let updates: AsyncStream<State>
     let task: URLSessionDataTask
 

@@ -243,7 +243,12 @@ actor Content {
         initial.clipboard = clipboard
         initial.updateProviders(mediaCapture: mediaCapture, permissions: permissions)
         initial.updateVisibility(hidden: visibility.hidden)
-        return install(initial)
+        let navigation = install(initial)
+        if let chosen = automationViewport {
+            initial.automationSetViewport(size: chosen.size, scale: chosen.scale)
+        }
+        automationDocumentArrived()
+        return navigation
     }
 
     func navigate(
@@ -303,6 +308,7 @@ actor Content {
         var hostEnvironment = environment
         hostEnvironment.visibility = visibility
         hostEnvironment.clipboard = clipboard
+        automationApply(to: &hostEnvironment)
         let loaded = try await Page.load(
             url,
             source: source,
@@ -318,12 +324,15 @@ actor Content {
                 replacing: target,
                 restoring: traversing || reload,
                 observeIcons: true,
-                preview: preview
+                preview: preview,
+                automation: automationOptions
             ),
             isolation: self,
             progress: progress
         )
-        return install(loaded)
+        let navigation = install(loaded)
+        automationDocumentArrived()
+        return navigation
     }
 
     private func install(_ loaded: Page) -> Navigation {
@@ -346,6 +355,7 @@ actor Content {
     }
 
     func close() {
+        automationDocumentLeft()
         automationState?.close()
         page?.close()
         page = nil
@@ -374,6 +384,7 @@ actor Content {
     }
 
     func endTask() {
+        automationReportLoad()
         if taskWaiters.isEmpty { runsTask = false } else { taskWaiters.removeFirst().resume() }
     }
 
@@ -433,9 +444,12 @@ actor Content {
         }
         guard var update = try await current.runDueTask(session: session, input: input) else { return nil }
         guard page === current, !Task.isCancelled else {
-            update.download?.cancel()
+            update.download?.transfer.cancel()
             try Task.checkCancellation()
             return nil
+        }
+        if let frame = update.download?.frame {
+            update.download?.automationID = automationState?.childFrameIDs[frame]
         }
         applyDocumentChanges(to: &update)
         if let selectionChange {
@@ -506,10 +520,14 @@ actor Content {
         try Task.checkCancellation()
         guard let page else { return nil }
         let previousDeadline = page.nextTaskDeadline
-        if let screen = request.screen { page.updateScreen(screen) }
-        if let windowMetrics = request.windowMetrics { page.updateWindowMetrics(windowMetrics) }
-        let size = request.cssSize
-        let scale = request.rasterScale
+        // A size that a remote control client chose holds until the client clears it or leaves.
+        let override = automationViewport
+        if override == nil, let screen = request.screen { page.updateScreen(screen) }
+        if override == nil, let windowMetrics = request.windowMetrics {
+            page.updateWindowMetrics(windowMetrics)
+        }
+        let size = override?.size ?? request.cssSize
+        let scale = override?.scale ?? request.rasterScale
         let effectivePreferences = automationState?.emulatedPreferences ?? request.preferences
         if page.viewportDidResize(to: size, scale: scale, preferences: effectivePreferences) {
             layout = nil

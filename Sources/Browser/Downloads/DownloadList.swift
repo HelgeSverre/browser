@@ -13,14 +13,19 @@ final class DownloadList {
         let filename: String
         let url: URL?
         let tab: TabID
+        /// What a remote control client calls the frame and the navigation that led to the file.
+        let frameID: String?
+        let navigationID: String?
         private(set) var progress: AutomationDownload
         var state = Download.State.receiving(bytes: 0, total: nil) { didSet { progress.update(state) } }
 
-        init(_ download: Download, from tab: TabID) {
+        init(_ download: Download, from tab: TabID, frameID: String?, navigationID: String?) {
             filename = download.filename
             url = download.url
             self.tab = tab
-            progress = AutomationDownload(id: id.uuidString)
+            self.frameID = frameID
+            self.navigationID = navigationID
+            progress = AutomationDownload(id: id.uuidString, total: download.total)
         }
     }
 
@@ -29,8 +34,9 @@ final class DownloadList {
         case updated(Entry)
     }
 
-    /// What a remote control client chose instead of the folder in Settings.
-    var behavior = AutomationDownloadBehavior.standard
+    /// What remote control clients chose instead of the folder in Settings.
+    var behaviors = AutomationDownloadBehaviors()
+    private var behavior: AutomationDownloadBehavior { behaviors["default"] }
 
     private(set) var entries: [Entry] = []
     private var active: [UUID: Download] = [:]
@@ -51,9 +57,14 @@ final class DownloadList {
         behavior.folder(standard: profile.settings.value.downloadDirectory)
     }
 
-    func add(_ download: Download, from tab: TabID) {
+    func add(
+        _ download: Download,
+        from tab: TabID,
+        frameID: String? = nil,
+        navigationID: String? = nil
+    ) {
         let behavior = behavior
-        let entry = Entry(download, from: tab)
+        let entry = Entry(download, from: tab, frameID: frameID, navigationID: navigationID)
         entries.insert(entry, at: 0)
         active[entry.id] = download
         notify()

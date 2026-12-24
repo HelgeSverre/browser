@@ -141,11 +141,10 @@ extension BiDiRouter {
                 }
             }
             if let rawQuality = formatObj["quality"]?.doubleValue {
-                if rawQuality <= 1.0 && rawQuality >= 0.0 {
-                    quality = Int((rawQuality * 100.0).rounded())
-                } else {
-                    quality = Int(rawQuality.rounded())
+                guard (0...1).contains(rawQuality) else {
+                    throw AutomationError.invalidParams("quality must be from 0 to 1")
                 }
+                quality = Int((rawQuality * 100.0).rounded())
             }
         }
 
@@ -193,7 +192,10 @@ extension BiDiRouter {
         return ["data": .string(data.base64EncodedString())]
     }
 
-    func handleBrowsingContextSetViewport(params: [String: JSONValue]) async throws -> JSONValue {
+    func handleBrowsingContextSetViewport(
+        params: [String: JSONValue],
+        owner: AutomationOverrideClients.Owner
+    ) async throws -> JSONValue {
         let context = try Self.requireString(params, key: "context")
         let (targetId, _) = try await resolveContext(context)
 
@@ -212,16 +214,20 @@ extension BiDiRouter {
         if let rawViewport, rawViewport.isNull {
             if let dpr {
                 let metrics = try await backend.layoutMetrics(targetId: targetId)
-                try await backend.setViewport(
-                    targetId: targetId,
-                    override: AutomationViewportOverride(
-                        width: Int(metrics.viewportWidth.rounded()),
-                        height: Int(metrics.viewportHeight.rounded()),
-                        deviceScaleFactor: dpr
+                try await overrideClients.set(.viewport, on: targetId, for: owner) { [backend] in
+                    try await backend.setViewport(
+                        targetId: targetId,
+                        override: AutomationViewportOverride(
+                            width: Int(metrics.viewportWidth.rounded()),
+                            height: Int(metrics.viewportHeight.rounded()),
+                            deviceScaleFactor: dpr
+                        )
                     )
-                )
+                }
             } else {
-                try await backend.setViewport(targetId: targetId, override: nil)
+                try await overrideClients.set(.viewport, on: targetId, for: owner) { [backend] in
+                    try await backend.setViewport(targetId: targetId, override: nil)
+                }
             }
             return [:]
         }
@@ -233,31 +239,37 @@ extension BiDiRouter {
             else {
                 throw AutomationError.invalidParams("Viewport requires positive integer width and height")
             }
-            try await backend.setViewport(
-                targetId: targetId,
-                override: AutomationViewportOverride(
-                    width: width,
-                    height: height,
-                    deviceScaleFactor: dpr ?? 1
+            try await overrideClients.set(.viewport, on: targetId, for: owner) { [backend] in
+                try await backend.setViewport(
+                    targetId: targetId,
+                    override: AutomationViewportOverride(
+                        width: width,
+                        height: height,
+                        deviceScaleFactor: dpr ?? 1
+                    )
                 )
-            )
+            }
             return [:]
         }
 
         if let dpr {
             let metrics = try await backend.layoutMetrics(targetId: targetId)
-            try await backend.setViewport(
-                targetId: targetId,
-                override: AutomationViewportOverride(
-                    width: Int(metrics.viewportWidth.rounded()),
-                    height: Int(metrics.viewportHeight.rounded()),
-                    deviceScaleFactor: dpr
+            try await overrideClients.set(.viewport, on: targetId, for: owner) { [backend] in
+                try await backend.setViewport(
+                    targetId: targetId,
+                    override: AutomationViewportOverride(
+                        width: Int(metrics.viewportWidth.rounded()),
+                        height: Int(metrics.viewportHeight.rounded()),
+                        deviceScaleFactor: dpr
+                    )
                 )
-            )
+            }
             return [:]
         }
 
-        try await backend.setViewport(targetId: targetId, override: nil)
+        try await overrideClients.set(.viewport, on: targetId, for: owner) { [backend] in
+            try await backend.setViewport(targetId: targetId, override: nil)
+        }
         return [:]
     }
 

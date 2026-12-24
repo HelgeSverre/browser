@@ -44,6 +44,8 @@ public actor BiDiRouter: AutomationProtocolRouter {
 
     let backend: any AutomationBackend
     let permissionClients: AutomationPermissionClients
+    let downloadClients: AutomationDownloadClients
+    let overrideClients: AutomationOverrideClients
     let webSocketURL: String?
 
     var clients: [UUID: any WebSocketClient] = [:]
@@ -57,15 +59,20 @@ public actor BiDiRouter: AutomationProtocolRouter {
     var networkRequestTargets: [String: String] = [:]
     var networkRecords: [String: AutomationNetworkRecord] = [:]
     var navigationByFrame: [String: String] = [:]
+    /// What both events of a download that still arrives say about it.
+    private var downloads: [String: (targetId: String, frameId: String, info: [String: JSONValue])] = [:]
 
     var pointerPositions: [String: (x: Double, y: Double)] = [:]
     var heldModifiers: [String: AutomationModifiers] = [:]
     var pressedButtons: [String: Int] = [:]
-    var emulatedMediaByTarget: [String: AutomationEmulatedMedia] = [:]
+    /// What each client emulates on a page, the latest change last.
+    var emulatedMedia: [String: [(client: UUID, media: AutomationEmulatedMedia)]] = [:]
 
     public init(backend: any AutomationBackend, webSocketURL: String? = nil) {
         self.backend = backend
         permissionClients = AutomationPermissionClients(backend)
+        downloadClients = AutomationDownloadClients(backend)
+        overrideClients = AutomationOverrideClients(backend)
         self.webSocketURL = webSocketURL
     }
 
@@ -89,10 +96,20 @@ public actor BiDiRouter: AutomationProtocolRouter {
             eventTask?.cancel()
             eventTask = nil
         }
+        await release(clientID)
+    }
+
+    /// Ends what the client changed for the whole browser or on a page.
+    func release(_ clientID: UUID) async {
         await permissionClients.release(clientID)
+        await downloadClients.release(clientID)
+        await overrideClients.release(clientID)
+        await releaseMedia(of: clientID)
     }
 
     public func client(_ client: any WebSocketClient, didReceiveText text: String) async {
+        // The server cancels the commands of a client before it reports the disconnection.
+        guard !Task.isCancelled else { return }
         let message: JSONValue
         do {
             message = try JSONValue.decode(text)
@@ -196,6 +213,8 @@ public actor BiDiRouter: AutomationProtocolRouter {
             return try await handleBrowserCreateUserContext()
         case "browser.removeUserContext":
             return try await handleBrowserRemoveUserContext(params: params)
+        case "browser.setDownloadBehavior":
+            return try await handleBrowserSetDownloadBehavior(params: params, client: client)
 
         // browsingContext
         case "browsingContext.getTree":
@@ -215,7 +234,7 @@ public actor BiDiRouter: AutomationProtocolRouter {
         case "browsingContext.captureScreenshot":
             return try await handleBrowsingContextCaptureScreenshot(params: params)
         case "browsingContext.setViewport":
-            return try await handleBrowsingContextSetViewport(params: params)
+            return try await handleBrowsingContextSetViewport(params: params, owner: .init(client: client.id))
         case "browsingContext.handleUserPrompt":
             return try await handleBrowsingContextHandleUserPrompt(params: params)
         case "browsingContext.locateNodes":
@@ -227,7 +246,7 @@ public actor BiDiRouter: AutomationProtocolRouter {
         case "script.callFunction":
             return try await handleScriptCallFunction(params: params)
         case "script.addPreloadScript":
-            return try await handleScriptAddPreloadScript(params: params)
+            return try await handleScriptAddPreloadScript(params: params, owner: .init(client: client.id))
         case "script.removePreloadScript":
             return try await handleScriptRemovePreloadScript(params: params)
         case "script.disown":
@@ -253,7 +272,7 @@ public actor BiDiRouter: AutomationProtocolRouter {
 
         // network
         case "network.setCacheBehavior":
-            return try await handleNetworkSetCacheBehavior(params: params)
+            return try await handleNetworkSetCacheBehavior(params: params, owner: .init(client: client.id))
         case "network.addDataCollector":
             return try handleNetworkAddDataCollector(params: params)
         case "network.removeDataCollector":
@@ -267,17 +286,35 @@ public actor BiDiRouter: AutomationProtocolRouter {
 
         // emulation
         case "emulation.setGeolocationOverride":
-            return try await handleEmulationSetGeolocationOverride(params: params)
+            return try await handleEmulationSetGeolocationOverride(
+                params: params,
+                owner: .init(client: client.id)
+            )
         case "emulation.setMediaFeaturesOverride":
-            return try await handleEmulationSetMediaFeaturesOverride(params: params)
+            return try await handleEmulationSetMediaFeaturesOverride(
+                params: params,
+                owner: .init(client: client.id)
+            )
         case "emulation.setColorSchemeOverride":
-            return try await handleEmulationSetColorSchemeOverride(params: params)
+            return try await handleEmulationSetColorSchemeOverride(
+                params: params,
+                owner: .init(client: client.id)
+            )
         case "emulation.setReducedMotionOverride":
-            return try await handleEmulationSetReducedMotionOverride(params: params)
+            return try await handleEmulationSetReducedMotionOverride(
+                params: params,
+                owner: .init(client: client.id)
+            )
         case "emulation.setNetworkConditions":
-            return try await handleEmulationSetNetworkConditions(params: params)
+            return try await handleEmulationSetNetworkConditions(
+                params: params,
+                owner: .init(client: client.id)
+            )
         case "emulation.setUserAgentOverride":
-            return try await handleEmulationSetUserAgentOverride(params: params)
+            return try await handleEmulationSetUserAgentOverride(
+                params: params,
+                owner: .init(client: client.id)
+            )
 
         default:
             throw AutomationError.unsupported("Unknown command: \(method)")
@@ -302,6 +339,11 @@ public actor BiDiRouter: AutomationProtocolRouter {
     private func handleBackendEvent(_ event: AutomationEvent) async {
         switch event {
         case .targetCreated(let info):
+            if subscriptions.contains(where: {
+                $0.contexts == nil && $0.events.contains(where: Self.isNetworkEvent)
+            }) {
+                try? await backend.observeNetwork(targetId: info.id)
+            }
             let params: JSONValue = [
                 "context": .string(info.id),
                 "url": .string(info.url),
@@ -578,9 +620,37 @@ public actor BiDiRouter: AutomationProtocolRouter {
                 contexts: [targetId]
             )
 
-        case .downloadStarted, .downloadChanged:
-            break
+        case .downloadStarted(let targetId, let frameId, let navigationId, let id, let url, let filename):
+            let info: [String: JSONValue] = [
+                "download": .string(id),
+                "context": .string(frameId),
+                "navigation": navigationId.map(JSONValue.string) ?? .null,
+                "url": .string(url),
+            ]
+            downloads[id] = (targetId, frameId, info)
+            await broadcastDownload(
+                "browsingContext.downloadWillBegin",
+                id: id,
+                adding: ["suggestedFilename": .string(filename)]
+            )
+
+        case .downloadChanged(let download):
+            guard download.state != .inProgress else { return }
+            var result: [String: JSONValue] = ["status": "canceled"]
+            if download.state == .completed {
+                result = ["status": "complete", "filepath": download.path.map(JSONValue.string) ?? .null]
+            }
+            await broadcastDownload("browsingContext.downloadEnd", id: download.id, adding: result)
+            downloads[download.id] = nil
         }
+    }
+
+    private func broadcastDownload(_ method: String, id: String, adding: [String: JSONValue]) async {
+        // It began before the first client connected.
+        guard let (targetId, frameId, info) = downloads[id] else { return }
+        var params = info.merging(adding) { $1 }
+        params["timestamp"] = .int(Self.currentTimestampMilliseconds())
+        await broadcastEvent(method: method, params: .object(params), contexts: [targetId, frameId])
     }
 
     private func broadcastEvent(
