@@ -30,7 +30,7 @@ package struct CSSTextGraph {
 
     /// The text of the last node, or nil if it is longer than `limit`. `checkpoint` is called for each
     /// part and can end the expansion with an error.
-    package func text(limit: Int = .max, checkpoint: () throws -> Void = {}) rethrows -> String? {
+    package func text(limit: Int = .max, checkpoint: () throws -> Void) rethrows -> String? {
         guard let length = lengths.last else { return "" }
         guard length <= limit else { return nil }
         var result = ""

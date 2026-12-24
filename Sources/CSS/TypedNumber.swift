@@ -196,10 +196,10 @@ package struct CSSTypedNumber: Sendable, Equatable {
 
     // MARK: Comparison
 
-    package static func == (first: Self, second: Self) -> Bool { first.equals(second) }
+    package static func == (first: Self, second: Self) -> Bool { first.equals(second, checkpoint: {}) }
 
     /// CSS Typed OM 1 §4.3.4. Whether both have the same structure, units and numbers.
-    package func equals(_ other: Self, checkpoint: () throws -> Void = {}) rethrows -> Bool {
+    package func equals(_ other: Self, checkpoint: () throws -> Void) rethrows -> Bool {
         struct Pair: Hashable {
             let first: Int
             let second: Int
@@ -339,7 +339,7 @@ package struct CSSTypedNumber: Sendable, Equatable {
     }
 
     /// The value in another unit, or nil if it has none.
-    package func converted(to unit: String, checkpoint: () throws -> Void = {}) rethrows -> Double? {
+    package func converted(to unit: String, checkpoint: () throws -> Void) rethrows -> Double? {
         if case .unit(let value, unit) = root { return value }
         guard let sum = try sumValue(checkpoint), sum.count == 1, let single = sum[0].single else {
             return nil
@@ -351,7 +351,7 @@ package struct CSSTypedNumber: Sendable, Equatable {
     /// addend has no unit or fits none of the given ones.
     package func addends(
         in units: [String],
-        checkpoint: () throws -> Void = {}
+        checkpoint: () throws -> Void
     ) rethrows -> [CSSTypedNumber]? {
         guard let sum = try sumValue(checkpoint) else { return nil }
         var values: [(value: Double, unit: String)] = []
@@ -389,13 +389,15 @@ package struct CSSTypedNumber: Sendable, Equatable {
                 return .unit(number, canonical)
             }
         )
-        guard case .math = absolute.root, let addends = absolute.addends(in: []) else { return absolute }
+        guard case .math = absolute.root, let addends = absolute.addends(in: [], checkpoint: {}) else {
+            return absolute
+        }
         return addends.count == 1 ? addends[0] : .math(.sum, addends)
     }
 
     // MARK: Serialization
 
-    package var cssText: String { textGraph.text() ?? "" }
+    package var cssText: String { textGraph.text(checkpoint: {}) ?? "" }
 
     /// CSS Typed OM 1 §6.7.
     package var textGraph: CSSTextGraph {

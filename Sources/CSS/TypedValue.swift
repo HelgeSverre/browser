@@ -388,7 +388,9 @@ extension CSSTypedTransform {
         case "skewx": return numbers(.angle).map { .skewX($0[0]) }
         case "skewy": return numbers(.angle).map { .skewY($0[0]) }
         case "matrix", "matrix3d":
-            let elements = texts.compactMap { CSSTypedNumber(parsing: $0)?.converted(to: "number") }
+            let elements = texts.compactMap {
+                CSSTypedNumber(parsing: $0)?.converted(to: "number", checkpoint: {})
+            }
             guard elements.count == texts.count, elements.count == (name == "matrix" ? 6 : 16) else {
                 return nil
             }
