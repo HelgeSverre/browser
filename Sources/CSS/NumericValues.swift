@@ -482,6 +482,8 @@ enum CSSPropertyValue {
             return normalizedBackgroundImages(input)
         case "transform":
             return normalizedTransform(input)
+        case "transform-box":
+            return keyword(input, in: ["content-box", "border-box", "fill-box", "stroke-box", "view-box"])
         case let property where ScrollProperty.applies(to: property):
             return ScrollProperty.normalized(input, for: property)
         case "list-style-type", "list-style-position", "list-style-image":

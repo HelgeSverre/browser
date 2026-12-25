@@ -5,6 +5,7 @@ import DOM
 import Foundation
 import Graphics
 import Platform
+import simd
 
 /// The geometry of the elements in one rendered SVG fragment. The outermost `svg` element has a
 /// layout box. Its descendants have styles and coordinate systems but no boxes of their own.
@@ -322,13 +323,161 @@ struct SVGBounds {
         )
     }
 
+    /// The element's CSS or presentation-attribute transform in its parent's user space.
+    /// The outermost `svg` element's CSS transform is already applied to its layout box.
+    func elementTransform(
+        of node: Node,
+        style: ComputedStyle,
+        viewport: CGSize? = nil
+    ) -> CGAffineTransform {
+        guard node !== root else { return SVGImage.transform(of: node) }
+        let cssTransform = style["transform"]
+        let cssTranslate = style["translate"]
+        let cssRotate = style["rotate"]
+        let cssScale = style["scale"]
+        let cssOrigin = style["transform-origin"]
+        let hasCSSTransform =
+            cssTransform != nil
+            || (cssTranslate.map { !$0.isEmpty && $0 != "none" } ?? false)
+            || (cssRotate.map { !$0.isEmpty && $0 != "none" } ?? false)
+            || (cssScale.map { !$0.isEmpty && $0 != "none" } ?? false)
+        guard hasCSSTransform || cssOrigin != nil else { return SVGImage.transform(of: node) }
+
+        let cssLengths = lengths(style)
+        let viewportSize = viewport ?? nearestViewport(from: node.parent)?.contentSize ?? rootSize
+        let boxKind = style["transform-box"]?.lowercased()
+        var cachedRefBox: CGRect?
+        func referenceBox() -> CGRect {
+            if let cachedRefBox { return cachedRefBox }
+            let resolved: CGRect
+            switch boxKind {
+            case "fill-box", "content-box":
+                resolved = box(of: node, style: style) ?? .zero
+            case "stroke-box":
+                resolved = strokeBox(of: node, style: style) ?? .zero
+            default:
+                // "view-box" (initial for SVG) and "border-box".
+                resolved = CGRect(origin: .zero, size: viewportSize)
+            }
+            cachedRefBox = resolved
+            return resolved
+        }
+
+        var matrix = matrix_identity_double4x4
+        // CSS Transforms 2 §7: translate, then rotate, then scale, then transform.
+        if let cssTranslate, !cssTranslate.isEmpty, cssTranslate != "none",
+            let offset = TransformInterpolation.resolveTranslateProperty(
+                cssTranslate,
+                lengths: cssLengths,
+                size: referenceBox().size
+            )
+        {
+            matrix = matrix * AbsoluteTransformList.Operation.translate(offset).matrix
+        }
+        if let cssRotate, !cssRotate.isEmpty, cssRotate != "none",
+            let parsed = TransformInterpolation.parseRotateProperty(cssRotate), !parsed.isNone
+        {
+            matrix =
+                matrix * AbsoluteTransformList.Operation.rotate(parsed.axis, degrees: parsed.degrees).matrix
+        }
+        if let cssScale, !cssScale.isEmpty, cssScale != "none",
+            let factors = TransformInterpolation.parseScaleProperty(cssScale)
+        {
+            matrix = matrix * AbsoluteTransformList.Operation.scale(factors).matrix
+        }
+        if let cssTransform {
+            if !cssTransform.isEmpty, cssTransform.lowercased() != "none",
+                let list = AbsoluteTransformList(
+                    cssTransform,
+                    length: { text, axis in
+                        switch axis {
+                        case .x: cssLengths.resolve(text, basis: referenceBox().width)
+                        case .y: cssLengths.resolve(text, basis: referenceBox().height)
+                        case .z: text.contains("%") ? nil : cssLengths.resolve(text, basis: 0)
+                        }
+                    }
+                )
+            {
+                matrix = matrix * list.matrix
+            }
+        } else if node["transform"] != nil {
+            let base = SVGImage.transform(of: node)
+            var baseMatrix = matrix_identity_double4x4
+            baseMatrix[0] = SIMD4(base.a, base.b, 0, 0)
+            baseMatrix[1] = SIMD4(base.c, base.d, 0, 0)
+            baseMatrix[3] = SIMD4(base.tx, base.ty, 0, 1)
+            matrix = matrix * baseMatrix
+        }
+
+        guard matrix != matrix_identity_double4x4 else { return .identity }
+        let affine = CGAffineTransform(
+            a: matrix[0][0],
+            b: matrix[0][1],
+            c: matrix[1][0],
+            d: matrix[1][1],
+            tx: matrix[3][0],
+            ty: matrix[3][1]
+        )
+        // CSS Transforms 1 §7.1: transform-origin defaults to 0 0 relative to the reference box for SVG.
+        let origin: CGPoint
+        if let cssOrigin, !cssOrigin.isEmpty {
+            let refBox = referenceBox()
+            let tokens = Array(splitWhitespace(cssOrigin).prefix(2))
+            let local = CSSPosition(tokens)?.resolve(in: refBox.size, lengths: cssLengths) ?? .zero
+            origin = CGPoint(x: refBox.minX + local.x, y: refBox.minY + local.y)
+        } else if boxKind == "fill-box" || boxKind == "content-box" || boxKind == "stroke-box" {
+            origin = referenceBox().origin
+        } else {
+            return affine
+        }
+        guard origin != .zero else { return affine }
+        return CGAffineTransform(translationX: -origin.x, y: -origin.y)
+            .concatenating(affine)
+            .concatenating(CGAffineTransform(translationX: origin.x, y: origin.y))
+    }
+
     /// Maps the coordinate system for the contents of an element to that of its parent.
-    private func transform(of node: Node) -> CGAffineTransform {
+    private func transform(of node: Node, style: ComputedStyle? = nil) -> CGAffineTransform {
+        let resolvedStyle = style ?? self.style(of: node)
+        let own =
+            resolvedStyle.map { elementTransform(of: node, style: $0) } ?? SVGImage.transform(of: node)
         guard establishesViewport(node), let viewport = nearestViewport(from: node) else {
-            return SVGImage.transform(of: node)
+            return own
         }
         let contents = contentTransform(of: node, in: viewport)
-        return node === root ? contents : contents.concatenating(SVGImage.transform(of: node))
+        return node === root ? contents : contents.concatenating(own)
+    }
+
+    /// SVG stroke bounding box in the element's own user space (CSS Transforms 1 §7.2).
+    private func strokeBox(of node: Node, style: ComputedStyle) -> CGRect? {
+        guard stack.hasSpace, style["display"] != "none" else { return nil }
+        switch node.tag {
+        case "svg", "g", "a", "switch",
+            "symbol" where instance?.target === node:
+            return node.renderedSVGChildren.reduce(nil as CGRect?) { bounds, child in
+                let childStyle = self.style(of: child, inheriting: style)
+                guard let box = strokeBox(of: child, style: childStyle) else { return bounds }
+                let mapped = box.applying(transform(of: child, style: childStyle))
+                return bounds?.union(mapped) ?? mapped
+            }
+        case "path", "rect", "circle", "ellipse", "line", "polyline", "polygon":
+            let lengths = self.lengths(of: node, style: style)
+            let path =
+                (style["stroke-dasharray"] ?? "none") != "none"
+                ? SVGImage.measurablePath(for: node, style: style, lengths: lengths)
+                : SVGImage.path(for: node, style: style, lengths: lengths)
+            guard let path, !path.isEmpty else { return nil }
+            var bounds = path.boundingBoxOfPath
+            if let paint = style["stroke"], paint != "none",
+                let stroke = SVGStroke(style, lengths: lengths)
+            {
+                let outline = stroke.outline(of: path, node: node).boundingBoxOfPath
+                if !outline.isNull, !outline.isEmpty { bounds = bounds.union(outline) }
+            }
+            return bounds
+        default:
+            return box(of: node, style: style)
+        }
     }
 
     /// SVG 2 §4.6.3. Maps the element's coordinate system to its nearest ancestor viewport,
@@ -352,21 +501,21 @@ struct SVGBounds {
             "symbol" where instance?.target === node:
             if let text = node.svgTextRoot { return textLayout(of: text)?.bounds(of: node) }
             return node.renderedSVGChildren.reduce(nil as CGRect?) { bounds, child in
-                guard let box = box(of: child, style: self.style(of: child, inheriting: style))
-                else { return bounds }
-                let mapped = box.applying(transform(of: child))
+                let childStyle = self.style(of: child, inheriting: style)
+                guard let box = box(of: child, style: childStyle) else { return bounds }
+                let mapped = box.applying(transform(of: child, style: childStyle))
                 return bounds?.union(mapped) ?? mapped
             }
         case "use":
             let lengths = lengths(of: node, style: style)
             guard let shown = instance(of: node, style: style, lengths: lengths),
-                let instance = shown.instance,
-                let box = shown.box(
-                    of: instance.target,
-                    style: shown.style(of: instance.target, inheriting: style)
-                )
+                let instance = shown.instance
             else { return nil }
-            return box.applying(shown.transform(of: instance.target)).applying(offset(style, lengths))
+            let targetStyle = shown.style(of: instance.target, inheriting: style)
+            guard let box = shown.box(of: instance.target, style: targetStyle) else { return nil }
+            return box.applying(shown.transform(of: instance.target, style: targetStyle)).applying(
+                offset(style, lengths)
+            )
         case "image":
             return imageFrame(of: node, style: style, lengths: lengths(of: node, style: style))
         case "foreignobject", "foreignObject":

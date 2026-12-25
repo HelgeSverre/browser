@@ -571,4 +571,104 @@ struct SVGPaintingTests {
         #expect(box("a") == CGRect(x: 3, y: 0, width: 50, height: 4))
         #expect(box("b") == CGRect(x: 10, y: 5, width: 20, height: 20))
     }
+
+    @Test func cssTransformsApplyWithOriginAndTransformBox() throws {
+        let size = CGSize(width: 100, height: 100)
+
+        // CSS translate on a shape and scale on a group.
+        let translated = try raster(
+            "<rect x='10' y='10' width='10' height='10' fill='red'/>",
+            size: size,
+            css: "rect { transform: translate(30px, 20px); }"
+        )
+        #expect(translated.ink == CGRect(x: 40, y: 30, width: 10, height: 10))
+
+        let scaledGroup = try raster(
+            "<g><rect x='5' y='5' width='10' height='10' fill='red'/></g>",
+            size: size,
+            css: "g { transform: scale(2); }"
+        )
+        #expect(scaledGroup.ink == CGRect(x: 10, y: 10, width: 20, height: 20))
+
+        // Default transform-origin for SVG is 0 0 (not 50% 50%).
+        // Compare default 0 0 origin vs view-box 50% 50% on a rect at (50, 0, 20, 10).
+        let viewBoxDefault = try raster(
+            "<rect x='50' y='0' width='20' height='10' fill='red'/>",
+            size: size,
+            css: "rect { transform: rotate(90deg); }"
+        )
+        #expect(viewBoxDefault.ink.isNull)
+
+        let viewBoxCenter = try raster(
+            "<rect x='50' y='0' width='20' height='10' fill='red'/>",
+            size: size,
+            css: "rect { transform-box: view-box; transform-origin: 50% 50%; transform: rotate(90deg); }"
+        )
+        // About (50,50): (50..70, 0..10) -> (90..100, 50..70).
+        #expect(viewBoxCenter.ink == CGRect(x: 90, y: 50, width: 10, height: 20))
+
+        // fill-box + default origin (0 0) rotates about the rect's own top-left (40, 20).
+        let fillBoxDefault = try raster(
+            "<rect x='40' y='20' width='20' height='10' fill='red'/>",
+            size: size,
+            css: "rect { transform-box: fill-box; transform: rotate(90deg); }"
+        )
+        // About (40,20): (40..60, 20..30) -> (30..40, 20..40).
+        #expect(fillBoxDefault.ink == CGRect(x: 30, y: 20, width: 10, height: 20))
+
+        // fill-box + 50% 50% rotates about the rect's own center (50, 30).
+        let fillBoxCenter = try raster(
+            "<rect x='40' y='20' width='20' height='20' fill='red'/>",
+            size: size,
+            css: "rect { transform-box: fill-box; transform-origin: 50% 50%; transform: rotate(90deg); }"
+        )
+        #expect(fillBoxCenter.ink == CGRect(x: 40, y: 20, width: 20, height: 20))
+
+        // stroke-box includes half stroke-width on each side: fill (40,20,20,10), stroke-width 10 -> (35,15,30,20).
+        // Rotating 90deg about stroke-box origin (35,15) maps (35..65, 15..35) -> (15..35, 15..45).
+        let strokeBoxDefault = try raster(
+            "<rect x='40' y='20' width='20' height='10' fill='red' stroke='red' stroke-width='10'/>",
+            size: size,
+            css: "rect { transform-box: stroke-box; transform: rotate(90deg); }"
+        )
+        #expect(strokeBoxDefault.ink == CGRect(x: 15, y: 15, width: 20, height: 30))
+
+        // CSS transform (and transform: none) override the SVG transform attribute.
+        let cssOverrides = try raster(
+            "<rect x='0' y='0' width='10' height='10' transform='translate(60, 0)' fill='red'/>",
+            size: size,
+            css: "rect { transform: translate(20px, 0); }"
+        )
+        #expect(cssOverrides.ink == CGRect(x: 20, y: 0, width: 10, height: 10))
+
+        let noneOverrides = try raster(
+            "<rect x='0' y='0' width='10' height='10' transform='translate(60, 0)' fill='red'/>",
+            size: size,
+            css: "rect { transform: none; }"
+        )
+        #expect(noneOverrides.ink == CGRect(x: 0, y: 0, width: 10, height: 10))
+
+        // Individual transform properties and svgTransform(of:) agree; root SVG ignores CSS transform.
+        let document = HTMLParser.parse(
+            """
+            <svg width='100' height='100'>
+              <rect id='r' x='10' y='10' width='20' height='20' fill='red'/>
+            </svg>
+            """
+        )
+        let svg = try #require(document.descendants.first { $0.tag == "svg" })
+        let rect = try #require(document.elementByID(.unicode("r")))
+        let engine = LayoutEngine(
+            document,
+            css: "svg { transform: translate(50px, 0); } #r { translate: 15px 5px; }",
+            viewport: size,
+            images: [:],
+            fonts: [:]
+        )
+        #expect(
+            engine.svgTransform(of: rect, toOutermost: true)
+                == CGAffineTransform(translationX: 15, y: 5)
+        )
+        #expect(engine.svgTransform(of: svg, toOutermost: true) == .identity)
+    }
 }
