@@ -184,6 +184,92 @@ struct BytecodeExecutionTests {
             // The function object, its receiver and syntax that uses them from inside.
             ("this.u = b; return {valueOf: () => this.u} * a + typeof new.target;", "6undefined"),
             ("class C { static s = a; t = b; } let x = class extends C {}; return x.s + x.name;", "2x"),
+            // Calls. The arguments that a function does not take, or does not get.
+            (
+                "const f = (x, y) => x + ':' + y; return f(a) + f(a, b) + f(a, b, 4, 5, 6, 7, 8, 9);",
+                "2:undefined2:32:3"
+            ),
+            ("const f = (x, y) => x + y; return f(a, a = 5) + f(f(a, b), f(1, f(1, 1)));", "18"),
+            (
+                "function f(n) { let x, y = n, z; return n ? f(n - 1) + (x === z && y) : 0; } return f(9);",
+                "45"
+            ),
+            (
+                "let o = {n: a, f(x) { return this.n + x; }}; return o.f(b) + o['f'](1) + (0, o.f)?.call(o, 4);",
+                "14"
+            ),
+            (
+                "function f() { return typeof this; } return f() + f.call(1) + f.call() + (() => this === 1)();",
+                "objectobjectobjectfalse"
+            ),
+            (
+                "const o = {f() { return this === o; }, n: null}; return [o?.f(), o.n?.f(x), o.g?.(x), o.f?.(), (o?.f)(), o?.n?.f.g(x)] + '';",
+                "true,,,true,true,"
+            ),
+            ("let o = null; (o?.f)();", "TypeError"),
+            ("a();", "TypeError"),
+            ("({}).f(a);", "TypeError"),
+            ("const f = (...r) => r.length; return f(...[a, b], 1, ...'xy') + Math.max(...[a, 9], b);", "14"),
+            (
+                "class C { #p(x) { return x + a; } f(o) { return this.#p(1) + (o?.#p(1) ?? 5); } } return new C().f(null);",
+                "8"
+            ),
+            (
+                "return 'xay'.match(/a/).index + ':' + 'aXa'.match(/a/g).length + ({match: r => r.source}).match(/q/);",
+                "1:2q"
+            ),
+            // Functions that only call another one.
+            (
+                "function f(x, y) { return [this?.n, x, y, arguments.length] + ''; } return [f.call({n: 1}, a), f.call(), f.apply({n: 2}, [a, b, 4]), f.apply(), f.apply({n: 3}, {length: 2, 1: b}), Reflect.apply(f, {n: 4}, [b])].join('|');",
+                "1,2,,1|,,,0|2,2,3,3|,,,0|3,,3,2|4,3,,1"
+            ),
+            (
+                "function f() { return [this.n, ...arguments] + ''; } const g = f.bind({n: 1}, a), h = g.bind(null, b); return g() + '|' + h(4) + '|' + h.call({n: 9}, 5) + '|' + Math.max.bind(null, 7).apply(null, [a, 8]);",
+                "1,2|1,2,3,4|1,2,3,5|8"
+            ),
+            (
+                "const f = x => x; return f.call.call.call(f, null, b) + ({apply: (x, y) => y.length}).apply(1, [a, b, 1]);",
+                "6"
+            ),
+            ("Function.prototype.call.call(a);", "TypeError"),
+            // Constructors.
+            (
+                "function P(x) { this.x = x; } P.prototype.f = function () { return this.x; }; const p = new P(a); return p.f() + ':' + (p instanceof P) + new P(...[b]).x;",
+                "2:true3"
+            ),
+            (
+                "function P(r) { this.x = 1; return r; } return typeof new P(a) + new P({x: 5}).x + new P(null).x + typeof new (function () { return {t: new.target}; })().t;",
+                "object51function"
+            ),
+            (
+                "class A { y = b; constructor(x) { this.x = x; this.t = new.target.name; } } class B extends A { constructor(x) { super(x + 1); } f() { return super.g?.() ?? this.x; } } const o = new B(a); return o.f() + o.y + o.t + new A(1).t;",
+                "6BA"
+            ),
+            ("class A {} A();", "TypeError"),
+            ("new (() => 1)();", "TypeError"),
+            ("new a();", "TypeError"),
+            // Arguments objects.
+            (
+                "return (function (x, y) { arguments[0] = 9; y = 7; arguments[2] = 1; return [x, arguments[1], arguments.length, arguments.callee.length, ...arguments] + ''; })(a, b, 4);",
+                "9,7,3,2,9,7,1"
+            ),
+            (
+                "return (function (x, y) { 'use strict'; arguments[0] = 9; y = 7; return [x, ...arguments] + ''; })(a, b, 4);",
+                "2,9,3,4"
+            ),
+            (
+                "return (function (x, y) { y = 7; const f = () => arguments[1] + arguments.length; return f(); })(a) + '' + (function (x) { var arguments; return arguments[0]; })(b);",
+                "NaN3"
+            ),
+            (
+                "const f = function (x) { let arguments = 5; return arguments + x; }, g = arguments => arguments, h = function () { return typeof arguments; function arguments() {} }; return f(a) + g(b) + h();",
+                "10function"
+            ),
+            // Runaway recursion ends in an error that a script can catch, and leaves nothing behind.
+            (
+                "let n = 0; function f() { n++; return f() + 1; } const g = {get x() { return this.x; }}, t = f => { try { f(); } catch (e) { return e.name; } }; return t(f) + (n > 10) + t(() => g.x) + t(function m() { return [1].map(m); }) + a;",
+                "RangeErrortrueRangeErrorRangeError2"
+            ),
         ]
     )
     func results(body: String, expected: String) throws {
@@ -202,10 +288,13 @@ struct BytecodeExecutionTests {
         }
     }
 
-    @Test("Functions with other syntax still run", arguments: ["(() => a)()", "Number(a)"])
-    func fallback(expression: String) throws {
+    @Test(
+        "Functions with other syntax still run",
+        arguments: ["switch (a) { default: return a; }", "try { return a; } catch {}"]
+    )
+    func fallback(statement: String) throws {
         let context = JSContext()
-        let function = try function("function (a) { let b = 1; return b && \(expression); }", in: context)
+        let function = try function("function (a) { \(statement) }", in: context)
         #expect(try context.interpreter.invoke(function, this: .undefined, [.number(4)]).description == "4")
         #expect(code(of: function) is JSCompiledFunction)
     }
@@ -237,6 +326,52 @@ struct BytecodeExecutionTests {
         #expect(lines[0].contains("valueOf") && lines[0].contains("trace.js:1:"))
         #expect(lines[1].contains("plain") && lines[1].contains("trace.js:6:"))
         #expect(lines[2].contains("caller") && lines[2].contains("trace.js:11:"))
+    }
+
+    @Test("A trace has the calls of a function that runs again")
+    func traceOfCalls() throws {
+        let context = JSContext()
+        context.enableSourceTracking()
+        let trace = try context.evaluate(
+            """
+            function fail(n) {
+              if (n) return fail.call(null,
+                n - 1);
+              new Thing(n);
+            }
+            function Thing(value) {
+              throw new Error(value);
+            }
+            function outer() {
+              return [0].map(
+                () => fail(1));
+            }
+            let text; try { outer(); } catch (e) { text = e.stack; }
+            text
+            """,
+            sourceName: "calls.js"
+        ).description
+        let positions = trace.split(separator: "\n").dropFirst().compactMap { line in
+            line.split(separator: "calls.js:").last?.split(separator: ":").first
+        }
+        #expect(positions.prefix(4) == ["7", "4", "2", "11"])
+        #expect(positions.contains("10") && positions.last == "13")
+    }
+
+    @Test("A function of code that is not strict is entered from strict code, and the other way around")
+    func strictness() throws {
+        let context = JSContext()
+        let result = try context.evaluate(
+            """
+            var frozen = Object.freeze({});
+            function loose() { frozen.x = 1; return 1; }
+            function strict() { 'use strict'; let n = loose(); try { frozen.x = 1; } catch { n += 2; } return n; }
+            function both() { const n = strict(); frozen.x = 1; try { bad(); } catch { frozen.x = 1; } return n; }
+            function bad() { 'use strict'; frozen.x = 1; }
+            both()
+            """
+        )
+        #expect(result.description == "3")
     }
 
     @Test("A loop without an end stops at the step limit")
@@ -309,6 +444,39 @@ struct BytecodeExecutionTests {
         }
         #expect(weakObject == nil)
         #expect(context.interpreter.executionState.pointee.frame == nil)
+    }
+
+    @Test(
+        "Calls release their arguments however they end",
+        arguments: [
+            "f(a);", "f(1, 2, 3, a);", "f.call(a, a);", "f.apply(a, [a, a, a]);", "f.bind(a, a)(a);",
+            "Object.is(a, a);", "new f(a);", "f(a, missing);", "a.missing(a);", "a(a);", "new a(a);", "g(a);",
+            "new g(a);", "[a].map(g);", "h(a);", "f(...[a], a);",
+        ]
+    )
+    func arguments(call: String) throws {
+        let context = JSContext()
+        let function = try function(
+            """
+            function (a) {
+              function f(x) { const y = x; return y; }
+              function g(x) { const y = [x]; f(y, x); throw 1; }
+              function h(x, y) { arguments[1] = x; y = arguments; return h.name; }
+              \(call)
+            }
+            """,
+            in: context
+        )
+        weak var weakObject: JSObject?
+        do {
+            let object = JSObject()
+            weakObject = object
+            _ = try? context.interpreter.invoke(function, this: .undefined, [.object(object)])
+        }
+        _ = context.collectCycles()
+        #expect(weakObject == nil)
+        #expect(context.interpreter.executionState.pointee.frame == nil)
+        #expect(context.interpreter.executionState.pointee.callDepth == 0)
     }
 
     @Test("Numbers and Booleans have the parts in memory that the interpreter loop reads and writes")

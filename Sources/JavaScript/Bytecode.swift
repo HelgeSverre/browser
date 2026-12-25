@@ -177,6 +177,27 @@ enum JSOpcode: UInt8, CaseIterable {
     /// Leaves an expression to the evaluator of the syntax tree. All names in it are in records.
     case evaluate
 
+    // MARK: Calls
+    // The window of a call has the function, the receiver and the arguments. The function that is called
+    // gets it as the start of its own registers. All instructions that enter a function have the same
+    // length, so that a `return` knows where its caller goes on.
+    /// Calls a function without a receiver.
+    case call
+    case callMethod
+    /// Calls a function with the elements of an array, which the window has instead of the arguments.
+    case callWithSpread
+    /// Calls `apply` with an array literal. The window has the elements instead of the array, which is
+    /// created only if the function is another one.
+    case applyElements
+    /// The window has the constructor, a free register and the arguments.
+    case construct
+    case constructWithSpread
+    /// Calls `match` with a pattern of the source, without creating an object for the pattern, and jumps.
+    /// Goes on if the window has another function or receiver.
+    case matchPattern
+    /// Leaves a callee to the evaluator, which puts the function and the receiver in a window.
+    case evaluateCallee
+
     // MARK: Completion
     case `return`
     case `throw`
@@ -204,6 +225,8 @@ enum JSOperandKind {
     case window
     /// The registers of a window, or how many of something there are.
     case count
+    /// The arguments in a window, which has the function and the receiver in front of them.
+    case arguments
     /// An index into `JSBytecode.names`.
     case name
     /// An index into `JSBytecode.properties`.
@@ -301,6 +324,10 @@ extension JSOpcode {
         case .pushScope: Format(.block)
         case .popScope, .copyScope: Format()
         case .evaluate: Format(.destination, .expression)
+        case .call, .callMethod, .callWithSpread, .applyElements, .construct, .constructWithSpread:
+            Format(.destination, .window, .arguments)
+        case .matchPattern: Format(.destination, .window, .count, .pattern, .jump)
+        case .evaluateCallee: Format(.window, .count, .expression)
         case .return, .throw: Format(.source, continues: false)
         }
     }
@@ -343,8 +370,29 @@ struct JSCodeTables {
     var expressions: [JSExpression] = []
     var blocks: [JSBlockEnvironment] = []
     var variables: [JSEnvironmentSite] = []
+    var callees: [JSCallee] = []
     var readCacheCount = 0
     var writeCacheCount = 0
+}
+
+/// The expression that an instruction calls, for the error of a value that is no function.
+struct JSCallee {
+    let word: Int
+    let syntax: JSExpression
+}
+
+/// How a function can be entered and what that takes.
+struct JSBytecodeEntry {
+    /// Whether a call can enter it. A class only takes `new`.
+    var isCallable = true
+    /// Whether `new` can enter it, with a new object as the receiver.
+    var isConstructor = false
+    /// Every call returns an object and uses no receiver.
+    var returnsObject = false
+    /// The register behind the parameters receives an object with all arguments.
+    var takesArguments = false
+    /// The elements of that object stand for the parameters, which are in the record of the function.
+    var mirrorsParameters = false
 }
 
 /// The record that a call of a function enters before its first instruction.
@@ -408,8 +456,7 @@ final class JSBytecode: JSCode {
     /// Primitive values. An object would escape the collection of cycles here.
     let constants: UnsafeMutablePointer<JSValue>
     let constantCount: Int
-    /// The source position of each instruction, in ascending order of `word`.
-    let positions: [JSPositionEntry]
+    let sites: JSCodeSites
     let names: JSCodeTable<JSPropertyName>
     let properties: JSCodeTable<JSPropertyNode>
     let plans: JSCodeTable<JSObjectPlan>
@@ -422,10 +469,21 @@ final class JSBytecode: JSCode {
     let writeCaches: JSCodeTable<JSWriteCache>
     /// Nil if no name or `this` value has to outlive the frame.
     let environment: UnsafeMutablePointer<JSFunctionEnvironment>?
+    let entry: JSBytecodeEntry
+    /// Whether a call only has to fill the registers.
+    let isCalledPlainly: Bool
+    /// The same if the receiver is an object.
+    let isCalledPlainlyOnObjects: Bool
+    /// The same for `new`.
+    let isConstructedPlainly: Bool
+    private let callees: [JSCallee]
 
-    /// The registers in front of register 0. The first one is reserved for the function.
+    /// The registers in front of register 0, which every call provides.
     static let thisRegister = -1
     static let functionRegister = -2
+    /// The words of an instruction that enters a function.
+    @inline(__always)
+    static var callLength: Int { 4 }
 
     init(
         name: String?,
@@ -437,9 +495,9 @@ final class JSBytecode: JSCode {
         positions: [JSPositionEntry] = [],
         registerCount: Int,
         parameterCount: Int,
-        leadingRegisterCount: Int = -JSBytecode.functionRegister,
         needsReceiver: Bool = false,
         environment: JSFunctionEnvironment? = nil,
+        entry: JSBytecodeEntry = JSBytecodeEntry(),
         entrySteps: Int = 1
     ) {
         wordCount = words.count
@@ -448,7 +506,7 @@ final class JSBytecode: JSCode {
         constantCount = constants.count
         self.constants = .allocate(capacity: max(constants.count, 1))
         for index in constants.indices { (self.constants + index).initialize(to: constants[index]) }
-        self.positions = positions
+        sites = JSCodeSites(name: name, positions)
         names = JSCodeTable(tables.names)
         properties = JSCodeTable(tables.properties)
         plans = JSCodeTable(tables.plans)
@@ -462,6 +520,12 @@ final class JSBytecode: JSCode {
             pointer.initialize(to: $0)
             return pointer
         }
+        self.entry = entry
+        let fillsRegistersOnly = !entry.takesArguments && environment == nil
+        isCalledPlainlyOnObjects = fillsRegistersOnly && entry.isCallable
+        isCalledPlainly = isCalledPlainlyOnObjects && (strict || !needsReceiver)
+        isConstructedPlainly = fillsRegistersOnly && entry.isConstructor
+        callees = tables.callees
         readCaches = JSCodeTable(repeating: JSReadCache(), count: tables.readCacheCount)
         writeCaches = JSCodeTable(repeating: JSWriteCache(), count: tables.writeCacheCount)
         super.init(
@@ -471,9 +535,8 @@ final class JSBytecode: JSCode {
             referrer: referrer,
             parameterCount: parameterCount,
             registerCount: registerCount,
-            leadingRegisterCount: leadingRegisterCount,
             resultRegister: 0,
-            needsArguments: false,
+            needsArguments: entry.takesArguments,
             needsReceiver: needsReceiver,
             entrySteps: entrySteps
         )
@@ -512,10 +575,26 @@ final class JSBytecode: JSCode {
         return rest == 0 ? index : nil
     }
 
-    /// Where the source has the statement or call of an instruction.
-    func position(of instruction: UnsafePointer<Int32>?) -> JSSourcePosition? {
-        guard let instruction else { return nil }
+    /// What an instruction calls.
+    func callee(of instruction: UnsafePointer<Int32>) -> JSExpression? {
         let word = instruction - UnsafePointer(words)
+        return callees.first { $0.word == word }?.syntax
+    }
+}
+
+/// What a trace shows of a function that runs as bytecode. A trace keeps this without the function.
+final class JSCodeSites {
+    let name: String?
+    /// The source position of each instruction, in ascending order of `word`.
+    private let positions: [JSPositionEntry]
+
+    init(name: String?, _ positions: [JSPositionEntry]) {
+        self.name = name
+        self.positions = positions
+    }
+
+    /// The function and where the source has the statement or call of an instruction.
+    func frame(at word: Int) -> JSSourceFrame {
         // The entry in front of the first one that starts later.
         var low = 0
         var high = positions.count
@@ -523,7 +602,11 @@ final class JSBytecode: JSCode {
             let middle = (low + high) / 2
             if positions[middle].word <= word { low = middle + 1 } else { high = middle }
         }
-        return low == 0 ? nil : positions[low - 1].position
+        return JSSourceFrame(
+            functionName: name,
+            position: low == 0 ? nil : positions[low - 1].position,
+            function: ObjectIdentifier(self)
+        )
     }
 }
 

@@ -49,8 +49,9 @@ struct BytecodeTests {
         assembler.emit(.setNamed, .register(1), .name("width", nil), .register(0), .cache)
         assembler.emit(.getNamed, .register(0), .register(0), .name("size", nil), .cache)
         assembler.emit(.newArray, .register(0), .register(0), .count(2))
+        assembler.emit(.callMethod, .register(1), .register(0), .arguments(3))
         assembler.emit(.throwUninitialized, .constant(.string("name")))
-        let code = finish(assembler, registerCount: 2)
+        let code = finish(assembler, registerCount: 5)
         #expect(
             code.disassembly == """
                 0: loadConstant r1, 0
@@ -63,7 +64,8 @@ struct BytecodeTests {
                 27: setNamed r1, .width, r0, write 0
                 32: getNamed r0, r0, .size, read 1
                 37: newArray r0, r0, 2
-                41: throwUninitialized "name"
+                41: callMethod r1, r0, 3 arguments
+                45: throwUninitialized "name"
                 """
         )
     }
@@ -110,6 +112,7 @@ struct BytecodeTests {
             case .constant, .number, .name, .property, .plan, .function, .pattern, .readCache, .writeCache,
                 .variable, .block, .expression:
                 0
+            case .arguments: 1
             case .jump: length
             case .backJump: -2
             case .cost, .count: 1
@@ -119,7 +122,7 @@ struct BytecodeTests {
             start + [Int32(opcode.rawValue)] + operands + [Int32(JSOpcode.return.rawValue), 0],
             [.number(1)],
             tables,
-            registerCount: 1
+            registerCount: 3
         )
         #expect(code.defect == nil)
         let instruction = try #require(code.instruction(at: 2))
@@ -195,6 +198,10 @@ struct BytecodeTests {
             Defect(
                 words: [word(.newArray), 0, register, 2, word(.return), 0],
                 message: "word 0: the window of newArray ends after the registers"
+            ),
+            Defect(
+                words: [word(.call), 0, 0, 1, word(.return), 0],
+                message: "word 0: the window of call ends after the registers"
             ),
             Defect(
                 words: [word(.appendHoles), 0, -1, word(.return), 0],

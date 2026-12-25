@@ -55,7 +55,6 @@ final class JSCompiledFunction: JSCode {
             referrer: referrer,
             parameterCount: parameterCount,
             registerCount: registerCount,
-            leadingRegisterCount: 0,
             resultRegister: resultRegister,
             needsArguments: needsArguments,
             needsReceiver: needsReceiver,
@@ -238,7 +237,7 @@ extension JSInterpreter {
     @inline(__always)
     func dropOperand() { executionState.pointee.operand = .undefined }
 
-    /// Enters a compiled function whose arguments are already in its registers.
+    /// Enters a `JSCompiledFunction` whose arguments are already in its registers.
     /// `arguments` is set when the function needs the whole list.
     func enter(
         _ code: JSCode,
@@ -274,22 +273,12 @@ extension JSInterpreter {
         state.pointee.strict = code.strict
         state.pointee.frame = frame
         defer {
-            if frame.pointee.scopeDepth > 0 { leaveScopes(frame) }
             state.pointee.frame = frame.pointee.caller
             state.pointee.callDepth = savedDepth
             state.pointee.strict = savedStrict
             state.pointee.frameStack.pop(frame)
         }
         do {
-            if code.isBytecode {
-                if code.needsReceiver {
-                    (registers + JSBytecode.thisRegister).store(try receiver(this, strict: code.strict))
-                }
-                if bytecode(of: frame).environment != nil {
-                    enterEnvironment(frame, function: function, newTarget: newTarget)
-                }
-                return try execute(frame)
-            }
             let code = unsafeDowncast(code, to: JSCompiledFunction.self)
             if code.entersPlainly { return try runBody(code, frame) }
             return try run(
@@ -406,7 +395,7 @@ extension JSInterpreter {
     }
 
     @inline(__always)
-    private func receiver(_ this: JSValue, strict: Bool) throws -> JSValue {
+    func receiver(_ this: JSValue, strict: Bool) throws -> JSValue {
         if strict { return this }
         switch this {
         case .object: return this
@@ -425,8 +414,8 @@ extension JSInterpreter {
         _ arguments: [JSValue],
         newTarget: JSObject?
     ) throws -> JSValue {
-        let registers = try executionState.pointee.frameStack.reserve(for: code)
-        defer { executionState.pointee.frameStack.release(registers, for: code) }
+        let registers = try executionState.pointee.frameStack.reserve(code.registerCount)
+        defer { executionState.pointee.frameStack.release(registers, count: code.registerCount) }
         for index in 0..<min(arguments.count, code.parameterCount) {
             (registers + index).initialize(to: arguments[index])
         }

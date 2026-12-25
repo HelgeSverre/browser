@@ -212,7 +212,7 @@ extension JSInterpreter {
     }
 
     /// Whether `count` new elements can simply be stored at the end of `array`.
-    private func appendsPlainly(_ count: Int, to array: JSObject) -> Bool {
+    func appendsPlainly(_ count: Int, to array: JSObject) -> Bool {
         array.isPlainArray && array.arrayLength + count <= Int(UInt32.max) && storesNewElementsPlainly(array)
     }
 

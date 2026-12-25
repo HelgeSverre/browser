@@ -194,7 +194,7 @@ extension JSInterpreter {
 
     /// Enters the record of a function that needs one.
     @inline(never)
-    func enterEnvironment(_ frame: JSFramePointer, function: JSObject?, newTarget: JSObject?) {
+    func enterEnvironment(_ frame: JSFramePointer, newTarget: JSObject?) {
         guard let environment = bytecode(of: frame).environment else { return }
         let scope = makeScope(environment.pointee.block, parent: frame.pointee.environment)
         scope.isVarScope = true
@@ -203,7 +203,9 @@ extension JSInterpreter {
             scope.thisValue = frame.pointee.registers[JSBytecode.thisRegister]
         }
         if environment.pointee.holdsFunction {
-            scope.function = function
+            if case .object(let function) = frame.pointee.registers[JSBytecode.functionRegister] {
+                scope.function = function
+            }
             scope.newTarget = newTarget
         }
         enter(scope, frame)

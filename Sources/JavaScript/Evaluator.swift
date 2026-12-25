@@ -1403,8 +1403,17 @@ extension JSInterpreter {
         _ arguments: [JSExpression],
         in scope: JSScope
     ) throws -> JSValue {
-        let registers = try executionState.pointee.frameStack.reserve(for: code)
-        defer { executionState.pointee.frameStack.release(registers, for: code) }
+        if code.isBytecode {
+            let code = unsafeDowncast(code, to: JSBytecode.self)
+            return try run(code, function, count: arguments.count) { registers in
+                for index in 0..<arguments.count {
+                    (registers + index).initialize(to: try evaluate(arguments[index], in: scope))
+                }
+                return this
+            }
+        }
+        let registers = try executionState.pointee.frameStack.reserve(code.registerCount)
+        defer { executionState.pointee.frameStack.release(registers, count: code.registerCount) }
         for index in 0..<arguments.count {
             let value = try evaluate(arguments[index], in: scope)
             if index < code.parameterCount { registers[index] = value }

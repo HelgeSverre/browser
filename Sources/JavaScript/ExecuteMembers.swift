@@ -126,11 +126,11 @@ extension JSInterpreter {
     @inline(never)
     func accessPrivate(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
         if begin(frame, pc) == .getPrivate {
-            let name = try privateName(text(3, frame, pc).text, in: frame.pointee.environment)
+            let name = try privateName(text(3, frame, pc), in: frame.pointee.environment)
             let value = try privateGet(register(2, frame, pc).pointee, name)
             register(1, frame, pc).store(value)
         } else {
-            let name = try privateName(text(2, frame, pc).text, in: frame.pointee.environment)
+            let name = try privateName(text(2, frame, pc), in: frame.pointee.environment)
             try privateSet(register(1, frame, pc).pointee, name, register(3, frame, pc).pointee)
         }
     }
@@ -139,7 +139,7 @@ extension JSInterpreter {
 
     /// The values of a window, which holds `undefined` afterwards.
     @inline(__always)
-    private func takeWindow(_ window: UnsafeMutablePointer<JSValue>, _ count: Int) -> [JSValue] {
+    func takeWindow(_ window: UnsafeMutablePointer<JSValue>, _ count: Int) -> [JSValue] {
         let values: [JSValue]
         // An array expression allocates its exact size, which is much faster for short lists.
         switch count {

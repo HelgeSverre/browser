@@ -5,8 +5,7 @@ extension JSInterpreter {
     @inline(__always)
     func begin(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) -> JSOpcode {
         frame.pointee.instruction = pc
-        // An error that a function caught in the meantime is over.
-        if executionState.pointee.hasUnwinding { sourceStack?.unwinding = nil }
+        if executionState.pointee.hasUnwinding { endUnwinding() }
         return unsafeBitCast(UInt8(truncatingIfNeeded: pc.pointee), to: JSOpcode.self)
     }
 
@@ -96,13 +95,6 @@ extension JSInterpreter {
         case .postDecrement: register(1, frame, pc).store(try update(register(2, frame, pc), by: -1))
         case let opcode: preconditionFailure("\(opcode) updates no register")
         }
-    }
-
-    /// The charge of a call that reaches the next poll or the end of the budget.
-    @inline(never)
-    func chargeEntry(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
-        _ = begin(frame, pc)
-        try step(count: bytecode(of: frame).entrySteps)
     }
 
     /// The charge of a loop that reaches the next poll or the end of the budget.

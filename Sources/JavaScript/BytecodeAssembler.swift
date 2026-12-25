@@ -25,6 +25,7 @@ struct JSBytecodeAssembler {
         case label(Label)
         case cost(Int)
         case count(Int)
+        case arguments(Int)
         case name(JSString, PackedASCII?)
         case property(JSPropertyNode)
         case plan(JSObjectPlan)
@@ -75,6 +76,11 @@ struct JSBytecodeAssembler {
         return Variable(index: tables.variables.count - 1)
     }
 
+    /// Names what the next instruction calls.
+    mutating func describeCallee(_ syntax: JSExpression) {
+        tables.callees.append(JSCallee(word: words.count, syntax: syntax))
+    }
+
     mutating func emit(_ opcode: JSOpcode, _ operands: Operand...) {
         let kinds = opcode.format.operands
         precondition(operands.count == kinds.count, "\(opcode) has \(kinds.count) operands")
@@ -94,7 +100,9 @@ struct JSBytecodeAssembler {
             case (.jump, .label(let label)), (.backJump, .label(let label)):
                 jumps.append((words.count, instruction, label.index))
                 words.append(0)
-            case (.cost, .cost(let count)), (.count, .count(let count)): words.append(Int32(count))
+            case (.cost, .cost(let count)), (.count, .count(let count)),
+                (.arguments, .arguments(let count)):
+                words.append(Int32(count))
             case (.name, .name(let text, let packed)):
                 let index = names[text] ?? tables.names.count
                 if index == tables.names.count {
@@ -152,9 +160,9 @@ struct JSBytecodeAssembler {
         referrer: JSDynamicImportReferrer?,
         registerCount: Int,
         parameterCount: Int,
-        leadingRegisterCount: Int = -JSBytecode.functionRegister,
         needsReceiver: Bool = false,
         environment: JSFunctionEnvironment? = nil,
+        entry: JSBytecodeEntry = JSBytecodeEntry(),
         entrySteps: Int = 1
     ) -> JSBytecode {
         for jump in jumps {
@@ -171,9 +179,9 @@ struct JSBytecodeAssembler {
             positions: positions,
             registerCount: registerCount,
             parameterCount: parameterCount,
-            leadingRegisterCount: leadingRegisterCount,
             needsReceiver: needsReceiver,
             environment: environment,
+            entry: entry,
             entrySteps: entrySteps
         )
         assert(code.defect == nil, "\(code.defect ?? "")\n\(code.disassembly)")

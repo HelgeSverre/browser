@@ -561,6 +561,28 @@ public class JSObject: CustomStringConvertible {
         return function.native.map { JSString($0.callee.initialName) }
     }
 
+    private static let lazyStackKey: JSString = "stack"
+
+    /// Defines the `stack` property of a new error. Its text is made when something reads it.
+    final func defineStack(_ stack: JSErrorStack) {
+        let key = JSShapeKey.string(Self.lazyStackKey)
+        guard shape.index(of: key) == nil else {
+            return defineOwn("stack", .hidden(.string(stack.text)))
+        }
+        ensureExtra().errorStack = stack
+        addStored(key, [.writable, .configurable, .lazy], origin: .fixed, .undefined)
+    }
+
+    private final func lazyProperty(at index: Int, _ stored: JSShapeProperty) -> JSProperty? {
+        guard kind == .error, shape.key(at: index) == .string(Self.lazyStackKey) else {
+            return lazyFunctionProperty(at: index, stored)
+        }
+        guard let stack = extra?.errorStack else { return nil }
+        let attributes = stored.attributes.subtracting(.lazy)
+        configureStored(index, attributes, .string(stack.text))
+        return property(shape.property(at: index))
+    }
+
     /// The value of a lazy property of a function. A new `prototype` object is stored, so that each
     /// lookup finds the same one.
     private final func lazyFunctionProperty(at index: Int, _ stored: JSShapeProperty) -> JSProperty? {
@@ -589,6 +611,7 @@ public class JSObject: CustomStringConvertible {
     /// deleted.
     private final func forgetLazyValue(of key: JSShapeKey) {
         if key == .string(Self.lazyNameKey) { extra?.functionName = nil }
+        if key == .string(Self.lazyStackKey) { extra?.errorStack = nil }
     }
 
     final func overrideLazyFunctionName(_ name: JSString) -> Bool {
@@ -806,11 +829,17 @@ public class JSObject: CustomStringConvertible {
         self.flags.set(flags)
     }
 
-    /// An ordinary object with a buffer that has a value for each slot of `shape`. The caller registers
-    /// it with the realm of the shape.
-    init(prototype: JSObject, shape: JSShape, _ slots: UnsafeMutablePointer<JSValue>, _ slotClass: UInt8) {
-        assert(shape.kindClass == .ordinary && !shape.flags.contains(.hasLazy))
-        kind = .ordinary
+    /// An object with a buffer that has a value for each slot of `shape`. The caller registers it with the
+    /// realm of the shape.
+    init(
+        prototype: JSObject,
+        kind: Kind = .ordinary,
+        shape: JSShape,
+        _ slots: UnsafeMutablePointer<JSValue>,
+        _ slotClass: UInt8
+    ) {
+        assert(shape.kindClass == kind.shapeClass && !shape.flags.contains(.hasLazy))
+        self.kind = kind
         self.shape = shape
         shapeID = shape.id
         self.slots = slots
@@ -1628,7 +1657,7 @@ extension JSObject {
     /// The property at an index of the shape. Nil for a lazy one without a value.
     private func property(at index: Int) -> JSProperty? {
         let stored = shape.property(at: index)
-        if stored.attributes.contains(.lazy) { return lazyFunctionProperty(at: index, stored) }
+        if stored.attributes.contains(.lazy) { return lazyProperty(at: index, stored) }
         return property(stored)
     }
 

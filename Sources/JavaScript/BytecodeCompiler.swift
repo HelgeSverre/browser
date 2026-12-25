@@ -86,7 +86,7 @@ struct JSBytecodeCompiler {
     /// Throws a `Failure` when another engine has to run `node`.
     static func compile(_ node: JSFunctionNode, stackLimit: NativeStackLimit) throws -> JSBytecode {
         guard isEnabled, !node.isAsync, !node.isGenerator, !node.usesDirectEval,
-            node.kind != .derivedConstructor, node.formals == nil, node.isArrow || !node.usesArguments
+            node.kind != .derivedConstructor, node.formals == nil
         else { throw Failure.unsupportedSyntax }
         guard let names = JSFunctionNames.names(of: node, stackLimit: stackLimit) else {
             throw Failure.stackExhausted
@@ -109,12 +109,25 @@ struct JSBytecodeCompiler {
     // MARK: Function
 
     private mutating func function() throws -> JSBytecode {
-        let captured = names.captured[ObjectIdentifier(node)] ?? []
+        var captured = names.captured[ObjectIdentifier(node)] ?? []
+        var entry = JSBytecodeEntry()
+        entry.isCallable = node.kind == .normal
+        entry.isConstructor = node.kind == .baseConstructor || node.isOrdinaryConstructor
+        entry.returnsObject = node.returnsObjectWithoutReceiver
+        entry.takesArguments =
+            node.usesArguments && !node.isArrow && !node.parameters.contains("arguments")
+            && !node.declarations.lexicals.contains { $0.name == "arguments" }
+        entry.mirrorsParameters = entry.takesArguments && !node.strict && !node.parameters.isEmpty
+        if entry.mirrorsParameters { captured.formUnion(node.parameters.map { JSString($0) }) }
         var declared: [JSString: Name] = [:]
         // The last of several parameters with one name provides its value.
         for name in node.parameters {
             let register = register()
             declared[JSString(name)] = Name(register: captured.contains(JSString(name)) ? nil : register)
+        }
+        let arguments = entry.takesArguments ? register() : nil
+        if arguments != nil {
+            declared["arguments"] = Name(register: captured.contains("arguments") ? nil : arguments)
         }
         for name in node.varNames where declared[JSString(name)] == nil {
             declared[JSString(name)] = Name(register: captured.contains(JSString(name)) ? nil : register())
@@ -131,7 +144,7 @@ struct JSBytecodeCompiler {
                 captured,
                 node.declarations.lexicals,
                 node.declarations.functions,
-                variables: node.parameters + node.varNames
+                variables: node.parameters + node.varNames + (entry.takesArguments ? ["arguments"] : [])
             )
             environment = JSFunctionEnvironment(
                 block: block,
@@ -142,6 +155,7 @@ struct JSBytecodeCompiler {
         for (register, name) in node.parameters.enumerated() where captured.contains(JSString(name)) {
             initialize(name, register)
         }
+        if let arguments { initialize("arguments", arguments) }
         try functions(node.declarations.functions)
         for statement in node.body { try self.statement(statement) }
         let result = register()
@@ -154,11 +168,9 @@ struct JSBytecodeCompiler {
             referrer: node.dynamicImportReferrer,
             registerCount: registerCount,
             parameterCount: node.parameters.count,
-            // No instruction reads the function yet, and most functions do not read `this`. Every
-            // register that a call provides has to be cleared after it.
-            leadingRegisterCount: needsReceiver ? -JSBytecode.thisRegister : 0,
             needsReceiver: needsReceiver,
             environment: environment,
+            entry: entry,
             entrySteps: steps
         )
     }
@@ -580,6 +592,12 @@ struct JSBytecodeCompiler {
             case .update(.identifier(let identifier), _, _):
                 if resolve(identifier.name)?.register == register { return true }
             case .assignment(let target, _, let value): rest += [target, value]
+            case .call(let callee, let arguments, _):
+                rest.append(callee)
+                rest += arguments.expressions
+            case .optionalCall(let callee, let arguments, _), .new(let callee, let arguments):
+                rest.append(callee)
+                rest += arguments
             case .update(let target, _, _): rest.append(target)
             default: return true
             }
@@ -649,6 +667,11 @@ struct JSBytecodeCompiler {
         case .function(let node): assembler.emit(.newFunction, .register(result.register), .function(node))
         case .regExp(let pattern):
             assembler.emit(.newRegExp, .register(result.register), .pattern(pattern))
+        case .call(let callee, let arguments, let position):
+            try at(position) { try $0.call(callee, arguments.expressions, into: result) }
+        case .optionalCall(let callee, let arguments, let position):
+            try at(position) { try $0.call(callee, arguments, isOptional: true, into: result) }
+        case .new(let callee, let arguments): try construct(callee, arguments, into: result)
         default: throw Failure.unsupportedSyntax
         }
     }
@@ -985,6 +1008,139 @@ struct JSBytecodeCompiler {
         assembler.emit(delta > 0 ? .postIncrement : .postDecrement, .register(old.register), .register(new))
         write(new, to: reference)
         move(old.register, into: result.register)
+    }
+
+    // MARK: Calls
+
+    /// Compiles an expression that has a source position of its own.
+    private mutating func at(
+        _ position: JSSourcePosition?,
+        _ compile: (inout JSBytecodeCompiler) throws -> Void
+    ) rethrows {
+        guard let position else { return try compile(&self) }
+        let enclosing = assembler.position
+        assembler.position = assembler.makePosition(position)
+        try compile(&self)
+        assembler.position = enclosing
+    }
+
+    /// The function and the receiver of a call are the first registers of its window.
+    private mutating func call(
+        _ callee: JSExpression,
+        _ arguments: [JSExpression],
+        isOptional: Bool = false,
+        into result: Destination
+    ) throws {
+        let function = register()
+        let receiver = register()
+        let hasReceiver = try self.callee(callee, function, receiver)
+        // The arguments follow the receiver, where the callee can have had temporary values.
+        nextRegister = receiver + 1
+        if isOptional {
+            assembler.emit(.jumpIfNullish, .register(function), .label(chainExits[chainExits.count - 1]))
+        }
+        if arguments.contains(where: \.isSpread) {
+            if !hasReceiver { assembler.emit(.loadUndefined, .register(receiver)) }
+            try array(arguments, into: temporary())
+            return enter(.callWithSpread, callee, window: function, 1, into: result)
+        }
+        if arguments.count == 2, case .member(_, .literal(.string("apply")), _) = callee,
+            case .array(let elements) = arguments[1],
+            elements.allSatisfy({ $0?.isSpread == false })
+        {
+            _ = try window([arguments[0]])
+            _ = try window(elements.compactMap(\.self))
+            return enter(.applyElements, callee, window: function, 1 + elements.count, into: result)
+        }
+        let end = assembler.makeLabel()
+        if arguments.count == 1, case .regExp(let pattern) = arguments[0],
+            case .member(_, .literal(.string("match")), _) = callee
+        {
+            assembler.emit(
+                .matchPattern,
+                .register(result.register),
+                .register(function),
+                .count(2),
+                .pattern(pattern),
+                .label(end)
+            )
+        }
+        _ = try window(arguments)
+        enter(hasReceiver ? .callMethod : .call, callee, window: function, arguments.count, into: result)
+        assembler.bind(end)
+    }
+
+    private mutating func construct(
+        _ callee: JSExpression,
+        _ arguments: [JSExpression],
+        into result: Destination
+    ) throws {
+        let constructor = temporary()
+        let firstArgument = register() + 1
+        try value(callee, into: constructor)
+        nextRegister = firstArgument
+        let isSpread = arguments.contains(where: \.isSpread)
+        if isSpread { try array(arguments, into: temporary()) } else { _ = try window(arguments) }
+        enter(
+            isSpread ? .constructWithSpread : .construct,
+            callee,
+            window: constructor.register,
+            isSpread ? 1 : arguments.count,
+            into: result
+        )
+    }
+
+    private mutating func enter(
+        _ opcode: JSOpcode,
+        _ callee: JSExpression,
+        window: Int,
+        _ count: Int,
+        into result: Destination
+    ) {
+        assembler.describeCallee(callee)
+        assembler.emit(opcode, .register(result.register), .register(window), .arguments(count))
+    }
+
+    /// Stores the function of a call and its receiver. Returns false if it has no receiver, and then leaves
+    /// that register as it is.
+    private mutating func callee(_ callee: JSExpression, _ function: Int, _ receiver: Int) throws -> Bool {
+        let base = Destination(register: receiver, isScratch: true)
+        switch callee {
+        case .superMember:
+            assembler.emit(.evaluateCallee, .register(function), .count(2), .expression(callee))
+        case .member(let object, let key, let packed):
+            try value(object, into: base)
+            read(try reference(to: receiver, key, packed: packed), into: function)
+        case .privateMember(let object, let name):
+            try value(object, into: base)
+            read(.privateName(object: receiver, name), into: function)
+        case .optionalMember(let object, let key):
+            try value(object, into: base)
+            assembler.emit(.jumpIfNullish, .register(receiver), .label(chainExits[chainExits.count - 1]))
+            read(try reference(to: receiver, key, packed: nil), into: function)
+        case .optionalPrivateMember(let object, let name):
+            try value(object, into: base)
+            assembler.emit(.jumpIfNullish, .register(receiver), .label(chainExits[chainExits.count - 1]))
+            read(.privateName(object: receiver, name), into: function)
+        case .optionalChain(let chain):
+            // In parentheses the chain ends here, but its last member still provides the receiver.
+            let exit = assembler.makeLabel()
+            let end = assembler.makeLabel()
+            chainExits.append(exit)
+            if !(try self.callee(chain, function, receiver)) {
+                assembler.emit(.loadUndefined, .register(receiver))
+            }
+            chainExits.removeLast()
+            assembler.emit(.jump, .label(end))
+            assembler.bind(exit)
+            assembler.emit(.loadUndefined, .register(function))
+            assembler.emit(.loadUndefined, .register(receiver))
+            assembler.bind(end)
+        default:
+            try value(callee, into: Destination(register: function, isScratch: true))
+            return false
+        }
+        return true
     }
 
     // MARK: Literals

@@ -369,6 +369,16 @@ extension JSInterpreter {
         describedBy callee: JSCompiledCallee
     ) throws -> JSValue {
         // `object` keeps its node, code and closure alive for the call.
+        if arguments.spreads == nil, object.scriptFunction != nil, let code = try enterableCode(of: object) {
+            return try code._withUnsafeGuaranteedRef { code in
+                try run(code, object, count: arguments.operands.count) { registers in
+                    for index in 0..<arguments.operands.count {
+                        (registers + index).initialize(to: try arguments.value(index, self, frame))
+                    }
+                    return receiver
+                }
+            }
+        }
         if arguments.spreads == nil, let (node, closure) = object.scriptFunction {
             if let code = try node._withUnsafeGuaranteedRef({ try directCode(for: $0) }),
                 !closure._withUnsafeGuaranteedRef({ $0.hasWith })
@@ -421,7 +431,7 @@ extension JSInterpreter {
         _ frame: JSFramePointer
     ) throws -> JSValue {
         let state = executionState
-        let registers = try state.pointee.frameStack.reserve(for: code)
+        let registers = try state.pointee.frameStack.reserve(code.registerCount)
         do {
             for index in 0..<arguments.operands.count {
                 let value = try arguments.value(index, self, frame)
@@ -437,10 +447,10 @@ extension JSInterpreter {
                 arguments: nil,
                 newTarget: nil
             )
-            state.pointee.frameStack.release(registers, for: code)
+            state.pointee.frameStack.release(registers, count: code.registerCount)
             return result
         } catch {
-            state.pointee.frameStack.release(registers, for: code)
+            state.pointee.frameStack.release(registers, count: code.registerCount)
             throw error
         }
     }
@@ -520,8 +530,8 @@ extension JSInterpreter {
     ) throws -> JSValue {
         try target.code._withUnsafeGuaranteedRef { code in
             let state = executionState
-            let registers = try state.pointee.frameStack.reserve(for: code)
-            defer { state.pointee.frameStack.release(registers, for: code) }
+            let registers = try state.pointee.frameStack.reserve(code.registerCount)
+            defer { state.pointee.frameStack.release(registers, count: code.registerCount) }
             let this = try fill(registers, code.parameterCount)
             return try target.node._withUnsafeGuaranteedRef { node in
                 try target.closure._withUnsafeGuaranteedRef { closure in

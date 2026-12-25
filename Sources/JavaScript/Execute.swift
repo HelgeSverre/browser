@@ -1,36 +1,17 @@
 extension JSInterpreter {
-    /// Runs the `JSBytecode` of a frame and returns the value of its function.
+    /// Runs the `JSBytecode` of a frame, and of the frames that it calls, until the function returns.
+    /// `leave` has stored the value then. An error leaves the frames of all functions that have not
+    /// returned to `run`.
     ///
     /// The common case of each instruction is here and works on numbers and other plain values. All
     /// else is in the functions of `ExecuteSlowPaths.swift`, which find their operands through the
     /// instruction. A local `JSValue`, array or `defer` here would cost every instruction, because it
     /// makes the compiler keep more state on the native stack and count references.
     @inline(never)
-    func execute(_ frame: JSFramePointer) throws -> JSValue {
+    func execute(_ entry: JSFramePointer) throws {
         let state = executionState
-        let registers = UnsafeMutableRawPointer(frame.pointee.registers)
-        let constants: UnsafeRawPointer
-        let readCaches: UnsafeMutableRawPointer
-        let writeCaches: UnsafeMutableRawPointer
-        let variables: UnsafeMutableRawPointer
-        var pc: UnsafePointer<Int32>
-        let entrySteps: Int
-        // Whoever pushed the frame keeps the code.
-        (constants, readCaches, writeCaches, variables, pc, entrySteps) =
-            frame.pointee.code._withUnsafeGuaranteedRef { code in
-                let code = unsafeDowncast(code, to: JSBytecode.self)
-                return (
-                    UnsafeRawPointer(code.constants), UnsafeMutableRawPointer(code.readCaches.start),
-                    UnsafeMutableRawPointer(code.writeCaches.start),
-                    UnsafeMutableRawPointer(code.variables.start), UnsafePointer(code.words), code.entrySteps
-                )
-            }
-        let remaining = state.pointee.stepsRemaining
-        if remaining & 63 >= entrySteps {
-            state.pointee.stepsRemaining = remaining &- entrySteps
-        } else {
-            try chargeEntry(frame, pc)
-        }
+        var frame = entry
+        var (registers, constants, readCaches, writeCaches, variables, pc) = parts(of: frame)
         while true {
             // `JSBytecode.defect` accepts no other byte, and the operands of each case are the ones that
             // `JSOpcode.format` lists.
@@ -488,10 +469,53 @@ extension JSInterpreter {
                 try evaluate(frame, pc)
                 pc += 3
 
+            // MARK: Calls
+            case .call:
+                frame = try call(frame, pc)
+                (registers, constants, readCaches, writeCaches, variables, pc) = parts(of: frame)
+            case .callMethod:
+                frame = try callMethod(frame, pc)
+                (registers, constants, readCaches, writeCaches, variables, pc) = parts(of: frame)
+            case .callWithSpread:
+                frame = try callWithSpread(frame, pc)
+                (registers, constants, readCaches, writeCaches, variables, pc) = parts(of: frame)
+            case .applyElements:
+                frame = try applyElements(frame, pc)
+                (registers, constants, readCaches, writeCaches, variables, pc) = parts(of: frame)
+            case .construct, .constructWithSpread:
+                frame = try construct(frame, pc)
+                (registers, constants, readCaches, writeCaches, variables, pc) = parts(of: frame)
+            case .matchPattern: pc += try matchPattern(frame, pc) ? Int(pc[5]) : 6
+            case .evaluateCallee:
+                try evaluateCallee(frame, pc)
+                pc += 4
+
             // MARK: Completion
-            case .return: return try pc.register(1, registers).take()
+            case .return:
+                guard let caller = try leave(frame, pc) else { return }
+                frame = caller
+                (registers, constants, readCaches, writeCaches, variables, pc) = parts(of: frame)
             case .throw: try throwValue(frame, pc)
             }
+        }
+    }
+
+    /// What the loop uses of a frame: the registers, the tables of its code and the next instruction.
+    @_transparent
+    private func parts(of frame: JSFramePointer) -> (
+        UnsafeMutableRawPointer, UnsafeRawPointer, UnsafeMutableRawPointer, UnsafeMutableRawPointer,
+        UnsafeMutableRawPointer, UnsafePointer<Int32>
+    ) {
+        // The function in the first register of the window keeps the code.
+        frame.pointee.code._withUnsafeGuaranteedRef { code in
+            let code = unsafeDowncast(code, to: JSBytecode.self)
+            return (
+                UnsafeMutableRawPointer(frame.pointee.registers), UnsafeRawPointer(code.constants),
+                UnsafeMutableRawPointer(code.readCaches.start),
+                UnsafeMutableRawPointer(code.writeCaches.start),
+                UnsafeMutableRawPointer(code.variables.start),
+                frame.pointee.instruction.unsafelyUnwrapped
+            )
         }
     }
 
@@ -628,47 +652,47 @@ extension UnsafeMutablePointer<JSScope.Binding> {
 
 extension UnsafePointer<JSValue> {
     @_transparent
-    fileprivate var words: UnsafePointer<JSValueWords> {
+    var words: UnsafePointer<JSValueWords> {
         UnsafeRawPointer(self).assumingMemoryBound(to: JSValueWords.self)
     }
 
     /// If this is false, the function for the other cases still has to look at the value.
     @_transparent
-    fileprivate var isNumber: Bool { words.pointee.tag == JSValueWords.numberTag }
+    var isNumber: Bool { words.pointee.tag == JSValueWords.numberTag }
 
     /// The value, which is known to be a number.
     @_transparent
-    fileprivate var number: Double { words.pointee.payload }
+    var number: Double { words.pointee.payload }
 
     @_transparent
-    fileprivate var isNumberOrBoolean: Bool { words.pointee.tag < JSValueWords.otherTags }
+    var isNumberOrBoolean: Bool { words.pointee.tag < JSValueWords.otherTags }
 
     /// Whether the value holds no reference, so that it can be overwritten without releasing it and
     /// copied part by part.
     @_transparent
-    fileprivate var isPlain: Bool { words.pointee.isPlain }
+    var isPlain: Bool { words.pointee.isPlain }
 }
 
 extension UnsafeMutablePointer<JSValue> {
     @_transparent
-    fileprivate var words: UnsafeMutablePointer<JSValueWords> {
+    var words: UnsafeMutablePointer<JSValueWords> {
         UnsafeMutableRawPointer(self).assumingMemoryBound(to: JSValueWords.self)
     }
 
     @_transparent
-    fileprivate var isNumber: Bool { UnsafePointer(self).isNumber }
+    var isNumber: Bool { UnsafePointer(self).isNumber }
 
     @_transparent
-    fileprivate var number: Double { UnsafePointer(self).number }
+    var number: Double { UnsafePointer(self).number }
 
     @_transparent
-    fileprivate var isNumberOrBoolean: Bool { UnsafePointer(self).isNumberOrBoolean }
+    var isNumberOrBoolean: Bool { UnsafePointer(self).isNumberOrBoolean }
 
     @_transparent
-    fileprivate var isPlain: Bool { UnsafePointer(self).isPlain }
+    var isPlain: Bool { UnsafePointer(self).isPlain }
 
     @_transparent
-    fileprivate func storeNumber(_ number: Double) throws {
+    func storeNumber(_ number: Double) throws {
         if isPlain {
             words.pointee.payload = number
             words.pointee.tag = JSValueWords.numberTag
@@ -678,7 +702,7 @@ extension UnsafeMutablePointer<JSValue> {
     }
 
     @_transparent
-    fileprivate func storeBoolean(_ value: Bool) throws {
+    func storeBoolean(_ value: Bool) throws {
         if isPlain {
             words.pointee.payload = Double(bitPattern: value ? 1 : 0)
             words.pointee.tag = JSValueWords.booleanTag
@@ -688,12 +712,12 @@ extension UnsafeMutablePointer<JSValue> {
     }
 
     @_transparent
-    fileprivate func storeUndefined() throws {
+    func storeUndefined() throws {
         if isPlain { initialize(to: .undefined) } else { try replaceWithUndefined() }
     }
 
     @_transparent
-    fileprivate func storeNull() throws {
+    func storeNull() throws {
         if isPlain { initialize(to: .null) } else { try replaceWithNull() }
     }
 
@@ -718,7 +742,7 @@ extension UnsafeMutablePointer<JSValue> {
 
     /// Copies a register or constant, which can be this one.
     @_transparent
-    fileprivate func copy(_ source: UnsafePointer<JSValue>) throws {
+    func copy(_ source: UnsafePointer<JSValue>) throws {
         if source.isPlain, isPlain {
             words.pointee = source.words.pointee
         } else {
@@ -727,7 +751,7 @@ extension UnsafeMutablePointer<JSValue> {
     }
 
     @_transparent
-    fileprivate var isTruthy: Bool {
+    var isTruthy: Bool {
         get throws {
             if isNumber { return number != 0 && number == number }
             return try isTruthyValue
@@ -738,10 +762,10 @@ extension UnsafeMutablePointer<JSValue> {
     private var isTruthyValue: Bool { get throws { JSInterpreter.toBoolean(pointee) } }
 
     @_transparent
-    fileprivate var isNullish: Bool { isPlain && !isNumberOrBoolean }
+    var isNullish: Bool { isPlain && !isNumberOrBoolean }
 
     @_transparent
-    fileprivate func isStrictlyEqual(_ other: UnsafePointer<JSValue>) throws -> Bool {
+    func isStrictlyEqual(_ other: UnsafePointer<JSValue>) throws -> Bool {
         if isNumber, other.isNumber { return number == other.number }
         return try isStrictlyEqualValue(other)
     }
@@ -755,11 +779,11 @@ extension UnsafeMutablePointer<JSValue> {
 
     /// If this is false, the function for the other cases still has to look at the value.
     @_transparent
-    fileprivate var isObject: Bool { words.pointee.tag == JSValueWords.objectTag }
+    var isObject: Bool { words.pointee.tag == JSValueWords.objectTag }
 
     /// The value, which is known to be an object, without a reference of its own.
     @_transparent
-    fileprivate var knownObject: Unmanaged<JSObject> {
+    var knownObject: Unmanaged<JSObject> {
         let address = UnsafeRawPointer(bitPattern: UInt(words.pointee.payload.bitPattern))
         return .fromOpaque(address.unsafelyUnwrapped)
     }
@@ -767,22 +791,22 @@ extension UnsafeMutablePointer<JSValue> {
     // What follows is for values that are known to be objects.
 
     @_transparent
-    fileprivate var shapeID: UInt32 { knownObject._withUnsafeGuaranteedRef { $0.shapeID } }
+    var shapeID: UInt32 { knownObject._withUnsafeGuaranteedRef { $0.shapeID } }
 
     @_transparent
-    fileprivate func cachedStorage(at slot: UInt32) -> UnsafeMutablePointer<JSValue> {
+    func cachedStorage(at slot: UInt32) -> UnsafeMutablePointer<JSValue> {
         knownObject._withUnsafeGuaranteedRef { $0.cachedStorage(at: slot) }
     }
 
     /// Nil if the object is no array.
     @_transparent
-    fileprivate var arrayLength: Int? {
+    var arrayLength: Int? {
         knownObject._withUnsafeGuaranteedRef { $0.kind == .array ? $0.arrayLength : nil }
     }
 
     /// The storage of an element of a dense array, or nil.
     @inline(never)
-    fileprivate func arrayElement(at number: Double) -> UnsafePointer<JSValue>? {
+    func arrayElement(at number: Double) -> UnsafePointer<JSValue>? {
         knownObject._withUnsafeGuaranteedRef { object in
             let index = Int(JSNumber.toInt32(number))
             guard object.kind == .array, Double(index) == number, index >= 0, index < object.elements.count
@@ -794,7 +818,7 @@ extension UnsafeMutablePointer<JSValue> {
     /// Replaces an element of a dense array. Returns false if there is no such element. It does not
     /// throw, as for the functions above.
     @inline(never)
-    fileprivate func storeArrayElement(at number: Double, _ value: UnsafePointer<JSValue>) throws -> Bool {
+    func storeArrayElement(at number: Double, _ value: UnsafePointer<JSValue>) throws -> Bool {
         knownObject._withUnsafeGuaranteedRef { object in
             let index = Int(JSNumber.toInt32(number))
             guard object.kind == .array, Double(index) == number, index >= 0 else { return false }
@@ -803,10 +827,14 @@ extension UnsafeMutablePointer<JSValue> {
     }
 
     /// Moves the value out and leaves `undefined` in the register.
-    @inline(never)
-    fileprivate func take() throws -> JSValue {
+    @inline(__always)
+    func take() -> JSValue {
         let value = move()
         initialize(to: .undefined)
         return value
     }
+
+    /// Releases a value that is not plain. It does not throw, as for the functions above.
+    @inline(never)
+    func clear() throws { _ = take() }
 }

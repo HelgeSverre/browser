@@ -29,6 +29,7 @@ extension JSBytecode {
         case .jump, .backJump: return "-> \(instruction.start + Int(word))"
         case .cost: return "\(word) steps"
         case .count: return "\(word)"
+        case .arguments: return "\(word) arguments"
         case .name:
             return names.holds(word) ? ".\(names[word].pointee.text.text)" : "invalid \(word)"
         case .property: return text(ofIndex: word, "property", in: properties)
@@ -88,7 +89,10 @@ extension JSBytecode {
                 switch operand.kind {
                 case .jump, .backJump: jumps.append((word, word + Int(operand.word)))
                 case .window:
-                    let count = Int(words[word + index + 2])
+                    var count = Int(words[word + index + 2])
+                    if instruction.opcode.format.operands[index + 1] == .arguments {
+                        count -= Self.functionRegister
+                    }
                     if Self.value(ofOperand: operand.word)! + count > registerCount {
                         return "word \(word): the window of \(instruction.opcode) ends after the registers"
                     }
@@ -147,10 +151,7 @@ extension JSBytecode {
         switch kind {
         case .source, .destination, .update:
             // Calls rely on the function in its register to keep the code alive.
-            let first = max(
-                kind == .source ? Self.functionRegister : Self.thisRegister,
-                -leadingRegisterCount
-            )
+            let first = kind == .source ? Self.functionRegister : Self.thisRegister
             guard let index = Self.value(ofOperand: word), index >= first, index < registerCount else {
                 return "is not a register it can use"
             }
@@ -166,7 +167,7 @@ extension JSBytecode {
             guard let index = Self.value(ofOperand: word), index >= 0, index <= registerCount else {
                 return "is not a register it can use"
             }
-        case .count: if word < 0 { return "is negative" }
+        case .count, .arguments: if word < 0 { return "is negative" }
         case .name: if !names.holds(word) { return "is not a name" }
         case .property: if !properties.holds(word) { return "is not a property" }
         case .plan: if !plans.holds(word) { return "is not a plan" }

@@ -258,6 +258,10 @@ extension JSInterpreter {
 
     /// Collects every remaining value of an iterable.
     func iterate(_ value: JSValue) throws -> [JSValue] {
+        if let array = pristineArray(value, reading: .max) {
+            try step(count: array.elements.count)
+            return array.elements.values
+        }
         let record = try getIterator(value)
         var values: [JSValue] = []
         while let next = try iteratorStep(record) { values.append(next) }

@@ -12,8 +12,6 @@ class JSCode {
     /// The first registers receive the arguments.
     final let parameterCount: Int
     final let registerCount: Int
-    /// The registers in front of register 0 that a call has to provide.
-    final let leadingRegisterCount: Int
     /// The register that a `return` of a `JSCompiledFunction` stores its value in, or 0.
     final let resultRegister: Int
     /// The parameter list needs every argument, including those without a parameter.
@@ -30,7 +28,6 @@ class JSCode {
         referrer: JSDynamicImportReferrer?,
         parameterCount: Int,
         registerCount: Int,
-        leadingRegisterCount: Int,
         resultRegister: Int,
         needsArguments: Bool,
         needsReceiver: Bool,
@@ -42,7 +39,6 @@ class JSCode {
         self.referrer = referrer
         self.parameterCount = parameterCount
         self.registerCount = registerCount
-        self.leadingRegisterCount = leadingRegisterCount
         self.resultRegister = resultRegister
         self.needsArguments = needsArguments
         self.needsReceiver = needsReceiver
@@ -53,6 +49,21 @@ class JSCode {
 /// The state of one running compiled function, in the frame region of `JSFrameStack`. Every field is
 /// plain memory, so entering and leaving a function counts no references for the frame itself.
 struct JSFrame {
+    struct Flags {
+        let rawValue: UInt8
+        static let none = Flags(rawValue: 0)
+        /// Code outside of the loop has started the function and receives its result.
+        static let isEntry = Flags(rawValue: 1)
+        /// `new` has started the function.
+        static let constructs = Flags(rawValue: 2)
+
+        @inline(__always)
+        func contains(_ flag: Flags) -> Bool { rawValue & flag.rawValue != 0 }
+
+        @inline(__always)
+        func union(_ other: Flags) -> Flags { Flags(rawValue: rawValue | other.rawValue) }
+    }
+
     let registers: UnsafeMutablePointer<JSValue>
     /// The innermost environment record, from `JSScope.reference`. In a tree, a block that creates a
     /// record holds it while this points to it.
@@ -67,9 +78,15 @@ struct JSFrame {
     /// The records that the function and its blocks have entered as bytecode. While there are any, the
     /// frame holds one reference to the innermost, which holds the others.
     var scopeDepth: Int32 = 0
-    /// Every argument, for a parameter list that needs them.
-    let arguments: UnsafePointer<[JSValue]>?
-    /// The register that receives the value of a `return` completion.
+    var flags = Flags.none
+    /// `ExecutionState.strict` before the call of a `JSBytecode`.
+    var callerIsStrict = false
+    /// Where the registers in use ended before the call of a `JSBytecode`.
+    var callerTop: UnsafeMutablePointer<JSValue>?
+    /// Every argument, for the parameter list of a `JSCompiledFunction` that needs them.
+    var arguments: UnsafePointer<[JSValue]>?
+    /// The register that receives the value of a `return` completion. For a `JSBytecode` it is a register
+    /// of its caller.
     let result: UnsafeMutablePointer<JSValue>
     let code: Unmanaged<JSCode>
     /// The next compiled function on the stack.
@@ -102,20 +119,6 @@ struct JSFrameStack {
         frames = JSStackRegion(capacity: frameBytes, step: 1 << 18)
     }
 
-    /// The registers of a call, from register 0. All of them hold `undefined`.
-    @inline(__always)
-    mutating func reserve(for code: JSCode) throws -> UnsafeMutablePointer<JSValue> {
-        try reserve(code.leadingRegisterCount &+ code.registerCount) + code.leadingRegisterCount
-    }
-
-    @inline(__always)
-    mutating func release(_ registers: UnsafeMutablePointer<JSValue>, for code: JSCode) {
-        release(
-            registers - code.leadingRegisterCount,
-            count: code.leadingRegisterCount &+ code.registerCount
-        )
-    }
-
     /// Registers that hold `undefined`, above all others that are in use.
     @inline(__always)
     mutating func reserve(_ count: Int) throws -> UnsafeMutablePointer<JSValue> {
@@ -135,9 +138,40 @@ struct JSFrameStack {
         registers.top = UnsafeMutableRawPointer(values)
     }
 
+    /// The first register that is not in use.
+    var top: UnsafeMutablePointer<JSValue> {
+        @inline(__always) get { registers.top.assumingMemoryBound(to: JSValue.self) }
+        @inline(__always) set { registers.top = UnsafeMutableRawPointer(newValue) }
+    }
+
+    /// Makes sure that the registers up to `end` are in use. The new ones hold `undefined`.
+    mutating func grow(to end: UnsafeMutablePointer<JSValue>) throws {
+        if end > top { _ = try reserve(end - top) }
+    }
+
+    /// Makes the memory up to `end` available for the registers of a call.
+    @inline(__always)
+    mutating func reach(_ end: UnsafeMutablePointer<JSValue>) throws {
+        guard registers.isOpen(upTo: UnsafeMutableRawPointer(end)) else { return try extend(to: end) }
+    }
+
+    @inline(never)
+    private mutating func extend(to end: UnsafeMutablePointer<JSValue>) throws {
+        let top = registers.top
+        guard registers.take(UnsafeMutableRawPointer(end) - top) != nil else { throw Self.exhausted() }
+        registers.top = top
+    }
+
     /// The place of the next frame. The caller initializes it.
     @inline(__always)
     mutating func push() throws -> JSFramePointer {
+        let size = MemoryLayout<JSFrame>.stride
+        guard let start = frames.takeOpen(size) else { return try pushExtending() }
+        return start.assumingMemoryBound(to: JSFrame.self)
+    }
+
+    @inline(never)
+    private mutating func pushExtending() throws -> JSFramePointer {
         guard let start = frames.take(MemoryLayout<JSFrame>.stride) else { throw Self.exhausted() }
         return start.assumingMemoryBound(to: JSFrame.self)
     }
@@ -199,6 +233,18 @@ private struct JSStackRegion {
         top = start + size
         return start
     }
+
+    /// Memory without a value, or nil when that takes a call of `take`.
+    @inline(__always)
+    mutating func takeOpen(_ size: Int) -> UnsafeMutableRawPointer? {
+        let start = top
+        guard size < end - start else { return nil }
+        top = start + size
+        return start
+    }
+
+    @inline(__always)
+    func isOpen(upTo address: UnsafeMutableRawPointer) -> Bool { address <= end }
 
     var extent: Int {
         @inline(__always) get { base.map { end - $0 } ?? 0 }

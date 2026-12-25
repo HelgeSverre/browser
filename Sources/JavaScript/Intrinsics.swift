@@ -11,7 +11,8 @@ extension JSInterpreter {
         _ body: @escaping JSBuiltinBody
     ) -> JSFunction {
         let function = JSNativeFunction(
-            .builtin(body, constructs: constructs, initialName: name),
+            .builtin(constructs: constructs, initialName: name),
+            body: body,
             captures: captures,
             length: length,
             prototype: functionPrototype,
@@ -1152,11 +1153,20 @@ extension JSInterpreter {
         }
         func extreme(_ name: String, identity: Double, prefersFirst: @escaping (Double, Double) -> Bool) {
             method(math, name, 2) { interpreter, _, arguments, _ in
-                let numbers = try arguments.map { try interpreter.toNumber($0) }
+                // Every argument is converted, also after one that is not a number.
                 var result = identity
-                for number in numbers {
-                    if number.isNaN { return .number(.nan) }
-                    if prefersFirst(number, result) { result = number }
+                for argument in arguments {
+                    let number =
+                        if case .number(let number) = argument {
+                            number
+                        } else {
+                            try interpreter.toNumber(argument)
+                        }
+                    if number.isNaN {
+                        result = .nan
+                    } else if prefersFirst(number, result) {
+                        result = number
+                    }
                 }
                 return .number(result)
             }

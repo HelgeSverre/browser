@@ -74,7 +74,8 @@ extension JSInterpreter {
             }
         } else {
             return try sorted(values) { a, b in
-                try toNumber(try call(comparator, this: .undefined, [a, b])) < 0
+                let order = try callBack(comparator, this: .undefined, count: 2) { $0 == 0 ? a : b }
+                return try toNumber(order) < 0
             }
         }
     }
@@ -498,22 +499,29 @@ extension JSInterpreter {
                 var index = 0.0
                 while index < length {
                     try interpreter.step()
-                    let key = interpreter.arrayKey(index)
                     defer { index += 1 }
-                    guard try visitsHoles || interpreter.hasProperty(object, key) else { continue }
-                    let value = try interpreter.get(object, key)
-                    let result = try interpreter.call(
+                    let value: JSValue
+                    if object.hasDenseElements(upTo: index + 1) {
+                        value = object.elements[Int(index)]
+                    } else {
+                        let key = interpreter.arrayKey(index)
+                        guard try visitsHoles || interpreter.hasProperty(object, key) else { continue }
+                        value = try interpreter.get(object, key)
+                    }
+                    let result = try interpreter.callBack(
                         callback,
                         this: arguments.at(1),
-                        [value, .number(index), .object(object)]
+                        value,
+                        index,
+                        object
                     )
                     let accepted = JSInterpreter.toBoolean(result)
                     switch kind {
                     case .forEach: break
-                    case .map: try interpreter.createDataProperty(output, key, result)
+                    case .map: try interpreter.createElement(index, of: output, result)
                     case .filter:
                         if accepted {
-                            try interpreter.createDataProperty(output, interpreter.arrayKey(kept), value)
+                            try interpreter.createElement(kept, of: output, value)
                             kept += 1
                         }
                     case .some: if accepted { return .boolean(true) }
@@ -542,15 +550,23 @@ extension JSInterpreter {
                     try interpreter.step()
                     let index = fromRight ? length - 1 - offset : offset
                     offset += 1
-                    let key = interpreter.arrayKey(index)
-                    guard try interpreter.hasProperty(object, key) else { continue }
-                    let value = try interpreter.get(object, key)
+                    let value: JSValue
+                    if object.hasDenseElements(upTo: index + 1) {
+                        value = object.elements[Int(index)]
+                    } else {
+                        let key = interpreter.arrayKey(index)
+                        guard try interpreter.hasProperty(object, key) else { continue }
+                        value = try interpreter.get(object, key)
+                    }
                     if let current = accumulator {
-                        accumulator = try interpreter.call(
-                            callback,
-                            this: .undefined,
-                            [current, value, .number(index), .object(object)]
-                        )
+                        accumulator = try interpreter.callBack(callback, this: .undefined, count: 4) {
+                            switch $0 {
+                            case 0: current
+                            case 1: value
+                            case 2: .number(index)
+                            default: .object(object)
+                            }
+                        }
                     } else {
                         accumulator = value
                     }
@@ -561,6 +577,12 @@ extension JSInterpreter {
                 return accumulator
             }
         }
+    }
+
+    /// `CreateDataProperty` for an index.
+    private func createElement(_ index: Double, of object: JSObject, _ value: JSValue) throws {
+        if object.acceptsDenseElements(1, at: index) { return object.appendElement(value) }
+        try createDataProperty(object, arrayKey(index), value)
     }
 
     // MARK: String

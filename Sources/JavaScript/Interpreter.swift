@@ -69,6 +69,10 @@ final class JSInterpreter {
     struct ExecutionState {
         var stepsRemaining = 0
         var callDepth = 0
+        /// The number of evaluated functions on the source stack. A frame stores it next to its caller. It is
+        /// not next to `frame` here, because the processor stalls when it reads both at once right after
+        /// one was written.
+        var sourceDepth = 0
         var strict = false
         /// The script or module of the evaluated code, and the compiled function around it.
         var referrer: JSDynamicImportReferrer?
@@ -80,14 +84,13 @@ final class JSInterpreter {
         /// Where the prototypes of arrays and of array iterators have the methods that iterate arrays.
         var arrayIterator = JSRememberedSlot()
         var arrayIteratorNext = JSRememberedSlot()
+        var constructorPrototype = JSRememberedSlot()
         var frameStack = JSFrameStack()
         /// An operand that is not a number, between its evaluation and its use.
         var operand = JSValue.undefined
         var bindingEpoch: UInt64 = 0
         /// The innermost compiled function.
         var frame: JSFramePointer?
-        /// The number of evaluated functions on the source stack.
-        var sourceDepth = 0
         /// Whether the source stack holds the frames of an error that is unwinding.
         var hasUnwinding = false
     }
@@ -214,7 +217,8 @@ final class JSInterpreter {
         executionState.initialize(to: ExecutionState())
         objectPrototype = JSObject(prototype: nil)
         functionPrototype = JSNativeFunction(
-            .builtin({ _, _, _, _ in .undefined }, constructs: false, initialName: ""),
+            .builtin(constructs: false, initialName: ""),
+            body: { _, _, _, _ in .undefined },
             length: 0,
             prototype: objectPrototype
         )
@@ -297,6 +301,10 @@ final class JSInterpreter {
         realm.add(object)
         return object
     }
+
+    /// The shapes of arguments objects, by twice the number of arguments plus one for those that have
+    /// their function.
+    private var argumentsShapes: [JSShape?] = []
 
     private var scopePool: [JSScope] = []
 
@@ -386,6 +394,7 @@ final class JSInterpreter {
         throwTypeError = nil
         arrayValues = nil
         arrayPush = nil
+        argumentsShapes = []
         codeUnits.removeAll()
         argumentLists.removeAll()
         promiseConstructor = nil
@@ -572,13 +581,19 @@ final class JSInterpreter {
     @inline(__always) func charge(_ steps: Int) throws {
         let remaining = executionState.pointee.stepsRemaining
         // Otherwise the group reaches the next poll or the end of the budget.
-        guard remaining & 63 >= steps else {
-            // An error that a function caught in the meantime is over.
-            if executionState.pointee.hasUnwinding { sourceStack?.unwinding = nil }
-            return try step(count: steps)
-        }
+        guard remaining & 63 >= steps else { return try chargeSlowly(steps) }
         executionState.pointee.stepsRemaining = remaining &- steps
     }
+
+    @inline(never)
+    private func chargeSlowly(_ steps: Int) throws {
+        if executionState.pointee.hasUnwinding { endUnwinding() }
+        try step(count: steps)
+    }
+
+    /// Forgets the error that a function has caught in the meantime.
+    @inline(never)
+    func endUnwinding() { sourceStack?.unwinding = nil }
 
     @inline(never) private func checkPeriodicGuards(_ remaining: Int) throws {
         try checkStack()
@@ -803,6 +818,7 @@ final class JSInterpreter {
                     at: view.byteOffset + index * view.elementKind.byteWidth
                 )
             }
+            if object.kind == .arguments { return try fastArrayLikeElement(object, index: index) }
             if object.storesIntegerNames, let packed = PackedASCII.integer(index) {
                 return object.storedData(packed: packed)
             }
@@ -1505,7 +1521,7 @@ final class JSInterpreter {
             guard let function = object.asFunction else { return object.constructsProxy }
             if let node = function.node { return node.kind != .normal || node.isOrdinaryConstructor }
             switch function.native?.callee {
-            case .builtin(_, let constructs, _): return constructs
+            case .builtin(let constructs, _): return constructs
             case .bound(let target, _): object = target
             case .host: return true
             case .released, nil: return false
@@ -1740,6 +1756,11 @@ final class JSInterpreter {
     // MARK: Calls
 
     func call(_ function: JSValue, this: JSValue, _ arguments: [JSValue]) throws -> JSValue {
+        if case .object(let object) = function, let code = object.enteredCode {
+            return try code._withUnsafeGuaranteedRef {
+                try run($0, object, this: this, arguments, newTarget: nil)
+            }
+        }
         try checkStack()
         guard case .object(let object) = function else {
             throw JSError.type("value is not a function")
@@ -1769,16 +1790,16 @@ final class JSInterpreter {
     private func callNative(_ native: JSNativeFunction, this: JSValue, _ arguments: [JSValue]) throws
         -> JSValue
     {
+        if let body = native.body { return try body(self, this, arguments, nil) }
         switch native.callee {
         case .host(let name):
             guard let body = hostFunctions[name] else {
                 throw JSError.reference("host function '\(name)' is unavailable")
             }
             return try callHost(body, arguments: arguments)
-        case .builtin(let body, _, _): return try body(self, this, arguments, nil)
         case .bound(let target, let boundThis):
             return try call(.object(target), this: boundThis, native.boundArguments + arguments)
-        case .released: throw JSError.type("value is not a function")
+        case .builtin, .released: throw JSError.type("value is not a function")
         }
     }
 
@@ -1880,7 +1901,9 @@ final class JSInterpreter {
         }
         guard let native = function.native else { throw JSError.type("value is not a constructor") }
         switch native.callee {
-        case .builtin(let body, constructs: true, _): return try body(self, .undefined, arguments, target)
+        case .builtin(constructs: true, _):
+            guard let body = native.body else { break }
+            return try body(self, .undefined, arguments, target)
         case .bound(let boundTarget, _):
             // The end of the chain decides whether it can construct. Asking at every link would take
             // quadratic time.
@@ -1890,8 +1913,9 @@ final class JSInterpreter {
                 newTarget: target === constructor ? boundTarget : target
             )
         case .host: return try callNative(native, this: .undefined, arguments)
-        case .builtin, .released: throw JSError.type("value is not a constructor")
+        case .builtin, .released: break
         }
+        throw JSError.type("value is not a constructor")
     }
 
     /// The prototype for an object created by an intrinsic constructor.
@@ -1937,6 +1961,9 @@ final class JSInterpreter {
             shapes: realm.shapes
         )
         realm.add(function)
+        if let code = node.compiledRaw, !closure.hasWith, node.compiled?.isBytecode == true {
+            function.code = Unmanaged.fromOpaque(code)
+        }
         if node.bindsOwnName, let name = node.name {
             node.ownNameScopeLayout().declareNames(in: closure) {
                 closure.bindings[name] = JSScope.Binding(
@@ -2071,6 +2098,10 @@ final class JSInterpreter {
         scopeOut: UnsafeMutablePointer<JSScope?>?
     ) throws -> JSValue {
         if recycleScopes, let this, !closure.hasWith, let code = try compiledCode(for: node) {
+            if code.isBytecode {
+                let code = unsafeDowncast(code, to: JSBytecode.self)
+                return try run(code, function, this: this, arguments, newTarget: newTarget)
+            }
             return try runCompiled(
                 code,
                 node: node,
@@ -2405,37 +2436,11 @@ final class JSInterpreter {
             }
         }
         if node.usesArguments, !node.isArrow, !node.parameters.contains("arguments") {
-            let object = makeObject(prototype: objectPrototype, kind: .arguments)
-            for (index, value) in arguments.enumerated() {
-                object.defineOwn(String(index), JSProperty(slot: .data(value)))
+            let isMapped = !node.strict && node.formals == nil
+            let object = arguments.withUnsafeBufferPointer {
+                makeArguments($0, callee: isMapped ? function : nil)
             }
-            object.defineOwn("length", .hidden(.number(Double(arguments.count))))
-            if let arrayValues {
-                object.defineOwn(.symbol(symbols.iterator), .hidden(.object(arrayValues)))
-            }
-            if node.strict || node.formals != nil {
-                object.defineOwn(
-                    "callee",
-                    JSProperty(
-                        slot: .accessor(getter: throwTypeError, setter: throwTypeError),
-                        writable: false,
-                        enumerable: false,
-                        configurable: false
-                    )
-                )
-            } else {
-                object.defineOwn("callee", .hidden(.object(function)))
-                object.parameterScope = scope
-                registerScope(scope)
-                // A repeated name mirrors only its last parameter, even if that argument was omitted.
-                var mapped: Set<JSString> = []
-                for index in node.parameters.indices.reversed() {
-                    let name = node.parameters[index]
-                    if mapped.insert(JSString(name)).inserted, index < arguments.count {
-                        object.mappedParameters[index] = name
-                    }
-                }
-            }
+            if isMapped { mirror(node.parameters, of: scope, in: object, count: arguments.count) }
             scope.declare("arguments", .object(object))
         }
         var bodyScope = scope
@@ -2468,6 +2473,71 @@ final class JSInterpreter {
         instantiate(node.declarations, in: bodyScope)
         if !reused, node.formals == nil, !node.usesDirectEval { node.scopeNames.finish(functionScope) }
         return (bodyScope, functionScope)
+    }
+
+    /// The arguments object of a call. Without a `callee` it is the one of strict mode code.
+    func makeArguments(_ values: UnsafeBufferPointer<JSValue>, callee: JSObject?) -> JSObject {
+        // The same properties always lead to the same shape.
+        let place = 2 * values.count + (callee == nil ? 0 : 1)
+        if place < argumentsShapes.count, let shape = argumentsShapes[place], let arrayValues,
+            let throwTypeError
+        {
+            let sizeClass = JSSlotBuffer.sizeClass(for: Int(shape.slotCount))
+            let slots = JSSlotBuffer.allocate(sizeClass)
+            if let start = values.baseAddress { slots.initialize(from: start, count: values.count) }
+            let rest = slots + values.count
+            rest.initialize(to: .number(Double(values.count)))
+            (rest + 1).initialize(to: .object(arrayValues))
+            (rest + 2).initialize(to: .object(callee ?? throwTypeError))
+            assert(Int(shape.slotCount) == values.count + (callee == nil ? 4 : 3))
+            if callee == nil { (rest + 3).initialize(to: .object(throwTypeError)) }
+            let object = JSObject(
+                prototype: objectPrototype,
+                kind: .arguments,
+                shape: shape,
+                slots,
+                sizeClass
+            )
+            realm.add(object)
+            return object
+        }
+        let object = makeObject(prototype: objectPrototype, kind: .arguments)
+        for (index, value) in values.enumerated() {
+            object.defineOwn(String(index), JSProperty(slot: .data(value)))
+        }
+        object.defineOwn("length", .hidden(.number(Double(values.count))))
+        if let arrayValues { object.defineOwn(.symbol(symbols.iterator), .hidden(.object(arrayValues))) }
+        if let callee {
+            object.defineOwn("callee", .hidden(.object(callee)))
+        } else {
+            object.defineOwn(
+                "callee",
+                JSProperty(
+                    slot: .accessor(getter: throwTypeError, setter: throwTypeError),
+                    writable: false,
+                    enumerable: false,
+                    configurable: false
+                )
+            )
+        }
+        if arrayValues != nil, throwTypeError != nil, !object.shape.isDictionary {
+            while argumentsShapes.count <= place { argumentsShapes.append(nil) }
+            argumentsShapes[place] = object.shape
+        }
+        return object
+    }
+
+    /// Makes the first `count` elements of an arguments object stand for the parameters in `scope`.
+    func mirror(_ parameters: [String], of scope: JSScope, in object: JSObject, count: Int) {
+        guard count > 0, !parameters.isEmpty else { return }
+        object.parameterScope = scope
+        registerScope(scope)
+        // A repeated name mirrors only its last parameter, even if that argument was omitted.
+        var mapped: Set<JSString> = []
+        for index in parameters.indices.reversed() {
+            let name = parameters[index]
+            if mapped.insert(JSString(name)).inserted, index < count { object.mappedParameters[index] = name }
+        }
     }
 
     // MARK: Declarations
