@@ -979,6 +979,8 @@ import Testing
     @Test(arguments: [
         ("/* 1 */p/* 2 */.a/* 3 */", true), ("div/**/ > /**/p", true), ("div /**/ p", true),
         (":not(/**/div/**/)", true), ("p/**//**/.a", true), ("[title='/**/']", true),
+        ("p:nth-child(2n/**/-1)", true), ("p:nth-child(odd/**/of/**/p)", true),
+        ("p:nth-child(1 of .a/**/b)", false), ("[class=A/**/i]", true), ("p:is(p/**/a)", false),
         ("div/**/p", false), ("p /**/.a", false), ("#/**/x", false), (":not/**/(div)", false),
     ])
     func commentsSeparateTokensWithoutCombiningThem(selector: String, matches: Bool) {
