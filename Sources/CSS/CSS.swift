@@ -19,6 +19,7 @@ public struct StyleSheet: Sendable {
     package private(set) var hasContainerQueries: Bool = false
     package let fontFaces: [FontFaceRule]
     private let registrationRules: [RegisteredPropertyRule]
+    private var scriptRegistrations: [String: PropertyRegistration] = [:]
     private let keyframeRules: [KeyframesRule]
     private var keyframes: [String: KeyframesRule]
     private var registeredProperties: [String: PropertyRegistration]
@@ -99,9 +100,26 @@ public struct StyleSheet: Sendable {
         updated.registeredProperties = Self.activeRegistrations(
             updated.registrationRules,
             at: width,
-            height: height
+            height: height,
+            overridingWith: updated.scriptRegistrations
         )
         updated.keyframes = KeyframesRule.active(keyframeRules, at: width, height: height)
+        return updated
+    }
+
+    /// Merges script-registered properties from `CSS.registerProperty()`,
+    /// which take precedence over `@property` rules for the same name.
+    package func registering(_ registrations: [String: PropertyRegistration]) -> StyleSheet {
+        guard !registrations.isEmpty else { return self }
+        var updated = self
+        updated.scriptRegistrations = registrations
+        updated.shadowSheets = shadowSheets.mapValues { $0.registering(registrations) }
+        updated.registeredProperties = Self.activeRegistrations(
+            updated.registrationRules,
+            at: updated.viewportWidth,
+            height: updated.viewportHeight,
+            overridingWith: registrations
+        )
         return updated
     }
 
@@ -120,7 +138,14 @@ public struct StyleSheet: Sendable {
         if shadowSheets.values.contains(where: { $0.mediaChanges(width: width, height: height) }) {
             return true
         }
-        if registeredProperties != Self.activeRegistrations(registrationRules, at: width, height: height) {
+        if registeredProperties
+            != Self.activeRegistrations(
+                registrationRules,
+                at: width,
+                height: height,
+                overridingWith: scriptRegistrations
+            )
+        {
             return true
         }
         if keyframeRules.contains(where: {
@@ -364,10 +389,10 @@ public struct StyleSheet: Sendable {
                 if pending[key]?.isEmpty == true { pending[key] = nil }
             }
             drain(.universal)
-            if let id = node.attributeList["id"], !id.isEmpty { drain(.id(id)) }
+            if let id = node.attributeList["id"], !id.isEmpty { drain(.id(id.asciiLowercased)) }
             if let classAttr = node.attributeList["class"], !classAttr.isEmpty {
                 forEachSelectorToken(classAttr) { token in
-                    drain(.class(String(token)))
+                    drain(.class(String(token).asciiLowercased))
                 }
             }
             drain(.tag(node.tag.asciiLowercased))
@@ -522,7 +547,10 @@ public struct StyleSheet: Sendable {
             case "":
                 if let nested = supportsCondition(inner) { return nested }
                 return firstTopLevelColon(inner) != nil && supportsDeclaration(inner)
-            case "selector": return ElementSelector(validating: inner)?.isSupported == true
+            case "selector": return ElementSelector.supports(inner)
+            case "font-format": return supportsIdent(inner).map(FontFaceSource.supportsFormat) ?? false
+            case "font-tech": return supportsIdent(inner).map(FontFaceSource.supportsTechnology) ?? false
+            case "at-rule": return supportsAtRule(inner).map(supportedAtRules.contains) ?? false
             default: return false
             }
         }
@@ -542,6 +570,51 @@ public struct StyleSheet: Sendable {
             combinator = word
             result = word == "and" ? result && operand : result || operand
         }
+    }
+
+    /// At-rules implemented by the cascade and stylesheet parser. `@charset` is excluded per
+    /// CSS Conditional 5, and `@page` is CSSOM-only rather than implemented in layout.
+    private static let supportedAtRules: Set<String> = [
+        "@import", "@namespace", "@layer", "@media", "@container", "@supports",
+        "@scope", "@font-face", "@keyframes", "@-webkit-keyframes", "@property",
+    ]
+
+    /// Parses a single `<ident-token>` inside `@supports` functions like `font-format()` / `font-tech()`.
+    private static func supportsIdent(_ raw: String) -> String? {
+        let trimmed = CSSComponentScanner.strippingComments(raw, separator: " ").trimmingCSSWhitespace()
+        return singleCSSIdentifier(trimmed[...])
+    }
+
+    /// Parses a single `<at-keyword-token>` inside `@supports at-rule()`.
+    private static func supportsAtRule(_ raw: String) -> String? {
+        let trimmed = CSSComponentScanner.strippingComments(raw, separator: " ").trimmingCSSWhitespace()
+        guard trimmed.utf8.first == 0x40 else { return nil }
+        return singleCSSIdentifier(trimmed.dropFirst()).map { "@" + $0 }
+    }
+
+    private static func singleCSSIdentifier(_ source: Substring) -> String? {
+        guard let first = source.first else { return nil }
+        // CSS Syntax §4.3.10: an identifier cannot start with a digit, "--" is valid, lone "-" is not.
+        if first.isASCII && first.isNumber { return nil }
+        if first == "-", source.count == 1 { return nil }
+        var output = ""
+        var index = source.startIndex
+        while index < source.endIndex {
+            let character = source[index]
+            if character == "\\" {
+                guard let escaped = cssEscape(in: source, at: index) else { return nil }
+                output.append(escaped.character)
+                index = escaped.end
+            } else if !character.isASCII || character.isLetter || character.isNumber
+                || character == "-" || character == "_"
+            {
+                output.append(character)
+                index = source.index(after: index)
+            } else {
+                return nil
+            }
+        }
+        return output.isEmpty ? nil : output.asciiLowercased
     }
 
     private static func supportsDeclaration(_ source: String) -> Bool {
@@ -1156,9 +1229,10 @@ public struct StyleSheet: Sendable {
                 )
             }
         }
-        let properties: Set<String> =
+        var properties: Set<String> =
             highlight
             ? ["color", "background-color"] : Set(candidates.keys).union(parent.names)
+        if !highlight { properties.insert("color") }
         for name in properties
         where name != "direction" && name != "unicode-bidi" && !name.hasPrefix("--") {
             candidates[name, default: []] += resets
@@ -1295,8 +1369,10 @@ public struct StyleSheet: Sendable {
             properties: parent.properties.filter { inheritedProperties.contains($0.key) },
             customProperties: parent.customProperties
         )
-        for (name, registration) in registeredProperties where !registration.inherits {
-            result[name] = nil
+        for (name, registration) in registeredProperties {
+            if !registration.inherits || result[name] == nil {
+                result[name] = registration.initialValue
+            }
         }
         var deferred: [Declaration] = []
         for (name, winner) in winners {
@@ -1306,7 +1382,10 @@ public struct StyleSheet: Sendable {
                 result[name] =
                     parent[name] ?? (hasRegistrations ? registeredProperties[name]?.initialValue : nil)
             case .initial:
-                result[name] = hasRegistrations ? registeredProperties[name]?.initialValue : nil
+                result[name] =
+                    name == "color"
+                    ? "black"
+                    : (hasRegistrations ? registeredProperties[name]?.initialValue : nil)
             case .unset:
                 let registration = hasRegistrations ? registeredProperties[name] : nil
                 let inherits =
@@ -1539,7 +1618,7 @@ public struct StyleSheet: Sendable {
                 switch value.flatMap(CSSWideKeyword.init(substituted:)) {
                 case .inherit: result[name] = parent[name]
                 case .initial:
-                    result[name] = nil
+                    result[name] = name == "color" ? "black" : nil
                     if name == "font-size" { result.declaredFontSize = CSSFontSize.initial }
                 case .unset: result[name] = inherited
                 case let keyword?:
@@ -1729,11 +1808,18 @@ public struct StyleSheet: Sendable {
     private static func activeRegistrations(
         _ rules: [RegisteredPropertyRule],
         at width: Double,
-        height: Double? = nil
+        height: Double? = nil,
+        overridingWith scriptRegistrations: [String: PropertyRegistration] = [:]
     ) -> [String: PropertyRegistration] {
-        rules.reduce(into: [:]) { registrations, rule in
-            if rule.mediaMatches(width, height: height) { registrations[rule.name] = rule.registration }
+        var registrations = rules.reduce(into: [String: PropertyRegistration]()) { result, rule in
+            if rule.mediaMatches(width, height: height) { result[rule.name] = rule.registration }
         }
+        // CSS Properties and Values API 1 §4.1: CSS.registerProperty() takes
+        // precedence over @property rules for the same custom property name.
+        for (name, registration) in scriptRegistrations {
+            registrations[name] = registration
+        }
+        return registrations
     }
 
     private func forEachCandidateIncludingPseudoElements(for node: Node, _ visit: (SelectorRule) -> Void) {
@@ -1806,12 +1892,14 @@ struct RuleBuckets: Sendable {
 
     func forEachCandidate(for node: Node, _ visit: (SelectorRule) -> Void) {
         for rule in universal { visit(rule) }
-        if !byID.isEmpty, let id = node.attributeList["id"], !id.isEmpty, let rules = byID[id] {
+        if !byID.isEmpty, let id = node.attributeList["id"], !id.isEmpty,
+            let rules = byID[id.asciiLowercased]
+        {
             for rule in rules { visit(rule) }
         }
         if !byClass.isEmpty, let classAttr = node.attributeList["class"], !classAttr.isEmpty {
             forEachSelectorToken(classAttr) { token in
-                if let rules = byClass[String(token)] {
+                if let rules = byClass[String(token).asciiLowercased] {
                     for rule in rules { visit(rule) }
                 }
             }

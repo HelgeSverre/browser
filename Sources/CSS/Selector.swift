@@ -60,6 +60,13 @@ public struct ElementSelector: Sendable {
     /// `::-webkit-` pseudo-element, but `@supports selector()` must not promise one.
     var isSupported: Bool { !selectors.contains(where: \.isUnsupported) }
 
+    /// CSS Conditional 4 §2.2: `selector()` accepts a single supported complex selector
+    /// without forgiving list parsing inside `:is()` or `:where()`.
+    static func supports(_ source: String) -> Bool {
+        let selectors = Selector.list(source, strict: true)
+        return selectors.count == 1 && !selectors[0].isUnsupported
+    }
+
     /// Validates a selector list and serializes the syntax that CSSOM exposes.
     /// This is deliberately independent of matching, because callers can keep
     /// a valid selector whose current document has no matching elements.
@@ -139,8 +146,33 @@ func forEachSelectorToken(_ text: String, _ visit: (Substring) -> Void) {
     }
 }
 
+private func matchesASCII(_ lhs: some StringProtocol, _ rhs: some StringProtocol, caseInsensitive: Bool)
+    -> Bool
+{
+    guard caseInsensitive else { return lhs == rhs }
+    let a = lhs.utf8
+    let b = rhs.utf8
+    guard a.count == b.count else { return false }
+    var ia = a.startIndex
+    var ib = b.startIndex
+    while ia < a.endIndex {
+        var ba = a[ia]
+        var bb = b[ib]
+        if ba >= 0x41 && ba <= 0x5A { ba |= 0x20 }
+        if bb >= 0x41 && bb <= 0x5A { bb |= 0x20 }
+        if ba != bb { return false }
+        a.formIndex(after: &ia)
+        b.formIndex(after: &ib)
+    }
+    return true
+}
+
 /// Fast ASCII byte-equality membership check with canonical fallback for non-ASCII targets.
-private func containsSelectorToken(_ list: String, _ target: String) -> Bool {
+private func containsSelectorToken(
+    _ list: String,
+    _ target: String,
+    asciiCaseInsensitive: Bool = false
+) -> Bool {
     let targetBytes = target.utf8
     let targetCount = targetBytes.count
     guard targetCount > 0 else { return false }
@@ -157,7 +189,9 @@ private func containsSelectorToken(_ list: String, _ target: String) -> Bool {
         repeat {
             bytes.formIndex(after: &cursor)
         } while cursor < end && !isCSSWhitespaceByte(bytes[cursor])
-        if isASCII {
+        if asciiCaseInsensitive {
+            if matchesASCII(list[start..<cursor], target, caseInsensitive: true) { return true }
+        } else if isASCII {
             if bytes.distance(from: start, to: cursor) == targetCount,
                 bytes[start..<cursor].elementsEqual(targetBytes)
             {
@@ -295,6 +329,7 @@ private struct MatchContext {
     let scope: Node?
     var shadowHost: Node?
     var visitedLink: Node?
+    var isQuirksMode = false
     let stack = NativeStackLimit()
 
     // The host replaces the shadow root for child and descendant selectors,
@@ -322,9 +357,9 @@ struct AncestorFilter {
         init(_ kind: Kind, _ name: some StringProtocol) {
             var hash = (2_166_136_261 ^ kind.rawValue) &* 16_777_619
             for byte in name.utf8 {
-                // SVG and XML names keep their case, so compare tags without it.
-                let isUppercaseTag = kind == .tag && (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains(byte)
-                hash = (hash ^ UInt32(isUppercaseTag ? byte | 0x20 : byte)) &* 16_777_619
+                // Fold ASCII case for tags (SVG/XML keep case) and for quirks-mode IDs/classes.
+                let isUppercaseASCII = (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains(byte)
+                hash = (hash ^ UInt32(isUppercaseASCII ? byte | 0x20 : byte)) &* 16_777_619
             }
             self.hash = hash ^ (hash >> 15)
         }
@@ -438,7 +473,8 @@ struct Selector: Sendable {
         relative: Bool = false,
         allowsHas: Bool = true,
         parents: [Selector]? = nil,
-        namespaces: NamespaceMap = NamespaceMap()
+        namespaces: NamespaceMap = NamespaceMap(),
+        strict: Bool = false
     ) -> [Selector] {
         var selectors = components(of: source).map {
             Selector(
@@ -447,7 +483,8 @@ struct Selector: Sendable {
                 relative: relative,
                 allowsHas: allowsHas,
                 parents: parents,
-                namespaces: namespaces
+                namespaces: namespaces,
+                strict: strict
             )
         }
         if forgiving {
@@ -516,14 +553,16 @@ struct Selector: Sendable {
         relative: Bool = false,
         allowsHas: Bool = true,
         parents: [Selector]? = nil,
-        namespaces: NamespaceMap = NamespaceMap()
+        namespaces: NamespaceMap = NamespaceMap(),
+        strict: Bool = false
     ) {
         var parser = SelectorParser(
             input: Array(source),
             depth: depth,
             allowsHas: allowsHas,
             parents: parents,
-            namespaces: namespaces
+            namespaces: namespaces,
+            strict: strict
         )
         let parts = parser.parse(relative: relative)
         components = parts
@@ -550,8 +589,12 @@ struct Selector: Sendable {
         return Array(keys)
     }
 
+    fileprivate var matchesElementDirectly: Bool {
+        pseudoElement == nil && slottedCompound == nil && partSelector == nil
+    }
+
     func matches(_ node: Node, scope: Node? = nil) -> Bool {
-        guard pseudoElement == nil, slottedCompound == nil, partSelector == nil else { return false }
+        guard matchesElementDirectly else { return false }
         return matchesOriginating(node, scope: scope)
     }
 
@@ -559,7 +602,12 @@ struct Selector: Sendable {
         -> Bool
     {
         guard !components.isEmpty else { return false }
-        var context = MatchContext(scope: scope, shadowHost: shadowHost, visitedLink: visited ? node : nil)
+        var context = MatchContext(
+            scope: scope,
+            shadowHost: shadowHost,
+            visitedLink: visited ? node : nil,
+            isQuirksMode: node.nodeDocument?.quirksMode == true
+        )
         return matches(node, context: &context)
     }
 
@@ -568,7 +616,11 @@ struct Selector: Sendable {
     /// shadow tree, where the slotted element matches the compound argument.
     func matchesSlotted(_ node: Node, slot: Node, shadowHost: Node?) -> Bool {
         guard let slottedCompound, slot.namespace == .html, slot.tag == "slot" else { return false }
-        var lightContext = MatchContext(scope: nil, shadowHost: nil)
+        var lightContext = MatchContext(
+            scope: nil,
+            shadowHost: nil,
+            isQuirksMode: node.nodeDocument?.quirksMode == true
+        )
         guard slottedCompound.matches(node, context: &lightContext) else { return false }
         return matchesOriginating(slot, shadowHost: shadowHost)
     }
@@ -588,7 +640,11 @@ struct Selector: Sendable {
         }
         guard matchesOriginating(host, shadowHost: outerShadowHost) else { return false }
         if !partSelector.conditions.isEmpty {
-            var partContext = MatchContext(scope: nil, shadowHost: nil)
+            var partContext = MatchContext(
+                scope: nil,
+                shadowHost: nil,
+                isQuirksMode: partElement.nodeDocument?.quirksMode == true
+            )
             for condition in partSelector.conditions {
                 if !condition.matches(partElement, context: &partContext) { return false }
             }
@@ -819,8 +875,8 @@ private struct Compound: Sendable {
     }
 
     var bucketKey: RuleBucketKey {
-        if let id { return .id(id) }
-        if let name = classes.first { return .class(name) }
+        if let id { return .id(id.asciiLowercased) }
+        if let name = classes.first { return .class(name.asciiLowercased) }
         if let type { return .tag(type) }
         // A positive :is(), :where() or nesting selector requires its subject
         // to match one branch. Only a key shared by every branch is necessary.
@@ -871,10 +927,17 @@ private struct Compound: Sendable {
             let expected = node.usesHTMLCasing ? type : (rawType ?? type)
             if expected != node.tag { return false }
         }
-        if let id, id != node.attributeList["id"] { return false }
+        if let id {
+            guard let actual = node.attributeList["id"],
+                matchesASCII(id, actual, caseInsensitive: context.isQuirksMode)
+            else { return false }
+        }
         if !classes.isEmpty {
             guard let list = node.attributeList["class"] else { return false }
-            for name in classes where !containsSelectorToken(list, name) { return false }
+            for name in classes
+            where !containsSelectorToken(list, name, asciiCaseInsensitive: context.isQuirksMode) {
+                return false
+            }
         }
         for condition in conditions {
             if !condition.matches(node, context: &context) { return false }
@@ -906,10 +969,27 @@ private final class SiblingFilter: Sendable {
     }
 }
 
+private enum AttributeCase: Sendable {
+    case `default`
+    case insensitive
+    case sensitive
+}
+
+/// HTML §4.16.2: attributes on HTML elements in HTML documents whose values are
+/// matched ASCII case-insensitively unless an explicit `s` modifier is given.
+private let htmlCaseInsensitiveAttributes: Set<String> = [
+    "accept", "accept-charset", "align", "alink", "axis", "bgcolor", "charset", "checked",
+    "clear", "codetype", "color", "compact", "declare", "defer", "dir", "direction",
+    "disabled", "enctype", "face", "frame", "hreflang", "http-equiv", "lang", "language",
+    "link", "media", "method", "multiple", "nohref", "noresize", "noshade", "nowrap",
+    "readonly", "rel", "rev", "rules", "scope", "scrolling", "selected", "shape", "target",
+    "text", "type", "valign", "valuetype", "vlink",
+]
+
 private enum Condition: Sendable {
     indirect case host(Compound?)
     case action(UserActionState)
-    case attribute(String, String, String, insensitive: Bool)
+    case attribute(String, String, String, caseMode: AttributeCase)
     case alternatives([Selector], negated: Bool)
     case has([Selector])
     case nth(AnB, reversed: Bool, sameType: Bool)
@@ -941,22 +1021,33 @@ private enum Condition: Sendable {
             return argument.matches(node, context: &context)
         case .action(let state):
             return node.userActionState.contains(state)
-        case .attribute(let name, let operation, let expected, let insensitive):
+        case .attribute(let name, let operation, let expected, let caseMode):
             guard let raw = node[name] else { return false }
-            let actual = insensitive ? raw.lowercased() : raw
+            let insensitive =
+                switch caseMode {
+                case .insensitive: true
+                case .sensitive: false
+                case .default:
+                    node.usesHTMLCasing && htmlCaseInsensitiveAttributes.contains(name.asciiLowercased)
+                }
+            let actual = insensitive ? raw.asciiLowercased : raw
+            let target = insensitive ? expected.asciiLowercased : expected
             switch operation {
             case "": return true
-            case "=": return actual == expected
+            case "=": return actual == target
             case "~=":
-                return containsSelectorToken(actual, expected)
-            case "|=": return actual == expected || actual.hasPrefix(expected + "-")
-            case "^=": return !expected.isEmpty && actual.hasPrefix(expected)
-            case "$=": return !expected.isEmpty && actual.hasSuffix(expected)
-            case "*=": return !expected.isEmpty && actual.contains(expected)
+                return containsSelectorToken(actual, target)
+            case "|=": return actual == target || actual.hasPrefix(target + "-")
+            case "^=": return !target.isEmpty && actual.hasPrefix(target)
+            case "$=": return !target.isEmpty && actual.hasSuffix(target)
+            case "*=": return !target.isEmpty && actual.contains(target)
             default: return false
             }
         case .alternatives(let selectors, let negated):
-            for selector in selectors where selector.matches(node, context: &context) { return !negated }
+            for selector in selectors
+            where selector.matchesElementDirectly && selector.matches(node, context: &context) {
+                return !negated
+            }
             return negated
         case .has(let selectors):
             return selectors.contains { $0.matchesRelative(to: node, context: &context) }
@@ -1047,6 +1138,7 @@ private struct SelectorParser {
     let allowsHas: Bool
     let parents: [Selector]?
     let namespaces: NamespaceMap
+    let strict: Bool
     var index = 0
     var pseudoElement: String?
     var slottedCompound: Compound?
@@ -1064,7 +1156,8 @@ private struct SelectorParser {
         allowsHas: Bool,
         parents: [Selector]? = nil,
         namespaces: NamespaceMap = NamespaceMap(),
-        serialized: String? = nil
+        serialized: String? = nil,
+        strict: Bool = false
     ) {
         self.input = input
         self.depth = depth
@@ -1072,6 +1165,7 @@ private struct SelectorParser {
         self.parents = parents
         self.namespaces = namespaces
         self.serialized = serialized
+        self.strict = strict
     }
 
     static func beginsCustomDeclaration(_ prelude: String) -> Bool {
@@ -1088,6 +1182,7 @@ private struct SelectorParser {
             userActions.formUnion(selector.userActions)
             attributeNames.formUnion(selector.attributeNames)
             if selector.isContextual { isContextual = true }
+            if selector.isUnsupported { isUnsupported = true }
         }
     }
 
@@ -1096,6 +1191,7 @@ private struct SelectorParser {
         userActions.formUnion(nested.userActions)
         attributeNames.formUnion(nested.attributeNames)
         if nested.isContextual { isContextual = true }
+        if nested.isUnsupported { isUnsupported = true }
     }
 
     mutating func parse(relative: Bool) -> [Compound] {
@@ -1137,10 +1233,18 @@ private struct SelectorParser {
                     part.conditions.append(attribute)
                     part.addSpecificity(100)
                 case "&":
-                    guard let parents, !parents.isEmpty else { return [] }
-                    includeDependencies(of: parents)
-                    part.conditions.append(.alternatives(parents, negated: false))
-                    part.addSpecificity(parents.lazy.map(\.specificity).max() ?? 0)
+                    if let parents, !parents.isEmpty {
+                        let matchable = parents.filter(\.matchesElementDirectly)
+                        includeDependencies(of: matchable)
+                        part.conditions.append(
+                            matchable.isEmpty ? .never : .alternatives(matchable, negated: false)
+                        )
+                        part.addSpecificity(parents.lazy.map(\.specificity).max() ?? 0)
+                    } else {
+                        // CSS Nesting §2.1: outside a style rule, `&` matches
+                        // the scoping root (`:scope` / document root) with specificity 0.
+                        part.conditions.append(.pseudo("scope"))
+                    }
                 case ":":
                     let colon = index - 1
                     let pseudoElement = take(":")
@@ -1175,15 +1279,17 @@ private struct SelectorParser {
                     } else if take("(") {
                         guard let argument = argument() else { return [] }
                         if ["not", "is", "where"].contains(name) {
+                            let forgiving = !strict && name != "not"
                             let list = Selector.list(
                                 argument,
-                                forgiving: name != "not",
+                                forgiving: forgiving,
                                 depth: depth + 1,
                                 allowsHas: allowsHas,
                                 parents: parents,
-                                namespaces: namespaces
+                                namespaces: namespaces,
+                                strict: strict
                             )
-                            guard name != "not" || !list.isEmpty else { return [] }
+                            guard forgiving || !list.isEmpty else { return [] }
                             includeDependencies(of: list)
                             part.conditions.append(.alternatives(list, negated: name == "not"))
                             if name != "where" {
@@ -1201,7 +1307,8 @@ private struct SelectorParser {
                                 relative: true,
                                 allowsHas: false,
                                 parents: parents,
-                                namespaces: namespaces
+                                namespaces: namespaces,
+                                strict: strict
                             )
                             guard !list.isEmpty else { return [] }
                             includeDependencies(of: list)
@@ -1396,7 +1503,8 @@ private struct SelectorParser {
             name = local
         } else {
             guard let first = identifier() else { return nil }
-            if take("|") {
+            if next == "|", index + 1 >= input.count || input[index + 1] != "=" {
+                index += 1
                 guard let uri = namespaces.prefixes[first], let local = identifier() else { return nil }
                 switch uri {
                 case "http://www.w3.org/XML/1998/namespace": name = "xml:\(local)"
@@ -1410,8 +1518,8 @@ private struct SelectorParser {
         }
         attributeNames.insert(name.asciiLowercased)
         skipWhitespace()
-        if take("]") { return .attribute(name, "", "", insensitive: false) }
-        if next == nil { return .attribute(name, "", "", insensitive: false) }
+        if take("]") { return .attribute(name, "", "", caseMode: .default) }
+        if next == nil { return .attribute(name, "", "", caseMode: .default) }
         var operation = ""
         if let op = next, "~|^$*".contains(op) {
             operation.append(op)
@@ -1445,14 +1553,25 @@ private struct SelectorParser {
             value = text
         }
         skipWhitespace()
-        let insensitive = take("i") || take("I")
-        if !insensitive { _ = take("s") || take("S") }
+        let caseMode: AttributeCase
+        if take("i") || take("I") {
+            caseMode = .insensitive
+        } else if take("s") || take("S") {
+            caseMode = .sensitive
+        } else {
+            caseMode = .default
+        }
         skipWhitespace()
         // CSS Syntax represents an unclosed simple block as a block ending at
         // EOF. The selector grammar only consumes its contents, so this is a
         // valid attribute selector when every inner token was valid.
         guard take("]") || next == nil else { return nil }
-        return .attribute(name, operation, insensitive ? value.lowercased() : value, insensitive: insensitive)
+        return .attribute(
+            name,
+            operation,
+            caseMode == .insensitive ? value.asciiLowercased : value,
+            caseMode: caseMode
+        )
     }
 
     private mutating func argument() -> String? {
@@ -1534,14 +1653,16 @@ private struct SelectorParser {
                 guard !argument.trimmingASCIIWhitespaceSlice().isEmpty else { return nil }
                 return (.never, 100)
             case "not", "is", "where":
+                let forgiving = !strict && name != "not"
                 let list = Selector.list(
                     argument,
-                    forgiving: name != "not",
+                    forgiving: forgiving,
                     depth: depth + 1,
                     allowsHas: false,
-                    parents: parents
+                    parents: parents,
+                    strict: strict
                 )
-                guard name != "not" || !list.isEmpty else { return nil }
+                guard forgiving || !list.isEmpty else { return nil }
                 includeDependencies(of: list)
                 let spec = name == "where" ? 0 : (list.lazy.map(\.specificity).max() ?? 0)
                 return (.alternatives(list, negated: name == "not"), spec)
@@ -1575,7 +1696,8 @@ private struct SelectorParser {
                 depth: depth + 1,
                 allowsHas: allowsHas,
                 parents: parents,
-                serialized: serialized != nil ? "" : nil
+                serialized: serialized != nil ? "" : nil,
+                strict: strict
             )
             let nestedParts = nested.parse(relative: false)
             guard nestedParts.count == 1, nested.pseudoElement == nil,
@@ -1618,7 +1740,8 @@ private struct SelectorParser {
             input: Array(argument),
             depth: depth + 1,
             allowsHas: allowsHas,
-            parents: parents
+            parents: parents,
+            strict: strict
         )
         let parts = nested.parse(relative: false)
         guard parts.count == 1 else { return false }
@@ -1642,7 +1765,13 @@ private struct SelectorParser {
             part.conditions.append(.nth(pattern, reversed: reversed, sameType: sameType))
             return pattern.serialized
         }
-        let list = Selector.list(source, depth: depth + 1, allowsHas: allowsHas, parents: parents)
+        let list = Selector.list(
+            source,
+            depth: depth + 1,
+            allowsHas: allowsHas,
+            parents: parents,
+            strict: strict
+        )
         guard !list.isEmpty else { return nil }
         includeDependencies(of: list)
         part.conditions.append(.nthOf(pattern, reversed: reversed, SiblingFilter(list)))
@@ -1659,7 +1788,13 @@ private struct SelectorParser {
 
     /// Compatibility §4.3. The class-like specificity does not depend on the argument.
     private mutating func parseWebkitAny(_ argument: String, into part: inout Compound) -> Bool {
-        let list = Selector.list(argument, depth: depth + 1, allowsHas: allowsHas, parents: parents)
+        let list = Selector.list(
+            argument,
+            depth: depth + 1,
+            allowsHas: allowsHas,
+            parents: parents,
+            strict: strict
+        )
         guard !list.isEmpty, list.allSatisfy({ $0.components.count == 1 }) else { return false }
         includeDependencies(of: list)
         part.conditions.append(.alternatives(list, negated: false))

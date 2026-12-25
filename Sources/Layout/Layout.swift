@@ -1048,11 +1048,22 @@ final class Box {
         return splitWhitespace(raw)
     }
     var childContainers: [ContainerSnapshot] {
-        guard isQueryContainer, let size = resolvedContainerSize else { return ancestorContainers }
+        if isQueryContainer, let size = resolvedContainerSize {
+            let snapshot = ContainerSnapshot(
+                names: containerNames,
+                width: size.width,
+                height: size.height,
+                fontSize: fontSize
+            )
+            return [snapshot] + ancestorContainers
+        }
+        guard !isGenerated, display != "none", display != "contents", !containerNames.isEmpty else {
+            return ancestorContainers
+        }
         let snapshot = ContainerSnapshot(
             names: containerNames,
-            width: size.width,
-            height: size.height,
+            width: nil,
+            height: nil,
             fontSize: fontSize
         )
         return [snapshot] + ancestorContainers
@@ -2399,6 +2410,8 @@ final class Engine {
         "accent-color", "backdrop-filter", "background-attachment", "background-blend-mode",
         "background-clip",
         "background-color", "background-image", "background-origin", "background-position",
+        "background-position-x", "background-position-y",
+        "-webkit-mask-position-x", "-webkit-mask-position-y",
         "background-repeat", "background-size", "border-bottom-color", "border-left-color",
         "border-right-color", "border-top-color", "box-shadow", "caret-color", "cursor", "filter",
         "mix-blend-mode", "opacity", "pointer-events", "visibility",

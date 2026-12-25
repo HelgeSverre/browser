@@ -49,7 +49,40 @@ import Testing
         #expect(generated.pseudoElement == "before")
         #expect(sameElement.specificity == 10_100)
         #expect(repeatedParent.specificity == 20_000)
-        #expect(Selector.list("&.active").isEmpty)
+
+        // CSS Nesting §2.1: top-level `&` matches the scoping root (`:scope` / document root) with specificity 0.
+        let topLevelAmp = try #require(Selector.list("&").first)
+        #expect(topLevelAmp.specificity == 0)
+        #expect(topLevelAmp.matches(wrapper))
+        #expect(!topLevelAmp.matches(section))
+        #expect(topLevelAmp.matches(section, scope: section))
+        #expect(!topLevelAmp.matches(wrapper, scope: section))
+        #expect(ElementSelector.serialized("&") == "&")
+
+        let topLevelActive = try #require(Selector.list("&.active").first)
+        #expect(topLevelActive.specificity == 100)
+        #expect(!topLevelActive.matches(wrapper))
+        #expect(!topLevelActive.matches(section))
+        #expect(topLevelActive.matches(section, scope: section))
+
+        // Nested `&` under a pseudo-element matches nothing while preserving specificity.
+        let pseudoOnly = try #require(Selector.nestedList("&", parents: Selector.list("p::before")).first)
+        #expect(pseudoOnly.specificity == 2)
+        #expect(!pseudoOnly.matches(direct))
+        #expect(!pseudoOnly.matches(wrapper))
+        let pseudoChild = try #require(
+            Selector.nestedList("& span", parents: Selector.list("p::before")).first
+        )
+        #expect(!pseudoChild.matches(Node(tag: "span")))
+
+        // Mixed parent lists still match non-pseudo-element selectors and keep max specificity.
+        let mixed = try #require(
+            Selector.nestedList("&", parents: Selector.list("p::before, section")).first
+        )
+        #expect(mixed.specificity == 2)
+        #expect(!mixed.matches(direct))
+        #expect(mixed.matches(section))
+
         #expect(Selector.nestedList("& >", parents: parents).isEmpty)
         #expect(Selector.nestedList("&, , .item", parents: parents).isEmpty)
         #expect(Selector.nestedList("&", parents: []).isEmpty)
@@ -363,6 +396,53 @@ import Testing
             #expect(!selector.matches(htmlXLinkOnly))
             #expect(!selector.matches(xmlLink))
         }
+
+        // HTML §4.16.2 ASCII case-insensitive attribute values in HTML documents.
+        let htmlDoc = Node(tag: "#document")
+        let input = Node(
+            tag: "input",
+            attributes: [
+                "type": "radio", "dir": "rtl", "method": "post", "scope": "col",
+                "enctype": "multipart/form-data", "lang": "en-US", "media": "screen",
+                "value": "Radio", "data-key": "k",
+            ]
+        )
+        let form = Node(tag: "form", attributes: ["method": "post"])
+        htmlDoc.append(input)
+        htmlDoc.append(form)
+        for source in [
+            #"[type="RADIO"]"#, #"[type^="RAD"]"#, #"[dir="RTL"]"#, #"[method="POST"]"#,
+            #"[scope="COL"]"#, #"[enctype*="FORM-DATA"]"#, #"[lang|="EN"]"#, #"[media="SCREEN"]"#,
+            #"[type="radio" s]"#, #"[value="radio" i]"#, #"[rel~="STYLESHEET"]"#,
+        ] {
+            let target = source.contains("rel") ? node : input
+            #expect(ElementSelector(source).matches(target), "\(source)")
+        }
+        for source in [
+            #"[type="RADIO" s]"#, #"[value="RADIO"]"#, #"[data-key="K"]"#,
+        ] {
+            #expect(!ElementSelector(source).matches(input), "\(source)")
+        }
+        #expect(ElementSelector(#"[method="POST"]"#).matches(form))
+
+        // ASCII-only folding must not fold Kelvin sign U+212A to ASCII 'k'.
+        let kelvin = Node(tag: "div", attributes: ["data-key": "\u{212A}", "type": "\u{212A}"])
+        htmlDoc.append(kelvin)
+        #expect(!ElementSelector(#"[data-key="k" i]"#).matches(kelvin))
+        #expect(!ElementSelector(#"[type="k"]"#).matches(kelvin))
+
+        // XML documents and SVG elements remain case-sensitive unless `i` is specified.
+        let xmlDoc = Node.emptyDocument()
+        let xmlInput = Node(tag: "input", namespace: .html, attributes: ["type": "radio"])
+        xmlDoc.append(xmlInput)
+        #expect(!ElementSelector(#"[type="RADIO"]"#).matches(xmlInput))
+        #expect(ElementSelector(#"[type="RADIO" i]"#).matches(xmlInput))
+        #expect(ElementSelector(#"[type="radio"]"#).matches(xmlInput))
+
+        let svgNode = Node(tag: "rect", namespace: .svg, attributes: ["type": "radio"])
+        htmlDoc.append(svgNode)
+        #expect(!ElementSelector(#"[type="RADIO"]"#).matches(svgNode))
+        #expect(ElementSelector(#"[type="RADIO" i]"#).matches(svgNode))
     }
 
     @Test func quotedAttributeSelectorsDecodeCSSIdentifierEscapes() {
@@ -499,6 +579,22 @@ import Testing
         #expect(ElementSelector.serialized("a::-webkit-FOO") == "a::-webkit-foo")
         #expect(StyleSheet.supportsCondition("selector(::-webkit-foo)") == false)
         #expect(StyleSheet.supportsCondition("selector(::-webkit-input-placeholder)") == true)
+        #expect(StyleSheet.supportsCondition("selector(:is(div, span))") == true)
+        #expect(StyleSheet.supportsCondition("selector(:where(div, span))") == true)
+        #expect(StyleSheet.supportsCondition("selector(:is(div, :unknown))") == false)
+        #expect(StyleSheet.supportsCondition("selector(:where(div, :unknown))") == false)
+        #expect(StyleSheet.supportsCondition("selector(:is(:unknown))") == false)
+        #expect(StyleSheet.supportsCondition("selector(:is())") == false)
+        #expect(StyleSheet.supportsCondition("selector(:where())") == false)
+        #expect(StyleSheet.supportsCondition("selector(:is(div, :where(:unknown)))") == false)
+        #expect(StyleSheet.supportsCondition("selector(:is(div, ))") == false)
+        #expect(StyleSheet.supportsCondition("selector(:has(> :is(div, :unknown)))") == false)
+        #expect(StyleSheet.supportsCondition("selector(:nth-child(2n of :is(div, :unknown)))") == false)
+        #expect(StyleSheet.supportsCondition("selector(:is(div, ::-webkit-foo))") == false)
+        #expect(StyleSheet.supportsCondition("selector(div, span)") == false)
+        #expect(StyleSheet.supportsCondition("selector()") == false)
+        #expect(ElementSelector(validating: ":is(div, :unknown)")?.matches(Node(tag: "div")) == true)
+        #expect(ElementSelector(validating: ":where(div, :unknown)")?.matches(Node(tag: "div")) == true)
 
         let sheet = StyleSheet(
             "::-webkit-input-placeholder { color: red } ::-webkit-input-placeholder:hover { color: blue }",
@@ -1044,5 +1140,64 @@ import Testing
 
         p.append(Node(tag: "span"))
         #expect(!empty.matches(p))
+    }
+
+    @Test(
+        "Quirks mode matches class and ID selectors ASCII case-insensitively across indexes and Bloom filter"
+    )
+    func quirksModeClassAndIDMatching() {
+        func makeTree(quirks: Bool) -> (
+            document: Node, parent: Node, child: Node, nonASCII: Node, mixedASCII: Node
+        ) {
+            let document = Node(tag: "#document")
+            document.quirksMode = quirks
+            let parent = Node(tag: "div", attributes: ["class": "outer", "id": "rootid"])
+            let child = Node(tag: "span", attributes: ["class": "alpha beta", "id": "target"])
+            let nonASCII = Node(tag: "p", attributes: ["class": "café"])
+            let mixedASCII = Node(tag: "p", attributes: ["class": "Café"])
+            document.append(parent)
+            parent.append(child)
+            parent.append(nonASCII)
+            parent.append(mixedASCII)
+            return (document, parent, child, nonASCII, mixedASCII)
+        }
+
+        let sheet = StyleSheet(
+            """
+            .ALPHA { color: rgb(1, 0, 0); }
+            #TARGET { background-color: rgb(2, 0, 0); }
+            .OUTER .BETA { border-top-color: rgb(3, 0, 0); }
+            #RootID .Alpha#Target { border-bottom-color: rgb(4, 0, 0); }
+            .cafÉ { outline-color: rgb(5, 0, 0); }
+            .CAFé { border-left-color: rgb(6, 0, 0); }
+            """,
+            viewportWidth: 800
+        )
+
+        let quirks = makeTree(quirks: true)
+        #expect(ElementSelector(".ALPHA").matches(quirks.child))
+        #expect(ElementSelector("#TARGET").matches(quirks.child))
+        #expect(ElementSelector(".OUTER .BETA").matches(quirks.child))
+        #expect(ElementSelector("#RootID .Alpha#Target").matches(quirks.child))
+        #expect(!ElementSelector(".cafÉ").matches(quirks.nonASCII))
+        #expect(ElementSelector(".CAFé").matches(quirks.mixedASCII))
+        let quirksStyle = sheet.style(for: quirks.child)
+        #expect(quirksStyle["color"] == "rgb(1, 0, 0)")
+        #expect(quirksStyle["background-color"] == "rgb(2, 0, 0)")
+        #expect(quirksStyle["border-top-color"] == "rgb(3, 0, 0)")
+        #expect(quirksStyle["border-bottom-color"] == "rgb(4, 0, 0)")
+        #expect(sheet.style(for: quirks.nonASCII)["outline-color"] == nil)
+        #expect(sheet.style(for: quirks.mixedASCII)["border-left-color"] == "rgb(6, 0, 0)")
+
+        let standards = makeTree(quirks: false)
+        #expect(!ElementSelector(".ALPHA").matches(standards.child))
+        #expect(!ElementSelector("#TARGET").matches(standards.child))
+        #expect(!ElementSelector(".OUTER .BETA").matches(standards.child))
+        let standardsStyle = sheet.style(for: standards.child)
+        #expect(standardsStyle["color"] == nil)
+        #expect(standardsStyle["background-color"] == nil)
+        #expect(standardsStyle["border-top-color"] == nil)
+        #expect(standardsStyle["border-bottom-color"] == nil)
+        #expect(sheet.style(for: standards.mixedASCII)["border-left-color"] == nil)
     }
 }

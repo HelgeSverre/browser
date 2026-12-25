@@ -1,3 +1,4 @@
+import CoreGraphics
 import DOM
 import Testing
 
@@ -269,12 +270,84 @@ struct DeclarationTests {
 
         #expect(style["background-color"] == "transparent")
         #expect(style["background-image"] == "none")
-        #expect(style["background-position"] == "0% 0%")
+        #expect(style["background-position-x"] == "0%")
+        #expect(style["background-position-y"] == "0%")
         #expect(style["background-size"] == "auto")
         #expect(style["background-repeat"] == "repeat")
         #expect(style["background-attachment"] == "scroll")
         #expect(style["background-origin"] == "padding-box")
         #expect(style["background-clip"] == "border-box")
+    }
+
+    @Test(
+        "background-position-x/-y and -webkit-mask-position-x/-y validate, override shorthands, and resolve"
+    )
+    func backgroundAndMaskPositionLonghands() {
+        #expect(StyleSheet.supports("background-position-x: 7px"))
+        #expect(StyleSheet.supports("background-position-x: right 10px"))
+        #expect(StyleSheet.supports("background-position-x: left, center, 25%"))
+        #expect(StyleSheet.supports("background-position-y: bottom 12px"))
+        #expect(StyleSheet.supports("-webkit-mask-position-x: center"))
+        #expect(StyleSheet.supports("-webkit-mask-position-y: 10px, top 4px"))
+
+        #expect(!StyleSheet.supports("background-position-x: top"))
+        #expect(!StyleSheet.supports("background-position-y: left"))
+        #expect(!StyleSheet.supports("background-position-x: center 10px"))
+        #expect(!StyleSheet.supports("background-position-x: 10px right"))
+        #expect(!StyleSheet.supports("background-position-x: 10px,"))
+        #expect(!StyleSheet.supports("-webkit-mask-position-x: bottom"))
+        #expect(!StyleSheet.supports("-webkit-mask-position-y: right 5px"))
+
+        let node = Node(tag: "div")
+        let resolved = { (css: String) -> CSSResolvedStyle in
+            let style = StyleSheet("div { \(css) }", viewportWidth: 400).style(for: node)
+            return CSSResolvedStyle(
+                style: style,
+                viewport: CGSize(width: 400, height: 300),
+                rootFontSize: { 16 },
+                box: nil
+            )
+        }
+
+        let onlyX = resolved("background-position-x: 7px")
+        #expect(onlyX.value(for: "background-position-x") == "7px")
+        #expect(onlyX.value(for: "background-position-y") == "0%")
+        #expect(onlyX.value(for: "background-position") == "7px 0%")
+
+        let override = resolved("background-position: right 20px bottom 30px; background-position-x: 12px")
+        #expect(override.value(for: "background-position-x") == "12px")
+        #expect(override.value(for: "background-position-y") == "calc(100% - 30px)")
+        #expect(override.value(for: "background-position") == "12px calc(100% - 30px)")
+
+        let shorthandAfter = resolved("background-position-x: 12px; background-position: center top")
+        #expect(shorthandAfter.value(for: "background-position-x") == "50%")
+        #expect(shorthandAfter.value(for: "background-position-y") == "0%")
+        #expect(shorthandAfter.value(for: "background-position") == "50% 0%")
+
+        let multi = resolved("background-position-x: left, right 10px; background-position-y: 5px")
+        #expect(multi.value(for: "background-position-x") == "0%, calc(100% - 10px)")
+        #expect(multi.value(for: "background-position-y") == "5px")
+        #expect(multi.value(for: "background-position") == "0% 5px, calc(100% - 10px) 5px")
+
+        let mask = resolved("mask-position: 10px 20px, center; -webkit-mask-position-x: 3px, 40%")
+        #expect(mask.value(for: "-webkit-mask-position-x") == "3px, 40%")
+        #expect(mask.value(for: "-webkit-mask-position-y") == "20px, 50%")
+        #expect(mask.value(for: "mask-position") == "3px 20px, 40% 50%")
+        #expect(mask.value(for: "-webkit-mask-position") == "3px 20px, 40% 50%")
+
+        let rejected = resolved("background-position-x: 9px; background-position-x: top")
+        #expect(rejected.value(for: "background-position-x") == "9px")
+
+        let cssom = StyleSheet.inlineStyle(
+            "background-position: right 10px 20px; background-position-x: 7px"
+        )
+        #expect(cssom.value(for: "background-position-x") == "7px")
+        let validCssom = StyleSheet.inlineStyle(
+            "background-position: left top; background-position-x: right 10px"
+        )
+        #expect(validCssom.value(for: "background-position-x") == "right 10px")
+        #expect(validCssom.value(for: "background-position-y") == "top")
+        #expect(validCssom.value(for: "background-position") == "right 10px top")
     }
 
     @Test(

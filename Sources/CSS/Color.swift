@@ -27,6 +27,17 @@ package func parseColor(_ source: String, currentColor: SIMD4<Float>) -> SIMD4<F
         .color(source.trimmingCharacters(in: .cssWhitespace).lowercased())
 }
 
+/// Parses a CSS color for gradient stop interpolation while preserving which
+/// sRGB-analogous channels or alpha were explicitly specified as `none` (bits 0..3).
+package func parseColorStop(_ source: String, currentColor: SIMD4<Float>) -> (
+    color: SIMD4<Float>, missing: UInt8
+)? {
+    let input = source.trimmingCharacters(in: .cssWhitespace).lowercased()
+    let parser = ColorParser(currentColor: currentColor, isDark: false)
+    guard let rgba = parser.color(input) else { return nil }
+    return (rgba, parser.missingChannels(input))
+}
+
 /// Whether the text is a color, also one that needs an element.
 func isCSSColor(_ source: String) -> Bool {
     ColorParser.standalone.color(source.trimmingCharacters(in: .cssWhitespace).lowercased()) != nil
@@ -71,6 +82,8 @@ struct ColorParser {
         case "rgb", "rgba": return rgb(body)
         case "hsl", "hsla": return hsl(body)
         case "hwb": return hwb(body)
+        case "lab": return lab(body)
+        case "lch": return lch(body)
         case "oklab": return oklab(body)
         case "oklch": return oklch(body)
         case "color": return colorFunction(body)
@@ -87,6 +100,39 @@ struct ColorParser {
             return nil
         }
         return isDark ? dark : light
+    }
+
+    /// Returns a bitmask of channels written as `none` (bits 0..2 = color, bit 3 = alpha).
+    /// Non-RGB color models only preserve missing alpha because their channels are not sRGB.
+    func missingChannels(_ input: String) -> UInt8 {
+        guard let open = input.firstIndex(of: "("), input.last == ")" else { return 0 }
+        let function = String(input[..<open])
+        let body = String(input[input.index(after: open)..<input.index(before: input.endIndex)])
+        func mask(_ arguments: ColorArguments?, includeRGB: Bool) -> UInt8 {
+            guard let arguments, !arguments.isLegacy else { return 0 }
+            var bits: UInt8 = 0
+            if includeRGB {
+                for index in 0..<3 where arguments.isNone(index) { bits |= 1 << index }
+            }
+            if arguments.isNone(3) { bits |= 1 << 3 }
+            return bits
+        }
+        switch function {
+        case "rgb", "rgba":
+            return mask(ColorArguments(body, self), includeRGB: true)
+        case "color":
+            let text = body.trimmingCharacters(in: .cssWhitespace)
+            guard let spaceEnd = text.firstIndex(where: isCSSWhitespace) else { return 0 }
+            return mask(ColorArguments(String(text[spaceEnd...]), self), includeRGB: true)
+        case "hsl", "hsla", "hwb", "oklab", "oklch":
+            return mask(ColorArguments(body, self), includeRGB: false)
+        case "light-dark" where NativeStackLimit().hasSpace:
+            let sides = CSSComponentScanner.splitTopLevel(body, separator: ",", keepEmptyLast: true)
+            guard let isDark, sides.count == 2 else { return 0 }
+            return missingChannels(isDark ? sides[1] : sides[0])
+        default:
+            return 0
+        }
     }
 }
 
@@ -160,22 +206,22 @@ private enum PredefinedColorSpace: String {
             return clippedEncodedSRGB(xyzD65ToLinearSRGB(xyzD50ToD65(c)))
         }
     }
+}
 
-    private func xyzD50ToD65(_ xyz: SIMD3<Double>) -> SIMD3<Double> {
-        SIMD3(
-            0.9554734527042182 * xyz.x - 0.023098536874261423 * xyz.y + 0.0632593086610217 * xyz.z,
-            -0.028369706963208136 * xyz.x + 1.0099954580058226 * xyz.y + 0.021041398966943008 * xyz.z,
-            0.012314001688319899 * xyz.x - 0.020507696433477912 * xyz.y + 1.3303659366080753 * xyz.z
-        )
-    }
+private func xyzD50ToD65(_ xyz: SIMD3<Double>) -> SIMD3<Double> {
+    SIMD3(
+        0.9554734527042182 * xyz.x - 0.023098536874261423 * xyz.y + 0.0632593086610217 * xyz.z,
+        -0.028369706963208136 * xyz.x + 1.0099954580058226 * xyz.y + 0.021041398966943008 * xyz.z,
+        0.012314001688319899 * xyz.x - 0.020507696433477912 * xyz.y + 1.3303659366080753 * xyz.z
+    )
+}
 
-    private func xyzD65ToLinearSRGB(_ xyz: SIMD3<Double>) -> SIMD3<Double> {
-        SIMD3(
-            3.2409699419045226 * xyz.x - 1.537383177570094 * xyz.y - 0.4986107602930034 * xyz.z,
-            -0.9692436362808796 * xyz.x + 1.8759675015077202 * xyz.y + 0.04155505740717559 * xyz.z,
-            0.05563007969699366 * xyz.x - 0.20397695888897652 * xyz.y + 1.0569715142428786 * xyz.z
-        )
-    }
+private func xyzD65ToLinearSRGB(_ xyz: SIMD3<Double>) -> SIMD3<Double> {
+    SIMD3(
+        3.2409699419045226 * xyz.x - 1.537383177570094 * xyz.y - 0.4986107602930034 * xyz.z,
+        -0.9692436362808796 * xyz.x + 1.8759675015077202 * xyz.y + 0.04155505740717559 * xyz.z,
+        0.05563007969699366 * xyz.x - 0.20397695888897652 * xyz.y + 1.0569715142428786 * xyz.z
+    )
 }
 
 private enum MixSpace {
@@ -318,7 +364,7 @@ func serializedSpecifiedCSSColor(_ source: String) -> String? {
             let dark = serializedSpecifiedCSSColor(sides[1])
         else { return nil }
         return "light-dark(\(light), \(dark))"
-    case "oklab", "oklch":
+    case "lab", "lch", "oklab", "oklch":
         return isCSSColor(lower) ? trimmed : nil
     default:
         return nil
@@ -532,6 +578,32 @@ extension ColorParser {
         )
     }
 
+    fileprivate func lab(_ body: String) -> SIMD4<Float>? {
+        guard let arguments = ColorArguments(body, self), !arguments.isLegacy,
+            let lightness = arguments.number(0, percentageReference: 100),
+            let a = arguments.number(1, percentageReference: 125),
+            let b = arguments.number(2, percentageReference: 125),
+            let alpha = arguments.alpha
+        else { return nil }
+        return cieLabColor(lightness: min(100, max(0, lightness)), a: a, b: b, alpha: alpha)
+    }
+
+    fileprivate func lch(_ body: String) -> SIMD4<Float>? {
+        guard let arguments = ColorArguments(body, self), !arguments.isLegacy,
+            let lightness = arguments.number(0, percentageReference: 100),
+            let chroma = arguments.number(1, percentageReference: 150).map({ max(0, $0) }),
+            let hue = arguments.hue(2),
+            let alpha = arguments.alpha
+        else { return nil }
+        let radians = hue * .pi / 180
+        return cieLabColor(
+            lightness: min(100, max(0, lightness)),
+            a: chroma * cos(radians),
+            b: chroma * sin(radians),
+            alpha: alpha
+        )
+    }
+
     fileprivate func colorFunction(_ body: String) -> SIMD4<Float>? {
         let text = body.trimmingCharacters(in: .cssWhitespace)
         guard let spaceEnd = text.firstIndex(where: isCSSWhitespace) else { return nil }
@@ -546,6 +618,23 @@ extension ColorParser {
         let encoded = space.toEncodedSRGB(SIMD3(c0, c1, c2))
         return SIMD4(Float(encoded.x), Float(encoded.y), Float(encoded.z), Float(alpha))
     }
+}
+
+private func cieLabColor(lightness: Double, a: Double, b: Double, alpha: Double) -> SIMD4<Float> {
+    // CSS Color 4 §10.2 & §18: CIE Lab (D50) -> XYZ-D50 -> XYZ-D65 -> linear sRGB -> sRGB.
+    let kappa = 24389.0 / 27.0
+    let epsilon = 216.0 / 24389.0
+    let d50White = SIMD3<Double>(0.3457 / 0.3585, 1.0, (1.0 - 0.3457 - 0.3585) / 0.3585)
+    let f1 = (lightness + 16.0) / 116.0
+    let f0 = a / 500.0 + f1
+    let f2 = f1 - b / 200.0
+    let f0Cubed = f0 * f0 * f0
+    let f2Cubed = f2 * f2 * f2
+    let x = f0Cubed > epsilon ? f0Cubed : (116.0 * f0 - 16.0) / kappa
+    let y = lightness > kappa * epsilon ? f1 * f1 * f1 : lightness / kappa
+    let z = f2Cubed > epsilon ? f2Cubed : (116.0 * f2 - 16.0) / kappa
+    let encoded = clippedEncodedSRGB(xyzD65ToLinearSRGB(xyzD50ToD65(SIMD3(x, y, z) * d50White)))
+    return SIMD4(Float(encoded.x), Float(encoded.y), Float(encoded.z), Float(alpha))
 }
 
 private func hslToSRGB(hue: Double, saturation: Double, lightness: Double, alpha: Double) -> SIMD4<Float> {
