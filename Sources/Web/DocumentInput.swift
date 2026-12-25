@@ -368,8 +368,8 @@ final class DocumentInteraction {
             }
             if down, let nativeTextTarget {
                 guard let focused, ObjectIdentifier(focused) == nativeTextTarget,
-                    focus.isFocusedAndEligible(focused), focused.isTextEntryControl,
-                    focused["readonly"] == nil
+                    focus.isFocusedAndEligible(focused),
+                    (focused.isTextEntryControl && focused["readonly"] == nil) || focused.isEditable
                 else {
                     result.handledKeyboardActivation = true
                     break
