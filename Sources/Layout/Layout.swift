@@ -2923,15 +2923,43 @@ final class Engine {
         }
         used = box.isTable ? natural : max(minimum, min(used, maximum))
         box.frame.size = CGSize(width: w + extra.width, height: used + extra.height)
-        // HTML buttons center their anonymous flow box when it fits. Flex and
-        // grid buttons distribute the available space in their own layout.
-        if flowButton { box.flowOffsetY = max(0, (used - natural) / 2) }
-        // A cell reports its free space here until the table aligns its content.
-        if isCell { box.flowOffsetY = max(0, used - natural) }
+        // Reset before computing vertical content offset so relayouts cannot keep stale values.
+        box.flowOffsetY = 0
+        if isCell {
+            // A cell reports its free space here until the table aligns its content.
+            box.flowOffsetY = max(0, used - natural)
+        } else if let aligned = Self.blockAlignContentOffset(for: box, free: used - natural) {
+            box.flowOffsetY = aligned
+        } else if flowButton {
+            // HTML buttons center their anonymous flow box when it fits. Flex and
+            // grid buttons distribute the available space in their own layout.
+            box.flowOffsetY = max(0, (used - natural) / 2)
+        }
         // A block that clamps its lines has reported where the rest of them end.
         let bottom = max(natural, box.overflowExtent.height)
         box.overflowExtent.height = box.select != nil && box.node.isListBox ? 0 : max(0, bottom - used)
         if box.overflow.scrollable { hasScrollContainers = true }
+    }
+
+    /// CSS Box Alignment 3 §5.1: block-container `align-content` shifts in-flow content
+    /// vertically when there is free block space; overflow defaults to `safe`.
+    private static func blockAlignContentOffset(for box: Box, free: Double) -> Double? {
+        guard !box.isGrid, !box.isFlex, !box.isTable, !box.isReplaced,
+            box.select == nil, !box.usesTextControl, box.nativeControlSize == nil,
+            box.containment != .both, box.node.tag != "#text",
+            ["block", "flow-root", "inline-block", "list-item"].contains(box.display)
+        else { return nil }
+        let raw = box["align-content"].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return nil }
+        let alignment = BoxAlignment(raw)
+        if alignment.position == "normal" { return nil }
+        if free < 0, !alignment.isUnsafe { return 0 }
+        switch alignment.position {
+        case "center": return free / 2
+        case "end", "flex-end", "last baseline": return free
+        case "start", "flex-start", "baseline", "first baseline", "stretch": return 0
+        default: return nil
+        }
     }
 
     func position(_ child: Box, in area: CGRect, parent: Box, content: CGRect) {

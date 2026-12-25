@@ -85,12 +85,21 @@ extension Box {
         return false
     }
 
+    private var hasNonStartAlignContent: Bool {
+        let raw = self["align-content"].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return false }
+        switch BoxAlignment(raw).position {
+        case "normal", "stretch", "start", "flex-start", "baseline", "first baseline": return false
+        default: return true
+        }
+    }
+
     private var canReuseAtCurrentHeight: Bool {
         guard !isReplaced, preferredRatio == nil, containment != .both,
             select == nil, !usesTextControl, nativeControlSize == nil
         else { return false }
         if display == "block" {
-            return !isFlowButton && hasNoPercentageHeightInFlowDescendants()
+            return !isFlowButton && !hasNonStartAlignContent && hasNoPercentageHeightInFlowDescendants()
         }
         if isGrid {
             guard hasDefaultMinHeight, overflowExtent.height == 0, !gridRowsDependOnDefiniteHeight else {
@@ -122,7 +131,9 @@ extension Box {
         else { return false }
 
         if display == "block" {
-            guard !isFlowButton, hasNoPercentageHeightInFlowDescendants() else { return false }
+            guard !isFlowButton, !hasNonStartAlignContent, hasNoPercentageHeightInFlowDescendants() else {
+                return false
+            }
             if frame.height == targetHeight { return true }
             guard targetHeight > frame.height, overflowExtent.height == 0,
                 hasAutoHeight, hasNoMaxHeight
