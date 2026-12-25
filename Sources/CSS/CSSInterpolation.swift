@@ -55,6 +55,7 @@ package enum CSSInterpolation {
         case nonNegativeNumber  // flex-grow, flex-shrink, tab-size, stroke-miterlimit
         case fontWeight  // 1...1000
         case fontWidth  // percentage >= 0
+        case fontVariations  // numbers for the same axes
         case lineHeight  // unitless number OR length/percentage >= 0
         case length(nonNegative: Bool, allowsPercent: Bool)
         case borderWidth  // length >= 0 + thin/medium/thick
@@ -96,6 +97,8 @@ package enum CSSInterpolation {
             return .fontWeight
         case "font-width":
             return .fontWidth
+        case "font-variation-settings":
+            return .fontVariations
         case "line-height":
             return .lineHeight
         case "width", "height", "min-width", "max-width", "min-height", "max-height",
@@ -184,7 +187,8 @@ package enum CSSInterpolation {
             return "100%"
         case "font-size":
             return "16px"
-        case "line-height", "letter-spacing", "word-spacing", "row-gap", "column-gap":
+        case "line-height", "letter-spacing", "word-spacing", "row-gap", "column-gap",
+            "font-variation-settings":
             return "normal"
         case "visibility":
             return "visible"
@@ -220,11 +224,16 @@ package enum CSSInterpolation {
             return "auto"
         case "transform", "translate", "rotate", "scale", "filter", "backdrop-filter",
             "box-shadow", "text-shadow", "clip-path", "max-width", "max-height", "perspective",
-            "background-image", "stroke", "border-top-style", "border-right-style",
+            "background-image", "list-style-image", "counter-reset", "counter-increment", "counter-set",
+            "stroke", "border-top-style", "border-right-style",
             "border-bottom-style", "border-left-style", "outline-style", "text-decoration-line":
             return "none"
         case "vertical-align":
             return "baseline"
+        case "list-style-type":
+            return "disc"
+        case "list-style-position":
+            return "outside"
         default:
             return "initial"
         }
@@ -291,6 +300,8 @@ package enum CSSInterpolation {
         case .fontWidth:
             guard let va = CSSFontWidth.number(a), let vb = CSSFontWidth.number(b) else { return false }
             return abs(va - vb) < 1e-9
+        case .fontVariations:
+            return CSSFontSetting.computed(a, as: .variation) == CSSFontSetting.computed(b, as: .variation)
         case .length(_, let allowsPercent):
             if let la = parseLinearLengthPercent(a, context: context, allowsPercent: allowsPercent),
                 let lb = parseLinearLengthPercent(b, context: context, allowsPercent: allowsPercent)
@@ -432,6 +443,9 @@ package enum CSSInterpolation {
             else { return nil }
             return formatNumber(max(0, a + (b - a) * p)) + "%"
 
+        case .fontVariations:
+            return CSSFontSetting.interpolateVariations(from: from, to: to, progress: p)
+
         case .lineHeight:
             let fa = from.trimmingCharacters(in: .cssWhitespace)
             let tb = to.trimmingCharacters(in: .cssWhitespace)
@@ -559,7 +573,7 @@ package enum CSSInterpolation {
     private static let nonLinearMathFunctions: [String] = [
         "min(", "max(", "clamp(", "round(", "mod(", "rem(", "abs(", "sign(",
         "sin(", "cos(", "tan(", "asin(", "acos(", "atan(", "atan2(",
-        "sqrt(", "pow(", "hypot(", "log(", "exp(",
+        "sqrt(", "pow(", "hypot(", "log(", "exp(", "progress(",
     ]
 
     private static func containsNonLinearMathFunction(_ lower: String) -> Bool {
@@ -690,10 +704,7 @@ package enum CSSInterpolation {
 
     private static func resolveColor(_ raw: String, context: CSSInterpolationContext) -> SIMD4<Float>? {
         let trimmed = raw.trimmingCharacters(in: .cssWhitespace)
-        if trimmed.lowercased() == "currentcolor" {
-            return context.currentColor ?? SIMD4<Float>(0, 0, 0, 1)
-        }
-        return parseColor(trimmed)
+        return parseColor(trimmed, currentColor: context.currentColor ?? SIMD4<Float>(0, 0, 0, 1))
     }
 
     // MARK: - Filters (CSS Filter Effects 1 §9)

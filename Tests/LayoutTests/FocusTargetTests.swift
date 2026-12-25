@@ -663,6 +663,29 @@ struct FocusTargetTests {
         }
     }
 
+    @Test func generatedBoxesTakeHitsForTheirElementWithTheirOwnStyle() throws {
+        let document = parse("<section><p id=text>Text</p><a id=link href='/next'></a></section>")
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body, p { margin:0 } section { position:relative; width:80px; height:60px }
+                #text { width:80px; height:60px }
+                #link::before, #link::after { content:""; position:absolute; left:0; width:80px; height:20px }
+                #link::before { top:0; cursor:help }
+                #link::after { top:20px; pointer-events:none }
+                """,
+            viewport: CGSize(width: 120, height: 100)
+        )
+        let text = try #require(document.descendants.first { $0["id"] == "text" })
+        let link = try #require(document.descendants.first { $0["id"] == "link" })
+        func hit(y: Double) -> HitRegion? {
+            result.hitRegions.last { $0.contains(CGPoint(x: 70, y: y)) }
+        }
+        #expect(hit(y: 10)?.nodeID == ObjectIdentifier(link))
+        #expect(hit(y: 10)?.linkHref == "/next" && hit(y: 10)?.cursor == "help")
+        #expect(hit(y: 30)?.nodeID == ObjectIdentifier(text))
+    }
+
     @Test func hitRegionsRespectPointerEventsInertnessVisibilityAndClipping() throws {
         let document = parse(
             """

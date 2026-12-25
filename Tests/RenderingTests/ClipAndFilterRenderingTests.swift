@@ -40,6 +40,103 @@ struct ClipAndFilterRenderingTests {
         return maxDiff
     }
 
+    /// The input's color, color scheme and font apply to the hint, which has a color of its own.
+    @Test(
+        "placeholder colors depend on the input",
+        arguments: [
+            ("currentcolor", "#0f0"), ("inherit", "#0f0"), ("light-dark(red, blue)", "blue"),
+            ("color-mix(in srgb, currentcolor 50%, transparent)", "rgba(0, 255, 0, .5)"),
+        ]
+    )
+    func placeholderColor(_ color: String, _ plain: String) throws {
+        func hint(_ style: String) throws -> [UInt8] {
+            rgbaBytes(
+                try render(
+                    "<input placeholder=MMM>",
+                    css: """
+                        body { margin: 0 }
+                        input { background: black; color: #0f0; color-scheme: dark; font-size: 30px }
+                        ::placeholder { \(style) }
+                        """,
+                    size: CGSize(width: 120, height: 40)
+                )
+            )
+        }
+        let expected = try hint("color: \(plain)")
+        #expect(try hint("color: \(color)") == expected)
+        #expect(try hint("") != expected)
+    }
+
+    /// CSS Values 4 §10.12. Each calculation is negative where only positive lengths are allowed.
+    @Test("negative calculations take the nearest allowed length")
+    func clampedLengths() throws {
+        func box(_ length: String) throws -> [UInt8] {
+            rgbaBytes(
+                try render(
+                    "<main><div>M</div><div>M</div></main>",
+                    css: """
+                        body { margin: 0 }
+                        main { display: grid; gap: \(length); grid-template-columns: \(length) 30px }
+                        div { padding: 2px 0 0 \(length); margin: 10px; background: #eee;
+                            border-radius: \(length); font-size: 20px;
+                            box-shadow: 0 6px \(length) red; text-shadow: 0 6px \(length) blue }
+                        """,
+                    size: CGSize(width: 100, height: 60)
+                )
+            )
+        }
+        #expect(try box("calc(6px - 10vw)") == box("0px"))
+        #expect(try box("calc(10vw - 6px)") != box("0px"))
+    }
+
+    /// Every pair of declarations computes to the same value.
+    @Test("calculations and dependent colors paint like plain values", arguments: [false, true])
+    func calculatedPaint(metal: Bool) throws {
+        if metal && MTLCreateSystemDefaultDevice() == nil { return }
+        func page(_ box: String, _ item: String, _ fill: String) throws -> CGImage {
+            try render(
+                "<main><div></div><div></div></main><svg viewBox='0 0 10 10'><path d='M0 0H10V10H0Z'/></svg>",
+                css: """
+                    body { margin: 0; background: white; color: #00f; font-size: 20px }
+                    main { display: grid; grid-template-columns: 30px 30px }
+                    div { height: 20px; margin: 5px; \(box) }
+                    div + div { \(item) }
+                    svg { display: block; width: 20px; \(fill) }
+                    """,
+                size: CGSize(width: 80, height: 90),
+                metal: metal
+            )
+        }
+        let calculated = try page(
+            """
+            border-radius: calc(infinity * 1px); opacity: calc(1 / 2); rotate: calc(10deg * -1);
+            border: round(up, 1.5px, 1px) solid rgb(from currentcolor r g b / .5);
+            background: linear-gradient(calc(45deg * 2), currentcolor, light-dark(red, blue));
+            box-shadow: 2px 2px color-mix(in srgb, currentcolor 50%, transparent)
+            """,
+            """
+            grid-row: calc(1 + 1); transform: skewX(calc(5deg * 2)); outline: 1px solid hsl(120 60 40);
+            filter: hue-rotate(calc(45deg * 2)) drop-shadow(1px 1px color-mix(in srgb, currentcolor, red))
+            """,
+            "fill: color-mix(in srgb, currentcolor 50%, transparent)"
+        )
+        let plain = try page(
+            """
+            border-radius: 1000px; opacity: .5; rotate: -10deg;
+            border: 2px solid rgba(0, 0, 255, .5);
+            background: linear-gradient(90deg, blue, red);
+            box-shadow: 2px 2px rgba(0, 0, 255, .5)
+            """,
+            """
+            grid-row: 2; transform: skewX(10deg); outline: 1px solid rgb(41, 163, 41);
+            filter: hue-rotate(90deg) drop-shadow(1px 1px rgba(128, 0, 128, 1))
+            """,
+            "fill: rgba(0, 0, 255, .5)"
+        )
+        #expect(maxChannelDifference(calculated, plain) <= 1)
+        #expect(maxChannelDifference(plain, try page("", "", "")) > 100)
+    }
+
     @Test(
         "clip-path: inset(... round ...) clips rounded and elliptical corners smoothly",
         arguments: [false, true]

@@ -1,3 +1,4 @@
+import CoreText
 import DOM
 import Foundation
 import Graphics
@@ -84,6 +85,19 @@ struct GeneratedContentTests {
         let generatedBounds = result.links.map(\.rect).reduce(CGRect.null) { $0.union($1) }
         let plainBounds = plain.links.map(\.rect).reduce(CGRect.null) { $0.union($1) }
         #expect(generatedBounds.width > plainBounds.width)
+    }
+
+    @Test func relativeFontSizesOfPseudoElementsResolveOnce() throws {
+        let result = LayoutEngine.render(
+            HTMLParser.parse("<p>a</p>"),
+            css: "p { font:16px Times } p::before { content:'b'; font-size:2em }",
+            viewport: CGSize(width: 180, height: 80)
+        )
+        let sizes = result.displayList.commands.compactMap { command -> [String: CGFloat]? in
+            guard case .text(let text, let font, _, _, _) = command else { return nil }
+            return [text: CTFontGetSize(font)]
+        }
+        #expect(sizes == [["b": 32], ["a": 16]])
     }
 
     @Test func emptyBlockPseudoBoxesParticipateInFlowAndResizeWithoutDomNodes() throws {

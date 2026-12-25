@@ -33,28 +33,64 @@ extension Engine {
     func visibleShapes(in box: Box) -> [(node: Node, path: CGPath)] {
         let size = box.contentBox(in: box.frame).size
         if let cached = box.visibleShapes, cached.size == size { return cached.shapes }
-        let fragment = SVGBounds(box, in: nil, engine: self)
+        let root = SVGBounds(box, in: nil, engine: self)
         var shapes: [(node: Node, path: CGPath)] = []
-        func visit(_ node: Node, _ style: ComputedStyle) {
+        /// A copy that a `use` element shows is part of that element.
+        func visit(
+            _ node: Node,
+            _ style: ComputedStyle,
+            in fragment: SVGBounds,
+            of use: Node?,
+            placement: CGAffineTransform
+        ) {
             guard style["display"] != "none" else { return }
-            if ["svg", "g", "a", "switch"].contains(node.tag) {
-                for child in node.children where child.isElement {
-                    visit(child, fragment.style(of: child, inheriting: style))
+            let isVisible = !Box.isVisibilityHidden(style["visibility"])
+            let place = fragment.transform(from: node, toOutermost: true).concatenating(placement)
+            func add(_ path: CGPath?) {
+                var place = place
+                if let shape = path?.copy(using: &place), !shape.isEmpty {
+                    shapes.append((use ?? node, shape))
                 }
-                return
             }
-            let lengths = fragment.lengths(of: node, style: style)
-            guard !Box.isVisibilityHidden(style["visibility"]),
-                let path = SVGImage.path(
-                    for: node,
-                    number: { name, axis in node[name].flatMap { lengths.value($0, axis) } }
-                ),
-                !path.isEmpty
-            else { return }
-            var transform = fragment.transform(from: node, toOutermost: true)
-            if let shape = path.copy(using: &transform) { shapes.append((node, shape)) }
+            func visitChildren() {
+                for child in node.renderedSVGChildren {
+                    let style = fragment.style(of: child, inheriting: style)
+                    visit(child, style, in: fragment, of: use, placement: placement)
+                }
+            }
+            switch node.tag {
+            case "svg", "g", "a", "switch",
+                "symbol" where fragment.instance?.target === node:
+                visitChildren()
+            case "use":
+                let lengths = fragment.lengths(of: node, style: style)
+                guard let shown = fragment.instance(of: node, style: style, lengths: lengths),
+                    let target = shown.instance?.target
+                else { return }
+                visit(
+                    target,
+                    shown.style(of: target, inheriting: style),
+                    in: shown,
+                    of: use ?? node,
+                    placement: fragment.offset(style, lengths).concatenating(place)
+                )
+            case "text", "tspan", "textPath", "textpath":
+                if isVisible {
+                    add(fragment.box(of: node, style: style).map { CGPath(rect: $0, transform: nil) })
+                } else {
+                    visitChildren()
+                }
+            case "image":
+                if isVisible {
+                    add(fragment.box(of: node, style: style).map { CGPath(rect: $0, transform: nil) })
+                }
+            case "path", "rect", "circle", "ellipse", "line", "polyline", "polygon":
+                let lengths = fragment.lengths(of: node, style: style)
+                if isVisible { add(SVGImage.path(for: node, style: style, lengths: lengths)) }
+            default: break
+            }
         }
-        visit(box.node, box.style)
+        visit(box.node, box.style, in: root, of: nil, placement: .identity)
         box.visibleShapes = (size, shapes)
         return shapes
     }

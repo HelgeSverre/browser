@@ -45,7 +45,7 @@ package enum TimingFunction: Equatable, Sendable {
     package static let ease = cubicBezier(0.25, 0.1, 0.25, 1)
 
     package static func parse(_ value: String) -> TimingFunction? {
-        let text = value.trimmingCSSWhitespace()
+        let text = CSSMathReduction.reducingArguments(value).trimmingCSSWhitespace()
         let open = text.firstIndex(of: "(") ?? text.endIndex
         guard let name = cssUnescapeIdentifier(String(text[..<open]))?.lowercased() else { return nil }
         if open == text.endIndex {

@@ -252,6 +252,7 @@ extension Page {
             }
             if destination.fragment != nil, destination.hasSameDocumentURL(as: frame.page.url) {
                 frame.page.updateFragment(to: destination)
+                frame.page.restyleTarget(in: frame.layout)
                 return (nil, true)
             }
             let followed = FrameLink(

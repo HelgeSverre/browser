@@ -21,6 +21,7 @@ final class ScriptFontFace: JSReferenceHolder {
     var unicodeRange: String = "U+0-10FFFF"
     var variant: String = "normal"
     var featureSettings: String = "normal"
+    var variationSettings: String = "normal"
     var display: String = "auto"
 
     /// The descriptors that replace or scale metrics of the font, with their initial values.
@@ -34,6 +35,14 @@ final class ScriptFontFace: JSReferenceHolder {
     private var metrics: [String: String] = [:]
 
     func metric(_ descriptor: String) -> String? { metrics[descriptor] }
+
+    /// Returns the text of a descriptor as the script gave it.
+    static func checked(_ value: String, as descriptor: String) throws -> String {
+        guard FontFaceRule.descriptor(value, named: descriptor) != nil else {
+            throw JSHostException("SyntaxError", "Invalid \(descriptor) descriptor")
+        }
+        return value
+    }
 
     func setMetric(_ descriptor: String, to value: String) throws {
         guard let value = FontFaceRule.descriptor(value, named: descriptor) else {
@@ -54,10 +63,9 @@ final class ScriptFontFace: JSReferenceHolder {
     }
 
     private(set) var status: Status = .unloaded
-    let sourceURL: String?
-    let isLocal: Bool
-    let isBinary: Bool
-    let binaryData: Data?
+    let sources: [FontFaceSource]
+    /// The font that a script passed instead of sources.
+    private let binaryData: Data?
     /// The decoded font, once it has loaded.
     private var file: FontFile?
     /// Whether the face stands for an `@font-face` rule, which layout reads from its style sheet.
@@ -78,17 +86,13 @@ final class ScriptFontFace: JSReferenceHolder {
 
     init(
         family: String,
-        sourceURL: String?,
-        isLocal: Bool,
-        isBinary: Bool,
-        binaryData: Data?,
+        sources: [FontFaceSource],
+        binaryData: Data? = nil,
         isCSSConnected: Bool = false
     ) {
         self.isCSSConnected = isCSSConnected
         self.family = family
-        self.sourceURL = sourceURL
-        self.isLocal = isLocal
-        self.isBinary = isBinary
+        self.sources = sources
         self.binaryData = binaryData
     }
 
@@ -102,7 +106,12 @@ final class ScriptFontFace: JSReferenceHolder {
         // An omitted range does not constrain the axes of a variable font.
         let ranges = [("font-weight", weight), ("font-width", stretch)].filter { $0.1 != "normal" }
         let descriptors =
-            ranges + [("font-style", style), ("unicode-range", unicodeRange)]
+            ranges
+            + [
+                ("font-style", style), ("unicode-range", unicodeRange),
+                ("font-feature-settings", featureSettings),
+                ("font-variation-settings", variationSettings),
+            ]
             + metrics.map { ($0.key, $0.value) }
         let rule = FontFaceRule(
             family: normalizedFamily,
@@ -195,50 +204,49 @@ final class ScriptFontFace: JSReferenceHolder {
         status = .loading
         notifyLoadingStarted(in: bridge)
 
-        if isBinary {
-            guard let data = binaryData else {
-                try finishFailure(
-                    JSHostException("SyntaxError", "Font source data is empty"),
-                    in: bridge
-                )
+        if let binaryData {
+            let file = FontFile(binaryData)
+            guard file.isValid else {
+                try finishFailure(Self.decodingError, in: bridge)
                 return promise.value
             }
-            try finish(with: data, in: bridge)
-            return promise.value
-        }
-
-        if isLocal {
-            try finishSuccess(in: bridge)
-            return promise.value
-        }
-
-        guard let sourceURL, !sourceURL.isEmpty else {
-            try finishFailure(
-                JSHostException("SyntaxError", "Invalid font source"),
+            try finish(with: file, in: bridge)
+        } else {
+            try loadSource(
+                at: 0,
+                after: JSHostException("SyntaxError", "Invalid font source"),
                 in: bridge
             )
-            return promise.value
+        }
+        return promise.value
+    }
+
+    private static let decodingError = JSHostException("SyntaxError", "Failed to decode font data")
+
+    /// Loads the first usable source from an index on. The error tells why the source before it failed.
+    private func loadSource(at index: Int, after error: JSHostException, in bridge: ScriptBridge) throws {
+        guard sources.indices.contains(index) else { return try finishFailure(error, in: bridge) }
+        let sourceURL: String
+        switch sources[index] {
+        case .local(let name):
+            if let file = FontFile(localName: name) { return try finish(with: file, in: bridge) }
+            let error = JSHostException("NetworkError", "No installed font has this name")
+            return try loadSource(at: index + 1, after: error, in: bridge)
+        case .url(let url): sourceURL = url
         }
 
         if sourceURL.lowercased().hasPrefix("data:") {
             guard let data = Self.decodeDataURL(sourceURL) else {
-                try finishFailure(
-                    JSHostException("SyntaxError", "Invalid font data URL"),
-                    in: bridge
-                )
-                return promise.value
+                let error = JSHostException("SyntaxError", "Invalid font data URL")
+                return try loadSource(at: index + 1, after: error, in: bridge)
             }
-            try finish(with: data, in: bridge)
-            return promise.value
+            return try use(data, ofSourceAt: index, in: bridge)
         }
 
         let base = bridge.documentBaseURL.flatMap { URL(string: $0.href) } ?? bridge.location.documentURL
         guard let resolved = URL(string: sourceURL, relativeTo: base)?.absoluteURL else {
-            try finishFailure(
-                JSHostException("SyntaxError", "Invalid font URL"),
-                in: bridge
-            )
-            return promise.value
+            let error = JSHostException("SyntaxError", "Invalid font URL")
+            return try loadSource(at: index + 1, after: error, in: bridge)
         }
 
         let referrer = RequestReferrer(
@@ -251,6 +259,7 @@ final class ScriptFontFace: JSReferenceHolder {
             .stream { [weak self, weak bridge] update in
                 guard let self, let bridge else { return }
                 switch update {
+                case .sent: break
                 case .headers(let head):
                     statusCode = head.status
                 case .bytes(let chunk):
@@ -258,19 +267,17 @@ final class ScriptFontFace: JSReferenceHolder {
                 case .complete:
                     self.activeFetchID = nil
                     guard (200...299).contains(statusCode) else {
-                        try self.finishFailure(
-                            JSHostException("NetworkError", "Font request failed with HTTP \(statusCode)"),
-                            in: bridge
+                        let error = JSHostException(
+                            "NetworkError",
+                            "Font request failed with HTTP \(statusCode)"
                         )
-                        return
+                        return try self.loadSource(at: index + 1, after: error, in: bridge)
                     }
-                    try self.finish(with: buffer, in: bridge)
+                    try self.use(buffer, ofSourceAt: index, in: bridge)
                 case .failure, .policyFailure, .timeout:
                     self.activeFetchID = nil
-                    try self.finishFailure(
-                        JSHostException("NetworkError", "Failed to load font resource"),
-                        in: bridge
-                    )
+                    let error = JSHostException("NetworkError", "Failed to load font resource")
+                    try self.loadSource(at: index + 1, after: error, in: bridge)
                 }
             },
             url: resolved,
@@ -279,10 +286,9 @@ final class ScriptFontFace: JSReferenceHolder {
             method: .get,
             credentials: .sameOrigin,
             policy: bridge.policy,
-            context: context
+            context: bridge.context
         )
         activeFetchID = id
-        return promise.value
     }
 
     private func notifyLoadingStarted(in bridge: ScriptBridge) {
@@ -292,14 +298,15 @@ final class ScriptFontFace: JSReferenceHolder {
         }
     }
 
-    private func finish(with data: Data, in bridge: ScriptBridge) throws {
+    private func use(_ data: Data, ofSourceAt index: Int, in bridge: ScriptBridge) throws {
         let file = FontFile(data)
         guard file.isValid else {
-            return try finishFailure(
-                JSHostException("SyntaxError", "Failed to decode font data"),
-                in: bridge
-            )
+            return try loadSource(at: index + 1, after: Self.decodingError, in: bridge)
         }
+        try finish(with: file, in: bridge)
+    }
+
+    private func finish(with file: FontFile, in bridge: ScriptBridge) throws {
         self.file = file
         try finishSuccess(in: bridge)
     }
@@ -343,23 +350,6 @@ final class ScriptFontFace: JSReferenceHolder {
             return Data(base64Encoded: cleaned)
         }
         return payload.removingPercentEncoding?.data(using: .utf8)
-    }
-
-    static func parseSource(_ raw: String) -> (url: String?, isLocal: Bool) {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return (nil, false) }
-        let urls = cssResourceURLs(in: trimmed)
-        if let first = urls.first {
-            return (first.value, false)
-        }
-        let lower = trimmed.lowercased()
-        if lower.hasPrefix("local(") && lower.hasSuffix(")") {
-            return (nil, true)
-        }
-        if !lower.contains("(") && !lower.contains(")") {
-            return (trimmed, false)
-        }
-        return (nil, false)
     }
 
     static func normalizeFamily(_ raw: String) -> String {
@@ -482,7 +472,9 @@ struct ParsedFontSpec {
             }
             if ch.isWhitespace {
                 if !current.isEmpty {
-                    if isFontSize(current) {
+                    if tokens.last == "oblique", CSSFontStyle("oblique " + current) != nil {
+                        // The angle belongs to the style.
+                    } else if isFontSize(current) {
                         var after = index
                         while after < trimmed.endIndex && trimmed[after].isWhitespace {
                             after = trimmed.index(after: after)
@@ -501,8 +493,9 @@ struct ParsedFontSpec {
                         }
                         familyStart = after
                         break
+                    } else {
+                        tokens.append(current.lowercased())
                     }
-                    tokens.append(current.lowercased())
                     current = ""
                 }
                 index = trimmed.index(after: index)
@@ -735,19 +728,18 @@ final class ScriptFontFaceSet: ScriptEventTarget {
         for rule in sheet.fontFaces {
             let normalizedFamily = ScriptFontFace.normalizeFamily(rule.family)
             let alreadyTracked = faces.contains {
-                $0.normalizedFamily == normalizedFamily && $0.sourceURL == rule.source
+                $0.normalizedFamily == normalizedFamily && $0.sources == rule.sources
             }
             if alreadyTracked { continue }
             let state = ScriptFontFace(
                 family: rule.family,
-                sourceURL: rule.source,
-                isLocal: false,
-                isBinary: false,
-                binaryData: nil,
+                sources: rule.sources,
                 isCSSConnected: true
             )
             state.setMetrics(from: rule)
-            if rule.italic { state.style = "italic" }
+            state.style = rule.style.text
+            state.featureSettings = CSSFontSetting.serialize(rule.features, as: .feature)
+            state.variationSettings = CSSFontSetting.serialize(rule.variations, as: .variation)
             if let weight = rule.weight {
                 state.weight =
                     weight.lowerBound == weight.upperBound
@@ -811,21 +803,12 @@ extension ScriptBridge {
                 )
                 state = ScriptFontFace(
                     family: family,
-                    sourceURL: nil,
-                    isLocal: false,
-                    isBinary: true,
+                    sources: [],
                     binaryData: Data(bytes)
                 )
             } else {
                 let sourceText = try context.string(sourceValue)
-                let parsed = ScriptFontFace.parseSource(sourceText)
-                state = ScriptFontFace(
-                    family: family,
-                    sourceURL: parsed.url,
-                    isLocal: parsed.isLocal,
-                    isBinary: false,
-                    binaryData: nil
-                )
+                state = ScriptFontFace(family: family, sources: FontFaceSource.parse(sourceText))
             }
 
             if let descriptors = arguments.dropFirst(2).first {
@@ -839,8 +822,16 @@ extension ScriptBridge {
                     }
                     if case .undefined = try context.property("featureSettings", of: descriptors) {
                     } else {
-                        state.featureSettings = try context.string(
-                            context.property("featureSettings", of: descriptors)
+                        state.featureSettings = try ScriptFontFace.checked(
+                            context.string(context.property("featureSettings", of: descriptors)),
+                            as: "font-feature-settings"
+                        )
+                    }
+                    if case .undefined = try context.property("variationSettings", of: descriptors) {
+                    } else {
+                        state.variationSettings = try ScriptFontFace.checked(
+                            context.string(context.property("variationSettings", of: descriptors)),
+                            as: "font-variation-settings"
                         )
                     }
                     if case .undefined = try context.property("stretch", of: descriptors) {
@@ -849,7 +840,10 @@ extension ScriptBridge {
                     }
                     if case .undefined = try context.property("style", of: descriptors) {
                     } else {
-                        state.style = try context.string(context.property("style", of: descriptors))
+                        state.style = try ScriptFontFace.checked(
+                            context.string(context.property("style", of: descriptors)),
+                            as: "font-style"
+                        )
                     }
                     if case .undefined = try context.property("unicodeRange", of: descriptors) {
                     } else {
@@ -917,7 +911,9 @@ extension ScriptBridge {
             )
         }
         installDescriptor("family", get: \.family) { $0.family = $1 }
-        installDescriptor("style", get: \.style) { $0.style = $1 }
+        installDescriptor("style", get: \.style) {
+            $0.style = try ScriptFontFace.checked($1, as: "font-style")
+        }
         installDescriptor("weight", get: \.weight) { $0.weight = $1 }
         installDescriptor("stretch", get: \.stretch) { $0.stretch = $1 }
         installDescriptor("unicodeRange", get: \.unicodeRange) { face, value in
@@ -927,7 +923,12 @@ extension ScriptBridge {
             face.unicodeRange = normalized
         }
         installDescriptor("variant", get: \.variant) { $0.variant = $1 }
-        installDescriptor("featureSettings", get: \.featureSettings) { $0.featureSettings = $1 }
+        installDescriptor("featureSettings", get: \.featureSettings) {
+            $0.featureSettings = try ScriptFontFace.checked($1, as: "font-feature-settings")
+        }
+        installDescriptor("variationSettings", get: \.variationSettings) {
+            $0.variationSettings = try ScriptFontFace.checked($1, as: "font-variation-settings")
+        }
         installDescriptor("display", get: \.display) { $0.display = $1 }
 
         faceInterface.getter("status") { receiver in

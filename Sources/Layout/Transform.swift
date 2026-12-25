@@ -53,7 +53,7 @@ extension Box {
     func childPerspective(in bounds: CGRect) -> Transform3D? {
         let raw = self["perspective"]
         guard !raw.isEmpty, raw.lowercased() != "none", !raw.contains("%"),
-            let depth = lengths.resolve(raw, basis: 0), depth >= 0
+            let depth = lengths.resolve(raw, basis: 0).map({ nonNegative($0, from: raw) }), depth >= 0
         else { return nil }
         let origin = position(splitWhitespace(self["perspective-origin"]), in: bounds.size)
         var matrix = matrix_identity_double4x4

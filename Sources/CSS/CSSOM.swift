@@ -7,7 +7,12 @@ package func canonicalCSSProperty(_ property: String) -> String {
     if lower.hasPrefix("-webkit-animation") || lower.hasPrefix("-webkit-transition") {
         return String(lower.dropFirst("-webkit-".count))
     }
-    return lower == "font-stretch" ? "font-width" : lower
+    switch lower {
+    case "font-stretch": return "font-width"
+    case "-webkit-font-feature-settings": return "font-feature-settings"
+    case "word-wrap": return "overflow-wrap"
+    default: return lower
+    }
 }
 
 /// An author rule. A declaration run following a child rule is a separate

@@ -416,6 +416,7 @@ struct JSCompiledName {
                 return method
             }
         }
+        if isLength, case .string(let text) = base { return .number(Double(text.length)) }
         // A string has its length and its indexes itself, and a number has no property.
         if let packed, !isLength, !packed.startsWithDigit {
             if case .string = base {
@@ -475,16 +476,6 @@ struct JSCompiledName {
             return
         }
         try interpreter.put(base, .string(name), value)
-    }
-}
-
-extension [JSValue] {
-    /// Returns false when `index` is out of range.
-    @inline(__always)
-    fileprivate mutating func replace(at index: Int, with value: JSValue) -> Bool {
-        guard index < count else { return false }
-        self[index] = value
-        return true
     }
 }
 

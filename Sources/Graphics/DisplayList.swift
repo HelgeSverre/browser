@@ -907,7 +907,10 @@ extension DrawCommand {
             shadow.box = move(shadow.box)
             return .shadow(shadow)
         case .image(let image, let rect, let sampling): return .image(image, move(rect), sampling: sampling)
-        case .tile(let image, let rect, let pattern): return .tile(image, move(rect), pattern: pattern)
+        case .tile(let image, let rect, let pattern):
+            var target = move(rect)
+            if let scale { target.origin.y = target.origin.y.snapped(to: scale) }
+            return .tile(image, target, pattern: pattern)
         case .gradient(let gradient, let rect): return .gradient(gradient, move(rect))
         case .text(let text, let font, let color, let origin, let spacing):
             return .text(

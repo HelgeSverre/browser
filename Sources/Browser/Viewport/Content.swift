@@ -285,6 +285,7 @@ actor Content {
         if traversing, let target, let page, history.current == page.history.current,
             page.traverse(to: target)
         {
+            page.restyleTarget(in: layout)
             textSelection.endDrag()
             return Navigation(page)
         }
@@ -294,6 +295,7 @@ actor Content {
         {
             textSelection.endDrag()
             page.updateFragment(to: url, replace: target != nil)
+            page.restyleTarget(in: layout)
             return Navigation(page)
         }
         let source: NavigationSource =
@@ -487,7 +489,7 @@ actor Content {
     func scroll(at hit: DocumentHitRegion, by delta: CGVector) -> CGVector {
         page?.scroll(
             in: hit.documentID,
-            at: hit.nodeID,
+            at: hit.wheelTarget,
             by: delta,
             layout: paintedLayout
         ) ?? delta

@@ -47,6 +47,8 @@ final class JSAsyncExecution: JSReferenceHolder {
 
     private let call: AsyncCall?
     private let strict: Bool
+    /// The script or module of the body, which is active again whenever the body resumes.
+    private let referrer: JSDynamicImportReferrer?
     private weak var generator: JSGeneratorExecution?
     /// The frame that runs this one. A suspended continuation reaches its frames only through it.
     private let parent: JSAsyncExecution?
@@ -74,6 +76,7 @@ final class JSAsyncExecution: JSReferenceHolder {
                 AsyncCall($0.promise, frame: interpreter.sourceStack?.current)
             }
         self.strict = strict
+        self.referrer = parent == nil ? interpreter.activeReferrer : parent?.referrer
         self.generator = generator
         self.parent = parent
         interpreter.registerScope(scope)
@@ -202,9 +205,8 @@ final class JSAsyncExecution: JSReferenceHolder {
         labels: [JSString] = [],
         completion: @escaping (Result<JSCompletion, Error>) -> Void
     ) {
-        let savedStrict = interpreter.strict
-        interpreter.strict = strict
-        defer { interpreter.strict = savedStrict }
+        let saved = interpreter.beginCode(strict: strict, referrer: referrer)
+        defer { interpreter.endCode(saved) }
         if !Self.containsSuspension(statement) {
             completion(Result { try executeSynchronously(statement) })
             return
@@ -786,9 +788,8 @@ final class JSAsyncExecution: JSReferenceHolder {
         // to re-enter it, with the same iterator and the resumed completion.
         func drive(_ previous: Result<JSCompletion, Error>?) {
             let interpreter = frame.interpreter
-            let savedStrict = interpreter.strict
-            interpreter.strict = frame.strict
-            defer { interpreter.strict = savedStrict }
+            let saved = interpreter.beginCode(strict: frame.strict, referrer: frame.referrer)
+            defer { interpreter.endCode(saved) }
             let record = frame.iterator(at: depth)
             var result = previous
             do {
@@ -1239,9 +1240,8 @@ final class JSAsyncExecution: JSReferenceHolder {
 
     private func evaluate(_ expression: JSExpression, completion: @escaping (Result<JSValue, Error>) -> Void)
     {
-        let savedStrict = interpreter.strict
-        interpreter.strict = strict
-        defer { interpreter.strict = savedStrict }
+        let saved = interpreter.beginCode(strict: strict, referrer: referrer)
+        defer { interpreter.endCode(saved) }
         guard Self.containsSuspension(expression) else {
             completion(Result { try interpreter.evaluate(expression, in: scope) })
             return
@@ -1388,7 +1388,7 @@ final class JSAsyncExecution: JSReferenceHolder {
                     guard let options else {
                         completion(
                             self.strictResult {
-                                try self.interpreter.dynamicImport(specifier, options: nil, in: self.scope)
+                                try self.interpreter.dynamicImport(specifier, options: nil)
                             }
                         )
                         return
@@ -1402,8 +1402,7 @@ final class JSAsyncExecution: JSReferenceHolder {
                                 self.strictResult {
                                     try self.interpreter.dynamicImport(
                                         specifier,
-                                        options: options,
-                                        in: self.scope
+                                        options: options
                                     )
                                 }
                             }
@@ -1590,16 +1589,14 @@ final class JSAsyncExecution: JSReferenceHolder {
     }
 
     private func executeSynchronously(_ statement: JSStatement) throws -> JSCompletion {
-        let savedStrict = interpreter.strict
-        interpreter.strict = strict
-        defer { interpreter.strict = savedStrict }
+        let saved = interpreter.beginCode(strict: strict, referrer: referrer)
+        defer { interpreter.endCode(saved) }
         return try interpreter.execute(statement, in: scope)
     }
 
     private func strictResult<Value>(_ operation: () throws -> Value) -> Result<Value, Error> {
-        let savedStrict = interpreter.strict
-        interpreter.strict = strict
-        defer { interpreter.strict = savedStrict }
+        let saved = interpreter.beginCode(strict: strict, referrer: referrer)
+        defer { interpreter.endCode(saved) }
         return Result(catching: operation)
     }
 
@@ -1833,9 +1830,8 @@ final class JSAsyncExecution: JSReferenceHolder {
         var index = 0
         func drive(_ resumed: Result<JSValue, Error>?) {
             let interpreter = frame.interpreter
-            let savedStrict = interpreter.strict
-            interpreter.strict = frame.strict
-            defer { interpreter.strict = savedStrict }
+            let saved = interpreter.beginCode(strict: frame.strict, referrer: frame.referrer)
+            defer { interpreter.endCode(saved) }
             var input = resumed
             do {
                 while index < elements.count {
@@ -1882,9 +1878,8 @@ final class JSAsyncExecution: JSReferenceHolder {
 
         func drive(_ resumed: Result<JSValue, Error>?) {
             let interpreter = frame.interpreter
-            let savedStrict = interpreter.strict
-            interpreter.strict = frame.strict
-            defer { interpreter.strict = savedStrict }
+            let saved = interpreter.beginCode(strict: frame.strict, referrer: frame.referrer)
+            defer { interpreter.endCode(saved) }
             guard case .object(let object) = frame.value(at: depth) else {
                 preconditionFailure("expected the object being initialized")
             }

@@ -2861,6 +2861,37 @@ import Web
         #expect(page.title == "40,60,")
     }
 
+    @Test func lightDarkFollowsLaterSchemeChanges() async throws {
+        let page = Page(
+            html: """
+                <style>section{color-scheme:light dark}p{height:10px;background:light-dark(#ff0000,#0000ff)}</style>
+                <section><p></p></section>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        let section = try #require(page.document.descendants.first { $0.tag == "section" })
+        let size = CGSize(width: 100, height: 100)
+        func isDark() -> Bool {
+            let fills = page.layout(viewport: size).displayList.commands.compactMap { command -> Color? in
+                if case .fill(_, let color, _) = command { color } else { nil }
+            }
+            #expect(fills.contains(Color(0, 0, 1, 1)) != fills.contains(Color(1, 0, 0, 1)))
+            return fills.contains(Color(0, 0, 1, 1))
+        }
+        #expect(!isDark())
+        section.attributes["style"] = "color-scheme: dark"
+        #expect(isDark())
+        section.attributes["style"] = ""
+        #expect(!isDark())
+        _ = page.viewportDidResize(
+            to: size,
+            preferences: .init(dark: true, reducedMotion: false, reducedTransparency: false)
+        )
+        #expect(isDark())
+    }
+
     @Test func smallImagesLeaveRoomForLaterScriptLoads() async throws {
         let strips = try (1...72).map { try pngURL(imageContext(width: 1, height: $0)) }
         let later = try pngURL(imageContext(width: 2, height: 3))
@@ -3282,9 +3313,10 @@ import Web
 
         #expect(page.inlineFrameCount == 1)
         #expect(page.diagnostics.isEmpty)
+        // The frame keeps its default width of 300 in the narrower viewport, which clips it.
         #expect(
             fills.contains {
-                $0.0 == CGRect(x: 2, y: 12, width: 98, height: 150) && $0.1 == Color(0, 0, 1, 1)
+                $0.0 == CGRect(x: 2, y: 12, width: 150, height: 150) && $0.1 == Color(0, 0, 1, 1)
             }
         )
         #expect(
@@ -3292,7 +3324,7 @@ import Web
         )
         #expect(
             result.displayList.commands.contains {
-                if case .clip(let rect, _) = $0 { return rect == CGRect(x: 2, y: 12, width: 196, height: 88) }
+                if case .clip(let rect, _) = $0 { return rect == CGRect(x: 2, y: 12, width: 198, height: 88) }
                 return false
             }
         )
@@ -3300,14 +3332,14 @@ import Web
         #expect(
             scrolled.displayList.commands.contains {
                 if case .fill(let rect, let color, _) = $0 {
-                    return rect == CGRect(x: 2, y: -8, width: 98, height: 150) && color == Color(0, 0, 1, 1)
+                    return rect == CGRect(x: 2, y: -8, width: 150, height: 150) && color == Color(0, 0, 1, 1)
                 }
                 return false
             }
         )
         #expect(
             scrolled.displayList.commands.contains {
-                if case .clip(let rect, _) = $0 { return rect == CGRect(x: 2, y: 0, width: 196, height: 100) }
+                if case .clip(let rect, _) = $0 { return rect == CGRect(x: 2, y: 0, width: 198, height: 100) }
                 return false
             }
         )

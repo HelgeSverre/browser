@@ -1,5 +1,6 @@
 import CoreGraphics
 import DOM
+import Foundation
 import Graphics
 import HTML
 import Layout
@@ -80,6 +81,41 @@ struct UserActionInvalidationTests {
             textColor(named: "control", in: engine.paint(scroll: 0).displayList.commands)
                 == Color(1 / 255, 2 / 255, 3 / 255, 1)
         )
+    }
+
+    @Test("An action on a paint server repaints the other SVG elements that use it", arguments: ["a", "b"])
+    func sharedPaintServers(id: String) throws {
+        let document = HTMLParser.parse(
+            """
+            <svg><linearGradient id='a'><stop/></linearGradient>
+              <pattern id='b' width='1' height='1'><rect width='10' height='10'/></pattern></svg>
+            <p><svg><path d='M0 0h10v10h-10z' fill='url(#\(id))'/></svg></p>
+            """
+        )
+        let engine = LayoutEngine(
+            document,
+            css: """
+                svg { width: 10px; height: 10px } rect { fill: red } stop { stop-color: red }
+                svg:hover rect { fill: blue } svg:hover stop { stop-color: blue }
+                """,
+            viewport: CGSize(width: 120, height: 80),
+            images: [:],
+            fonts: [:]
+        )
+        func shown() throws -> [UInt8] {
+            let images = engine.paint(scroll: 0).displayList.commands.compactMap { command -> CGImage? in
+                guard case .image(let bitmap, _, _) = command else { return nil }
+                return bitmap
+            }
+            try #require(images.count == 2)
+            let bytes = try #require(images[1].dataProvider?.data) as Data
+            return Array(bytes[..<4])
+        }
+        #expect(try shown() == [255, 0, 0, 255])
+        let first = try #require(document.descendants.first { $0.tag == "svg" })
+        first.userActionState.insert(.hover)
+        #expect(engine.updateUserActions(.hover))
+        #expect(try shown() == [0, 0, 255, 255])
     }
 
     @Test func stateChangesRebuildOnlyWhenTheyCanChangeMatchingRules() throws {

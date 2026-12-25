@@ -219,8 +219,8 @@ extension Box {
                         boxes[id]?.borderOffset = CGPoint(x: box.border.left, y: box.border.top)
                         boxes[id]?.size = box.node === viewportElement ? viewport : padding
                         boxes[id]?.scrollSize = CGSize(
-                            width: padding.width + box.overflowExtent.width,
-                            height: padding.height + box.overflowExtent.height
+                            width: padding.width + box.scrollableExtent.width,
+                            height: padding.height + box.scrollableExtent.height
                         )
                     }
                 }
@@ -233,8 +233,8 @@ extension Box {
                     boxes[id]?.scrollsViewport = true
                     boxes[id]?.scrollOffset = initial.scroll
                     boxes[id]?.scrollSize = CGSize(
-                        width: max(viewport.width, frame.width + overflowExtent.width),
-                        height: max(viewport.height, frame.height + overflowExtent.height)
+                        width: max(viewport.width, frame.width + scrollableExtent.width),
+                        height: max(viewport.height, frame.height + scrollableExtent.height)
                     )
                 } else if box.node !== root, box.isScrollContainer {
                     boxes[id]?.scrollOffset = box.scrollOffset
