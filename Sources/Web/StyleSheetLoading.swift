@@ -89,6 +89,8 @@ struct StyleSheetContent: Hashable, Sendable {
     var media = ""
     /// Without loaded imports the parser ignores every import.
     var imports: ImportedStyleSheets?
+    /// The parent element of a `<style>` owner, used as the root for prelude-less `@scope`.
+    var implicitScopeRoot: ObjectIdentifier? = nil
 
     /// Flattened source for inspection and font discovery. It omits the
     /// layers and conditions of the imports.
@@ -121,7 +123,8 @@ struct StyleSheetContent: Hashable, Sendable {
                 media: media,
                 imports: imported,
                 viewportWidth: viewportWidth,
-                preferences: preferences
+                preferences: preferences,
+                implicitScopeRoot: implicitScopeRoot
             ) { report($0, $1, $2, nil) }
         }
     }
