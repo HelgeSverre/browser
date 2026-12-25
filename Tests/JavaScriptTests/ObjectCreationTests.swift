@@ -107,6 +107,42 @@ struct ObjectCreationTests {
         #expect(result.description == "\(expected)|\(expected)|\(expected)")
     }
 
+    @Test(
+        "a copy made by a spread has the enumerable properties of its source as plain data",
+        arguments: [
+            ("{ b: 1, a: { c: 2 } }", "b,a"),
+            ("{ b: 1, 2: 0, 1: 0, [symbol]: 3 }", "1,2,b,Symbol(s)"),
+            ("Object.create({ inherited: 1 }, { own: { value: 1, enumerable: true }, hidden: {} })", "own"),
+            ("Object.freeze({ b: 1, a: 2 })", "b,a"),
+            ("{ b: 1, get a() { return 2; } }", "b,a"),
+            ("(() => { const o = { a: 1, b: 2, c: 3 }; delete o.a; return o; })()", "b,c"),
+            ("new Proxy({ b: 1, a: 2 }, {})", "b,a"),
+            ("new (class { b = 1; #a = 2; })", "b"),
+            ("['x', 'y']", "0,1"),
+            ("'xy'", "0,1"),
+            ("null", ""),
+        ]
+    )
+    func spreadCopies(source: String, keys: String) throws {
+        let result = try JSContext().evaluate(
+            """
+            const symbol = Symbol('s'), source = \(source), before = Reflect.ownKeys(Object(source ?? {})).length;
+            const copy = { ...source }, more = { ...source, last: 1 };
+            const plain = Object.values(Object.getOwnPropertyDescriptors(copy)).every(
+                (property) => property.writable && property.enumerable && property.configurable
+            );
+            const names = Reflect.ownKeys(copy);
+            const equal = names.every((key) => copy[key] === source[key] && more[key] === source[key]);
+            for (const key of names) copy[key] = 'changed';
+            copy.added = 1;
+            const kept = names.every((key) => source[key] !== 'changed')
+                && Reflect.ownKeys(Object(source ?? {})).length === before;
+            [names.map(String).join(), plain, equal, kept, more.last, Object.isExtensible(copy)].join('|');
+            """
+        )
+        #expect(result.description == "\(keys)|true|true|true|1|true")
+    }
+
     @Test("methods of a literal find the prototype of their object")
     func methods() throws {
         let result = try JSContext().evaluate(

@@ -274,6 +274,9 @@ extension JSInterpreter {
     {
         if JSInterpreter.isNullish(value) { return }
         let source = try toObject(value)
+        if excluded.isEmpty, target.shareStored(of: source) {
+            return try step(count: target.shape.propertyCount)
+        }
         for key in try ownPropertyKeys(source) where !excluded.contains(key) {
             try step()
             guard try getOwnProperty(source, key)?.enumerable == true else { continue }

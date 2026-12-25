@@ -1899,6 +1899,24 @@ extension JSObject {
         refreshShapeID()
     }
 
+    /// Copies every property of `source` into an object that has none, by sharing its shape. Returns
+    /// false, with nothing copied, if one of them could need more than its value or the shape belongs
+    /// to one object only.
+    func shareStored(of source: JSObject) -> Bool {
+        let next = source.shape
+        guard shape.isEmptyRoot, shape.kindClass == .ordinary, next.kindClass == .ordinary,
+            next.flags.contains(.allPlain), next.flags.isDisjoint(with: [.dictionary, .nonExtensible]),
+            source.shapeID != 0, source.hostProperties == nil, hostProperties == nil,
+            let realm, source.realm === realm
+        else { return false }
+        let values = source.storedValues
+        growSlots(from: 0, toHold: values.count)
+        if let slots, let start = values.baseAddress { slots.initialize(from: start, count: values.count) }
+        shape = next
+        refreshShapeID()
+        return true
+    }
+
     // MARK: Reading
 
     /// The property at an index of the shape. Nil for a lazy one without a value.
