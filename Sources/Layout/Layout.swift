@@ -911,6 +911,8 @@ final class Box {
     /// Opaque underlines and strikethroughs, which `lines` holds among other fills.
     var textStrokes: [DrawCommand] = []
     var textSources: [TextSource] = []
+    /// The visible shapes of a hidden `svg` element at a content size.
+    var visibleShapes: (size: CGSize, shapes: [(node: Node, path: CGPath)])?
     var interactionFragments: [(CGRect, Node)] = []
     var decoratedInlines = Set<ObjectIdentifier>()
     /// Offset from the top border edge to the first baseline of this formatting context.

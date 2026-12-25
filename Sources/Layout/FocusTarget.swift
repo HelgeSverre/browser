@@ -77,13 +77,13 @@ struct HitClip: Sendable {
     }
 
     var bounds: CGRect
-    private var curves: [RoundedHitBoundary] = []
+    private var curves: [HitBoundary] = []
     private var outer: OuterTransform?
     private(set) var transformDepth = 0
 
     init(bounds: CGRect) { self.bounds = bounds }
 
-    private init(bounds: CGRect, curves: [RoundedHitBoundary], outer: OuterTransform?, transformDepth: Int) {
+    private init(bounds: CGRect, curves: [HitBoundary], outer: OuterTransform?, transformDepth: Int) {
         self.bounds = bounds
         self.curves = curves
         self.outer = outer
@@ -104,8 +104,15 @@ struct HitClip: Sendable {
         var result = self
         result.bounds = bounds.intersection(rect)
         if radii != .zero, !result.bounds.isEmpty {
-            result.curves.append(RoundedHitBoundary(rect: rect, radii: radii))
+            result.curves.append(HitBoundary(path: radii.path(in: rect)))
         }
+        return result
+    }
+
+    func intersecting(_ path: CGPath) -> Self {
+        var result = self
+        result.bounds = bounds.intersection(path.boundingBoxOfPath)
+        if !result.bounds.isEmpty { result.curves.append(HitBoundary(path: path)) }
         return result
     }
 
@@ -140,11 +147,11 @@ struct HitClip: Sendable {
     }
 }
 
-private struct RoundedHitBoundary: @unchecked Sendable {
-    // The path is created here and only exposed through read-only hit testing.
+private struct HitBoundary: @unchecked Sendable {
+    // An immutable path that only read-only hit testing uses.
     private let path: CGPath
 
-    init(rect: CGRect, radii: CornerRadii) { path = radii.path(in: rect) }
+    init(path: CGPath) { self.path = path }
 
     func contains(_ point: CGPoint) -> Bool { path.contains(point) }
 }

@@ -298,6 +298,17 @@ struct TextSelectionTests {
         #expect(layout.textPosition(at: CGPoint(x: fixedRect.midX, y: fixedRect.midY), scroll: 60) != nil)
     }
 
+    @Test func hiddenTextLeavesItsVisibleDescendantsSelectable() throws {
+        let layout = makeLayout(
+            "<p>hidden <b>shown</b></p>",
+            css: "p { visibility:hidden } b { visibility:visible }",
+            width: 200
+        )
+        let all = try #require(layout.selectAllText())
+        #expect(layout.selectedText(in: all) == "shown")
+        #expect(layout.matches(for: "hidden").isEmpty)
+    }
+
     @Test(arguments: [("absolute", true), ("fixed", true), ("relative", false)])
     func overflowOnlyClipsTextItContains(position: String, isReachable: Bool) {
         let layout = makeLayout(

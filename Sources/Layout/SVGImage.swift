@@ -127,7 +127,7 @@ package enum SVGImage {
         sheet: StyleSheet,
         stack: NativeStackLimit
     ) {
-        guard stack.hasSpace, style.visible else { return }
+        guard stack.hasSpace, style.properties["display"]?.lowercased() != "none" else { return }
         context.saveGState()
         defer { context.restoreGState() }
         context.concatenate(transform(of: node))
@@ -158,7 +158,7 @@ package enum SVGImage {
         case "defs", "title", "desc", "metadata", "style", "script", "symbol", "marker", "clipPath":
             break
         case "path", "rect", "circle", "ellipse", "line", "polyline", "polygon":
-            guard let path = path(for: node) else { return }
+            guard style.visible, let path = path(for: node) else { return }
             paint(path, style: style, in: context)
         default:
             break
@@ -364,9 +364,7 @@ private struct PaintStyle {
             ["round": CGLineJoin.round, "bevel": .bevel][properties["stroke-linejoin"]?.lowercased() ?? ""]
             ?? .miter
         output.miterLimit = max(1, svgNumber(properties["stroke-miterlimit"]) ?? output.miterLimit)
-        output.visible =
-            properties["display"]?.lowercased() != "none"
-            && properties["visibility"]?.lowercased() != "hidden"
+        output.visible = !Box.isVisibilityHidden(properties["visibility"]?.lowercased())
         return output
     }
 }

@@ -1544,12 +1544,14 @@ private struct InlineLineAccumulator {
                     container.lines.append(command)
                 }
                 let itemWidth = advance + leading + trailing
-                appendTextDecorations(
-                    for: box,
-                    x: x,
-                    baseline: baseline,
-                    width: itemWidth
-                )
+                if !box.isHidden {
+                    appendTextDecorations(
+                        for: box,
+                        x: x,
+                        baseline: baseline,
+                        width: itemWidth
+                    )
+                }
                 let offset = context?.offset ?? .zero
                 container.finishText(
                     baseline: baseline,
@@ -1557,7 +1559,7 @@ private struct InlineLineAccumulator {
                     lines: shadowStart,
                     sources: sourceStart
                 )
-                if visibleGroup {
+                if visible {
                     let ink = container.lines[shadowStart...].map(\.opaqueSilhouette)
                     for stroke in ink {
                         if case .fill = stroke { container.textStrokes.append(stroke) }
@@ -1568,7 +1570,7 @@ private struct InlineLineAccumulator {
                         ancestor = inline.parent
                     }
                 }
-                if let shadows = box.textShadows {
+                if !box.isHidden, let shadows = box.textShadows {
                     // CSS Text Decoration §4: shadows lie beneath the text and
                     // its decorations. Glyph shapes cast them at full strength,
                     // whatever the text's own alpha.
@@ -2112,6 +2114,8 @@ extension Box {
 extension Box {
     /// Compatibility §5.3.2: glyphs use the fill color, which follows `color` initially.
     var textInk: Color {
+        // A hidden run keeps its place among the runs of the line.
+        if isHidden { return Color(0, 0, 0, 0) }
         let value = self["-webkit-text-fill-color"]
         if !value.isEmpty, value.lowercased() != "currentcolor", let fill = parseColor(value) { return fill }
         return visitedInk ?? color
@@ -2119,6 +2123,11 @@ extension Box {
 }
 
 extension DrawCommand {
+    var isClearText: Bool {
+        if case .text(_, _, let color, _, _) = self { return color.w == 0 }
+        return false
+    }
+
     fileprivate func fillingTextMasks(from text: [[DrawCommand]]) -> DrawCommand {
         guard case .group(let bounds, var effects, let commands) = self else { return self }
         if let id = effects.mask?.fragment {

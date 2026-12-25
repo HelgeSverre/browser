@@ -512,6 +512,7 @@ private final class PaintPass {
         let cursor: String
         let pointerEvents: String
         let viewport: CGRect
+        let isHidden: Bool
         let skipHits: Bool
     }
 
@@ -570,10 +571,13 @@ private final class PaintPass {
         let pathBounds = clipPath.map { space.map($0.rect) }
         let observe = observesGeometry && retained == nil && !box.isGenerated
         if observe { result.ancestorClips.record(box, parent: observationParent, path: pathBounds) }
-        if Box.isVisibilityHidden(visibility) { return }
+        let isHidden = Box.isVisibilityHidden(visibility)
+        if isHidden, !Box.isVisibilityHidden(inheritedVisibility), !engine.hasVisibleDescendant(box) {
+            return
+        }
         // Enter every parent before its ordinary and deferred descendants.
         if collecting, !box.children.isEmpty { parents.append(box) }
-        recordListBox(box, rect: rect)
+        if !isHidden { recordListBox(box, rect: rect) }
         let effects = engine.groupEffects(
             for: box,
             rect: local,
@@ -618,7 +622,7 @@ private final class PaintPass {
             clipPath.map { ownHitBase.intersecting(space.map($0.rect), radii: $0.radii) } ?? ownHitBase
         let radii = box.cornerRadii(in: rect.size)
         let behindText = context.behindText
-        if !box.isGenerated && !ownPlaneHidden && !behindText {
+        if !box.isGenerated && !ownPlaneHidden && !behindText && !isHidden {
             interactions.recordHit(
                 box.node,
                 bounds: rect,
@@ -734,7 +738,7 @@ private final class PaintPass {
                 isolated: effects != nil || clipPath != nil || scrollLayer != nil || box.ellipsized != nil
             )
         }
-        if !rect.isEmpty, !behindText {
+        if !rect.isEmpty, !behindText, !isHidden {
             paintDecorations(
                 box,
                 local: local,
@@ -745,7 +749,7 @@ private final class PaintPass {
             )
         }
         let content = box.contentBox(in: local)
-        if box.embedsDocument, !box.isGenerated {
+        if box.embedsDocument, !box.isGenerated, !isHidden {
             let id = ObjectIdentifier(box.node)
             result.embeddedViewports[id] = space.map(content)
             result.embeddedViewportOrder.append(id)
@@ -794,6 +798,7 @@ private final class PaintPass {
             cursor: cursor,
             pointerEvents: pointerEvents,
             viewport: paintViewport,
+            isHidden: isHidden,
             skipHits: ownPlaneHidden
         )
         let paintContents = {
@@ -942,7 +947,7 @@ private final class PaintPass {
                 movePaint(since: end, behind: background)
             }
         }
-        paintOutline(of: box, bounds: bounds, viewport: paintViewport)
+        if !isHidden { paintOutline(of: box, bounds: bounds, viewport: paintViewport) }
     }
 
     // These steps do not recurse. Their temporary values stay out of the stack frame of `visit`,
@@ -1102,10 +1107,10 @@ private final class PaintPass {
     ) {
         let box = target.box
         let origin = target.origin
-        if box.usesNativeRange, target.bounds.intersects(target.viewport) {
+        if box.usesNativeRange, !target.isHidden, target.bounds.intersects(target.viewport) {
             box.paintRange(in: target.space.snapped(target.content), commands: &result.displayList.commands)
         }
-        if let field = box.textGeometry {
+        if let field = box.textGeometry, !target.isHidden {
             paintTextControl(field, in: target)
         }
         for (fragment, node) in box.interactionFragments {
@@ -1131,8 +1136,28 @@ private final class PaintPass {
                 )
             }
         }
-        paintReplacedContent(target)
+        if !target.isHidden {
+            paintReplacedContent(target)
+        } else if box.node.tag == "svg" {
+            paintImage(target)
+            if !target.skipHits { recordVisibleShapes(target) }
+        }
         paintLines(target, port: port, textVisible: textVisible, ellipsized: ellipsized)
+    }
+
+    private func recordVisibleShapes(_ target: BoxPaintTarget) {
+        guard target.rect.intersects(target.contentClip.bounds) else { return }
+        for shape in engine.visibleShapes(in: target.box) {
+            var place = CGAffineTransform(translationX: target.origin.x, y: target.origin.y)
+            guard let path = shape.path.copy(using: &place) else { continue }
+            interactions.recordHit(
+                shape.node,
+                bounds: path.boundingBoxOfPath,
+                clippingTo: target.contentClip.intersecting(path),
+                cursor: target.cursor,
+                pointerEvents: target.pointerEvents
+            )
+        }
     }
 
     private func paintTextControl(_ field: TextControlGeometry, in target: BoxPaintTarget) {
@@ -1340,7 +1365,8 @@ private final class PaintPass {
         ) {
             result.displayList.commands.append(contentsOf: commands)
         } else {
-            for command in ellipsized?.lines ?? box.lines where shouldPaintLine(command) {
+            for command in ellipsized?.lines ?? box.lines
+            where shouldPaintLine(command) && !command.isClearText {
                 // Align decoration fills with the final glyph baseline, retaining fractional advances.
                 result.displayList.commands.append(command.offset(origin, snappingFillYTo: scale))
             }
