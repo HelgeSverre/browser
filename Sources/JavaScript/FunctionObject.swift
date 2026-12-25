@@ -86,6 +86,9 @@ final class JSFunction: JSObject {
         native?.visitReferences(&graph)
     }
 
+    /// False once the function has given up its references.
+    var holdsTarget: Bool { nodeRef != nil || native != nil }
+
     /// What a function held. The references go away with this value.
     struct Target {
         fileprivate(set) var node: JSFunctionNode?
@@ -94,7 +97,9 @@ final class JSFunction: JSObject {
     }
 
     /// Leaves a function that does nothing, for one that is being destroyed or gives up its references.
-    func takeTarget() -> Target {
+    /// Returns nil if it did so before.
+    func takeTarget() -> Target? {
+        guard holdsTarget else { return nil }
         var target = Target(node: nodeRef?.takeRetainedValue(), closure: closureRef?.takeRetainedValue())
         nodeRef = nil
         closureRef = nil

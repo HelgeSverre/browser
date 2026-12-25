@@ -775,7 +775,7 @@ public class JSObject: CustomStringConvertible {
             prototype == nil || prototype!.isIntrinsicPrototype,
             !elements.contains(where: holdsObject)
         {
-            if kind == .function || storedValues.contains(where: holdsObject) {
+            if asFunction?.holdsTarget == true || storedValues.contains(where: holdsObject) {
                 JSRelease.discardProperties(of: self)
             } else {
                 StoredValues(taking: self).destroy()
@@ -2424,7 +2424,8 @@ extension JSObject {
         init?(taking object: JSObject) {
             guard
                 object.slots != nil || !object.elements.isEmpty || object.prototype != nil
-                    || object.kind == .function || object.extra != nil || object.builtinSlots != nil
+                    || object.asFunction?.holdsTarget == true || object.extra != nil
+                    || object.builtinSlots != nil
             else { return nil }
             storedValues = StoredValues(taking: object)
             swap(&elements, &object.elements)
