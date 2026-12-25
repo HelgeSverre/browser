@@ -106,7 +106,13 @@ package struct PropertyRegistration: Sendable, Equatable {
     /// then get the result. A value of the universal syntax keeps its tokens.
     func needsElement(_ value: String?) -> Bool {
         guard syntax != .universal, let value else { return false }
-        return value.containsFunction { $0 == "light-dark" }
+        return true
+    }
+
+    /// Computes a validated registered custom property value in the declaring element's context
+    /// (CSS Properties and Values API Level 1 §4.2).
+    func computedValue(_ raw: String, using element: CSSElementContext, elementColor: String?) -> String {
+        syntax.computedValue(raw, using: element, elementColor: elementColor) ?? raw
     }
 }
 
@@ -184,6 +190,20 @@ package enum PropertySyntax: Sendable, Equatable {
                 ) {
                     return normalized
                 }
+            }
+            return nil
+        }
+    }
+
+    func computedValue(_ raw: String, using element: CSSElementContext, elementColor: String?) -> String? {
+        switch self {
+        case .universal:
+            return raw
+        case .typed(let components):
+            let trimmed = raw.trimmingCharacters(in: .cssWhitespace)
+            for component in components
+            where component.normalizedValue(trimmed, computationallyIndependent: false) != nil {
+                return component.computedValue(trimmed, using: element, elementColor: elementColor)
             }
             return nil
         }
@@ -312,6 +332,9 @@ extension PropertySyntax.Component {
             return CSSPropertyValue.serialize(number)
         case .angle:
             if let degrees = calculated(text, .angle) { return CSSPropertyValue.serialize(degrees) + "deg" }
+            if computationallyIndependent, let degrees = cssRawAngle(text) {
+                return CSSPropertyValue.serialize(degrees) + "deg"
+            }
             guard let parsed = CSSPropertyValue.primitive(text), parsed.number.isFinite else { return nil }
             if parsed.unit.isEmpty && parsed.number == 0 { return "0deg" }
             guard ["deg", "rad", "grad", "turn"].contains(parsed.unit) else { return nil }
@@ -321,6 +344,9 @@ extension PropertySyntax.Component {
             guard let parsed = CSSPropertyValue.primitive(text), parsed.number.isFinite,
                 ["s", "ms"].contains(parsed.unit)
             else { return nil }
+            if computationallyIndependent, parsed.unit == "ms" {
+                return CSSPropertyValue.serialize(parsed.number / 1000) + "s"
+            }
             return CSSPropertyValue.serialize(parsed.number) + parsed.unit
         case .resolution:
             if let ratio = calculated(text, .resolution) {
@@ -332,7 +358,16 @@ extension PropertySyntax.Component {
             return CSSPropertyValue.serialize(parsed.number) + parsed.unit
         case .color:
             if text.lowercased() == "currentcolor" { return "currentcolor" }
-            return isCSSColor(text) ? text : nil
+            guard isCSSColor(text) else { return nil }
+            if computationallyIndependent,
+                !CSSSystemColors.containsKeyword(in: text),
+                !text.containsFunction({ $0 == "light-dark" }),
+                !text.asciiLowercased.contains("currentcolor"),
+                let rgba = parseColor(text)
+            {
+                return serializedCSSColor(rgba)
+            }
+            return text
         case .string:
             guard text.count >= 2, let quote = text.first, quote == "\"" || quote == "'", text.last == quote
             else { return nil }
@@ -441,4 +476,157 @@ extension PropertySyntax.Component {
     }
 
     private static let absoluteLengthUnits: Set<String> = ["px", "in", "cm", "mm", "q", "pt", "pc"]
+
+    func computedValue(_ text: String, using element: CSSElementContext, elementColor: String?) -> String {
+        switch multiplier {
+        case .single:
+            return computeSingle(text, using: element, elementColor: elementColor)
+        case .spaceList:
+            return CSSComponentScanner.splitWhitespace(text).map {
+                computeSingle($0, using: element, elementColor: elementColor)
+            }.joined(separator: " ")
+        case .commaList:
+            return CSSComponentScanner.splitTopLevel(text, separator: ",").map {
+                computeSingle(
+                    $0.trimmingCharacters(in: .cssWhitespace),
+                    using: element,
+                    elementColor: elementColor
+                )
+            }.joined(separator: ", ")
+        }
+    }
+
+    private func computeSingle(
+        _ text: String,
+        using element: CSSElementContext,
+        elementColor: String?
+    ) -> String {
+        switch kind {
+        case .length:
+            return computeLength(text, lengths: element.lengths) ?? text
+        case .lengthPercentage:
+            if let length = computeLength(text, lengths: element.lengths) { return length }
+            if let pct = normalizePercentage(text) { return pct }
+            if CSSPropertyValue.mathFunction(text) != nil {
+                let absolutized = absolutizeLengthTokens(in: text, lengths: element.lengths)
+                return CSSMathReduction.simplifySpecified(absolutized)
+            }
+            return text
+        case .angle:
+            if let degrees = cssRawAngle(text) {
+                return CSSPropertyValue.serialize(degrees) + "deg"
+            }
+            return text
+        case .time:
+            if let parsed = CSSPropertyValue.primitive(text), parsed.number.isFinite {
+                let seconds = parsed.unit == "ms" ? parsed.number / 1000 : parsed.number
+                return CSSPropertyValue.serialize(seconds) + "s"
+            }
+            return text
+        case .resolution:
+            if let parsed = CSSPropertyValue.primitive(text), parsed.number.isFinite {
+                let dppx: Double
+                switch parsed.unit {
+                case "dpi": dppx = parsed.number / 96
+                case "dpcm": dppx = parsed.number * 2.54 / 96
+                default: dppx = parsed.number
+                }
+                return CSSPropertyValue.serialize(max(0, dppx)) + "dppx"
+            }
+            return text
+        case .color:
+            let scheme = CSSElementContext.replacingSystemColors(
+                in: CSSElementContext.replacingLightDark(in: text, isDark: element.isDark),
+                isDark: element.isDark
+            )
+            let base = elementColor.flatMap(parseColor) ?? SIMD4<Float>(0, 0, 0, 1)
+            let parser = ColorParser(currentColor: base, isDark: element.isDark)
+            let input = scheme.trimmingCharacters(in: .cssWhitespace).lowercased()
+            guard let rgba = parser.color(input) else { return scheme }
+            return serializedCSSColor(rgba)
+        default:
+            return text
+        }
+    }
+
+    private func computeLength(_ text: String, lengths: CSSLength) -> String? {
+        if let parsed = CSSPropertyValue.primitive(text), parsed.number.isFinite {
+            if parsed.unit.isEmpty { return parsed.number == 0 ? "0px" : nil }
+            guard CSSPropertyValue.lengthUnits.contains(parsed.unit),
+                let px = lengths.resolve(text, basis: 0)
+            else { return nil }
+            return CSSPropertyValue.serialize(px) + "px"
+        }
+        guard CSSPropertyValue.mathFunction(text) != nil,
+            let px = CSSMathContext(lengths: lengths, percentageBasis: nil).evaluate(text)?.value(as: .length)
+        else { return nil }
+        return CSSPropertyValue.serialize(px) + "px"
+    }
+
+    /// Replaces relative/physical length tokens inside mixed math functions (such as `calc(2em + 10%)`)
+    /// with resolved `px` values while preserving percentages and operators.
+    private func absolutizeLengthTokens(in text: String, lengths: CSSLength) -> String {
+        let bytes = Array(text.utf8)
+        var output = ""
+        output.reserveCapacity(text.count)
+        var index = 0
+        func isIdentBase(_ b: UInt8) -> Bool {
+            (b >= 0x61 && b <= 0x7A) || (b >= 0x41 && b <= 0x5A)
+                || (b >= 0x30 && b <= 0x39) || b == 0x5F
+        }
+        while index < bytes.count {
+            let byte = bytes[index]
+            let prevIsIdent =
+                index > 0
+                && {
+                    let p = bytes[index - 1]
+                    if isIdentBase(p) { return true }
+                    // Treat '-' as an identifier continuation only when preceded by an identifier byte or '-'.
+                    return p == 0x2D && index > 1
+                        && (isIdentBase(bytes[index - 2]) || bytes[index - 2] == 0x2D)
+                }()
+            let startsNumber =
+                (byte >= 0x30 && byte <= 0x39)
+                || (byte == 0x2E && index + 1 < bytes.count && bytes[index + 1] >= 0x30
+                    && bytes[index + 1] <= 0x39)
+            if !prevIsIdent && startsNumber {
+                var numEnd = index
+                var seenDot = false
+                while numEnd < bytes.count {
+                    let b = bytes[numEnd]
+                    if b >= 0x30 && b <= 0x39 {
+                        numEnd += 1
+                    } else if b == 0x2E && !seenDot {
+                        seenDot = true
+                        numEnd += 1
+                    } else {
+                        break
+                    }
+                }
+                var unitEnd = numEnd
+                while unitEnd < bytes.count {
+                    let b = bytes[unitEnd]
+                    if (b >= 0x61 && b <= 0x7A) || (b >= 0x41 && b <= 0x5A) {
+                        unitEnd += 1
+                    } else {
+                        break
+                    }
+                }
+                if unitEnd > numEnd {
+                    let unit = String(decoding: bytes[numEnd..<unitEnd], as: UTF8.self).asciiLowercased
+                    let token = String(decoding: bytes[index..<unitEnd], as: UTF8.self)
+                    if CSSPropertyValue.lengthUnits.contains(unit),
+                        let px = lengths.resolve(token, basis: 0)
+                    {
+                        output += CSSPropertyValue.serialize(px) + "px"
+                        index = unitEnd
+                        continue
+                    }
+                }
+            }
+            output.unicodeScalars.append(UnicodeScalar(byte))
+            index += 1
+        }
+        return output
+    }
 }

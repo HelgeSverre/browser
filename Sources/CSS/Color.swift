@@ -46,7 +46,7 @@ func isCSSColor(_ source: String) -> Bool {
 /// CSS Color 4 legacy color spaces include both absolute rgb()/hsl()
 /// syntaxes and hwb(). Relative colors and color-mix() carry modern color
 /// semantics even when all input colors were legacy.
-private func usesLegacyColorSyntax(_ input: String) -> Bool {
+package func usesLegacyColorSyntax(_ input: String) -> Bool {
     guard let open = input.firstIndex(of: "(") else { return true }
     let body = input[input.index(after: open)...]
     switch input[..<open] {

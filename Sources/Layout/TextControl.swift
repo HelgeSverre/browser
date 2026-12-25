@@ -15,6 +15,7 @@ package struct TextControlCaret: Sendable {
 
 extension Box {
     var usesTextControl: Bool { node.isTextEntryControl }
+    var usesContentFieldSizing: Bool { self["field-sizing"].lowercased() == "content" }
 
     /// Font selection must see the same string as shaping, including password masking.
     var textControlContent: (text: String, placeholder: Bool, offsets: [Int]) {
@@ -70,6 +71,16 @@ extension Box {
 
     var textControlHeight: Double {
         textControlLineHeight * Double(node.tag == "textarea" ? fieldCount("rows", default: 2) : 1)
+    }
+
+    /// Intrinsic content width when `field-sizing: content` is active.
+    func textControlContentWidth() -> Double {
+        TextControlGeometry.contentWidth(of: self)
+    }
+
+    /// Intrinsic content height when `field-sizing: content` is active at content width `width`.
+    func textControlContentHeight(width: Double) -> Double {
+        TextControlGeometry.contentHeight(of: self, width: width)
     }
 
     var textControlBaseline: Double? {
@@ -331,6 +342,46 @@ final class TextControlGeometry {
                 width: max(0, width + 1 - size.width),
                 height: multiline ? max(0, Double(lines.count) * height - size.height) : 0
             )
+    }
+
+    static func contentWidth(of box: Box) -> Double {
+        let display = box.textControlContent.text
+        guard !display.isEmpty else { return 0 }
+        let lines = makeLines(
+            display,
+            cascade: box.fontCascade,
+            spacing: box.spacing,
+            lineHeight: box.textControlLineHeight,
+            direction: box["direction"],
+            alignment: "start",
+            textIndent: nil,
+            width: 0,
+            firstTop: 0,
+            wraps: false
+        )
+        let widest = lines.lazy.map(\.advance).max() ?? 0
+        // Leave 1px for the insertion caret after the final glyph (matching TextControlGeometry).
+        return ceil(widest + 1)
+    }
+
+    static func contentHeight(of box: Box, width: Double) -> Double {
+        let lineH = box.textControlLineHeight
+        guard box.node.tag == "textarea" else { return lineH }
+        let display = box.textControlContent.text
+        let wraps = box.node["wrap"]?.asciiLowercased != "off" && box["text-wrap-mode"] != "nowrap"
+        let lines = makeLines(
+            display,
+            cascade: box.fontCascade,
+            spacing: box.spacing,
+            lineHeight: lineH,
+            direction: box["direction"],
+            alignment: "start",
+            textIndent: TextIndent(box, basis: width),
+            width: max(0, width),
+            firstTop: 0,
+            wraps: wraps
+        )
+        return lineH * Double(max(1, lines.count))
     }
 
     private static func makeLines(
