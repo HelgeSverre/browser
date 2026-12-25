@@ -295,6 +295,21 @@ final class ClientGeometry {
         elements(at: point, in: document, retargetTo: scope).first
     }
 
+    /// CSSOM View §5 `document.caretPositionFromPoint(x, y)`.
+    func caretPosition(at point: CGPoint, in document: Node) -> (node: Node, offset: Int, rect: CGRect?)? {
+        guard let viewport,
+            point.x.isFinite, point.y.isFinite,
+            point.x >= 0, point.y >= 0,
+            point.x < viewport.size.width, point.y < viewport.size.height
+        else { return nil }
+        if let hit = currentLayout()?.caretPosition(at: point, scroll: viewport.scroll) {
+            return (hit.node, hit.offset, hit.rect)
+        }
+        guard let target = element(at: point, in: document, retargetTo: document) else { return nil }
+        let frame = box(for: target)?.rects.first
+        return (target, 0, frame.map { CGRect(x: $0.minX, y: $0.minY, width: 0, height: $0.height) })
+    }
+
     enum ScrollLogicalPosition: String {
         case start, center, end, nearest
     }

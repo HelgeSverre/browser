@@ -307,5 +307,25 @@ enum InstanceSamples {
         let keyframes = firstRule("@keyframes k { from { opacity: 0 } }")
         samples["CSSKeyframesRule"] = keyframes
         samples["CSSKeyframeRule"] = "\(keyframes)?.cssRules?.[0]"
+
+        samples["FontFaceSetLoadEvent"] = construct("FontFaceSetLoadEvent", "'loadingdone'")
+        samples["XPathEvaluator"] = construct("XPathEvaluator")
+        samples["XPathExpression"] = "(\(construct("XPathEvaluator")))?.createExpression?.('/')"
+        samples["CaretPosition"] = """
+            (() => {
+                const body = globalThis.document?.body;
+                if (!body) return;
+                const p = document.createElement('p');
+                p.textContent = 'a';
+                body.appendChild(p);
+                const rect = p.getBoundingClientRect();
+                const caret = document.caretPositionFromPoint?.(rect.left + 1, rect.top + 1);
+                p.remove();
+                return caret;
+            })()
+            """
+        let rtcError = construct("RTCError", "{ errorDetail: 'dtls-failure' }")
+        samples["RTCError"] = rtcError
+        samples["RTCErrorEvent"] = construct("RTCErrorEvent", "'error', { error: \(rtcError) }")
     }
 }

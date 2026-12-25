@@ -554,6 +554,11 @@ public final class LayoutEngine {
         renderedText(scroll: scroll).position(at: point, scroll: scroll)
     }
 
+    package func caretPosition(at point: CGPoint, scroll: Double) -> (node: Node, offset: Int, rect: CGRect)?
+    {
+        renderedText(scroll: scroll).caretPosition(at: point, scroll: scroll)
+    }
+
     package func textPosition(at point: CGPoint, scroll: Double, extendingFrom anchor: Int) -> Int? {
         renderedText(scroll: scroll).position(at: point, scroll: scroll, extendingFrom: anchor)
     }
