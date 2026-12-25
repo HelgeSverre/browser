@@ -225,7 +225,7 @@ struct JSDisplayNames {
                 ) -> Int32 = UnicodeLibrary.function("uldn_keyValueDisplayName")
             let legacy: @convention(c) (UnicodeLibrary.Name, UnicodeLibrary.Name) -> UnicodeLibrary.Name? =
                 UnicodeLibrary.function("uloc_toLegacyType")
-            let value = legacy("calendar", code).map { String(cString: $0) } ?? code
+            let value = code.withCString { legacy("calendar", $0).map { String(cString: $0) } } ?? code
             let name = UnicodeLibrary.text { lookup(names.handle, "calendar", value, $0, $1, $2) }
             return name?.text == value ? nil : name
         }
@@ -249,18 +249,21 @@ struct JSDisplayNames {
         var isChoice: Int8 = 0
         var length: Int32 = 0
         let kind: Int32 = style == "long" ? 1 : style == "narrow" ? 2 : 0
-        guard
-            let name = lookup(
-                Array(code.utf16) + [0],
-                UnicodeLibrary.localeID(locale),
-                kind,
-                &isChoice,
-                &length,
-                &status
-            ), status <= 0
-        else { return nil }
-        let result = JSString(utf16: UnsafeBufferPointer(start: name, count: Int(length)))
-        return result.text == code ? nil : result
+        let units = Array(code.utf16) + [0]
+        return units.withUnsafeBufferPointer { buffer in
+            guard
+                let name = lookup(
+                    buffer.baseAddress!,
+                    UnicodeLibrary.localeID(locale),
+                    kind,
+                    &isChoice,
+                    &length,
+                    &status
+                ), status <= 0
+            else { return nil }
+            let result = JSString(utf16: UnsafeBufferPointer(start: name, count: Int(length)))
+            return result.text == code ? nil : result
+        }
     }
 
     private func fieldName(_ code: String) -> JSString? {
@@ -630,7 +633,13 @@ enum JSIntlValues {
     private static func types(_ key: String, _ names: [String]) -> [String] {
         let convert: @convention(c) (UnicodeLibrary.Name, UnicodeLibrary.Name) -> UnicodeLibrary.Name? =
             UnicodeLibrary.function("uloc_toUnicodeLocaleType")
-        return Set(names.compactMap { convert(key, $0).map { String(cString: $0) } }).sorted()
+        return Set(
+            key.withCString { key in
+                names.compactMap { name in
+                    name.withCString { convert(key, $0).map { String(cString: $0) } }
+                }
+            }
+        ).sorted()
     }
 
     static let calendars: [String] = {
