@@ -110,6 +110,21 @@ package struct CSSLength {
         CSSMathContext().evaluate(value)?.value(as: .percent)
     }
 
+    /// Whether a value has a length in a unit of the viewport or of a query container, which can
+    /// stand for the viewport.
+    package static func dependsOnViewport(_ value: String) -> Bool {
+        // Skip substring searches for absolute and font-relative lengths.
+        guard
+            value.utf8.contains(where: {
+                let letter = $0 | 0x20
+                return letter == UInt8(ascii: "v") || letter == UInt8(ascii: "q")
+            })
+        else { return false }
+        let text = value.asciiLowercased
+        return ["vw", "vh", "vi", "vb", "vmin", "vmax", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax"]
+            .contains { text.contains($0) }
+    }
+
     /// Reject context-dependent units even inside a branch of min(), max() or clamp().
     package static func absoluteValue(_ text: String) -> Value? {
         guard let value = CSSMathContext().evaluate(text), !value.isRelative else { return nil }

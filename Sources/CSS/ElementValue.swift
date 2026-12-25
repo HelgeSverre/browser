@@ -37,14 +37,42 @@ struct CSSElementContext {
     /// The color that `currentcolor` refers to in the `color` property.
     var inheritedColor: String?
 
+    /// Computes one property of the style.
+    func compute(_ property: String, in style: inout ComputedStyle) {
+        guard let value = style[property] else { return }
+        let text = resolved(value, for: property)
+        if property == "color", Self.isDependentColor(text) {
+            style.dependentColor = text
+            style[property] = Self.color(text, inheriting: inheritedColor)
+        } else {
+            style[property] = text
+        }
+        if CSSMathReduction.containsMathFunction(value), CSSLength.dependsOnViewport(value) {
+            style.hasViewportNumbers = true
+        }
+    }
+
     /// Nil if the property takes the initial value.
     func computed(_ value: String, for property: String) -> String? {
-        var text = CSSMathReduction.reduce(value, for: property, lengths: lengths)?.text ?? value
-        text = Self.replacingLightDark(in: text, isDark: isDark)
-        guard property == "color", text.asciiLowercased.contains("currentcolor") else { return text }
-        if text.asciiLowercased == "currentcolor" { return inheritedColor }
-        let inherited = inheritedColor.flatMap(parseColor) ?? SIMD4(0, 0, 0, 1)
-        guard let color = parseColor(text, currentColor: inherited) else { return inheritedColor }
+        let text = resolved(value, for: property)
+        guard property == "color", Self.isDependentColor(text) else { return text }
+        return Self.color(text, inheriting: inheritedColor)
+    }
+
+    private func resolved(_ value: String, for property: String) -> String {
+        let text = CSSMathReduction.reduce(value, for: property, lengths: lengths)?.text ?? value
+        return Self.replacingLightDark(in: text, isDark: isDark)
+    }
+
+    private static func isDependentColor(_ value: String) -> Bool {
+        value.asciiLowercased.contains("currentcolor")
+    }
+
+    /// CSS Color 4 §9.2. In the `color` property `currentcolor` refers to the inherited color.
+    static func color(_ value: String, inheriting parent: String?) -> String? {
+        if value.asciiLowercased == "currentcolor" { return parent }
+        let inherited = parent.flatMap(parseColor) ?? SIMD4(0, 0, 0, 1)
+        guard let color = parseColor(value, currentColor: inherited) else { return parent }
         // Descendants inherit the resulting color. This form keeps its precision.
         return "color(srgb \(color.x) \(color.y) \(color.z) / \(color.w))"
     }

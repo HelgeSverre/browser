@@ -717,7 +717,7 @@ extension Engine {
 
     fileprivate func gridLength(_ value: String, basis: Double, lengths: CSSLength) -> Double {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        return lengths.resolve(trimmed, basis: basis) ?? 0
+        return max(0, lengths.resolve(trimmed, basis: basis) ?? 0)
     }
 
     fileprivate func gridMinimum(_ track: GridTrack, basis: Double) -> Double {

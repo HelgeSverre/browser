@@ -1175,6 +1175,7 @@ public struct StyleSheet: Sendable {
                         registration.normalizedValue(declaration.value)
                         ?? (registration.inherits ? parent[name] : nil)
                         ?? registration.initialValue
+                    if registration.needsElement(result[name]) { needingElement.append(name) }
                 } else {
                     result[name] = declaration.value
                     if declaration.needsElement { needingElement.append(name) }
@@ -1248,9 +1249,7 @@ public struct StyleSheet: Sendable {
                 containers: containers,
                 rootFontSize: rootFontSize
             )
-            for name in needingElement {
-                result[name] = result[name].flatMap { element.computed($0, for: name) }
-            }
+            for name in needingElement { element.compute(name, in: &result) }
         }
         result["font-width"] = CSSFontWidth.computed(result["font-width"], inheriting: parent["font-width"])
         result["font-weight"] = CSSFontWeight.computed(
@@ -1319,6 +1318,7 @@ public struct StyleSheet: Sendable {
             result[name] =
                 resolver.resolve(name) ?? (registration?.inherits == true ? parent[name] : nil)
                 ?? registration?.initialValue
+            if registration?.needsElement(result[name]) == true { needingElement.append(name) }
         }
         // A shorthand with a pending substitution participates in the cascade as individual
         // longhands, but its token stream can only be parsed after substitution.

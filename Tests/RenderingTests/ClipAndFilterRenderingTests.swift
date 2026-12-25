@@ -40,6 +40,55 @@ struct ClipAndFilterRenderingTests {
         return maxDiff
     }
 
+    /// The input's color, color scheme and font apply to the hint, which has a color of its own.
+    @Test(
+        "placeholder colors depend on the input",
+        arguments: [
+            ("currentcolor", "#0f0"), ("inherit", "#0f0"), ("light-dark(red, blue)", "blue"),
+            ("color-mix(in srgb, currentcolor 50%, transparent)", "rgba(0, 255, 0, .5)"),
+        ]
+    )
+    func placeholderColor(_ color: String, _ plain: String) throws {
+        func hint(_ style: String) throws -> [UInt8] {
+            rgbaBytes(
+                try render(
+                    "<input placeholder=MMM>",
+                    css: """
+                        body { margin: 0 }
+                        input { background: black; color: #0f0; color-scheme: dark; font-size: 30px }
+                        ::placeholder { \(style) }
+                        """,
+                    size: CGSize(width: 120, height: 40)
+                )
+            )
+        }
+        let expected = try hint("color: \(plain)")
+        #expect(try hint("color: \(color)") == expected)
+        #expect(try hint("") != expected)
+    }
+
+    /// CSS Values 4 §10.12. Each calculation is negative where only positive lengths are allowed.
+    @Test("negative calculations take the nearest allowed length")
+    func clampedLengths() throws {
+        func box(_ length: String) throws -> [UInt8] {
+            rgbaBytes(
+                try render(
+                    "<main><div>M</div><div>M</div></main>",
+                    css: """
+                        body { margin: 0 }
+                        main { display: grid; gap: \(length); grid-template-columns: \(length) 30px }
+                        div { padding: 2px 0 0 \(length); margin: 10px; background: #eee;
+                            border-radius: \(length); font-size: 20px;
+                            box-shadow: 0 6px \(length) red; text-shadow: 0 6px \(length) blue }
+                        """,
+                    size: CGSize(width: 100, height: 60)
+                )
+            )
+        }
+        #expect(try box("calc(6px - 10vw)") == box("0px"))
+        #expect(try box("calc(10vw - 6px)") != box("0px"))
+    }
+
     /// Every pair of declarations computes to the same value.
     @Test("calculations and dependent colors paint like plain values", arguments: [false, true])
     func calculatedPaint(metal: Bool) throws {

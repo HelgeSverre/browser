@@ -63,6 +63,28 @@ import Testing
         }
     }
 
+    /// The cascade computes these numbers for one viewport.
+    @Test func numbersInViewportUnitsFollowTheViewport() throws {
+        let document = HTMLParser.parse("<main><div></div><p></p></main>")
+        let item = try #require(document.descendants.first { $0.tag == "div" })
+        let engine = LayoutEngine(
+            document,
+            css: """
+                body { margin:0 }
+                main { display:flex; width:80px }
+                div, p { height:10px; flex:1 0 0; margin:0 }
+                div { flex-grow:calc(100vw / 100px); opacity:calc(100vw / 400px) }
+                """,
+            viewport: CGSize(width: 300, height: 80),
+            images: [:],
+            fonts: [:]
+        )
+        for (width, size) in [(300, 60), (100, 40), (300, 60)] as [(CGFloat, CGFloat)] {
+            engine.resize(to: CGSize(width: width, height: 80))
+            #expect(engine.paint(scroll: 0).frames[ObjectIdentifier(item)]?.width == size)
+        }
+    }
+
     @Test func pageZoomReflowsViewportUnitsAndMediaQueries() throws {
         let document = HTMLParser.parse("<div></div>")
         let block = try #require(document.descendants.first { $0.tag == "div" })
