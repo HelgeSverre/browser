@@ -400,8 +400,8 @@ extension JSInterpreter {
         }
         let object = makeObject(prototype: nil)
         object.proxy = JSProxy(target: targetObject, handler: handlerObject, isView: isView)
-        if targetObject.callable != nil {
-            object.callable = .proxy(constructs: JSInterpreter.isConstructor(targetObject))
+        if targetObject.isCallable {
+            object.becomeCallableProxy(constructs: JSInterpreter.isConstructor(targetObject))
         }
         return object
     }

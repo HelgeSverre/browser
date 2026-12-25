@@ -238,8 +238,8 @@ extension JSInterpreter {
             guard functions.resolve == nil, functions.reject == nil else {
                 throw JSError.type("Promise capability executor called more than once")
             }
-            guard case .object(let resolved) = arguments.at(0), resolved.callable != nil,
-                case .object(let rejected) = arguments.at(1), rejected.callable != nil
+            guard case .object(let resolved) = arguments.at(0), resolved.isCallable,
+                case .object(let rejected) = arguments.at(1), rejected.isCallable
             else {
                 throw JSError.type("Promise capability executor requires callable resolving functions")
             }
@@ -294,7 +294,7 @@ extension JSInterpreter {
             try rejectPromise(promise, reason: reason)
             return
         }
-        guard case .object(let callable) = then, callable.callable != nil else {
+        guard case .object(let callable) = then, callable.isCallable else {
             try fulfillPromise(promise, value: resolution)
             return
         }

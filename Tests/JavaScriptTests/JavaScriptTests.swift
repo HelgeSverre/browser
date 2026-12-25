@@ -1388,6 +1388,7 @@ struct JavaScriptTests {
             "const owner = {}; owner.get = (function () { return owner }).bind(owner); return owner",
             "const owner = {}; (function () { owner.arguments = arguments })(owner); return owner",
             "const owner = {}; owner.get = (function () {}).bind(null, 1, owner); return owner",
+            "const owner = () => 1; owner.bound = owner.bind(); return owner",
             "const owner = {}; owner.pair = Proxy.revocable(owner, {}); return owner",
             "const owner = {}; new Promise(resolve => { owner.resolve = resolve }).owner = owner; return owner",
             "const owner = {}; owner.source = new Promise(() => {}); owner.source.finally(() => owner); return owner",
@@ -1429,6 +1430,7 @@ struct JavaScriptTests {
             "new Map([[0, chain]])",
             "Promise.resolve(chain)",
             "(function (inner) { return function () { return inner; }; })(chain)",
+            "(() => 1).bind(null, chain)",
         ]
     )
     func releasingLongChainsStaysShallow(link: String) throws {
@@ -1437,6 +1439,39 @@ struct JavaScriptTests {
         try context.evaluate("var chain = null; for (let i = 0; i < 50000; i++) chain = \(link);")
         try context.evaluate("chain = null;")
         #expect(try context.evaluate("[1, 2, 3].map(value => value * 2).join()").description == "2,4,6")
+    }
+
+    @Test(
+        "a cycle pass during a call of a bound function leaves its receiver and arguments intact",
+        arguments: [
+            "bound(collect(), 'end')",
+            "bound.call(collect(), 'middle', 'end')",
+            "bound.apply(null, [collect(), 'end'])",
+            "Reflect.apply(bound, null, [collect(), 'end'])",
+            "bound(...[collect(), 'end'])",
+            "bound((bound = null, collect()), 'end')",
+            "bound.bind(null, 'middle')(collect())",
+        ]
+    )
+    func cyclePassDuringBoundCall(call: String) throws {
+        let context = JSContext()
+        let collect = JSFunction(hostFunction: "collect", length: 0) { [unowned context] _ in
+            let interpreter = context.interpreter
+            interpreter.realm.collectCycles(in: interpreter, cache: nil)
+            return .string("middle")
+        }
+        context.setGlobal("collect", value: .object(collect))
+        let result = try context.evaluate(
+            """
+            (() => {
+                const make = (label) => { const made = { label }; made.self = made; return made; };
+                const target = function (first, middle) { return this.self.label + first.self.label + middle; };
+                let bound = target.bind(make('this'), make('first'));
+                return \(call);
+            })()
+            """
+        )
+        #expect(result.description == "thisfirstmiddle")
     }
 
     @Test("live property callbacks release every link when their owning object goes away")

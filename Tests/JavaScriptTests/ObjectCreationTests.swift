@@ -7,7 +7,7 @@ struct ObjectCreationTests {
     /// A context with a function `disturb`, which frees unused shapes and unreachable objects.
     private func context() -> JSContext {
         let context = JSContext()
-        let disturb = JSObject(hostFunction: "disturb", length: 0) { [unowned context] _ in
+        let disturb = JSFunction(hostFunction: "disturb", length: 0) { [unowned context] _ in
             let interpreter = context.interpreter
             interpreter.realm.collectCycles(in: interpreter, cache: nil)
             interpreter.realm.shapes.prune()
@@ -120,7 +120,7 @@ struct ObjectCreationTests {
     func methodsWithoutHomeObject(literal: String) throws {
         let context = JSContext()
         weak var tracked: JSObject?
-        let track = JSObject(hostFunction: "track", length: 1) { arguments in
+        let track = JSFunction(hostFunction: "track", length: 1) { arguments in
             guard case .object(let object) = arguments.first else { return .boolean(false) }
             tracked = object
             return .boolean(true)

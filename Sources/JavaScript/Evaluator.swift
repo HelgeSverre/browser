@@ -1348,9 +1348,8 @@ extension JSInterpreter {
                     let index = self.numericElementIndexBorrowed(keyExpr, in: scope),
                     index < baseObject.elements.count,
                     case .object(let fnObj) = baseObject.elements[index],
-                    let nodeRaw = fnObj.userNodeRaw
+                    let node = fnObj.scriptFunction?.node.takeUnretainedValue()
                 else { return nil }
-                let node = Unmanaged<JSFunctionNode>.fromOpaque(nodeRaw).takeUnretainedValue()
                 guard node.isDirectCallable, node.isReceiverIndependent else { return nil }
                 return fnObj
             }
@@ -1371,11 +1370,11 @@ extension JSInterpreter {
         let arguments = operands.expressions
         if operands.canPassDirectly,
             case .object(let object) = function,
-            let nodeRaw = object.userNodeRaw, let closureRaw = object.userClosureRaw
+            let target = object.scriptFunction
         {
-            let node = Unmanaged<JSFunctionNode>.fromOpaque(nodeRaw).takeUnretainedValue()
+            let node = target.node.takeUnretainedValue()
             if node.isDirectCallable, !(object === evalFunction && isEvalCallee(callee)) {
-                let closure = Unmanaged<JSScope>.fromOpaque(closureRaw).takeUnretainedValue()
+                let closure = target.closure.takeUnretainedValue()
                 if !closure.hasWith, let code = compiledCode(for: node) {
                     return try callCompiled(
                         code,
@@ -1550,7 +1549,7 @@ extension JSInterpreter {
         }
         // A resolved intrinsic already carries its entry point. Direct eval
         // above and the proxy, bound and user call paths stay distinct.
-        if case .object(let object) = function, case .builtin(let body, _, _) = object.callable {
+        if case .object(let object) = function, let body = object.builtinBody {
             try checkStack()
             return try body(self, receiver, values, nil)
         }

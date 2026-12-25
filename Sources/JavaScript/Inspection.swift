@@ -53,7 +53,7 @@ private struct ValueInspector {
             guard let message = object.dataString("message"), !message.isEmpty else { return name }
             return "\(name): \(message)"
         }
-        if object.callable != nil {
+        if object.isCallable {
             guard let name = object.dataString("name"), !name.isEmpty else { return "[Function]" }
             return "[Function: \(name)]"
         }

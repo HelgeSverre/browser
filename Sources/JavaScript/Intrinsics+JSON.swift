@@ -229,7 +229,7 @@ extension JSInterpreter {
         method(json, "stringify", 3) { interpreter, _, arguments, _ in
             var state = JSONSerialization()
             switch arguments.at(1) {
-            case .object(let replacer) where replacer.callable != nil: state.replacer = .object(replacer)
+            case .object(let replacer) where replacer.isCallable: state.replacer = .object(replacer)
             case .object(let list) where try interpreter.isArray(arguments.at(1)):
                 var keys: [JSString] = []
                 for index in 0..<Int(try interpreter.lengthOfArrayLike(list)) {
@@ -320,7 +320,7 @@ extension JSInterpreter {
         case .bigInt: throw JSError.type("cannot serialize a BigInt as JSON")
         case .undefined, .symbol: return nil
         case .object(let object):
-            if object.callable != nil { return nil }
+            if object.isCallable { return nil }
             guard !state.stack.contains(where: { $0 === object }) else {
                 throw JSError.type("cannot convert a cyclic structure to JSON")
             }

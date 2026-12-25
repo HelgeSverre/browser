@@ -234,9 +234,9 @@ extension JSInterpreter {
             var text = try interpreter.errorText(target)
             if let sourceStack = interpreter.sourceStack {
                 var frames = sourceStack.frames[...]
-                if case .object(let function) = arguments.at(1), let callable = function.callable {
+                if case .object(let function) = arguments.at(1), function.isCallable {
                     var identities: [ObjectIdentifier] = []
-                    if case .user(let node, _) = callable {
+                    if let node = function.asFunction?.node {
                         identities.append(ObjectIdentifier(node))
                         if let compiled = node.compiled { identities.append(ObjectIdentifier(compiled)) }
                     }

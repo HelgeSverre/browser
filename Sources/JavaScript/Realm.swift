@@ -59,6 +59,24 @@ final class JSRealm {
 
     /// The shapes that the objects of this realm share.
     let shapes = JSShapeTable()
+
+    /// What the `prototype` object of a function inherits from, by the kind of function.
+    struct PrototypeBases {
+        unowned(unsafe) let ordinary: JSObject
+        unowned(unsafe) let generator: JSObject
+        unowned(unsafe) let asyncGenerator: JSObject
+    }
+
+    /// Set while the interpreter, which owns these objects, keeps them alive. Without them, a
+    /// `prototype` that has not been created reads as absent.
+    var prototypeBases: PrototypeBases?
+
+    func prototypeBase(of node: JSFunctionNode) -> JSObject? {
+        guard let prototypeBases else { return nil }
+        guard node.isGenerator else { return prototypeBases.ordinary }
+        return node.isAsync ? prototypeBases.asyncGenerator : prototypeBases.generator
+    }
+
     private var objects = Registry<JSObject>()
     private var scopes = Registry<JSScope>()
     private var finalizationRegistries: [FinalizationReference] = []

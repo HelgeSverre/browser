@@ -174,6 +174,8 @@ final class JSFunctionNode {
     }
 
     var isOrdinaryConstructor: Bool { !isArrow && !isMethod && !isGenerator && !isAsync }
+    /// Whether its functions start with a property `prototype`.
+    var hasPrototypeProperty: Bool { isOrdinaryConstructor || isGenerator }
 
     /// Learns from an object that `new` returns for this constructor, and takes back room that it did
     /// not need. An object that is used like a map says nothing about the next.

@@ -224,8 +224,8 @@ extension JSInterpreter {
         {
             function.homeObject = object
         }
-        if case .computed = property.key, case .object(let function) = value,
-            case .user(let node, _) = function.callable, node.name == nil, case .function = property.value
+        if case .computed = property.key, case .function = property.value, case .object(let function) = value,
+            let node = function.asFunction?.node, node.name == nil
         {
             // `SetFunctionName` for a key that is only known when the literal is evaluated.
             let prefix = property.kind == .getter ? "get " : property.kind == .setter ? "set " : ""

@@ -7,11 +7,23 @@ extension JSInterpreter {
         _ name: String,
         _ length: Int,
         constructs: Bool = false,
+        capturing captures: (any JSReferenceHolder)? = nil,
         _ body: @escaping JSBuiltinBody
-    ) -> JSObject {
-        let function = makeObject(prototype: functionPrototype, kind: .function)
-        function.callable = .builtin(body, constructs: constructs, initialName: name)
-        function.configureLazyBuiltinProperties(length: length)
+    ) -> JSFunction {
+        makeFunction(
+            JSNativeFunction(
+                .builtin(body, constructs: constructs, initialName: name),
+                captures: captures
+            ),
+            length: length,
+            prototype: functionPrototype
+        )
+    }
+
+    /// A function with the properties `length` and `name`, if it gets a `length`.
+    func makeFunction(_ native: JSNativeFunction, length: Int? = nil, prototype: JSObject?) -> JSFunction {
+        let function = JSFunction(native, length: length, prototype: prototype, shapes: realm.shapes)
+        realm.register(function)
         return function
     }
 
@@ -24,19 +36,18 @@ extension JSInterpreter {
         _ length: Int,
         capturing captures: Captures,
         _ body: @escaping (Captures, JSInterpreter, [JSValue]) throws -> JSValue
-    ) -> JSObject {
-        let function = makeBuiltin(name, length) { [weak captures] interpreter, _, arguments, _ in
+    ) -> JSFunction {
+        makeBuiltin(name, length, capturing: captures as any JSReferenceHolder) {
+            [weak captures] interpreter, _, arguments, _ in
             // The record is gone only once the function itself has been released.
             guard let captures else { return .undefined }
             return try body(captures, interpreter, arguments)
         }
-        function.captures = captures
-        return function
     }
 
     @discardableResult
     func method(_ object: JSObject, _ name: String, _ length: Int, _ body: @escaping JSBuiltinBody)
-        -> JSObject
+        -> JSFunction
     {
         let function = makeBuiltin(name, length, body)
         object.defineOwn(name, .hidden(.object(function)))
@@ -176,13 +187,6 @@ extension JSInterpreter {
     // MARK: Installation
 
     func installIntrinsics() {
-        functionPrototype.callable = .builtin(
-            { _, _, _, _ in .undefined },
-            constructs: false,
-            initialName: ""
-        )
-        functionPrototype.configureLazyBuiltinProperties(length: 0)
-
         // `%ThrowTypeError%` and the restricted function properties that share it.
         let thrower = makeBuiltin("", 0) { _, _, _, _ in
             throw JSError.type("'caller', 'callee' and 'arguments' are restricted function properties")
@@ -287,7 +291,7 @@ extension JSInterpreter {
             _,
             arguments,
             newTarget in
-            if let newTarget, newTarget.callable != nil,
+            if let newTarget, newTarget.isCallable,
                 case .object(let prototype) = try interpreter.get(newTarget, "prototype"),
                 prototype !== interpreter.objectPrototype
             {
@@ -674,7 +678,7 @@ extension JSInterpreter {
         let isArray = try isArray(.object(object))
         if case .string(let tag) = try get(object, .symbol(symbols.toStringTag)) { return "[object \(tag)]" }
         if isArray { return "[object Array]" }
-        if object.callable != nil { return "[object Function]" }
+        if object.isCallable { return "[object Function]" }
         switch object.kind {
         case .array: return "[object Array]"
         case .error: return "[object Error]"
@@ -771,15 +775,14 @@ extension JSInterpreter {
             )
         }.forwarding = .apply
         method(functionPrototype, "bind", 1) { interpreter, this, arguments, _ in
-            guard case .object(let target) = this, target.callable != nil else {
+            guard case .object(let target) = this, target.isCallable else {
                 throw JSError.type("Function.prototype.bind requires a function")
             }
-            let bound = interpreter.makeObject(
-                prototype: try interpreter.getPrototypeOf(target),
-                kind: .function
-            )
             let boundArguments = Array(arguments.dropFirst())
-            bound.callable = .bound(target: target, thisValue: arguments.at(0), arguments: boundArguments)
+            let bound = interpreter.makeFunction(
+                JSNativeFunction(.bound(target, this: arguments.at(0)), boundArguments: boundArguments),
+                prototype: try interpreter.getPrototypeOf(target)
+            )
             var length = 0.0
             if try interpreter.getOwnProperty(target, "length") != nil,
                 case .number(let targetLength) = try interpreter.get(target, "length")
@@ -799,18 +802,12 @@ extension JSInterpreter {
             return .object(bound)
         }
         method(functionPrototype, "toString", 0) { _, this, _, _ in
-            guard case .object(let function) = this, let callable = function.callable else {
+            guard case .object(let object) = this, object.isCallable else {
                 throw JSError.type("Function.prototype.toString requires a function")
             }
-            if case .user(let node, _) = callable, let source = node.sourceText {
-                return .string(source)
-            }
+            if let source = object.asFunction?.node?.sourceText { return .string(source) }
             // Bound functions and proxies do not expose their targets or consult a name getter.
-            let name: String
-            switch callable {
-            case .builtin(_, _, let initialName), .host(let initialName): name = initialName
-            default: name = ""
-            }
+            let name = object.asFunction?.native?.initialName ?? ""
             return .string("function \(Self.isNativeFunctionName(name) ? name : "")() { [native code] }")
         }
     }

@@ -209,7 +209,11 @@ final class JSInterpreter {
         executionState = UnsafeMutablePointer<ExecutionState>.allocate(capacity: 1)
         executionState.initialize(to: ExecutionState())
         objectPrototype = JSObject(prototype: nil)
-        functionPrototype = JSObject(prototype: objectPrototype, kind: .function)
+        functionPrototype = JSFunction(
+            JSNativeFunction(.builtin({ _, _, _, _ in .undefined }, constructs: false, initialName: "")),
+            length: 0,
+            prototype: objectPrototype
+        )
         asyncFunctionPrototype = JSObject(prototype: functionPrototype)
         asyncGeneratorFunctionPrototype = JSObject(prototype: functionPrototype)
         asyncIteratorPrototype = JSObject(prototype: objectPrototype)
@@ -250,12 +254,18 @@ final class JSInterpreter {
         globalObjectScope.registeredInRealm = true
         globalScope.registeredInRealm = true
         installIntrinsics()
+        realm.prototypeBases = .init(
+            ordinary: objectPrototype,
+            generator: generatorPrototypeObject,
+            asyncGenerator: asyncGeneratorPrototypeObject
+        )
         if case .data(.object(let next)) = arrayIteratorPrototypeObject.ownProperty("next")?.slot {
             initialArrayIteratorNext = next
         }
     }
 
     deinit {
+        realm.prototypeBases = nil
         lookupCache.deallocate()
         executionState.pointee.registerStack.deallocate()
         executionState.deinitialize(count: 1)
@@ -378,6 +388,7 @@ final class JSInterpreter {
     /// Breaks every reference cycle in the realm. The context cannot evaluate code afterwards, and
     /// values obtained from it lose their properties.
     func releaseObjectGraph() {
+        realm.prototypeBases = nil
         realm.releaseReferences()
         for object in permanentObjects { object.releaseReferences() }
         globalObjectScope.releaseReferences()
@@ -715,7 +726,7 @@ final class JSInterpreter {
 
     func prototype(of object: JSObject) -> JSObject? {
         guard object.usesIntrinsicPrototype else { return object.prototype }
-        return object.callable == nil ? objectPrototype : functionPrototype
+        return object.isCallable ? functionPrototype : objectPrototype
     }
 
     func get(_ object: JSObject, _ key: String) throws -> JSValue {
@@ -771,7 +782,7 @@ final class JSInterpreter {
     }
 
     func callAccessor(_ getter: JSObject, receiver: JSValue) throws -> JSValue {
-        if case .builtin(let body, _, _) = getter.callable {
+        if let body = getter.builtinBody {
             try checkStack()
             return try body(self, receiver, [], nil)
         }
@@ -1500,19 +1511,18 @@ final class JSInterpreter {
 
     @inline(__always)
     static func isCallable(_ value: JSValue) -> Bool {
-        if case .object(let object) = value { return object.callable != nil }
+        if case .object(let object) = value { return object.isCallable }
         return false
     }
 
     static func isConstructor(_ object: JSObject) -> Bool {
-        switch object.callable {
-        case .user(let node, _):
-            return node.kind != .normal || node.isOrdinaryConstructor
-        case .builtin(_, let constructs, _): return constructs
-        case .bound(let target, _, _): return isConstructor(target)
-        case .proxy(let constructs): return constructs
-        case .host: return true
-        case nil: return false
+        guard let function = object.asFunction else { return object.constructsProxy }
+        if let node = function.node { return node.kind != .normal || node.isOrdinaryConstructor }
+        return switch function.native?.target {
+        case .builtin(_, let constructs, _): constructs
+        case .bound(let target, _): isConstructor(target)
+        case .host: true
+        case nil: false
         }
     }
 
@@ -1526,7 +1536,7 @@ final class JSInterpreter {
         case .string: "string"
         case .symbol: "symbol"
         case .object(let object):
-            object.callable == nil ? "object" : object.isHTMLDDA ? "undefined" : "function"
+            !object.isCallable ? "object" : object.isHTMLDDA ? "undefined" : "function"
         }
     }
 
@@ -1617,15 +1627,15 @@ final class JSInterpreter {
         if !JSInterpreter.isNullish(method) {
             return JSInterpreter.toBoolean(try call(method, this: target, [value]))
         }
-        guard constructor.callable != nil else {
+        guard constructor.isCallable else {
             throw JSError.type("the right-hand side of 'instanceof' is not callable")
         }
         return try ordinaryHasInstance(constructor, value)
     }
 
     func ordinaryHasInstance(_ constructor: JSObject, _ value: JSValue) throws -> Bool {
-        guard constructor.callable != nil else { return false }
-        if case .bound(let target, _, _) = constructor.callable {
+        guard constructor.isCallable else { return false }
+        if case .bound(let target, _)? = constructor.asFunction?.native?.target {
             return try instanceOf(value, .object(target))
         }
         guard case .object(let object) = value else { return false }
@@ -1747,40 +1757,40 @@ final class JSInterpreter {
         guard case .object(let object) = function else {
             throw JSError.type("value is not a function")
         }
-        if let nodeRaw = object.userNodeRaw, let closureRaw = object.userClosureRaw {
-            let node = Unmanaged<JSFunctionNode>.fromOpaque(nodeRaw).takeUnretainedValue()
+        if let code = object.scriptFunction {
+            let node = code.node.takeUnretainedValue()
             guard node.kind == .normal else {
                 throw JSError.type("a class constructor cannot be invoked without 'new'")
             }
-            let closure = Unmanaged<JSScope>.fromOpaque(closureRaw).takeUnretainedValue()
-            return try callUser(node, closure: closure, function: object, this: this, arguments)
+            return try callUser(
+                node,
+                closure: code.closure.takeUnretainedValue(),
+                function: object,
+                this: this,
+                arguments
+            )
         }
-        guard let callable = object.callable else {
+        if let native = object.asFunction?.native {
+            return try callNative(native, this: this, arguments)
+        }
+        guard object.isCallable, let proxy = object.proxy else {
             throw JSError.type("value is not a function")
         }
-        if case .proxy = callable, let proxy = object.proxy {
-            return try call(proxy: proxy, this: this, arguments)
-        }
-        if case .user(let node, let closure) = callable {
-            guard node.kind == .normal else {
-                throw JSError.type("a class constructor cannot be invoked without 'new'")
-            }
-            return try callUser(node, closure: closure, function: object, this: this, arguments)
-        }
-        return try callNative(callable, this: this, arguments)
+        return try call(proxy: proxy, this: this, arguments)
     }
 
-    private func callNative(_ callable: JSCallable, this: JSValue, _ arguments: [JSValue]) throws -> JSValue {
-        switch callable {
+    private func callNative(_ native: JSNativeFunction, this: JSValue, _ arguments: [JSValue]) throws
+        -> JSValue
+    {
+        switch native.target {
         case .host(let name):
             guard let body = hostFunctions[name] else {
                 throw JSError.reference("host function '\(name)' is unavailable")
             }
             return try callHost(body, arguments: arguments)
         case .builtin(let body, _, _): return try body(self, this, arguments, nil)
-        case .bound(let target, let boundThis, let boundArguments):
-            return try call(.object(target), this: boundThis, boundArguments + arguments)
-        case .user, .proxy: return .undefined
+        case .bound(let target, let boundThis):
+            return try call(.object(target), this: boundThis, native.boundArguments + arguments)
         }
     }
 
@@ -1808,11 +1818,13 @@ final class JSInterpreter {
     {
         try checkStack()
         let target = newTarget ?? constructor
-        if case .proxy(true) = constructor.callable, let proxy = constructor.proxy {
+        if constructor.constructsProxy, let proxy = constructor.proxy {
             return try construct(proxy: proxy, arguments, newTarget: target)
         }
-        switch constructor.callable {
-        case .user(let node, let closure) where JSInterpreter.isConstructor(constructor):
+        guard JSInterpreter.isConstructor(constructor), let function = constructor.asFunction else {
+            throw JSError.type("value is not a constructor")
+        }
+        if let node = function.node, let closure = function.closure {
             if node.kind == .derivedConstructor {
                 if node.isDefaultConstructor {
                     // The default derived constructor forwards its arguments without iterating them.
@@ -1874,16 +1886,17 @@ final class JSInterpreter {
             if case .object = result { return result }
             if target === constructor { node.noteInstance(.object(object)) }
             return .object(object)
-        case .builtin(let body, constructs: true, _):
-            return try body(self, .undefined, arguments, target)
-        case .bound(let boundTarget, _, let boundArguments):
+        }
+        guard let native = function.native else { throw JSError.type("value is not a constructor") }
+        switch native.target {
+        case .builtin(let body, _, _): return try body(self, .undefined, arguments, target)
+        case .bound(let boundTarget, _):
             return try construct(
                 boundTarget,
-                boundArguments + arguments,
+                native.boundArguments + arguments,
                 newTarget: target === constructor ? boundTarget : target
             )
-        case .host: return try call(.object(constructor), this: .undefined, arguments)
-        default: throw JSError.type("value is not a constructor")
+        case .host: return try callNative(native, this: .undefined, arguments)
         }
     }
 
@@ -1916,26 +1929,26 @@ final class JSInterpreter {
     }
 
     func makeFunction(_ node: JSFunctionNode, scope: JSScope) -> JSObject {
-        let function = makeObject(prototype: functionPrototype(for: node), kind: .function)
         var closure = scope
-        if node.bindsOwnName, let name = node.name {
+        if node.bindsOwnName {
             closure = makeScope(parent: scope)
             setStaticLayout(closure, node.ownNameScopeLayout())
+        }
+        registerScope(closure)
+        let function = JSFunction(
+            node,
+            closure: closure,
+            prototype: functionPrototype(for: node),
+            shapes: realm.shapes
+        )
+        realm.register(function)
+        if node.bindsOwnName, let name = node.name {
             closure.bindings[name] = JSScope.Binding(
                 value: .object(function),
                 mutable: false,
                 throwsOnAssignment: false
             )
         }
-        function.callable = .user(node, closure)
-        function.userNodeRaw = Unmanaged.passUnretained(node).toOpaque()
-        function.userClosureRaw = Unmanaged.passUnretained(closure).toOpaque()
-        registerScope(closure)
-        let prototypeBase: JSObject? =
-            (node.isOrdinaryConstructor || node.isGenerator)
-            ? (node.isGenerator ? generatorPrototype(isAsync: node.isAsync) : objectPrototype)
-            : nil
-        function.configureLazyFunctionProperties(prototypeBase: prototypeBase)
         return function
     }
 
@@ -3127,7 +3140,7 @@ final class JSInterpreter {
             if let callerScope, let function = functionScope(of: callerScope)?.function {
                 context.allowsNewTarget = true
                 context.allowsSuperProperty = function.homeObject != nil
-                if case .user(let node, _) = function.callable {
+                if let node = function.asFunction?.node {
                     context.allowsSuperCall = node.kind == .derivedConstructor
                     context.forbidsArguments = node.forbidsArguments
                 }

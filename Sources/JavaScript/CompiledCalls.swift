@@ -368,11 +368,8 @@ extension JSInterpreter {
         _ frame: JSFramePointer,
         describedBy callee: JSCompiledCallee
     ) throws -> JSValue {
-        if arguments.spreads == nil, let nodeRaw = object.userNodeRaw, let closureRaw = object.userClosureRaw
-        {
-            // `function` keeps its node, code and closure alive for the call.
-            let node = Unmanaged<JSFunctionNode>.fromOpaque(nodeRaw)
-            let closure = Unmanaged<JSScope>.fromOpaque(closureRaw)
+        // `object` keeps its node, code and closure alive for the call.
+        if arguments.spreads == nil, let (node, closure) = object.scriptFunction {
             if let code = node._withUnsafeGuaranteedRef({ directCode(for: $0) }),
                 !closure._withUnsafeGuaranteedRef({ $0.hasWith })
             {
@@ -469,7 +466,7 @@ extension JSInterpreter {
             return try call(function, this: receiver, [value])
         }
         if arguments.spreads == nil, arguments.operands.count > 0, case .object(let object) = function,
-            object.forwarding == .none, case .builtin(let body, _, _) = object.callable
+            object.asFunction?.forwarding == JSFunction.Forwarding.none, let body = object.builtinBody
         {
             // The function gets a list that an earlier call emptied, where one is at hand.
             var values = argumentLists.take()
@@ -480,13 +477,13 @@ extension JSInterpreter {
             try checkStack()
             return try body(self, receiver, values, nil)
         }
-        if case .object(let method) = function, arguments.spreads == nil,
+        if case .object(let object) = function, let method = object.asFunction, arguments.spreads == nil,
             let result = try forward(method, receiver, arguments, frame)
         {
             return result
         }
         let values = try arguments.values(self, frame)
-        if case .object(let object) = function, case .builtin(let body, _, _) = object.callable {
+        if case .object(let object) = function, let body = object.builtinBody {
             try checkStack()
             return try body(self, receiver, values, nil)
         }
@@ -508,10 +505,8 @@ extension JSInterpreter {
     /// `function` keeps the parts alive.
     @inline(__always)
     private func directTarget(_ function: JSObject) -> DirectTarget? {
-        guard let nodeRaw = function.userNodeRaw, let closureRaw = function.userClosureRaw else { return nil }
-        let node = Unmanaged<JSFunctionNode>.fromOpaque(nodeRaw)
-        let closure = Unmanaged<JSScope>.fromOpaque(closureRaw)
-        guard let code = node._withUnsafeGuaranteedRef({ directCode(for: $0) }),
+        guard let (node, closure) = function.scriptFunction,
+            let code = node._withUnsafeGuaranteedRef({ directCode(for: $0) }),
             !closure._withUnsafeGuaranteedRef({ $0.hasWith })
         else { return nil }
         return DirectTarget(code: code, node: node, closure: closure)
@@ -552,7 +547,7 @@ extension JSInterpreter {
     /// for, in the order the built-in would have received them. Nil when the built-in has
     /// to run, and then no operand has been evaluated.
     private func forward(
-        _ method: JSObject,
+        _ method: JSFunction,
         _ receiver: JSValue,
         _ arguments: JSCompiledArguments,
         _ frame: JSFramePointer
@@ -560,9 +555,11 @@ extension JSInterpreter {
         let operands = arguments.operands
         switch method.forwarding {
         case .none:
-            guard case .bound(let function, let this, let bound)? = method.callable,
+            guard let native = method.native, case .bound(let function, let this) = native.target,
                 let target = directTarget(function)
             else { return nil }
+            // Evaluating an operand can release what the function holds.
+            let bound = native.boundArguments
             return try enter(target, function) { registers, parameterCount in
                 for index in 0..<min(bound.count, parameterCount) {
                     (registers + index).initialize(to: bound[index])
@@ -579,7 +576,7 @@ extension JSInterpreter {
             guard case .object(let function) = receiver else { return nil }
             guard let target = directTarget(function) else {
                 // Another callable takes a list, which needs no copy without its first value.
-                guard function.callable != nil else { return nil }
+                guard function.isCallable else { return nil }
                 var this = JSValue.undefined
                 var rest: [JSValue] = []
                 rest.reserveCapacity(max(operands.count - 1, 0))
@@ -618,7 +615,7 @@ extension JSInterpreter {
             guard case .object(let object) = function, let target = directTarget(object) else {
                 let list = try operands.value(2, self, frame)
                 try checkStack()
-                guard case .builtin(let body, _, _)? = method.callable else {
+                guard let body = method.builtinBody else {
                     preconditionFailure("Reflect.apply is a built-in")
                 }
                 return try body(self, receiver, [function, this, list], nil)

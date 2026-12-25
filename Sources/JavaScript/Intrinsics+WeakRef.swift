@@ -192,7 +192,7 @@ extension JSInterpreter {
             newTarget in
             guard let newTarget else { throw JSError.type("FinalizationRegistry requires 'new'") }
             let callbackArg = arguments.at(0)
-            guard case .object(let callback) = callbackArg, callback.callable != nil else {
+            guard case .object(let callback) = callbackArg, callback.isCallable else {
                 throw JSError.type("FinalizationRegistry cleanupCallback must be a function")
             }
             let object = interpreter.makeObject(

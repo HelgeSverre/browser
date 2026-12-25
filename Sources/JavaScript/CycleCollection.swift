@@ -358,26 +358,13 @@ extension Dictionary {
 extension JSObject: JSReferenceHolder {
     package func visitReferences(_ graph: inout JSReferenceGraph) {
         graph.visit(prototype)
-        graph.visit(lazyPrototypeBase)
         extra?.visitReferences(&graph)
         if !elements.isEmpty {
             elements.claimStorage()
             for element in elements { graph.visit(element) }
         }
         visitStored(&graph)
-        switch callable {
-        case .user(_, let scope): graph.visit(scope)
-        case .bound(let target, let thisValue, var arguments):
-            // The array is claimed while the payload does not share it, then stored back.
-            callable = nil
-            arguments.claimStorage()
-            graph.visit(target)
-            graph.visit(thisValue)
-            for argument in arguments { graph.visit(argument) }
-            callable = .bound(target: target, thisValue: thisValue, arguments: arguments)
-        case .host, .builtin, .proxy, nil: break
-        }
-        if let captures { graph.visit(record: captures) }
+        asFunction?.visitTarget(&graph)
         switch builtinSlots {
         case .numberFormat(let state): graph.visit(state.boundFormat)
         case .intl(let record): graph.visit(record.bound)
