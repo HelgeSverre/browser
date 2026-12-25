@@ -855,6 +855,17 @@ private struct InlineLineAccumulator {
     private var fragmentText: [[DrawCommand]] = []
     private var textFragments: [ObjectIdentifier: Int] = [:]
     private var clipsBackgroundsToText: Bool { !fragmentText.isEmpty }
+    /// Multi-line inline fragments with `box-decoration-break: slice` defer
+    /// background painting until every fragment width is known (CSS Break §5.4).
+    private struct SlicedBackground {
+        let box: Box
+        let painted: CGRect
+        let radii: CornerRadii
+        let slice: InlineSlice
+        let textFragment: Int
+    }
+    private var slicedBackgrounds: [SlicedBackground] = []
+    private var slicedGroups: [ObjectIdentifier: [Int]] = [:]
 
     init(engine: Engine, container: Box, y: Double, width: Double, floats: Engine.FloatContext?) {
         self.engine = engine
@@ -1139,6 +1150,13 @@ private struct InlineLineAccumulator {
         }
         if reason == .end {
             transition(to: [])
+            if !slicedBackgrounds.isEmpty {
+                let resolved = resolveSlicedBackgrounds()
+                container.lines = container.lines.splicingSlicedBackgrounds(from: resolved)
+                if let lines = container.ellipsized?.lines {
+                    container.ellipsized?.lines = lines.splicingSlicedBackgrounds(from: resolved)
+                }
+            }
             if clipsBackgroundsToText {
                 container.lines = container.lines.map { $0.fillingTextMasks(from: fragmentText) }
                 if let lines = container.ellipsized?.lines {
@@ -1619,15 +1637,34 @@ private struct InlineLineAccumulator {
             fragmentText.append([])
             textFragments[ObjectIdentifier(box)] = fragment
         }
-        engine.paintBackground(
-            box,
-            rect: painted,
-            in: space,
-            radii: radii,
-            slice: slice,
-            textMask: { GroupMask(commands: [], bounds: $0, clip: $0, fragment: fragment) },
-            commands: &container.lines
-        )
+        if !box.clonesDecoration, !slice.start || !slice.end, box.hasBackgroundImage {
+            let id = slicedBackgrounds.count
+            slicedBackgrounds.append(
+                SlicedBackground(
+                    box: box,
+                    painted: painted,
+                    radii: radii,
+                    slice: slice,
+                    textFragment: fragment
+                )
+            )
+            slicedGroups[ObjectIdentifier(box), default: []].append(id)
+            let bounds = space.snapped(painted)
+            var placeholder = GroupEffects(opacity: 1)
+            placeholder.mask = GroupMask(commands: [], bounds: bounds, clip: bounds, fragment: -(id + 1))
+            container.lines.append(.group(bounds: bounds, effects: placeholder, commands: []))
+        } else {
+            engine.paintBackground(
+                box,
+                rect: painted,
+                in: space,
+                radii: radii,
+                slice: slice,
+                unclipped: true,
+                textMask: { GroupMask(commands: [], bounds: $0, clip: $0, fragment: fragment) },
+                commands: &container.lines
+            )
+        }
         let bounds = space.snapped(painted)
         box.paintBorder(
             in: bounds,
@@ -1637,6 +1674,45 @@ private struct InlineLineAccumulator {
             scale: engine.scale,
             commands: &container.lines
         )
+    }
+
+    private func resolveSlicedBackgrounds() -> [[DrawCommand]] {
+        var resolved = Array(repeating: [DrawCommand](), count: slicedBackgrounds.count)
+        let space = PaintSpace(scale: engine.scale)
+        for indices in slicedGroups.values {
+            let totalWidth = indices.reduce(0.0) { $0 + slicedBackgrounds[$1].painted.width }
+            let rtl = slicedBackgrounds[indices[0]].box["direction"].lowercased() == "rtl"
+            var before = 0.0
+            for index in indices {
+                let entry = slicedBackgrounds[index]
+                let width = entry.painted.width
+                let after = totalWidth - before - width
+                let offset = rtl ? after : before
+                let positioning = CGRect(
+                    x: entry.painted.minX - offset,
+                    y: entry.painted.minY,
+                    width: totalWidth,
+                    height: entry.painted.height
+                )
+                var commands: [DrawCommand] = []
+                engine.paintBackground(
+                    entry.box,
+                    rect: entry.painted,
+                    in: space,
+                    radii: entry.radii,
+                    slice: entry.slice,
+                    positioningRect: positioning,
+                    unclipped: true,
+                    textMask: {
+                        GroupMask(commands: [], bounds: $0, clip: $0, fragment: entry.textFragment)
+                    },
+                    commands: &commands
+                )
+                resolved[index] = commands
+                before += width
+            }
+        }
+        return resolved
     }
 
     // CSS Overflow 3 §6.1. The block supplies the marker's font, color and
@@ -1701,6 +1777,10 @@ private struct InlineLineAccumulator {
                     }
                     if rect.size.width > 0 { visible.append(.fill(rect, color, radii: radii)) }
                 case .group(_, let effects, let children):
+                    if let id = effects.mask?.fragment, id < 0 {
+                        visible.append(command)
+                        continue
+                    }
                     let group = visible.count
                     // A shadow repeats the run that follows it and must not
                     // claim the first run's right to stay visible.
@@ -2069,6 +2149,31 @@ extension Box {
         let value = self["-webkit-text-fill-color"]
         if !value.isEmpty, value.lowercased() != "currentcolor", let fill = parseColor(value) { return fill }
         return visitedInk ?? color
+    }
+}
+
+extension Array where Element == DrawCommand {
+    fileprivate func splicingSlicedBackgrounds(from backgrounds: [[DrawCommand]]) -> [DrawCommand] {
+        var result: [DrawCommand] = []
+        result.reserveCapacity(count)
+        for command in self {
+            if case .group(let bounds, let effects, let children) = command {
+                if let id = effects.mask?.fragment, id < 0 {
+                    result.append(contentsOf: backgrounds[-id - 1])
+                } else {
+                    result.append(
+                        .group(
+                            bounds: bounds,
+                            effects: effects,
+                            commands: children.splicingSlicedBackgrounds(from: backgrounds)
+                        )
+                    )
+                }
+            } else {
+                result.append(command)
+            }
+        }
+        return result
     }
 }
 
