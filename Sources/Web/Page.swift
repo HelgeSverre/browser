@@ -127,6 +127,7 @@ public final class Page {
     private var linkedSheetPreparation: LinkedSheetPreparation?
     /// A scriptless document may get its first realm from a parent frame or the console.
     private var pendingResourceTimings: [PerformanceTimeline.ResourceTiming] = []
+    private var pendingSelectPicker: SelectPicker?
     private(set) var displayPreferences: ClientHintPreferences?
     private var mediaPreferences: MediaPreferences {
         (displayPreferences?.mediaPreferences ?? .init())
@@ -1907,6 +1908,10 @@ public final class Page {
         bridge.clearSelectedFiles = { [weak self] node in
             self?.selectedFiles.removeValue(forKey: ObjectIdentifier(node))
         }
+        bridge.openSelectPicker = { [weak self] select in
+            guard let self else { return }
+            self.pendingSelectPicker = self.interaction.openPicker(select)
+        }
         bridge.emulatedMediaType = { [weak self] in
             self?.automationOptions.emulatedMediaType
         }
@@ -2589,7 +2594,7 @@ public final class Page {
         if bridge.location.rejected { record(.navigationPolicyRejected) }
         try await commit(writes, using: bridge, session: session)
         guard scripts === bridge else { return nil }
-        if bridge.needsLayout || !plannedSubmissions.isEmpty {
+        if bridge.needsLayout || bridge.scrollChanged || !plannedSubmissions.isEmpty {
             startFrameNavigations(using: session)
         }
         var changes = interaction.takePendingChanges()
@@ -2609,7 +2614,7 @@ public final class Page {
             focus: focus,
             canceled: false,
             handledKeyboardActivation: false,
-            selectPicker: nil,
+            selectPicker: takePendingSelectPicker(),
             clipboardText: nil,
             title: bridge.titleChanged ? title : nil,
             navigation: location.takeRequest(),
@@ -2752,7 +2757,8 @@ public final class Page {
             }
             loader.startPending(policy: framePolicy, now: frameClock)
         }
-        if scripts?.needsLayout == true || !plannedSubmissions.isEmpty {
+        let scrolled = scripts?.scrollChanged == true
+        if scripts?.needsLayout == true || scrolled || !plannedSubmissions.isEmpty {
             startFrameNavigations(using: session)
         }
         let followed = outcome.link.map { follow($0, from: input, session: session) }
@@ -2760,7 +2766,6 @@ public final class Page {
         if focus != nil { outcome.changes.formUnion([.focus, .focusVisible, .focusWithin]) }
         let styleAttributesChanged = scripts?.styleAttributesChanged == true
         scripts?.styleAttributesChanged = false
-        let scrolled = scripts?.scrollChanged == true
         // A write measured after a mutation may have updated only a provisional
         // layout. Reflow the retained tree from the shared offsets in that case.
         let measuredScroll = scrolled && clientGeometry?.hasPresentedLayout != true
@@ -2783,7 +2788,7 @@ public final class Page {
             focus: focus,
             canceled: outcome.canceled,
             handledKeyboardActivation: outcome.handledKeyboardActivation,
-            selectPicker: outcome.selectPicker,
+            selectPicker: outcome.selectPicker ?? takePendingSelectPicker(),
             clipboardText: outcome.clipboardText,
             title: scripts?.titleChanged == true ? title : nil,
             navigation: location.takeRequest(),
@@ -2835,6 +2840,11 @@ public final class Page {
             hasNonPassiveWheelListeners: hasNonPassiveWheelListeners,
             download: update.download
         )
+    }
+
+    private func takePendingSelectPicker() -> SelectPicker? {
+        defer { pendingSelectPicker = nil }
+        return pendingSelectPicker
     }
 
     package func updateFragment(to destination: URL, replace: Bool = false) {
@@ -3099,7 +3109,7 @@ public final class Page {
             focus: nil,
             canceled: false,
             handledKeyboardActivation: false,
-            selectPicker: nil,
+            selectPicker: takePendingSelectPicker(),
             clipboardText: nil,
             title: nil,
             navigation: nil,

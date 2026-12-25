@@ -381,6 +381,14 @@ final class InlineFrameDocument {
         start(parent: parent, session: session, link: link, initialViewport: nil)
     }
 
+    private func isNearViewport(in parent: Page) -> Bool {
+        guard let geometry = parent.clientGeometry, let viewport = geometry.resolveViewport(),
+            let box = geometry.box(for: element), let rect = box.rects.first,
+            rect.width > 0 || rect.height > 0
+        else { return false }
+        return rect.intersects(CGRect(origin: .zero, size: viewport.size))
+    }
+
     func start(
         parent: Page,
         session: BrowserSession,
@@ -395,10 +403,10 @@ final class InlineFrameDocument {
         guard !started || page.confirmUnload(session: session) else { return }
         // A beforeunload listener can remove the frame.
         guard !closed else { return }
-        started = true
         let declared = source.declaredURL(relativeTo: parent.linkBaseURL, inheriting: parent.url)
         let destinationSource: FrameNavigation.Source
         if reload {
+            started = true
             let currentURL = page.location.documentURL
             if currentURL.absoluteString == "about:blank" {
                 destinationSource = .inline(
@@ -421,8 +429,16 @@ final class InlineFrameDocument {
                 destinationSource = .network(page.url)
             }
         } else if let destination {
+            started = true
             destinationSource = .network(destination)
         } else if case .external = source, canLoad(declared) {
+            // HTML §4.8.5: defer external loading="lazy" iframes while outside the viewport.
+            if element.tag == "iframe", element["loading"]?.asciiLowercased == "lazy",
+                !isNearViewport(in: parent)
+            {
+                return
+            }
+            started = true
             destinationSource = .network(declared)
         } else if case .srcdoc(let html) = source, parent.permitsScripting,
             FrameSandbox.parse(element["sandbox"]).allowsScripts,
@@ -431,6 +447,7 @@ final class InlineFrameDocument {
                 $0.tag == "script" || $0.tag == "iframe" || ScriptBridge.hasContentHandler($0)
             })
         {
+            started = true
             destinationSource = .inline(
                 html,
                 base: parent.linkBaseURL,
@@ -438,6 +455,7 @@ final class InlineFrameDocument {
                 navigation: parent.navigationContext
             )
         } else {
+            started = true
             inlineLoad = parent.frameClock()
             return
         }
