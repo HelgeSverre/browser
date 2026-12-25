@@ -2021,18 +2021,36 @@ private struct InlineLineAccumulator {
                 let decorated = (left: x + offset.x, right: x + offset.x + itemWidth)
                 let shadows = box.textShadows
                 let decorations = isHidden ? [] : self.decorations(of: run)
+                var textRuns: [TextDecoration.Run] = []
+                if decorations.contains(where: { $0.skipInk != .none }) {
+                    _ = engine.textWidth(string, box: box, spacing: spacing, measured: run.advanceWidth) {
+                        piece,
+                        font,
+                        runOffset,
+                        _ in
+                        textRuns.append(
+                            TextDecoration.Run(
+                                text: piece,
+                                font: font,
+                                origin: CGPoint(x: paintX + runOffset + offset.x, y: baseline + offset.y),
+                                spacing: spacing
+                            )
+                        )
+                    }
+                }
                 func strokes(aboveText: Bool) -> [SolidDecorations.Strokes] {
                     decorations.map { decoration in
                         let id = ObjectIdentifier(decoration.origin)
                         let line = decoration.reference === decoration.origin ? positions[id] : nil
-                        let commands = decoration.commands(
+                        let built = decoration.commands(
                             aboveText: aboveText,
                             from: decorated.left,
                             to: decorated.right,
                             baseline: offset.y + (line.map { $0.group.offset + $0.baseline } ?? rootBaseline),
-                            span: decorationSpans[id] ?? (decorated.left, decorated.right)
+                            span: decorationSpans[id] ?? (decorated.left, decorated.right),
+                            runs: aboveText ? [] : textRuns
                         )
-                        return (decoration, commands)
+                        return (decoration, built.commands, built.skipped)
                     }
                 }
                 var decorationStart = shadowStart
