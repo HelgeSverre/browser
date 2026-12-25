@@ -539,7 +539,7 @@ extension Engine {
                     addText(item, context: context, before: children[(index + 1)...])
                     if item.isMarkerPart, item.node.data.last == " " { collapsingSpace = true }
                 } else if item.node.tag == "br" {
-                    output.forceBreak(in: context)
+                    output.forceBreak(in: context, clear: clearMode(of: item))
                     collapsingSpace = true
                 } else {
                     let breakBefore = output.allowsBreak(before: nil, in: context)
@@ -1274,7 +1274,7 @@ private struct InlineLineAccumulator {
     }
 
     /// Break the line after the content of `context`. An empty line has cloned edges.
-    mutating func forceBreak(in context: InlineContext?) {
+    mutating func forceBreak(in context: InlineContext?, clear: Engine.ClearMode = .none) {
         followsWordBreak = false
         // A collapsed space without room has ended the line that this break
         // belongs to (CSS Text §4.1.2). Boxes opened since then stay open.
@@ -1289,10 +1289,17 @@ private struct InlineLineAccumulator {
                 flush(.forced)
             }
             items = edges
-            return
+        } else {
+            if items.isEmpty { openClones(in: context) }
+            flush(.forced)
         }
-        if items.isEmpty { openClones(in: context) }
-        flush(.forced)
+        if clear != .none, let floats {
+            let cleared = floats.cleared(cursor, by: clear)
+            if cleared > cursor {
+                cursor = cleared
+                updateSpan()
+            }
+        }
     }
 
     private mutating func openClones(in context: InlineContext?) {
