@@ -479,6 +479,89 @@ extension Engine {
         ) { item, sizing in
             sizing == .auto ? rowMinimum(of: item, hasContentMinimum: false) : measureItemHeight(item)
         }
+        // CSS Grid 2 §11.6: compute per-row first/last baseline groups and grow intrinsic rows
+        // to accommodate max ascent + max descent before final row distribution and placement.
+        struct RowBaselineGroup {
+            var firstAscent = 0.0
+            var firstDescent = 0.0
+            var lastAscent = 0.0
+            var lastDescent = 0.0
+            var hasFirst = false
+            var hasLast = false
+        }
+        var rowBaselines = [RowBaselineGroup](repeating: RowBaselineGroup(), count: rowCount)
+        for (index, item) in items.enumerated() {
+            let range = placements[index].rows.clamped(to: rows.indices)
+            guard range.count == 1 else { continue }
+            let autoTop = item["margin-top"] == "auto"
+            let autoBottom = item["margin-bottom"] == "auto"
+            guard !autoTop, !autoBottom else { continue }
+            let position = BoxAlignment(gridSelf(item, axis: .row, container: box)).position
+            let isFirst = position == "baseline" || position == "first baseline"
+            let isLast = position == "last baseline"
+            guard isFirst || isLast else { continue }
+            let row = range.lowerBound
+            if !measuredItems[index] {
+                let cellWidth = trackSpan(
+                    columnSizes,
+                    range: placements[index].columns,
+                    gap: columnOrigin.gap
+                )
+                let horizontal = gridSelf(item, axis: .column, container: box)
+                let autoLeft = item["margin-left"] == "auto"
+                let autoRight = item["margin-right"] == "auto"
+                let stretchesX = horizontal == "stretch" && !autoLeft && !autoRight
+                layout(
+                    item,
+                    width: cellWidth,
+                    height: rowSizes[row],
+                    stretch: (stretchesX, false),
+                    fitContentWidth: !stretchesX,
+                    forcedWidth: (autoLeft || autoRight)
+                        ? nil
+                        : gridFilledWidth(
+                            of: item,
+                            in: cellWidth,
+                            height: rowSizes[row],
+                            container: box
+                        )
+                )
+                measuredItems[index] = true
+            }
+            if isFirst {
+                let baseline = item.firstBaseline ?? Double(item.frame.height)
+                rowBaselines[row].firstAscent = max(
+                    rowBaselines[row].firstAscent,
+                    item.margin.top + baseline
+                )
+                rowBaselines[row].firstDescent = max(
+                    rowBaselines[row].firstDescent,
+                    Double(item.frame.height) - baseline + item.margin.bottom
+                )
+                rowBaselines[row].hasFirst = true
+            } else {
+                let baseline = item.lastBaseline ?? Double(item.frame.height)
+                rowBaselines[row].lastAscent = max(
+                    rowBaselines[row].lastAscent,
+                    item.margin.top + baseline
+                )
+                rowBaselines[row].lastDescent = max(
+                    rowBaselines[row].lastDescent,
+                    Double(item.frame.height) - baseline + item.margin.bottom
+                )
+                rowBaselines[row].hasLast = true
+            }
+        }
+        for row in 0..<rowCount where rows[row].hasIntrinsicMinimum {
+            let group = rowBaselines[row]
+            if group.hasFirst {
+                rowSizes[row] = max(rowSizes[row], group.firstAscent + group.firstDescent)
+            }
+            if group.hasLast {
+                rowSizes[row] = max(rowSizes[row], group.lastAscent + group.lastDescent)
+            }
+        }
+
         gridGrowRows(
             &rowSizes,
             tracks: rows,
@@ -576,16 +659,55 @@ extension Engine {
                     available: cellWidth - resolvedMargin.horizontal,
                     used: Double(item.frame.width)
                 )
-            let offsetY =
-                (autoTop || autoBottom)
-                ? 0
-                : gridAlignOffset(
+            let verticalPosition = BoxAlignment(vertical).position
+            let isFirstBaseline =
+                !autoTop && !autoBottom && placement.rows.count == 1
+                && (verticalPosition == "baseline" || verticalPosition == "first baseline")
+                && rowBaselines[placement.rows.lowerBound].hasFirst
+            let isLastBaseline =
+                !autoTop && !autoBottom && placement.rows.count == 1
+                && verticalPosition == "last baseline"
+                && rowBaselines[placement.rows.lowerBound].hasLast
+            let offsetY: Double
+            if autoTop || autoBottom {
+                offsetY = 0
+            } else if isFirstBaseline {
+                let baseline = item.firstBaseline ?? Double(item.frame.height)
+                offsetY =
+                    rowBaselines[placement.rows.lowerBound].firstAscent - resolvedMargin.top - baseline
+            } else if isLastBaseline {
+                let baseline = item.lastBaseline ?? Double(item.frame.height)
+                offsetY =
+                    cellHeight - resolvedMargin.top
+                    - rowBaselines[placement.rows.lowerBound].lastDescent - baseline
+            } else {
+                offsetY = gridAlignOffset(
                     vertical,
                     available: cellHeight - resolvedMargin.vertical,
                     used: Double(item.frame.height)
                 )
+            }
             item.frame.origin.x = CGFloat(x + offsetX + resolvedMargin.left)
             item.frame.origin.y = CGFloat(y + offsetY + resolvedMargin.top)
+        }
+        if rowCount > 0, let firstItem = items.first {
+            let firstContentBaseline =
+                rowBaselines[0].hasFirst
+                ? rowOrigin.start + rowStarts[0] + rowBaselines[0].firstAscent
+                : Double(firstItem.frame.minY) + (firstItem.firstBaseline ?? Double(firstItem.frame.height))
+            box.firstGridBaseline = box.border.top + box.padding.top + firstContentBaseline
+        } else {
+            box.firstGridBaseline = nil
+        }
+        if rowCount > 0, let lastItem = items.last {
+            let lastRow = rowCount - 1
+            let lastContentBaseline =
+                rowBaselines[lastRow].hasLast
+                ? rowOrigin.start + rowStarts[lastRow] + rowSizes[lastRow] - rowBaselines[lastRow].lastDescent
+                : Double(lastItem.frame.minY) + (lastItem.lastBaseline ?? Double(lastItem.frame.height))
+            box.lastGridBaseline = box.border.top + box.padding.top + lastContentBaseline
+        } else {
+            box.lastGridBaseline = nil
         }
         box.resolvedGridColumns = serializeGridTracks(columnSizes, axis: columnAxis)
         box.resolvedGridRows = serializeGridTracks(rowSizes, axis: rowAxis)
@@ -1808,7 +1930,7 @@ extension Engine {
         if alignment.isSafe, free < 0 { return 0 }
         switch alignment.position {
         case "center": return free / 2
-        case "end", "self-end", "flex-end", "right", "bottom": return free
+        case "end", "self-end", "flex-end", "right", "bottom", "last baseline": return free
         default: return 0
         }
     }

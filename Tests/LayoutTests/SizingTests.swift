@@ -1062,4 +1062,56 @@ import Testing
         // Stretched block flex item recomputes flowOffsetY instead of reusing unaligned layout.
         #expect(try frame("stretched").minY - frame("item").minY == 40)
     }
+
+    @Test func fieldSizingContentAdaptsInputTextareaAndSelectControls() throws {
+        let document = HTMLParser.parse(
+            """
+            <!doctype html>
+            <body>
+              <input id="in-fixed" type="text" value="hi">
+              <input id="in-short" type="text" value="hi">
+              <input id="in-long" type="text" value="a much longer sample value">
+              <input id="in-ph" type="text" placeholder="hint text">
+              <input id="in-empty" type="text">
+              <textarea id="ta-fixed">one</textarea>
+              <textarea id="ta-single">one</textarea>
+              <textarea id="ta-multi">one\ntwo\nthree</textarea>
+              <textarea id="ta-wrap">alpha beta gamma delta epsilon</textarea>
+              <select id="sel-fixed"><option selected>hi</option><option>a much wider option label</option></select>
+              <select id="sel-short"><option selected>hi</option><option>a much wider option label</option></select>
+              <select id="sel-long"><option>hi</option><option selected>a much wider option label</option></select>
+            </body>
+            """
+        )
+        let css = """
+            body { margin: 0; font: 12px Menlo, monospace; }
+            input, textarea, select { display: block; border: 0; padding: 0; font: 12px/16px Menlo, monospace; }
+            #in-fixed, #ta-fixed, #sel-fixed { field-sizing: fixed; }
+            #in-short, #in-long, #in-ph, #in-empty, #ta-single, #ta-multi, #ta-wrap, #sel-short, #sel-long {
+              field-sizing: content;
+            }
+            #ta-wrap { max-width: 80px; }
+            """
+        let result = LayoutEngine.render(document, css: css, viewport: CGSize(width: 400, height: 400))
+        func size(_ id: String) throws -> CGSize {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            return try #require(result.frames[ObjectIdentifier(node)]?.size)
+        }
+
+        // Input width tracks value/placeholder; empty shrinks below fixed default.
+        #expect(try size("in-short").width < size("in-fixed").width)
+        #expect(try size("in-long").width > size("in-short").width)
+        #expect(try size("in-ph").width > size("in-empty").width)
+        #expect(try size("in-empty").width == 0)
+
+        // Textarea tracks explicit newlines and wrapped lines under max-width.
+        #expect(try size("ta-single").height < size("ta-fixed").height)
+        #expect(try size("ta-multi").height == size("ta-single").height * 3)
+        #expect(try size("ta-wrap").width == 80)
+        #expect(try size("ta-wrap").height > size("ta-single").height)
+
+        // Select dropdown tracks the selected option instead of the widest option.
+        #expect(try size("sel-short").width < size("sel-fixed").width)
+        #expect(try size("sel-long").width > size("sel-short").width)
+    }
 }

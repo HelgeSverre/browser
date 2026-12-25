@@ -738,6 +738,16 @@ public final class LayoutEngine {
     }
 }
 
+struct FieldsetLegendLayout {
+    /// Distance the fieldset's painted border and background top edge shifts down
+    /// so the rendered legend straddles the top border midline.
+    let borderTopInset: Double
+    /// Horizontal span of the rendered legend border box relative to the fieldset border box.
+    let notchMinX: Double
+    let notchMaxX: Double
+    let borderTopWidth: Double
+}
+
 extension Box {
     var used: CSSUsedBox {
         var used = CSSUsedBox()
@@ -875,7 +885,7 @@ final class Box {
     var outerCounters: CounterScopes?
     /// Set on the box of a `::marker`.
     var markerContent: MarkerContent?
-    var markerImage: (image: CGImage, color: Color)?
+    var markerImage: (image: CGImage, color: Color, shape: MarkerShape, pixels: Int, isRTL: Bool)?
     /// The box of a `::marker` or its text.
     var isMarkerPart = false
     var isOutsideMarker = false
@@ -1008,12 +1018,16 @@ final class Box {
     /// Retain subpixel wheel input between events without shifting painted content.
     var wheelOffset = CGPoint.zero
     var textGeometry: TextControlGeometry?
-    /// First baseline exported by a flex formatting context for inline layout.
+    /// First and last baselines exported by flex and grid formatting contexts.
     var firstFlexBaseline: Double?
+    var lastFlexBaseline: Double?
+    var firstGridBaseline: Double?
+    var lastGridBaseline: Double?
     var margin = Edges(), padding = Edges(), border = Edges()
     var preparedState: (width: Double, scale: Double, generation: UInt64)?
     var lines: [DrawCommand] = []
     var columnRules: [ColumnRuleSegment] = []
+    var legendLayout: FieldsetLegendLayout?
     var columnFragments: [ColumnFragmentSlice]?
     var ellipsized: EllipsizedContent?
     /// Opaque underlines and strikethroughs, which `lines` holds among other fills.
@@ -1028,11 +1042,24 @@ final class Box {
     /// Offset from the top border edge to the first baseline of this formatting context.
     var firstBaseline: Double? {
         if let firstFlexBaseline { return firstFlexBaseline }
+        if let firstGridBaseline { return firstGridBaseline }
         if let textControlBaseline { return textControlBaseline }
         let top = border.top + padding.top + flowOffsetY
         if let baseline = textBaseline() { return top + baseline }
         for child in children where !child.outOfFlow {
             if let baseline = child.firstBaseline { return top + child.frame.minY + baseline }
+        }
+        return nil
+    }
+    /// Offset from the top border edge to the last baseline of this formatting context.
+    var lastBaseline: Double? {
+        if let lastFlexBaseline { return lastFlexBaseline }
+        if let lastGridBaseline { return lastGridBaseline }
+        if let textControlBaseline { return textControlBaseline }
+        let top = border.top + padding.top + flowOffsetY
+        if let baseline = textBaseline(last: true) { return top + baseline }
+        for child in children.reversed() where !child.outOfFlow {
+            if let baseline = child.lastBaseline { return top + child.frame.minY + baseline }
         }
         return nil
     }
@@ -1868,6 +1895,7 @@ final class Engine {
         box.ellipsized = nil
         box.columnRules.removeAll(keepingCapacity: true)
         box.columnFragments = nil
+        box.legendLayout = nil
         box.lines.removeAll(keepingCapacity: true)
         box.textStrokes.removeAll(keepingCapacity: true)
         box.textSources.removeAll(keepingCapacity: true)
@@ -2662,9 +2690,9 @@ final class Engine {
         } else if box.containment != .none {
             preferred = emptyWidth(of: box)
         } else if let control = box.select {
-            preferred = control.widestLabel
+            preferred = box.usesContentFieldSizing ? control.selectedLabelWidth : control.widestLabel
         } else if box.usesTextControl {
-            preferred = box.textControlWidth
+            preferred = box.usesContentFieldSizing ? box.textControlContentWidth() : box.textControlWidth
         } else if let size = box.nativeControlSize {
             preferred = size.width
         } else if let width = box.widthFromRatio(filling: 0, height: height) {
@@ -2974,6 +3002,7 @@ final class Engine {
         box.ellipsized = nil
         box.columnRules.removeAll(keepingCapacity: true)
         box.columnFragments = nil
+        box.legendLayout = nil
         box.firstLineBaseline = nil
         box.lines.removeAll(keepingCapacity: true)
         box.textStrokes.removeAll(keepingCapacity: true)
@@ -3106,7 +3135,8 @@ final class Engine {
         } else if let size = box.nativeControlSize {
             natural = size.height
         } else if box.usesTextControl {
-            natural = box.textControlHeight
+            natural =
+                box.usesContentFieldSizing ? box.textControlContentHeight(width: w) : box.textControlHeight
         } else if box.select != nil, box.node.isListBox {
             natural = box.layoutListBox(width: w)
         } else if box.isGrid {

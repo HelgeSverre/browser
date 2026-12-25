@@ -1,5 +1,18 @@
 /* Form controls. */
 
+fieldset {
+    display: block;
+    margin-inline: 2px;
+    border: 2px groove #c0c0c0;
+    padding: 0.35em 0.75em 0.625em;
+    min-inline-size: min-content;
+}
+
+legend {
+    display: block;
+    padding-inline: 2px;
+}
+
 input[type=hidden i] {
     display: none !important;
 }

@@ -1305,4 +1305,20 @@ struct DeclarationTests {
         let invalidStyle = sheet.style(for: Node(tag: "img", attributes: ["class": "invalid"]))
         #expect(invalidStyle["image-orientation"] == nil)
     }
+
+    @Test func fieldSizingValidatesAndDefaultsToFixed() {
+        #expect(StyleSheet.propertyValue("fixed", for: "field-sizing") == "fixed")
+        #expect(StyleSheet.propertyValue("content", for: "field-sizing") == "content")
+        #expect(StyleSheet.propertyValue("CONTENT", for: "field-sizing") == "content")
+        #expect(StyleSheet.propertyValue("auto", for: "field-sizing") == nil)
+        #expect(StyleSheet.supports("field-sizing: content"))
+        #expect(!StyleSheet.supports("field-sizing: auto"))
+        let resolved = CSSResolvedStyle(
+            style: [:],
+            viewport: CGSize(width: 320, height: 240),
+            rootFontSize: { 16 },
+            box: nil
+        )
+        #expect(resolved.value(for: "field-sizing") == "fixed")
+    }
 }
