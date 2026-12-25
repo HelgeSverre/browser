@@ -336,16 +336,19 @@ struct SVGBounds {
         let cssRotate = style["rotate"]
         let cssScale = style["scale"]
         let cssOrigin = style["transform-origin"]
+        let boxKind = style["transform-box"]?.lowercased()
+        let shiftsOrigin = boxKind == "fill-box" || boxKind == "content-box" || boxKind == "stroke-box"
         let hasCSSTransform =
             cssTransform != nil
             || (cssTranslate.map { !$0.isEmpty && $0 != "none" } ?? false)
             || (cssRotate.map { !$0.isEmpty && $0 != "none" } ?? false)
             || (cssScale.map { !$0.isEmpty && $0 != "none" } ?? false)
-        guard hasCSSTransform || cssOrigin != nil else { return SVGImage.transform(of: node) }
+        guard hasCSSTransform || cssOrigin != nil || (shiftsOrigin && node["transform"] != nil) else {
+            return SVGImage.transform(of: node)
+        }
 
         let cssLengths = lengths(style)
         let viewportSize = viewport ?? nearestViewport(from: node.parent)?.contentSize ?? rootSize
-        let boxKind = style["transform-box"]?.lowercased()
         var cachedRefBox: CGRect?
         func referenceBox() -> CGRect {
             if let cachedRefBox { return cachedRefBox }
@@ -425,7 +428,7 @@ struct SVGBounds {
             let tokens = Array(splitWhitespace(cssOrigin).prefix(2))
             let local = CSSPosition(tokens)?.resolve(in: refBox.size, lengths: cssLengths) ?? .zero
             origin = CGPoint(x: refBox.minX + local.x, y: refBox.minY + local.y)
-        } else if boxKind == "fill-box" || boxKind == "content-box" || boxKind == "stroke-box" {
+        } else if shiftsOrigin {
             origin = referenceBox().origin
         } else {
             return affine

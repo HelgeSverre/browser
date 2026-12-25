@@ -607,7 +607,8 @@ struct SVGPaintingTests {
         // About (50,50): (50..70, 0..10) -> (90..100, 50..70).
         #expect(viewBoxCenter.ink == CGRect(x: 90, y: 50, width: 10, height: 20))
 
-        // fill-box + default origin (0 0) rotates about the rect's own top-left (40, 20).
+        // fill-box + default origin (0 0) rotates about the rect's own top-left (40, 20),
+        // whether set via CSS transform or the SVG transform attribute.
         let fillBoxDefault = try raster(
             "<rect x='40' y='20' width='20' height='10' fill='red'/>",
             size: size,
@@ -615,6 +616,13 @@ struct SVGPaintingTests {
         )
         // About (40,20): (40..60, 20..30) -> (30..40, 20..40).
         #expect(fillBoxDefault.ink == CGRect(x: 30, y: 20, width: 10, height: 20))
+
+        let fillBoxAttribute = try raster(
+            "<rect x='40' y='20' width='20' height='10' transform='rotate(90)' fill='red'/>",
+            size: size,
+            css: "rect { transform-box: fill-box; }"
+        )
+        #expect(fillBoxAttribute.ink == CGRect(x: 30, y: 20, width: 10, height: 20))
 
         // fill-box + 50% 50% rotates about the rect's own center (50, 30).
         let fillBoxCenter = try raster(
