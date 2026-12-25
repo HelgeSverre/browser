@@ -216,15 +216,61 @@ extension Gradient {
         guard let open = layer.firstIndex(of: "("), layer.last == ")", size.width > 0, size.height > 0 else {
             return nil
         }
+        let name = layer[..<open].lowercased()
         var parts = splitTopLevel(String(layer[layer.index(after: open)...].dropLast()), separator: ",")
+        let pattern = size == geometry.bounds.size ? nil : geometry.pattern
+        if name == "-webkit-gradient" {
+            guard
+                let legacy = Self.initWebKitGradient(parts, box: box, size: size, pattern: pattern)
+            else { return nil }
+            self = legacy
+            return
+        }
         var origin = SIMD2<Double>(size.width / 2, size.height / 2)
         var direction: SIMD2<Double>?
         let extent: Double
         var aspectRatio = 1.0
         var isDegenerateRadial = false
-        if layer.contains("radial-gradient(") {
+        switch name {
+        case "radial-gradient", "repeating-radial-gradient",
+            "-webkit-radial-gradient", "-webkit-repeating-radial-gradient":
+            let isLegacy = name.hasPrefix("-webkit-")
             var header: [String] = []
-            if let first = parts.first {
+            if isLegacy {
+                if let first = parts.first {
+                    let words = splitWhitespace(first)
+                    if let start = words.first, parseColorStop(start, currentColor: box.color) == nil,
+                        words.allSatisfy({
+                            ["left", "right", "top", "bottom", "center"].contains($0)
+                                || box.length($0, size.width) != nil
+                        })
+                    {
+                        let point = box.position(words, in: size)
+                        origin = SIMD2(point.x, point.y)
+                        parts.removeFirst()
+                    }
+                }
+                if let next = parts.first {
+                    let words = splitWhitespace(next)
+                    if let start = words.first, parseColorStop(start, currentColor: box.color) == nil,
+                        words.allSatisfy({
+                            [
+                                "circle", "ellipse", "contain", "cover",
+                                "closest-side", "closest-corner", "farthest-side", "farthest-corner",
+                            ].contains($0) || box.length($0, size.width) != nil
+                        })
+                    {
+                        header = words.map {
+                            switch $0 {
+                            case "contain": "closest-side"
+                            case "cover": "farthest-corner"
+                            default: $0
+                            }
+                        }
+                        parts.removeFirst()
+                    }
+                }
+            } else if let first = parts.first {
                 let words = splitWhitespace(first)
                 if let start = words.first,
                     [
@@ -237,7 +283,7 @@ extension Gradient {
                     parts.removeFirst()
                 }
             }
-            if let at = header.firstIndex(of: "at") {
+            if !isLegacy, let at = header.firstIndex(of: "at") {
                 let point = box.position(Array(header[(at + 1)...]), in: size)
                 origin = SIMD2(point.x, point.y)
                 header.removeSubrange(at...)
@@ -279,9 +325,30 @@ extension Gradient {
                 aspectRatio = x > 0 && y > 0 ? x / y : 1
                 isDegenerateRadial = x == 0 || y == 0
             }
-        } else if layer.contains("linear-gradient(") {
+        case "linear-gradient", "repeating-linear-gradient",
+            "-webkit-linear-gradient", "-webkit-repeating-linear-gradient":
+            let isLegacy = name.hasPrefix("-webkit-")
             var axis = SIMD2<Double>(0, 1)
-            if let head = parts.first, let degrees = cssAngle(head) {
+            if isLegacy {
+                if let head = parts.first, let degrees = cssAngle(head) {
+                    // Legacy `-webkit-linear-gradient`: 0deg = East/right, counterclockwise.
+                    let angle = degrees * .pi / 180
+                    axis = SIMD2(cos(angle), -sin(angle))
+                    parts.removeFirst()
+                } else if let head = parts.first {
+                    let words = splitWhitespace(head)
+                    if !words.isEmpty,
+                        words.allSatisfy({ ["left", "right", "top", "bottom"].contains($0) })
+                    {
+                        // Legacy side keywords name the starting edge/corner.
+                        let x: Double = words.contains("left") ? 1 : words.contains("right") ? -1 : 0
+                        let y: Double = words.contains("top") ? 1 : words.contains("bottom") ? -1 : 0
+                        guard x != 0 || y != 0 else { return nil }
+                        axis = simd_normalize(SIMD2(x * size.height, y * size.width))
+                        parts.removeFirst()
+                    }
+                }
+            } else if let head = parts.first, let degrees = cssAngle(head) {
                 let angle = degrees * .pi / 180
                 axis = SIMD2(sin(angle), -cos(angle))
                 parts.removeFirst()
@@ -295,7 +362,7 @@ extension Gradient {
             extent = abs(axis.x * size.width) + abs(axis.y * size.height)
             origin -= axis * (extent / 2)
             direction = axis
-        } else {
+        default:
             return nil
         }
 
@@ -322,8 +389,7 @@ extension Gradient {
         }
         guard !raw.isEmpty, hints[raw.count - 1] == nil else { return nil }
 
-        let pattern = size == geometry.bounds.size ? nil : geometry.pattern
-        let isRepeating = layer.hasPrefix("repeating-")
+        let isRepeating = name.hasPrefix("repeating-") || name.hasPrefix("-webkit-repeating-")
 
         // Single-stop gradient fills solidly with that stop's color (CSS Images 4 §3.4.3).
         if raw.count == 1 {
@@ -403,6 +469,140 @@ extension Gradient {
             aspectRatio: aspectRatio,
             pattern: pattern
         )
+    }
+
+    /// Parses legacy `-webkit-gradient(linear|radial, p1, p2 [, r1, r2]?, from()/to()/color-stop())`.
+    private static func initWebKitGradient(
+        _ parts: [String],
+        box: Box,
+        size: CGSize,
+        pattern: TilePattern?
+    ) -> Gradient? {
+        guard let kind = parts.first?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        func coordinate(_ token: String, axisSize: Double, isVertical: Bool) -> Double? {
+            switch token {
+            case "left" where !isVertical: return 0
+            case "right" where !isVertical: return axisSize
+            case "top" where isVertical: return 0
+            case "bottom" where isVertical: return axisSize
+            case "center": return axisSize / 2
+            default:
+                if let value = Double(token), value.isFinite { return value }
+                return box.lengths.resolve(token, basis: axisSize)
+            }
+        }
+        func point(_ text: String) -> SIMD2<Double>? {
+            let tokens = splitWhitespace(text)
+            guard tokens.count == 2,
+                let x = coordinate(tokens[0], axisSize: size.width, isVertical: false),
+                let y = coordinate(tokens[1], axisSize: size.height, isVertical: true)
+            else { return nil }
+            return SIMD2(x, y)
+        }
+        func radius(_ text: String) -> Double? {
+            let token = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let value = Double(token), value.isFinite, value >= 0 { return value }
+            guard let resolved = box.lengths.resolve(token, basis: 0), resolved >= 0 else { return nil }
+            return resolved
+        }
+        func parseStops(_ slice: ArraySlice<String>) -> [(offset: Double, color: Color)]? {
+            var parsed: [(offset: Double, index: Int, color: Color)] = []
+            for (index, raw) in slice.enumerated() {
+                let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let open = text.firstIndex(of: "("), text.last == ")" else { return nil }
+                let fn = text[..<open].lowercased()
+                let body = String(text[text.index(after: open)..<text.index(before: text.endIndex)])
+                switch fn {
+                case "from":
+                    guard let stop = parseColorStop(body, currentColor: box.color) else { return nil }
+                    parsed.append((0, index, stop.color.premultiplied))
+                case "to":
+                    guard let stop = parseColorStop(body, currentColor: box.color) else { return nil }
+                    parsed.append((1, index, stop.color.premultiplied))
+                case "color-stop":
+                    let args = splitTopLevel(body, separator: ",")
+                    guard args.count == 2 else { return nil }
+                    let offsetText = args[0].trimmingCharacters(in: .whitespacesAndNewlines)
+                    let fraction: Double
+                    if offsetText.hasSuffix("%"), let pct = Double(offsetText.dropLast()), pct.isFinite {
+                        fraction = pct / 100
+                    } else if let value = Double(offsetText), value.isFinite {
+                        fraction = value
+                    } else {
+                        return nil
+                    }
+                    guard let stop = parseColorStop(args[1], currentColor: box.color) else { return nil }
+                    parsed.append((min(1, max(0, fraction)), index, stop.color.premultiplied))
+                default:
+                    return nil
+                }
+            }
+            guard !parsed.isEmpty else { return nil }
+            parsed.sort { $0.offset != $1.offset ? $0.offset < $1.offset : $0.index < $1.index }
+            return parsed.map { ($0.offset, $0.color) }
+        }
+
+        switch kind {
+        case "linear":
+            guard parts.count >= 4,
+                let p1 = point(parts[1]),
+                let p2 = point(parts[2]),
+                let rawStops = parseStops(parts[3...])
+            else { return nil }
+            let delta = p2 - p1
+            let length = simd_length(delta)
+            if rawStops.count == 1 || length == 0 {
+                let solid = rawStops.last!.color
+                return Gradient(
+                    origin: p1,
+                    direction: SIMD2(0, 1),
+                    repeating: false,
+                    stops: [(0, solid), (1, solid)],
+                    aspectRatio: 1,
+                    pattern: pattern
+                )
+            }
+            let stops = rawStops.map { ($0.offset * length, $0.color) }
+            return Gradient(
+                origin: p1,
+                direction: delta / length,
+                repeating: false,
+                stops: stops,
+                aspectRatio: 1,
+                pattern: pattern
+            )
+        case "radial":
+            guard parts.count >= 6,
+                point(parts[1]) != nil,
+                let r1 = radius(parts[2]),
+                let c2 = point(parts[3]),
+                let r2 = radius(parts[4]),
+                let rawStops = parseStops(parts[5...])
+            else { return nil }
+            if rawStops.count == 1 || (r1 == 0 && r2 == 0) {
+                let solid = rawStops.last!.color
+                return Gradient(
+                    origin: c2,
+                    direction: nil,
+                    repeating: false,
+                    stops: [(0, solid), (1, solid)],
+                    aspectRatio: 1,
+                    pattern: pattern
+                )
+            }
+            var stops = rawStops.map { (r1 + $0.offset * (r2 - r1), $0.color) }
+            if r1 > r2 { stops.reverse() }
+            return Gradient(
+                origin: c2,
+                direction: nil,
+                repeating: false,
+                stops: stops,
+                aspectRatio: 1,
+                pattern: pattern
+            )
+        default:
+            return nil
+        }
     }
 
     /// Carries forward missing (`none`) channels from the neighbor stop before premultiplying

@@ -231,7 +231,8 @@ enum CSSMathReduction {
         case "repeat": return index == 0 ? .integer(from: 1) : .lengthPercentage
         case "translate", "translatex", "translatey", "minmax", "fit-content",
             "inset", "circle", "ellipse", "polygon", "xywh", "rect",
-            "radial-gradient", "repeating-radial-gradient":
+            "radial-gradient", "repeating-radial-gradient",
+            "-webkit-radial-gradient", "-webkit-repeating-radial-gradient":
             return .lengthPercentage
         case "translate3d": return index == 2 ? .length : .lengthPercentage
         case "translatez", "perspective", "blur", "drop-shadow": return .length
@@ -245,7 +246,8 @@ enum CSSMathReduction {
             return .amount
         case "steps": return .integer(from: 1)
         case "linear": return Slot(types: [.number, .percentage])
-        case "linear-gradient", "repeating-linear-gradient":
+        case "linear-gradient", "repeating-linear-gradient",
+            "-webkit-linear-gradient", "-webkit-repeating-linear-gradient":
             return index == 0 ? Slot(types: [.angle, .lengthPercentage]) : .lengthPercentage
         case "conic-gradient", "repeating-conic-gradient":
             return Slot(types: index == 0 ? [.angle, .lengthPercentage] : [.angle, .percentage])
