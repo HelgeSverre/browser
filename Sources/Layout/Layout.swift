@@ -2385,7 +2385,7 @@ final class Engine {
             "word-spacing", "line-height", "white-space-collapse", "text-wrap-mode", "text-wrap-style",
             "text-transform", "text-shadow",
             "-webkit-text-fill-color", "overflow-wrap", "word-break", "line-break", "hyphens",
-            "hyphenate-character",
+            "hyphenate-character", "hyphenate-limit-chars",
             "cursor", "pointer-events", "visibility",
         ] + CSSFontProperties.details
 

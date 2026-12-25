@@ -668,7 +668,7 @@ extension CSSResolvedStyle {
             table-layout text-decoration-skip-ink text-decoration-thickness text-rendering
             text-underline-offset text-underline-position text-wrap-style top touch-action user-select
             width will-change z-index background-size font-kerning font-optical-sizing
-            hyphenate-character
+            hyphenate-character hyphenate-limit-chars
             """
         )
         add(

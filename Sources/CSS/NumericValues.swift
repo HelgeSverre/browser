@@ -253,6 +253,8 @@ enum CSSPropertyValue {
             return keyword(input, in: ["auto", "loose", "normal", "strict", "anywhere"])
         case "hyphens":
             return keyword(input, in: ["none", "manual", "auto"])
+        case "hyphenate-limit-chars":
+            return normalizedHyphenateLimitChars(input)
         case "hyphenate-character":
             if input.asciiLowercased == "auto" { return "auto" }
             guard let quote = input.first, quote == "\"" || quote == "'",
@@ -441,6 +443,7 @@ enum CSSPropertyValue {
     /// The properties that break, align or decorate lines, whose readers expect the canonical spelling.
     static let lineProperties: Set<String> = [
         "overflow-wrap", "word-break", "line-break", "hyphens", "hyphenate-character",
+        "hyphenate-limit-chars",
         "text-decoration-line", "text-decoration-style", "text-decoration-thickness", "text-align",
         "text-align-last", "text-justify", "text-indent", "text-transform",
         "-webkit-line-clamp", "-webkit-box-orient", "-webkit-box-pack", "-webkit-box-align",
@@ -482,6 +485,30 @@ enum CSSPropertyValue {
     private static func normalizedInteger(_ input: String) -> String? {
         guard isASCIIInteger(input), let number = cssNumber(input) else { return nil }
         return serialize(number)
+    }
+
+    /// CSS Text 4 §5.3: `auto | [ auto | <integer [1,∞]> ]{1,3}`.
+    private static func normalizedHyphenateLimitChars(_ input: String) -> String? {
+        let tokens = splitWhitespace(input)
+        guard !tokens.isEmpty, tokens.count <= 3 else { return nil }
+        var normalized: [String] = []
+        normalized.reserveCapacity(tokens.count)
+        for token in tokens {
+            if token.asciiLowercased == "auto" {
+                normalized.append("auto")
+            } else if isASCIIInteger(token), let value = cssNumber(token), value >= 1 {
+                normalized.append(serialize(value))
+            } else {
+                return nil
+            }
+        }
+        if normalized.count == 3, normalized[2] == normalized[1] {
+            normalized.removeLast()
+        }
+        if normalized.count == 2, normalized[1] == "auto" {
+            normalized.removeLast()
+        }
+        return normalized.joined(separator: " ")
     }
 
     private static let mathFunctionNames = CSSMathReduction.mathFunctions.union(["env"])
