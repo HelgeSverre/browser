@@ -543,6 +543,10 @@ public final class Page {
         interaction.requestCloseDialog = { [weak self] dialog in
             try self?.requestCloseDialog(dialog)
         }
+        interaction.dialogContains = { [weak self] dialog, point in
+            guard let rects = self?.clientGeometry?.box(for: dialog)?.rects else { return true }
+            return rects.contains { $0.contains(point) }
+        }
         document.performDialogCommand = { [weak self] dialog, command, button in
             self?.performDialogCommand(command, on: dialog, button: button)
         }
@@ -2660,7 +2664,11 @@ public final class Page {
                 } else if input != nil || arrival != nil || preload != nil {
                     try runDirectTask()
                 } else {
-                    try bridge.runNextTask(session: session) { node, result in
+                    try bridge.runNextTask(session: session) { node, delivery in
+                        guard case .resource(let result) = delivery else {
+                            try executeInsertedScript(node, delivery: delivery, using: bridge)
+                            return
+                        }
                         if node.tag == "link" {
                             try finishStyleSheet(node, result: result, using: bridge)
                         } else if node.tag == "img" {
@@ -2670,7 +2678,7 @@ public final class Page {
                                 needsLayout: &imagesNeedLayout
                             )
                         } else {
-                            try executeInsertedScript(node, result: result, using: bridge)
+                            try executeInsertedScript(node, delivery: delivery, using: bridge)
                         }
                     }
                 }
@@ -2691,7 +2699,8 @@ public final class Page {
                 imageUpdate = nil
                 imagesNeedLayout = updateImages(resources: resources, policy: framePolicy)
             } else {
-                _ = try loader.deliver(before: nil, now: frameClock()) { node, result in
+                _ = try loader.deliver(before: nil, now: frameClock()) { node, delivery in
+                    guard case .resource(let result) = delivery else { return }
                     refreshedLayout = finishImage(node, result: result, needsLayout: &imagesNeedLayout)
                 }
             }
@@ -3150,17 +3159,33 @@ public final class Page {
 
     private func executeInsertedScript(
         _ node: Node,
-        result: Result<Response, Error>,
+        delivery: DocumentLoader.Delivery,
         using bridge: ScriptBridge
     ) throws {
-        guard let options = bridge.loader.takeScriptOptions(for: node),
+        guard let inserted = bridge.loader.takeInsertedScript(for: node),
             node.nodeDocument === document, scripts === bridge
         else { return }
-        switch result {
-        case .failure(let error):
+        let options = inserted.script.options
+        switch delivery {
+        case .module(let result):
+            try runModule(
+                result,
+                event: moduleEvent(after: result, isExternal: inserted.script.isExternal),
+                at: node,
+                using: bridge
+            )
+        case .resource(.failure(let error)):
             recordScriptLoadFailure(error)
+            if let rejection = error as? ScriptRequestRejection {
+                bridge.reportScriptViolation(
+                    of: inserted.url ?? rejection.url,
+                    at: rejection.url,
+                    options: options,
+                    under: inserted.policy
+                )
+            }
             try node.dispatchEvent(DOMEvent(type: "error"))
-        case .success(let response):
+        case .resource(.success(let response)):
             bridge.runWithCheckpoint(at: node) {
                 performScriptOperation {
                     try bridge.evaluate(
@@ -3177,7 +3202,7 @@ public final class Page {
 
     private func recordScriptLoadFailure(_ error: Error) {
         switch error {
-        case BrowserSessionError.policyRejected, BrowserSessionError.corsRejected:
+        case BrowserSessionError.policyRejected, BrowserSessionError.corsRejected, is ScriptRequestRejection:
             record(.scriptPolicyRejected)
         default: record(.resourceLoadFailure)
         }
@@ -3380,6 +3405,14 @@ public final class Page {
                 recordScriptLoadFailure(error)
                 try await runTask(using: bridge, session: resources.session) {
                     try withInsertionPoint(insertion, of: bridge) {
+                        if let rejection = error as? ScriptRequestRejection {
+                            bridge.reportScriptViolation(
+                                of: URL(string: path) ?? rejection.url,
+                                at: rejection.url,
+                                options: script.options,
+                                under: policy
+                            )
+                        }
                         try node.dispatchEvent(DOMEvent(type: "error"))
                     }
                 }
@@ -3442,37 +3475,60 @@ public final class Page {
         policy: ScriptPolicy,
         resources: inout Resources
     ) async throws {
-        let moduleLoader = bridge.modules
-        var event = script.isExternal ? "load" : nil
-        var entry: String?
+        // Policy stops an inline module during preparation, which fires nothing.
+        if case .inline(let text) = script.source, !policy.allowsInlineScript(text, options: script.options) {
+            record(.scriptPolicyRejected)
+            bridge.reportInlineViolation(
+                of: "script-src-elem",
+                source: text,
+                options: script.options,
+                element: node
+            )
+            return
+        }
+        var result = prepared
         do {
             let identity = try prepared.get()
-            try await moduleLoader.prepareDependencies(
+            try await bridge.modules.prepareDependencies(
                 of: identity,
-                options: script.options,
+                for: script,
                 credentials: credentials,
                 policy: policy,
                 resources: &resources
             )
-            entry = identity
         } catch {
             if error is CancellationError { throw error }
             try Task.checkCancellation()
-            if !recordScriptSyntaxOrBudgetFailure(error) { recordScriptLoadFailure(error) }
-            // A module that cannot be parsed or resolved still counts as loaded. Policy
-            // stops an inline module during preparation, which fires nothing.
-            let isLoaded = error is JSSyntaxDiagnostic || error is JSError
-            if !isLoaded, script.isExternal || (try? prepared.get()) != nil { event = "error" }
+            result = .failure(error)
         }
-        guard entry != nil || event != nil else { return }
+        let event = moduleEvent(after: result, isExternal: script.isExternal)
+        if case .failure = result, event == nil { return }
         try await runTask(using: bridge, session: resources.session) {
-            if let entry {
-                bridge.runWithCheckpoint(at: nil) {
-                    performScriptOperation { try moduleLoader.evaluate(entry) }
-                }
-            }
-            if let event { try node.dispatchEvent(DOMEvent(type: event)) }
+            try runModule(result, event: event, at: node, using: bridge)
         }
+    }
+
+    /// The event that a module script fires. A module that cannot be parsed or resolved still counts as loaded.
+    private func moduleEvent(after result: Result<String, Error>, isExternal: Bool) -> String? {
+        if case .failure(let error) = result {
+            if !recordScriptSyntaxOrBudgetFailure(error) { recordScriptLoadFailure(error) }
+            if !(error is JSSyntaxDiagnostic || error is JSError) { return "error" }
+        }
+        return isExternal ? "load" : nil
+    }
+
+    private func runModule(
+        _ result: Result<String, Error>,
+        event: String?,
+        at node: Node,
+        using bridge: ScriptBridge
+    ) throws {
+        if case .success(let entry) = result {
+            bridge.runWithCheckpoint(at: nil) {
+                performScriptOperation { try bridge.modules.evaluate(entry) }
+            }
+        }
+        if let event { try node.dispatchEvent(DOMEvent(type: event)) }
     }
 
     func runTask(

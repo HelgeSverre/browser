@@ -387,7 +387,8 @@ struct Selector: Sendable {
     }
 
     fileprivate static func components(of source: String) -> [String] {
-        CSSComponentScanner.splitTopLevel(CSSInput.preprocess(source), separator: ",", keepEmptyLast: true)
+        let source = CSSComponentScanner.strippingSelectorComments(CSSInput.preprocess(source)[...])
+        return CSSComponentScanner.splitTopLevel(String(source), separator: ",", keepEmptyLast: true)
     }
 
     static func list(
