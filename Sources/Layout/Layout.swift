@@ -170,14 +170,12 @@ public final class LayoutEngine {
     }
 
     package static func styleSheet(css: String, scriptingEnabled: Bool, viewport: CGSize) -> StyleSheet {
-        let defaults =
-            scriptingEnabled ? userAgentCSS + "\nnoscript { display:none !important }" : userAgentCSS
+        let defaults = scriptingEnabled ? scriptingUserAgentCSS : userAgentCSS
         return StyleSheet(author: css, userAgent: defaults, viewport: viewport)
     }
 
     package static func styleSheet(css: String, scriptingEnabled: Bool, viewportWidth: Double) -> StyleSheet {
-        let defaults =
-            scriptingEnabled ? userAgentCSS + "\nnoscript { display:none !important }" : userAgentCSS
+        let defaults = scriptingEnabled ? scriptingUserAgentCSS : userAgentCSS
         return StyleSheet(author: css, userAgent: defaults, viewportWidth: viewportWidth)
     }
 
@@ -188,8 +186,7 @@ public final class LayoutEngine {
         viewportWidth: Double,
         viewportHeight: Double? = nil
     ) -> StyleSheet {
-        let defaults =
-            scriptingEnabled ? userAgentCSS + "\nnoscript { display:none !important }" : userAgentCSS
+        let defaults = scriptingEnabled ? scriptingUserAgentCSS : userAgentCSS
         return StyleSheet(
             authorSheets: authorSheets,
             userAgent: defaults,

@@ -56,6 +56,21 @@ import Testing
         _ = try await page.runDueTask(session: session, input: input)
     }
 
+    @Test func hiddenPopoversStayHiddenWhenShown() async throws {
+        let page = try await page(
+            """
+            <dialog id=a popover=manual hidden></dialog><div id=b popover=manual hidden></div>
+            <dialog id=c popover=manual></dialog>
+            <script>
+            const all = [a, b, c]
+            all.forEach(e => e.showPopover())
+            document.title = all.map(e => getComputedStyle(e).display).join()
+            </script>
+            """
+        )
+        #expect(page.title == "none,none,block")
+    }
+
     @Test func buttonsControlPopoversWithoutScript() async throws {
         let page = try await page(
             """

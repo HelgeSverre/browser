@@ -54,14 +54,6 @@ enum GeminiDocument {
         MediaType.extract(from: response.headerValues(for: "Content-Type"))?.language
     }
 
-    private static let style = """
-        body { max-width: 42em; margin: 2em auto; padding: 0 1em; line-height: 1.5; \
-        overflow-wrap: break-word }
-        p { margin: 0; min-height: 1.5em; white-space: pre-wrap }
-        ul, blockquote, pre { margin-block: 0.5em }
-        pre { overflow-x: auto; line-height: 1.2 }
-        """
-
     private static func gemtext(_ text: String, language: String?, at url: URL) -> Node {
         let blocks = Gemtext.blocks(text)
         let title = blocks.lazy.compactMap { block -> String? in
@@ -169,7 +161,11 @@ enum GeminiDocument {
     }
 
     private static func page(titled title: String) -> Node {
-        let document = NavigatedDocument.generatedDocument("", style: style, titled: title)
+        let document = NavigatedDocument.generatedDocument(
+            "",
+            style: PackageResources.gemini_css,
+            titled: title
+        )
         document.documentCharset = WebTextEncoding.utf8.documentName
         return document
     }
