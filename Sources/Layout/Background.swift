@@ -218,6 +218,7 @@ extension Gradient {
         var direction: SIMD2<Double>?
         let extent: Double
         var aspectRatio = 1.0
+        var isDegenerateRadial = false
         if layer.contains("radial-gradient(") {
             var header: [String] = []
             if let first = parts.first {
@@ -254,18 +255,26 @@ extension Gradient {
             if lengths.count == 2, let rx = box.lengths.resolve(lengths[0], basis: size.width),
                 let ry = box.lengths.resolve(lengths[1], basis: size.height)
             {
-                guard rx > 0, ry > 0 else { return nil }
-                extent = rx
-                aspectRatio = rx / ry
+                guard rx >= 0, ry >= 0 else { return nil }
+                if rx == 0 || ry == 0 {
+                    isDegenerateRadial = true
+                    extent = max(rx, ry)
+                } else {
+                    extent = rx
+                    aspectRatio = rx / ry
+                }
             } else if lengths.count == 1, let radius = box.lengths.resolve(lengths[0], basis: size.width) {
                 guard radius >= 0 else { return nil }
+                isDegenerateRadial = radius == 0
                 extent = radius
             } else if header.contains("circle") {
                 extent = side ? (near ? min(x, y) : max(x, y)) : hypot(x, y)
+                isDegenerateRadial = extent == 0
             } else {
                 // At a corner both normalized coordinates are 1 / sqrt(2).
                 extent = side ? x : x * sqrt(2)
                 aspectRatio = x > 0 && y > 0 ? x / y : 1
+                isDegenerateRadial = x == 0 || y == 0
             }
         } else if layer.contains("linear-gradient(") {
             var axis = SIMD2<Double>(0, 1)
@@ -287,39 +296,171 @@ extension Gradient {
             return nil
         }
 
-        var raw: [(Double?, Color)] = []
+        typealias RawStop = (offset: Double?, color: SIMD4<Float>, missing: UInt8)
+        var raw: [RawStop] = []
+        var hints: [Int: Double] = [:]
         for part in parts {
             let tokens = splitWhitespace(part)
-            guard let name = tokens.first,
-                let straight = parseColor(name, currentColor: box.color)
-            else { return nil }
-            let color = straight.premultiplied
-            let positions = tokens.dropFirst().compactMap { box.lengths.resolve($0, basis: extent) }
-            if positions.isEmpty { raw.append((nil, color)) }
-            for position in positions { raw.append((position, color)) }
+            guard let name = tokens.first else { return nil }
+            if let parsed = parseColorStop(name, currentColor: box.color) {
+                let positions = tokens.dropFirst().compactMap { box.lengths.resolve($0, basis: extent) }
+                if positions.isEmpty {
+                    raw.append((nil, parsed.color, parsed.missing))
+                } else {
+                    for position in positions { raw.append((position, parsed.color, parsed.missing)) }
+                }
+            } else if tokens.count == 1, !raw.isEmpty, hints[raw.count - 1] == nil,
+                let hint = box.lengths.resolve(name, basis: extent)
+            {
+                hints[raw.count - 1] = hint
+            } else {
+                return nil
+            }
         }
-        guard raw.count >= 2 else { return nil }
+        guard !raw.isEmpty, hints[raw.count - 1] == nil else { return nil }
+
+        let pattern = size == geometry.bounds.size ? nil : geometry.pattern
+        let isRepeating = layer.hasPrefix("repeating-")
+
+        // Single-stop gradient fills solidly with that stop's color (CSS Images 4 §3.4.3).
+        if raw.count == 1 {
+            let solid = raw[0].color.premultiplied
+            self.init(
+                origin: origin,
+                direction: direction,
+                repeating: false,
+                stops: [(0, solid), (max(1, extent), solid)],
+                aspectRatio: 1,
+                pattern: pattern
+            )
+            return
+        }
+
         // Distribute unpositioned color stops between adjacent positioned stops.
-        let first = raw[0].0 ?? 0
-        var stops = [(first, raw[0].1)]
-        var last = first
+        let firstOffset = raw[0].offset ?? 0
+        var resolved: [(offset: Double, color: SIMD4<Float>, missing: UInt8)] = [
+            (firstOffset, raw[0].color, raw[0].missing)
+        ]
+        var lastOffset = firstOffset
         for i in 1..<raw.count {
-            guard let next = raw[i].0 ?? (i == raw.count - 1 ? extent : nil) else { continue }
-            let end = max(last, next)
-            let start = stops.count
+            guard let next = raw[i].offset ?? (i == raw.count - 1 ? extent : nil) else { continue }
+            let end = max(lastOffset, next)
+            let start = resolved.count
             for j in start...i {
                 let fraction = Double(j + 1 - start) / Double(i + 1 - start)
-                stops.append((last + (end - last) * fraction, raw[j].1))
+                resolved.append((lastOffset + (end - lastOffset) * fraction, raw[j].color, raw[j].missing))
             }
-            last = end
+            lastOffset = end
         }
+
+        // CSS Images 4 §3.2.2: degenerate zero-radius radial gradients render a solid color.
+        if isDegenerateRadial {
+            let solid: Color
+            if isRepeating, let first = resolved.first, let last = resolved.last, last.offset > first.offset {
+                var weighted = SIMD4<Double>.zero
+                let total = last.offset - first.offset
+                for i in 0..<(resolved.count - 1) {
+                    let (a, b) = Self.carriedEndpoints(resolved[i], resolved[i + 1])
+                    let weight = resolved[i + 1].offset - resolved[i].offset
+                    weighted += SIMD4<Double>(a + b) * (weight * 0.5)
+                }
+                solid = Color(weighted / total)
+            } else {
+                solid = resolved[resolved.count - 1].color.premultiplied
+            }
+            self.init(
+                origin: origin,
+                direction: direction,
+                repeating: false,
+                stops: [(0, solid), (1, solid)],
+                aspectRatio: 1,
+                pattern: pattern
+            )
+            return
+        }
+
+        var stops: [(Double, Color)] = []
+        for i in 0..<(resolved.count - 1) {
+            let (c0, c1) = Self.carriedEndpoints(resolved[i], resolved[i + 1])
+            Self.appendSegment(
+                from: resolved[i].offset,
+                c0,
+                to: resolved[i + 1].offset,
+                c1,
+                hint: hints[i],
+                into: &stops
+            )
+        }
+        if stops.count == 1, let only = stops.first { stops.append(only) }
         self.init(
             origin: origin,
             direction: direction,
-            repeating: layer.hasPrefix("repeating-"),
+            repeating: isRepeating,
             stops: stops,
             aspectRatio: aspectRatio,
-            pattern: size == geometry.bounds.size ? nil : geometry.pattern
+            pattern: pattern
         )
+    }
+
+    /// Carries forward missing (`none`) channels from the neighbor stop before premultiplying
+    /// (CSS Color 4 §12.2).
+    private static func carriedEndpoints(
+        _ a: (offset: Double, color: SIMD4<Float>, missing: UInt8),
+        _ b: (offset: Double, color: SIMD4<Float>, missing: UInt8)
+    ) -> (Color, Color) {
+        var cA = a.color
+        var cB = b.color
+        if a.missing != 0 || b.missing != 0 {
+            for channel in 0..<4 {
+                let bit: UInt8 = 1 << channel
+                let aMissing = (a.missing & bit) != 0
+                let bMissing = (b.missing & bit) != 0
+                if aMissing && !bMissing { cA[channel] = cB[channel] }
+                if bMissing && !aMissing { cB[channel] = cA[channel] }
+            }
+        }
+        return (cA.premultiplied, cB.premultiplied)
+    }
+
+    /// Appends a segment between two adjacent stops, expanding CSS Images 4 §4.2.3 midpoint hints
+    /// evenly in color space (`t = u^(log(h) / log(0.5))`) so both CPU and GPU shaders match.
+    private static func appendSegment(
+        from p0: Double,
+        _ c0: Color,
+        to p1: Double,
+        _ c1: Color,
+        hint: Double?,
+        into stops: inout [(Double, Color)]
+    ) {
+        func append(_ offset: Double, _ color: Color) {
+            if let last = stops.last, last.0 == offset, last.1 == color { return }
+            stops.append((offset, color))
+        }
+        append(p0, c0)
+        let span = p1 - p0
+        if let hint, span > 0, c0 != c1 {
+            let h = (hint - p0) / span
+            if h <= 1e-6 {
+                append(p0, c1)
+                append(p1, c1)
+                return
+            }
+            if h >= 1 - 1e-6 {
+                append(p1, c0)
+                append(p1, c1)
+                return
+            }
+            if abs(h - 0.5) >= 1e-6 {
+                let samples = 32
+                let exponent = log(h) / log(0.5)
+                for step in 1..<samples {
+                    let u = Double(step) / Double(samples)
+                    let t = pow(u, exponent)
+                    let color = c0 + (c1 - c0) * Float(u)
+                    append(p0 + span * t, color)
+                }
+            }
+        }
+        append(p1, c1)
     }
 }
