@@ -1183,12 +1183,13 @@ public struct StyleSheet: Sendable {
             )
         }
         var result: ComputedStyle
-        let (winners, hasAll) = cascadeWinners(
+        let cascade = cascadeWinners(
             for: matched,
             containers: containers,
             rootFontSize: rootFontSize
         )
-        if hasAll {
+        var winners = cascade.winners
+        if cascade.hasAll {
             var candidates = cascadeCandidates(
                 for: matched,
                 containers: containers,
@@ -1198,6 +1199,9 @@ public struct StyleSheet: Sendable {
                 applyAll(resets, to: &candidates, inheriting: parent)
             }
             result = cascadedValues(candidates, inheriting: parent)
+            for name in ["padding-left", "padding-right"] {
+                winners[name] = Candidate.winner(candidates[name] ?? [])
+            }
         } else {
             result = cascadedValues(winners: winners, inheriting: parent) { name in
                 cascadeCandidates(for: matched, containers: containers, rootFontSize: rootFontSize) {
@@ -1224,6 +1228,14 @@ public struct StyleSheet: Sendable {
             }
             result["overflow-x"] = computed(x, opposite: y)
             result["overflow-y"] = computed(y, opposite: x)
+        }
+        // HTML §15.3.8 pads a list at its inline start. The cascade stores that side as the left one, so
+        // the default moves when the list is right to left, unless the page sets the right side.
+        if result["direction"]?.asciiLowercased == "rtl", let start = winners["padding-left"],
+            start.origin == .userAgent, start.declaration.isInlineStart
+        {
+            result["padding-left"] = nil
+            if winners["padding-right"] == nil { result["padding-right"] = start.declaration.value }
         }
         return resolvingFloat(in: result)
     }
@@ -1744,6 +1756,8 @@ struct Declaration: Sendable {
     let value: String
     let important: Bool
     var pendingShorthand: String?
+    /// Whether a declaration of the left side names the inline start.
+    var isInlineStart = false
     let hasSubstitution: Bool
     let wideKeyword: CSSWideKeyword?
 

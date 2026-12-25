@@ -115,6 +115,38 @@ struct ListMarkerTests {
         if let text { #expect(texts(result).first?.origin.x == text) }
     }
 
+    @Test(arguments: ["outside", "inside"], ["0", "10px", "1", "30px"])
+    func bulletsLeaveTheLineHeightAlone(position: String, lineHeight: String) {
+        let css = "ul { line-height:\(lineHeight); list-style-position:\(position) }"
+        let html = "<ul><li>a<li>b<li>c</ul>"
+        let result = commands(html, css: css)
+        let baselines = texts(commands(html, css: css + "li { list-style:none }")).map(\.origin.y)
+        #expect(baselines.count == 3)
+        #expect(texts(result).map(\.origin.y) == baselines)
+        #expect(fills(result).map(\.minY) == baselines.map { $0 - 7 })
+    }
+
+    /// HTML §15.3.8. The page can replace the default by its logical or its physical name.
+    @Test(
+        arguments: [
+            ("", "", 40, 160), ("dir=rtl", "", 0, 160), ("", "direction:rtl", 0, 160),
+            ("dir=rtl", "padding-inline-start:0", 0, 200), ("dir=rtl", "padding-right:10px", 0, 190),
+            ("dir=rtl", "padding:0", 0, 200), ("dir=rtl", "all:revert", 0, 160),
+        ] as [(String, String, CGFloat, CGFloat)]
+    )
+    func listsArePaddedAtTheirInlineStart(
+        attribute: String,
+        style: String,
+        x: CGFloat,
+        width: CGFloat
+    ) throws {
+        let document = HTMLParser.parse("<body><ul \(attribute) style='\(style)'><li>a</ul></body>")
+        let result = LayoutEngine.render(document, css: base, viewport: CGSize(width: 200, height: 200))
+        let item = try #require(document.descendants.first { $0.tag == "li" })
+        let frame = try #require(result.frames[ObjectIdentifier(item)])
+        #expect(frame.minX == x && frame.width == width)
+    }
+
     @Test func nestedListsUseOtherShapes() {
         let result = commands("<ul><li>a<ul><li>b<ul><li>c</ul></ul></ul>")
         let circles = result.filter { if case .stroke = $0 { return true } else { return false } }
@@ -199,17 +231,29 @@ struct ListMarkerTests {
             )
         )
         let image = try #require(context.makeImage())
-        let result = commands(
-            "<ul><li>a</ul>",
-            css: "ul { list-style:url(sample) \(position) }",
-            images: ["sample": image]
-        )
-        let images = result.compactMap { command -> CGRect? in
-            if case .image(_, let rect, _) = command { return rect }
-            return nil
+        func expectImage(_ result: [DrawCommand]) {
+            let images = result.compactMap { command -> CGRect? in
+                if case .image(_, let rect, _) = command { return rect }
+                return nil
+            }
+            #expect(images == [expected])
+            #expect(fills(result).isEmpty)
         }
-        #expect(images == [expected])
-        #expect(fills(result).isEmpty)
+        let html = "<ul><li>a</ul>"
+        let css = "ul { list-style:url(sample) \(position) }"
+        expectImage(commands(html, css: css, images: ["sample": image]))
+
+        // The type shows until the image arrives.
+        let layout = LayoutEngine(
+            HTMLParser.parse("<body>\(html)</body>"),
+            css: base + css,
+            viewport: CGSize(width: 200, height: 200),
+            images: [:],
+            fonts: [:]
+        )
+        #expect(fills(layout.paint(scroll: 0).displayList.commands).count == 1)
+        #expect(layout.refreshImages(["sample": DecodedImage(image)]) { _, _ in (nil, nil) })
+        expectImage(layout.paint(scroll: 0).displayList.commands)
     }
 
     @Test func aMarkerStaysBesideItsItemNextToAFloat() {

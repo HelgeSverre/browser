@@ -190,7 +190,10 @@ extension CSSParser {
                     make: declaration
                 )
             )
-        case "padding-inline-start": output.append(declaration("padding-left", value))
+        case "padding-inline-start":
+            var start = declaration("padding-left", value)
+            start.isInlineStart = true
+            output.append(start)
         case "padding-inline-end": output.append(declaration("padding-right", value))
         case "padding-block-start": output.append(declaration("padding-top", value))
         case "padding-block-end": output.append(declaration("padding-bottom", value))

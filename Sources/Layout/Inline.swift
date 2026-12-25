@@ -1558,7 +1558,10 @@ private struct InlineLineAccumulator {
             case .atomic(let box, _):
                 separator = .block
                 let itemWidth = measure(item)
-                let outerTop = position.group.offset + position.top
+                var outerTop = position.group.offset + position.top
+                if box.isShapeMarker {
+                    outerTop += position.baseline - position.top - box.frame.height - box.margin.vertical
+                }
                 box.frame.origin = CGPoint(x: x + box.margin.left, y: outerTop + box.margin.top)
                 var ancestor = clipsBackgroundsToText ? item.contextBefore : nil
                 while let inline = ancestor {
@@ -1856,7 +1859,7 @@ private struct InlineLineAccumulator {
             if case .edge(_, let context, _) = item {
                 _ = place(context.box, context: context.parent, atomic: false)
             } else {
-                _ = place(item.box, context: item.context, atomic: item.isAtomic)
+                _ = place(item.box, context: item.context, atomic: item.isAtomic && !item.box.isShapeMarker)
             }
         }
         var height = root.height

@@ -33,6 +33,12 @@ extension Box {
         return (isRoot ? "flow-root" : "block", true)
     }
 
+    /// A shape is drawn in place of a character, so it gives its line the height of text.
+    var isShapeMarker: Bool {
+        if case .shape = markerContent { return true }
+        return false
+    }
+
     var markerBox: Box? { styleChildren.first.flatMap { $0.markerContent == nil ? nil : $0 } }
 
     /// An inline list item has no block edge for a marker to be outside of.
@@ -234,17 +240,15 @@ extension Engine {
         } else {
             layout(marker, width: width)
         }
+        // A shape or an image stands on the baseline, but only an image adds its own height to the line.
         let outerHeight = marker.frame.height + marker.margin.vertical
-        let above: Double
-        if case .text = marker.markerContent {
-            above = 0
-        } else {
-            // A shape or an image stands on the baseline, as an inline does.
+        if case .image = marker.markerContent {
             let extra = max(0, outerHeight - ascent)
             ascent += extra
             lineHeight += extra
-            above = ascent - outerHeight
         }
+        var above = 0.0
+        if case .text = marker.markerContent {} else { above = ascent - outerHeight }
         let baseline = item.firstContentBaseline
         // A marker with a taller ascent than the first line moves the contents down.
         let top = (baseline ?? ascent) - ascent
