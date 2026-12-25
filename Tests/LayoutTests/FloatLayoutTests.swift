@@ -1,5 +1,6 @@
 import CoreGraphics
 import DOM
+import Graphics
 import HTML
 import Layout
 import Testing
@@ -328,6 +329,51 @@ struct FloatLayoutTests {
         let afterRight = frame(fixture.nodes["afterRight"]!, result)
         #expect(afterLeft.minY - container.minY == 30)
         #expect(afterRight.minY - container.minY == 50)
+    }
+
+    @Test(arguments: [
+        ("<br clear='left'>", 40.0),
+        ("<br clear='right'>", 80.0),
+        ("<br clear='all'>", 80.0),
+        ("<br CLEAR='ALL'>", 80.0),
+        ("<br style='clear: left'>", 40.0),
+        ("<br style='clear: right'>", 80.0),
+        ("<br style='clear: both'>", 80.0),
+        ("<br clear='all' style='clear: none'>", 20.0),
+    ])
+    func brClearAttributeAndCSSClearMoveFollowingContentBelowFloats(
+        breakMarkup: String,
+        expectedTop: Double
+    ) throws {
+        let document = HTMLParser.parse(
+            """
+            <!doctype html>
+            <div class='box'>
+              <div class='l'></div>
+              <div class='r'></div>
+              a\(breakMarkup)<span class='mark'></span>
+            </div>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 0 }
+                .box { width: 200px; font: 16px/20px Menlo }
+                .l { float: left; width: 40px; height: 40px }
+                .r { float: right; width: 40px; height: 80px }
+                .mark { display: inline-block; width: 10px; height: 10px; background: #ff0000 }
+                """,
+            viewport: CGSize(width: 200, height: 160)
+        )
+        let mark = try #require(
+            result.displayList.commands.compactMap { command -> CGRect? in
+                if case .fill(let rect, Color(1, 0, 0, 1), _) = command { return rect }
+                return nil
+            }.first
+        )
+        // Line height is 20px, inline-block mark (10px tall) sits bottom-aligned inside line 2.
+        #expect(mark.minY >= expectedTop && mark.minY < expectedTop + 20)
     }
 
     @Test("a block formatting context containing only floats has the float bottom as its content height")

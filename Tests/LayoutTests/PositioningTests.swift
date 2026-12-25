@@ -497,4 +497,38 @@ struct PositioningTests {
         let regions = text.contentRegions(in: text.paint(scroll: 0), scroll: 0)
         #expect(regions.map(\.node.tag) == ["i"])
     }
+
+    @Test("Absolutely positioned boxes align within their inset-modified containing block")
+    func absoluteSelfAlignment() throws {
+        let page = Page(
+            """
+            <section style="position:relative;width:200px;height:120px">
+              <div id="center" style="position:absolute;inset:10px 20px;width:40px;height:20px;justify-self:center;align-self:center"></div>
+              <div id="end" style="position:absolute;inset:10px 20px;width:40px;height:20px;justify-self:end;align-self:end"></div>
+              <div id="auto-size" style="position:absolute;inset:0;justify-self:center;align-self:end"><b style="display:block;width:30px;height:16px"></b></div>
+              <div id="margin-wins" style="position:absolute;inset:0;width:40px;height:20px;margin:auto;justify-self:end;align-self:end"></div>
+            </section>
+            <section style="position:relative;direction:rtl;width:200px;height:60px">
+              <div id="rtl-start" style="position:absolute;left:10px;right:20px;top:0;bottom:0;width:40px;height:20px;justify-self:start"></div>
+              <div id="rtl-left" style="position:absolute;left:10px;right:20px;top:0;bottom:0;width:40px;height:20px;justify-self:left"></div>
+            </section>
+            """
+        )
+        let boxes = page.engine.clientBoxes(scroll: 0)
+        func rect(_ id: String) throws -> CGRect {
+            let node = try #require(page.document.descendants.first { $0["id"] == id })
+            return try #require(boxes[ObjectIdentifier(node)]?.rects.first)
+        }
+
+        // IMCB is x=[20, 180] (width 160), y=[10, 110] (height 100).
+        #expect(try rect("center") == CGRect(x: 80, y: 50, width: 40, height: 20))
+        #expect(try rect("end") == CGRect(x: 140, y: 90, width: 40, height: 20))
+        // Non-normal/stretch self-alignment prevents implicit inset stretching of auto size.
+        #expect(try rect("auto-size") == CGRect(x: 85, y: 104, width: 30, height: 16))
+        // Auto margins absorb free space before self-alignment.
+        #expect(try rect("margin-wins") == CGRect(x: 80, y: 50, width: 40, height: 20))
+        // Second section starts at y = 120; RTL inline-start aligns to x = 200 - 20 - 40 = 140; left stays at x = 10.
+        #expect(try rect("rtl-start") == CGRect(x: 140, y: 120, width: 40, height: 20))
+        #expect(try rect("rtl-left") == CGRect(x: 10, y: 120, width: 40, height: 20))
+    }
 }

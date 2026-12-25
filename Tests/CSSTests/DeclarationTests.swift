@@ -1,3 +1,4 @@
+import CoreGraphics
 import DOM
 import Testing
 
@@ -269,12 +270,107 @@ struct DeclarationTests {
 
         #expect(style["background-color"] == "transparent")
         #expect(style["background-image"] == "none")
-        #expect(style["background-position"] == "0% 0%")
+        #expect(style["background-position-x"] == "0%")
+        #expect(style["background-position-y"] == "0%")
         #expect(style["background-size"] == "auto")
         #expect(style["background-repeat"] == "repeat")
         #expect(style["background-attachment"] == "scroll")
         #expect(style["background-origin"] == "padding-box")
         #expect(style["background-clip"] == "border-box")
+    }
+
+    @Test("tab-size validates non-negative numbers and lengths and inherits")
+    func tabSizeValidationAndInheritance() {
+        #expect(StyleSheet.supports("tab-size: 8"))
+        #expect(StyleSheet.supports("tab-size: 4"))
+        #expect(StyleSheet.supports("tab-size: 0"))
+        #expect(StyleSheet.supports("tab-size: 2.5"))
+        #expect(StyleSheet.supports("tab-size: 40px"))
+        #expect(StyleSheet.supports("tab-size: 2em"))
+        #expect(!StyleSheet.supports("tab-size: -4"))
+        #expect(!StyleSheet.supports("tab-size: -10px"))
+        #expect(!StyleSheet.supports("tab-size: 50%"))
+        #expect(!StyleSheet.supports("tab-size: auto"))
+
+        let parent = Node(tag: "pre")
+        let child = Node(tag: "span")
+        parent.append(child)
+        let sheet = StyleSheet("pre { tab-size: 4; tab-size: -2 }", viewportWidth: 320)
+        let parentStyle = sheet.style(for: parent)
+        let childStyle = sheet.style(for: child, inheriting: parentStyle)
+        #expect(parentStyle["tab-size"] == "4")
+        #expect(childStyle["tab-size"] == "4")
+    }
+
+    @Test(
+        "background-position-x/-y and -webkit-mask-position-x/-y validate, override shorthands, and resolve"
+    )
+    func backgroundAndMaskPositionLonghands() {
+        #expect(StyleSheet.supports("background-position-x: 7px"))
+        #expect(StyleSheet.supports("background-position-x: right 10px"))
+        #expect(StyleSheet.supports("background-position-x: left, center, 25%"))
+        #expect(StyleSheet.supports("background-position-y: bottom 12px"))
+        #expect(StyleSheet.supports("-webkit-mask-position-x: center"))
+        #expect(StyleSheet.supports("-webkit-mask-position-y: 10px, top 4px"))
+
+        #expect(!StyleSheet.supports("background-position-x: top"))
+        #expect(!StyleSheet.supports("background-position-y: left"))
+        #expect(!StyleSheet.supports("background-position-x: center 10px"))
+        #expect(!StyleSheet.supports("background-position-x: 10px right"))
+        #expect(!StyleSheet.supports("background-position-x: 10px,"))
+        #expect(!StyleSheet.supports("-webkit-mask-position-x: bottom"))
+        #expect(!StyleSheet.supports("-webkit-mask-position-y: right 5px"))
+
+        let node = Node(tag: "div")
+        let resolved = { (css: String) -> CSSResolvedStyle in
+            let style = StyleSheet("div { \(css) }", viewportWidth: 400).style(for: node)
+            return CSSResolvedStyle(
+                style: style,
+                viewport: CGSize(width: 400, height: 300),
+                rootFontSize: { 16 },
+                box: nil
+            )
+        }
+
+        let onlyX = resolved("background-position-x: 7px")
+        #expect(onlyX.value(for: "background-position-x") == "7px")
+        #expect(onlyX.value(for: "background-position-y") == "0%")
+        #expect(onlyX.value(for: "background-position") == "7px 0%")
+
+        let override = resolved("background-position: right 20px bottom 30px; background-position-x: 12px")
+        #expect(override.value(for: "background-position-x") == "12px")
+        #expect(override.value(for: "background-position-y") == "calc(100% - 30px)")
+        #expect(override.value(for: "background-position") == "12px calc(100% - 30px)")
+
+        let shorthandAfter = resolved("background-position-x: 12px; background-position: center top")
+        #expect(shorthandAfter.value(for: "background-position-x") == "50%")
+        #expect(shorthandAfter.value(for: "background-position-y") == "0%")
+        #expect(shorthandAfter.value(for: "background-position") == "50% 0%")
+
+        let multi = resolved("background-position-x: left, right 10px; background-position-y: 5px")
+        #expect(multi.value(for: "background-position-x") == "0%, calc(100% - 10px)")
+        #expect(multi.value(for: "background-position-y") == "5px")
+        #expect(multi.value(for: "background-position") == "0% 5px, calc(100% - 10px) 5px")
+
+        let mask = resolved("mask-position: 10px 20px, center; -webkit-mask-position-x: 3px, 40%")
+        #expect(mask.value(for: "-webkit-mask-position-x") == "3px, 40%")
+        #expect(mask.value(for: "-webkit-mask-position-y") == "20px, 50%")
+        #expect(mask.value(for: "mask-position") == "3px 20px, 40% 50%")
+        #expect(mask.value(for: "-webkit-mask-position") == "3px 20px, 40% 50%")
+
+        let rejected = resolved("background-position-x: 9px; background-position-x: top")
+        #expect(rejected.value(for: "background-position-x") == "9px")
+
+        let cssom = StyleSheet.inlineStyle(
+            "background-position: right 10px 20px; background-position-x: 7px"
+        )
+        #expect(cssom.value(for: "background-position-x") == "7px")
+        let validCssom = StyleSheet.inlineStyle(
+            "background-position: left top; background-position-x: right 10px"
+        )
+        #expect(validCssom.value(for: "background-position-x") == "right 10px")
+        #expect(validCssom.value(for: "background-position-y") == "top")
+        #expect(validCssom.value(for: "background-position") == "right 10px top")
     }
 
     @Test(
@@ -311,6 +407,40 @@ struct DeclarationTests {
         #expect(style["border-top-right-radius"] == "2em")
         #expect(style["border-bottom-right-radius"] == "7px 4px")
         #expect(style["border-bottom-left-radius"] == "20% 10px")
+
+        let logical = StyleSheet(
+            """
+            div {
+                --corner: 6px 8px;
+                border-start-start-radius: 5px;
+                border-start-end-radius: var(--corner);
+                border-end-start-radius: 10% 20%;
+                border-end-end-radius: 4px;
+                border-start-start-radius: -2px;
+                border-end-end-radius: 1px 2px 3px;
+            }
+            """,
+            viewportWidth: 320
+        ).style(for: Node(tag: "div"))
+        #expect(logical["border-top-left-radius"] == "5px")
+        #expect(logical["border-top-right-radius"] == "6px 8px")
+        #expect(logical["border-bottom-left-radius"] == "10% 20%")
+        #expect(logical["border-bottom-right-radius"] == "4px")
+
+        let resolved = CSSResolvedStyle(
+            style: logical,
+            viewport: CGSize(width: 320, height: 240),
+            rootFontSize: { 16 },
+            box: nil
+        )
+        #expect(resolved.value(for: "border-start-start-radius") == "5px")
+        #expect(resolved.value(for: "border-start-end-radius") == "6px 8px")
+        #expect(resolved.value(for: "border-end-start-radius") == "10% 20%")
+        #expect(resolved.value(for: "border-end-end-radius") == "4px")
+        #expect(StyleSheet.supports("border-start-start-radius: 5px"))
+        #expect(StyleSheet.supports("border-end-end-radius: 4px 8%"))
+        #expect(!StyleSheet.supports("border-start-start-radius: -5px"))
+        #expect(!StyleSheet.supports("border-start-end-radius: 1px 2px 3px"))
     }
 
     @Test("border shorthands supply defaults and reset every side")
@@ -773,6 +903,27 @@ struct DeclarationTests {
                 == "color-mix(in oklab, rgb(255, 0, 0) 30%, blue)"
         )
         #expect(
+            StyleSheet.propertyValue("color-mix(red, blue)", for: "color")
+                == "color-mix(in oklab, red, blue)"
+        )
+        #expect(
+            StyleSheet.propertyValue("color-mix(in oklch shorter hue, red, blue)", for: "color")
+                == "color-mix(in oklch, red, blue)"
+        )
+        #expect(
+            StyleSheet.propertyValue("color-mix(in oklch longer hue, red, blue)", for: "color")
+                == "color-mix(in oklch longer hue, red, blue)"
+        )
+        #expect(
+            StyleSheet.propertyValue("color-mix(in xyz, red, blue)", for: "color")
+                == "color-mix(in xyz-d65, red, blue)"
+        )
+        #expect(StyleSheet.supports("color: color-mix(in display-p3, red, blue)"))
+        #expect(StyleSheet.supports("color: color-mix(in hsl increasing hue, red, blue)"))
+        #expect(StyleSheet.supports("color: color-mix(red, blue)"))
+        #expect(!StyleSheet.supports("color: color-mix(in srgb longer hue, red, blue)"))
+        #expect(!StyleSheet.supports("color: color-mix(in lab shorter hue, red, blue)"))
+        #expect(
             StyleSheet.propertyValue("color(display-p3 1 0.5 0)", for: "color")
                 == "color(display-p3 1 0.5 0)"
         )
@@ -825,5 +976,95 @@ struct DeclarationTests {
         #expect(expanded("content") == ["1", "1", "content"])
         #expect(expanded("1 0 inherit").isEmpty)
         #expect(expanded("1 0 fit-content(-5px)").isEmpty)
+    }
+
+    @Test("display accepts CSS Display 3 two-value and list-item combinations and rejects invalid pairs")
+    func twoValueDisplaySyntax() {
+        let valid: [(String, String)] = [
+            ("block flow", "block"),
+            ("flow block", "block"),
+            ("flow", "block"),
+            ("inline flow", "inline"),
+            ("flow inline", "inline"),
+            ("block flow-root", "flow-root"),
+            ("flow-root block", "flow-root"),
+            ("inline flow-root", "inline-block"),
+            ("flow-root inline", "inline-block"),
+            ("block flex", "flex"),
+            ("flex block", "flex"),
+            ("inline flex", "inline-flex"),
+            ("FLEX INLINE", "inline-flex"),
+            ("block grid", "grid"),
+            ("grid block", "grid"),
+            ("inline grid", "inline-grid"),
+            ("grid inline", "inline-grid"),
+            ("block table", "table"),
+            ("table block", "table"),
+            ("inline table", "inline-table"),
+            ("table inline", "inline-table"),
+            ("list-item", "list-item"),
+            ("block list-item", "list-item"),
+            ("list-item flow block", "list-item"),
+            ("inline list-item", "inline list-item"),
+            ("flow list-item inline", "inline list-item"),
+            ("flow-root list-item", "flow-root list-item"),
+            ("block flow-root list-item", "flow-root list-item"),
+            ("inline flow-root list-item", "inline flow-root list-item"),
+            ("list-item flow-root inline", "inline flow-root list-item"),
+            ("none", "none"),
+            ("contents", "contents"),
+            ("-webkit-box", "-webkit-box"),
+            ("-webkit-inline-box", "-webkit-inline-box"),
+            ("table-row-group", "table-row-group"),
+        ]
+        for (input, expected) in valid {
+            #expect(StyleSheet.propertyValue(input, for: "display") == expected, "\(input)")
+            #expect(StyleSheet.supports("display: \(input)"), "supports \(input)")
+        }
+
+        for invalid in [
+            "flex grid", "inline inline", "block block", "flow flex", "flex table",
+            "inline-block flex", "block inline-flex", "inline-flex list-item",
+            "flex list-item", "grid list-item", "table list-item",
+            "none block", "contents inline", "table-row block", "block none",
+            "list-item list-item", "block flow list-item flex", "bogus",
+        ] {
+            #expect(StyleSheet.propertyValue(invalid, for: "display") == nil, "\(invalid)")
+            #expect(!StyleSheet.supports("display: \(invalid)"), "rejects \(invalid)")
+        }
+
+        // Invalid display declarations in stylesheets must be dropped at parse time so earlier rules win.
+        let sheet = StyleSheet(
+            ".a { display: flex; display: flex grid; } .b { display: table inline; }",
+            viewportWidth: 320
+        )
+        #expect(sheet.style(for: Node(tag: "div", attributes: ["class": "a"]))["display"] == "flex")
+        #expect(sheet.style(for: Node(tag: "div", attributes: ["class": "b"]))["display"] == "inline-table")
+    }
+
+    @Test func imageOrientationValidationAndInheritance() {
+        #expect(StyleSheet.supports("image-orientation: from-image"))
+        #expect(StyleSheet.supports("image-orientation: none"))
+        #expect(!StyleSheet.supports("image-orientation: 90deg"))
+
+        let sheet = StyleSheet(
+            """
+            .parent { image-orientation: none; }
+            .override { image-orientation: from-image; }
+            .invalid { image-orientation: 90deg; }
+            """,
+            viewportWidth: 800
+        )
+        let parentStyle = sheet.style(for: Node(tag: "div", attributes: ["class": "parent"]))
+        #expect(parentStyle["image-orientation"] == "none")
+        let childStyle = sheet.style(for: Node(tag: "img"), inheriting: parentStyle)
+        #expect(childStyle["image-orientation"] == "none")
+        let overrideStyle = sheet.style(
+            for: Node(tag: "img", attributes: ["class": "override"]),
+            inheriting: parentStyle
+        )
+        #expect(overrideStyle["image-orientation"] == "from-image")
+        let invalidStyle = sheet.style(for: Node(tag: "img", attributes: ["class": "invalid"]))
+        #expect(invalidStyle["image-orientation"] == nil)
     }
 }
