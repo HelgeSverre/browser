@@ -1575,6 +1575,47 @@ struct JavaScriptTests {
         #expect(result.description == "thisfirstmiddle")
     }
 
+    @Test("a bound function constructs what the end of its chain constructs")
+    func constructingBoundChains() throws {
+        let context = JSContext()
+        try context.evaluate(
+            """
+            function bindOften(target, links) {
+                for (let link = 0; link < links; link++) {
+                    target = target.bind(null);
+                    Object.defineProperty(target, 'name', { value: '' });
+                }
+                return target;
+            }
+            function attempt(action) { try { return action(); } catch (error) { return error.name; } }
+            function Pair(...values) { this.text = values.join(); this.target = new.target; }
+            """
+        )
+        let short = try context.evaluate(
+            """
+            const Bound = bindOften(Pair.bind(null, 1), 3).bind(null, 2), pair = new Bound(3);
+            [
+                pair.text, pair.target === Pair, pair instanceof Bound, Reflect.construct(Bound, [], Map).target === Map,
+                ...[() => 1, { method() {} }.method, async function () {}, Math.max].map((target) =>
+                    attempt(() => new (bindOften(target, 3))())),
+            ].join()
+            """
+        )
+        #expect(short.description == "1,2,3,true,true,true" + String(repeating: ",TypeError", count: 4))
+        // Far past what a thread stack holds when each link nests a native call.
+        let long = try context.evaluate(
+            """
+            const Long = bindOften(Pair, 50000);
+            [
+                typeof Reflect.construct(Pair, [], Long),
+                ['object', 'RangeError'].includes(attempt(() => typeof new Long())),
+                attempt(() => Reflect.construct(Pair, [], bindOften(() => 1, 50000))),
+            ].join()
+            """
+        )
+        #expect(long.description == "object,true,TypeError")
+    }
+
     @Test("live property callbacks release every link when their owning object goes away")
     func releasesLivePropertyChains() {
         var head: JSObject? = JSObject()

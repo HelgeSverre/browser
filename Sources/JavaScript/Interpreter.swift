@@ -1516,13 +1516,17 @@ final class JSInterpreter {
     }
 
     static func isConstructor(_ object: JSObject) -> Bool {
-        guard let function = object.asFunction else { return object.constructsProxy }
-        if let node = function.node { return node.kind != .normal || node.isOrdinaryConstructor }
-        return switch function.native?.callee {
-        case .builtin(_, let constructs, _): constructs
-        case .bound(let target, _): isConstructor(target)
-        case .host: true
-        case .released, nil: false
+        var object = object
+        // A chain of bound functions can have more links than the stack has room for.
+        while true {
+            guard let function = object.asFunction else { return object.constructsProxy }
+            if let node = function.node { return node.kind != .normal || node.isOrdinaryConstructor }
+            switch function.native?.callee {
+            case .builtin(_, let constructs, _): return constructs
+            case .bound(let target, _): object = target
+            case .host: return true
+            case .released, nil: return false
+            }
         }
     }
 
@@ -1822,10 +1826,13 @@ final class JSInterpreter {
         if constructor.constructsProxy, let proxy = constructor.proxy {
             return try construct(proxy: proxy, arguments, newTarget: target)
         }
-        guard JSInterpreter.isConstructor(constructor), let function = constructor.asFunction else {
+        guard let function = constructor.asFunction else {
             throw JSError.type("value is not a constructor")
         }
         if let node = function.node, let closure = function.closure {
+            guard JSInterpreter.isConstructor(constructor) else {
+                throw JSError.type("value is not a constructor")
+            }
             if node.kind == .derivedConstructor {
                 if node.isDefaultConstructor {
                     // The default derived constructor forwards its arguments without iterating them.
@@ -1890,14 +1897,17 @@ final class JSInterpreter {
         }
         guard let native = function.native else { throw JSError.type("value is not a constructor") }
         switch native.callee {
-        case .builtin(let body, _, _): return try body(self, .undefined, arguments, target)
+        case .builtin(let body, constructs: true, _): return try body(self, .undefined, arguments, target)
         case .bound(let boundTarget, _):
+            // The end of the chain decides whether it can construct. Asking at every link would take
+            // quadratic time.
             return try construct(
                 boundTarget,
                 native.boundArguments + arguments,
                 newTarget: target === constructor ? boundTarget : target
             )
-        case .host, .released: return try callNative(native, this: .undefined, arguments)
+        case .host: return try callNative(native, this: .undefined, arguments)
+        case .builtin, .released: throw JSError.type("value is not a constructor")
         }
     }
 
