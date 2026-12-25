@@ -793,9 +793,10 @@ final class JSShapeTable {
 
     /// Every shape with a parent. A parent precedes its children. Nil only during a prune.
     private var all: [JSShape?] = []
-    /// Every start, by the raw value of its kind class and then those of functions. Empty once the
-    /// table has closed.
+    /// The start of every kind class, by its raw value. Empty once the table has closed.
     private var roots: [JSShape] = []
+    private var openFunctionRoot: JSShape?
+    private var openConstructorRoot: JSShape?
     /// The realm that owns this table. Nil only for a table that is used on its own.
     private unowned(unsafe) var realm: JSRealm?
     private var fixedShapes = [JSShape?](repeating: nil, count: Fixed.allCases.count)
@@ -819,8 +820,8 @@ final class JSShapeTable {
         generation = .allocate(capacity: 1)
         generation.initialize(to: generations.next())
         roots = JSKindClass.allCases.map { makeRoot($0) }
-        roots.append(makeFunctionRoot(constructs: false))
-        roots.append(makeFunctionRoot(constructs: true))
+        openFunctionRoot = makeFunctionRoot(constructs: false)
+        openConstructorRoot = makeFunctionRoot(constructs: true)
     }
 
     /// Makes this the table of `realm`, before it has any other shape.
@@ -828,6 +829,8 @@ final class JSShapeTable {
         assert(all.isEmpty)
         self.realm = realm
         for root in roots { root.realm = realm }
+        openFunctionRoot?.realm = realm
+        openConstructorRoot?.realm = realm
     }
 
     deinit {
@@ -847,14 +850,10 @@ final class JSShapeTable {
     }
 
     /// The start of a function whose `length` and `name` have not been created.
-    var functionRoot: JSShape {
-        isOpen ? roots[JSKindClass.allCases.count] : makeFunctionRoot(constructs: false)
-    }
+    var functionRoot: JSShape { openFunctionRoot ?? makeFunctionRoot(constructs: false) }
 
     /// The start of a function that also has a `prototype` which has not been created.
-    var constructorRoot: JSShape {
-        isOpen ? roots[JSKindClass.allCases.count + 1] : makeFunctionRoot(constructs: true)
-    }
+    var constructorRoot: JSShape { openConstructorRoot ?? makeFunctionRoot(constructs: true) }
 
     private func makeRoot(_ kindClass: JSKindClass) -> JSShape {
         JSShape(
@@ -1096,5 +1095,7 @@ final class JSShapeTable {
         // From the last, so that the release of a child does not release its parent in turn.
         while !all.isEmpty { all.removeLast() }
         roots = []
+        openFunctionRoot = nil
+        openConstructorRoot = nil
     }
 }

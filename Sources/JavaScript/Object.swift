@@ -218,6 +218,18 @@ public class JSObject: CustomStringConvertible {
         static let constructsProxy = Flags(rawValue: 128)
         /// The object has entered its realm, which counts it as one of its own.
         static let registered = Flags(rawValue: 256)
+        /// Everything that says how the object is called.
+        static let anyCall = Flags(rawValue: 64 | 128)
+
+        // Every object reads and sets flags. Without the optimizer, the versions of the standard library
+        // go through many generic calls.
+        @inline(__always)
+        func contains(_ flag: Flags) -> Bool { rawValue & flag.rawValue == flag.rawValue }
+
+        @inline(__always)
+        mutating func set(_ flag: Flags, _ isSet: Bool = true) {
+            self = Flags(rawValue: isSet ? rawValue | flag.rawValue : rawValue & ~flag.rawValue)
+        }
     }
 
     // Every script value that is an object pays for these fields. Their order leaves no gaps, and
@@ -266,19 +278,15 @@ public class JSObject: CustomStringConvertible {
     /// HostEnsureCanAddPrivateElement allows an exotic host object to reject private brands.
     package final var allowsPrivateElements: Bool {
         get { !flags.contains(.refusesPrivateElements) }
-        set { setFlag(.refusesPrivateElements, !newValue) }
+        set { flags.set(.refusesPrivateElements, !newValue) }
     }
     final var isIntrinsicPrototype: Bool {
         get { flags.contains(.permanent) }
-        set { setFlag(.permanent, newValue) }
+        set { flags.set(.permanent, newValue) }
     }
     final var isHTMLDDA: Bool {
         get { flags.contains(.htmlDDA) }
-        set { setFlag(.htmlDDA, newValue) }
-    }
-
-    private final func setFlag(_ flag: Flags, _ isSet: Bool) {
-        if isSet { flags.insert(flag) } else { flags.remove(flag) }
+        set { flags.set(.htmlDDA, newValue) }
     }
 
     final class LazyPropertyTable {
@@ -388,7 +396,7 @@ public class JSObject: CustomStringConvertible {
     final var usesIntrinsicPrototype: Bool {
         get { flags.contains(.usesIntrinsicPrototype) }
         set {
-            setFlag(.usesIntrinsicPrototype, newValue)
+            flags.set(.usesIntrinsicPrototype, newValue)
             refreshShapeID()
         }
     }
@@ -508,7 +516,7 @@ public class JSObject: CustomStringConvertible {
     }
     final var lengthWritable: Bool {
         get { flags.contains(.lengthWritable) }
-        set { setFlag(.lengthWritable, newValue) }
+        set { flags.set(.lengthWritable, newValue) }
     }
     /// The `[[Call]]` internal method exists.
     @inline(__always)
@@ -519,8 +527,8 @@ public class JSObject: CustomStringConvertible {
     /// Gives a proxy the internal methods that its target has.
     final func becomeCallableProxy(constructs: Bool) {
         assert(isProxy)
-        flags.insert(.callable)
-        if constructs { flags.insert(.constructsProxy) }
+        flags.set(.callable)
+        if constructs { flags.set(.constructsProxy) }
     }
 
     private static let lazyLengthKey: JSString = "length"
@@ -706,7 +714,7 @@ public class JSObject: CustomStringConvertible {
     }
     final var weakCollectionIsSet: Bool {
         get { flags.contains(.weakCollectionIsSet) }
-        set { setFlag(.weakCollectionIsSet, newValue) }
+        set { flags.set(.weakCollectionIsSet, newValue) }
     }
     /// The `[[WeakRefTarget]]` slot of a WeakRef.
     final var weakRef: JSWeakRef? {
@@ -784,7 +792,7 @@ public class JSObject: CustomStringConvertible {
         kind = .ordinary
         shape = JSShapeTable.detachedRoot(.ordinary)
         shapeID = 0
-        flags.insert(.usesIntrinsicPrototype)
+        flags.set(.usesIntrinsicPrototype)
     }
 
     package convenience init(prototype: JSObject?) {
@@ -793,18 +801,18 @@ public class JSObject: CustomStringConvertible {
 
     /// `shapes` are those of the realm that the caller registers the object with.
     convenience init(prototype: JSObject?, kind: Kind, shapes: JSShapeTable? = nil) {
+        assert(kind != .function, "a function needs its own class")
         let shape = shapes?.root(kind.shapeClass) ?? JSShapeTable.detachedRoot(kind.shapeClass)
         self.init(prototype: prototype, kind: kind, shape: shape)
     }
 
     /// An object whose shape has no properties, or only lazy ones.
-    init(prototype: JSObject?, kind: Kind, shape: JSShape, flags: Flags = []) {
+    init(prototype: JSObject?, kind: Kind, shape: JSShape, flags: Flags = Flags(rawValue: 0)) {
         self.kind = kind
         self.shape = shape
         shapeID = shape.id
         prototypeRef = prototype.map(Unmanaged.passRetained)
-        self.flags.insert(flags)
-        assert((kind == .function) == (self is JSFunction), "a function needs its own class")
+        self.flags.set(flags)
     }
 
     /// An ordinary object with a buffer that has a value for each slot of `shape`. The caller registers
@@ -1277,7 +1285,7 @@ public class JSObject: CustomStringConvertible {
         extra = previousExtra?.withoutReferences
         // The object stays one of its realm, so that no other realm can take it for its own.
         shape = realm?.shapes.root(kind.shapeClass) ?? JSShapeTable.detachedRoot(kind.shapeClass)
-        flags.subtract([.callable, .constructsProxy])
+        flags.set(.anyCall, false)
         let target = asFunction?.takeTarget()
         refreshShapeID()
         storedValues.destroy()
@@ -1318,6 +1326,19 @@ final class JSScope {
             static let deletable = Flags(rawValue: 16)
             /// `imports` has the binding of another module that this name stands for.
             static let imported = Flags(rawValue: 32)
+
+            /// The flags that decide whether a script can read or assign the binding.
+            static let reading = Flags(rawValue: 1 | 32)
+            static let writing = Flags(rawValue: 1 | 2 | 32)
+            static let assignable = Flags(rawValue: 1 | 2)
+
+            // As for the flags of an object, for every use of a variable.
+            @inline(__always)
+            func contains(_ flag: Flags) -> Bool { rawValue & flag.rawValue == flag.rawValue }
+
+            /// Whether of `mask` exactly `flags` are set.
+            @inline(__always)
+            func has(_ flags: Flags, of mask: Flags) -> Bool { rawValue & mask.rawValue == flags.rawValue }
         }
 
         var value: JSValue
@@ -1334,23 +1355,24 @@ final class JSScope {
             deletable: Bool = false
         ) {
             self.value = value
-            flags = []
-            if initialized { flags.insert(.initialized) }
-            if mutable { flags.insert(.mutable) }
-            if throwsOnAssignment { flags.insert(.throwsOnAssignment) }
-            if lexical { flags.insert(.lexical) }
-            if deletable { flags.insert(.deletable) }
+            var bits: UInt8 = 0
+            if initialized { bits |= Flags.initialized.rawValue }
+            if mutable { bits |= Flags.mutable.rawValue }
+            if throwsOnAssignment { bits |= Flags.throwsOnAssignment.rawValue }
+            if lexical { bits |= Flags.lexical.rawValue }
+            if deletable { bits |= Flags.deletable.rawValue }
+            flags = Flags(rawValue: bits)
         }
 
         @inline(__always) var initialized: Bool { flags.contains(.initialized) }
         @inline(__always) var mutable: Bool { flags.contains(.mutable) }
         /// Whether `value` is the value of the name.
         @inline(__always) var isReadable: Bool {
-            flags.intersection([.initialized, .imported]) == .initialized
+            flags.has(.initialized, of: .reading)
         }
         /// Whether an assignment may just replace `value`.
         @inline(__always) var isWritable: Bool {
-            flags.intersection([.initialized, .imported, .mutable]) == [.initialized, .mutable]
+            flags.has(.assignable, of: .writing)
         }
     }
 
@@ -1803,7 +1825,7 @@ extension JSObject {
     /// Makes `realm` the realm of the object for good. An object that has stored nothing shares the
     /// shapes of the realm from then on.
     func enter(_ realm: JSRealm) {
-        flags.insert(.registered)
+        flags.set(.registered)
         guard shape.realm == nil else {
             assert(self.realm === realm, "the object belongs to another realm")
             return
