@@ -35,6 +35,20 @@ struct JSPropertyAttributes: OptionSet, Hashable {
     }
 }
 
+// Concrete versions of what `OptionSet` supplies. Without optimization the generic ones go through
+// protocol witnesses, and each access to a property uses several of them.
+extension JSPropertyAttributes {
+    static func == (left: Self, right: Self) -> Bool { left.rawValue == right.rawValue }
+    @inline(__always)
+    func contains(_ other: Self) -> Bool { rawValue & other.rawValue == other.rawValue }
+    @inline(__always)
+    func isDisjoint(with other: Self) -> Bool { rawValue & other.rawValue == 0 }
+    @inline(__always)
+    func subtracting(_ other: Self) -> Self { Self(rawValue: rawValue & ~other.rawValue) }
+    @inline(__always)
+    mutating func insert(_ other: Self) { self = Self(rawValue: rawValue | other.rawValue) }
+}
+
 enum JSShapeKey: Hashable {
     case string(JSString)
     case symbol(JSSymbol)
@@ -162,20 +176,39 @@ final class JSPropertyTable {
     @inline(__always)
     func index(packed: PackedASCII) -> Int? {
         if let index = strings.lookupPacked(packed) { return Int(index) }
-        return isIndexed ? nil : search { $0.isString(packed) }
+        return isIndexed ? nil : search(packed)
     }
 
     @inline(__always)
     func index(of key: JSShapeKey) -> Int? {
-        guard isIndexed else { return search { $0 == key } }
+        guard isIndexed else { return search(key) }
         if case .string(let name) = key { return strings[name].map(Int.init) }
         return others[key].map(Int.init)
     }
 
-    /// The entry of a dictionary without an index whose key passes a test.
-    private func search(_ matches: (JSShapeKey) -> Bool) -> Int? {
+    /// The entry of a short name in a dictionary without an index.
+    private func search(_ packed: PackedASCII) -> Int? {
         assert(removed == 0, "a deleted key is still an entry")
-        return keys.withUnsafeBufferPointer { $0.firstIndex(where: matches) }
+        return keys.withUnsafeBufferPointer { keys in
+            var index = 0
+            while index < keys.count {
+                if keys[index].isString(packed) { return index }
+                index += 1
+            }
+            return nil
+        }
+    }
+
+    private func search(_ key: JSShapeKey) -> Int? {
+        if case .string(let name) = key, let packed = name.packedASCII { return search(packed) }
+        return keys.withUnsafeBufferPointer { keys in
+            var index = 0
+            while index < keys.count {
+                if keys[index] == key { return index }
+                index += 1
+            }
+            return nil
+        }
     }
 
     fileprivate var hasNames: Bool { nameCount > 0 }
@@ -631,6 +664,17 @@ final class JSShape {
         quietLookups = 0
         flags.remove(.absenceObserved)
     }
+}
+
+// Concrete for the reason given at `JSPropertyAttributes`.
+extension JSShape.Flags {
+    static func == (left: Self, right: Self) -> Bool { left.rawValue == right.rawValue }
+    @inline(__always)
+    func contains(_ other: Self) -> Bool { rawValue & other.rawValue == other.rawValue }
+    @inline(__always)
+    mutating func insert(_ other: Self) { self = Self(rawValue: rawValue | other.rawValue) }
+    @inline(__always)
+    mutating func remove(_ other: Self) { self = Self(rawValue: rawValue & ~other.rawValue) }
 }
 
 extension JSShape.Flags {

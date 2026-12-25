@@ -1736,7 +1736,7 @@ extension JSShapeKey {
 
 extension JSPropertyAttributes {
     init(_ property: JSProperty) {
-        self = []
+        self.init(rawValue: 0)
         if property.enumerable { insert(.enumerable) }
         if property.configurable { insert(.configurable) }
         switch property.slot {

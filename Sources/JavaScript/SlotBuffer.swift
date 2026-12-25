@@ -24,7 +24,11 @@ enum JSSlotBuffer {
         case 6: return 12
         default:
             var capacity = 16
-            for _ in 7..<sizeClass { capacity += capacity / 2 }
+            var remaining = sizeClass - 7
+            while remaining > 0 {
+                capacity += capacity / 2
+                remaining -= 1
+            }
             return capacity
         }
     }
