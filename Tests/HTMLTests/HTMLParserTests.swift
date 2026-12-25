@@ -105,6 +105,19 @@ struct HTMLParserTests {
         #expect(textarea.textContent == "<ok>")
     }
 
+    @Test(
+        "ignores a line break directly after a pre, listing or textarea start tag",
+        arguments: [
+            ("<textarea>\n</textarea>", ""), ("<textarea>\r\n\nx</textarea>", "\nx"),
+            ("<listing>&#10;x</listing>", "x"), ("<pre>\n<b>x</b>\n</pre>", "x\n"),
+            ("<pre><b></b>\nx</pre>", "\nx"), ("<div>\nx</div>", "\nx"), ("<xmp>\nx</xmp>", "\nx"),
+        ]
+    )
+    func ignoresLeadingLineBreak(markup: String, text: String) {
+        #expect(HTMLParser.parse("<body>" + markup).textContent == text)
+        #expect(HTMLParser.parseInert(markup, fragmentContext: Node(tag: "div")).textContent == text)
+    }
+
     @Test("matches raw-text end tags using ASCII case-insensitivity")
     func matchesRawTextEndTagsUsingASCIICaseInsensitivity() throws {
         let document = HTMLParser.parse("<script>one</sKript>two</script>")
@@ -216,6 +229,31 @@ struct HTMLParserTests {
         #expect(body.children.map(\.tag) == ["#text", "b", "table"])
         #expect(body.children[1].textContent == "c")
         #expect(body.textContent == "acd")
+    }
+
+    @Test(arguments: ["<col><col>", "<colgroup><col><col>", "<colgroup> <col><col></colgroup>"])
+    func otherTagsEndAColumnGroup(columns: String) throws {
+        let document = HTMLParser.parse("<!doctype html><table>\(columns)<tr><td>a</td></tr></table>")
+        let table = try #require(document.descendants.first { $0.tag == "table" })
+        #expect(table.children.map(\.tag) == ["colgroup", "tbody"])
+        #expect(table.children[0].children.filter { $0.tag == "col" }.count == 2)
+        #expect(table.children[1].textContent == "a")
+    }
+
+    @Test(arguments: ["<col>", "<colgroup></colgroup>", "<tbody>", "<tr>", "<td>"])
+    func tablePartsEndACaption(part: String) throws {
+        let document = HTMLParser.parse("<!doctype html><table><caption><i>a\(part)</table>")
+        let table = try #require(document.descendants.first { $0.tag == "table" })
+        #expect(table.children.count == 2)
+        #expect(table.children[0].tag == "caption")
+        #expect(table.children[0].textContent == "a")
+    }
+
+    @Test func textEndsAColumnGroupAndMovesOutOfTheTable() throws {
+        let document = HTMLParser.parse("<!doctype html><table><colgroup><col>a<col></table>")
+        let body = try #require(document.descendants.first { $0.tag == "body" })
+        #expect(body.children.map(\.tag) == ["#text", "table"])
+        #expect(body.children[1].children.map(\.tag) == ["colgroup", "colgroup"])
     }
 
     @Test func srcdocDocumentsNeverUseQuirksMode() {

@@ -143,7 +143,7 @@ final class SoftwarePass {
         }
     }
 
-    private func paint(
+    func paint(
         _ commands: [DrawCommand],
         in context: CGContext,
         bitmapOrigin: CGPoint?,
@@ -170,7 +170,7 @@ final class SoftwarePass {
             for _ in clips { context.restoreGState() }
         }
 
-        for command in commands {
+        for command in DrawCommand.exposingBackdrops(in: commands) {
             let isolated = command.isolatedText(
                 underIntegralClip: bitmapOrigin != nil && clips.allSatisfy { $0 == .integral }
                     ? currentClipCSS() : nil
@@ -326,7 +326,7 @@ final class SoftwarePass {
                     cachedClipPixels = nil
                 }
 
-            case .group(let bounds, let effects, let commands):
+            case .group(let bounds, var effects, let commands):
                 let visible = bounds.intersection(currentClipCSS())
                 guard effects.opacity > 0, !visible.isEmpty, !visible.isNull else { continue }
                 if let direct = effects.directShadows(for: commands) {
@@ -344,6 +344,30 @@ final class SoftwarePass {
                 guard allocation.width > 0, allocation.height > 0,
                     allocation.width.isFinite, allocation.height.isFinite
                 else { continue }
+                if effects.backdrop != nil {
+                    if let bitmapOrigin,
+                        try paintBackdrop(
+                            of: effects,
+                            commands: commands,
+                            in: allocation,
+                            over: context,
+                            at: bitmapOrigin
+                        )
+                    {
+                        continue
+                    }
+                    effects.removeBackdrop()
+                }
+                if effects.blendMode != .normal, let bitmapOrigin {
+                    try blend(
+                        command,
+                        in: allocation,
+                        over: context,
+                        at: allocation.offsetBy(dx: -bitmapOrigin.x, dy: -bitmapOrigin.y).origin,
+                        coversPixels: clips.allSatisfy { $0 == .integral }
+                    )
+                    continue
+                }
                 context.saveGState()
                 defer { context.restoreGState() }
                 let rect = pixelRect(allocation, scale: 1 / scale)
@@ -360,9 +384,7 @@ final class SoftwarePass {
                     else { continue }
                     guard var contentBounds = DrawCommand.paintBounds(of: commands) else { continue }
                     contentBounds = effects.filterOutputBounds(for: contentBounds)
-                    if let mask = effects.mask {
-                        contentBounds = contentBounds.intersection(mask.bounds).intersection(mask.clip)
-                    }
+                    contentBounds = effects.covered(contentBounds)
                     guard !contentBounds.isEmpty, !contentBounds.isNull else { continue }
                     // Resolve coverage in the element's own coordinate space,
                     // then transform the masked result about its origin.
@@ -381,6 +403,7 @@ final class SoftwarePass {
                             .makeImage()
                     }
                     context.concatenate(affine)
+                    context.clip(to: effects.clipShape)
                     let area = pixelRect(source, scale: 1 / scale)
                     withFlippedRect(area, in: context) {
                         let target = CGRect(origin: .zero, size: area.size)
@@ -391,11 +414,25 @@ final class SoftwarePass {
                     // Each plane applies its own opacity.
                     context.setAlpha(1)
                     let planes = Plane3D.depthSorted(Plane3D.collect(from: commands, effects: effects))
+                    if planes.contains(where: { $0.effects.blendMode != .normal }) {
+                        // A blended plane mixes only with the planes behind it in this context.
+                        let layer = try SoftwareRenderer.bitmap(in: allocation, scale: scale) { surface in
+                            for plane in planes {
+                                try blend(plane, visible: visible, over: surface, at: allocation.origin)
+                            }
+                        }
+                        let image = try layer.makeImage()
+                        withFlippedRect(rect, in: context) {
+                            context.interpolationQuality = .none
+                            context.draw(image, in: CGRect(origin: .zero, size: rect.size))
+                        }
+                        continue
+                    }
                     for plane in planes {
                         try paint(plane, visible: visible, in: context)
                     }
                 } else if !effects.hasSpatialFilters && (effects.colorMatrices?.isEmpty ?? false)
-                    && !effects.isPlainLayer
+                    && !effects.isPlainLayer && !commands.contains(where: \.isBlended)
                 {
                     context.clip(to: rect)
                     context.beginTransparencyLayer(auxiliaryInfo: nil)
@@ -460,6 +497,70 @@ final class SoftwarePass {
         return layer
     }
 
+    /// Mixes a group with the bitmap below it. Core Graphics has different formulas for some modes.
+    private func blend(
+        _ group: DrawCommand,
+        in bounds: CGRect,
+        over context: CGContext,
+        at position: CGPoint,
+        coversPixels: Bool
+    ) throws {
+        guard case .group(let frame, var effects, let commands) = group else { return }
+        let mode = effects.blendMode
+        effects.blendMode = .normal
+        effects.removeBackdrop()
+        var layer = try rasterize([.group(bounds: frame, effects: effects, commands: commands)], in: bounds)
+        if coversPixels, layer.composite(into: context, at: position, blend: mode.mix) { return }
+        // Replacing the pixels applies the partial coverage of the clip once.
+        layer.mix(over: context, at: position, blend: mode.mix)
+        let image = try layer.makeImage()
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.setBlendMode(.copy)
+        let area = pixelRect(bounds, scale: 1 / scale)
+        withFlippedRect(area, in: context) {
+            context.interpolationQuality = .none
+            context.draw(image, in: CGRect(origin: .zero, size: area.size))
+        }
+    }
+
+    /// Applies the mask and the clipping shape before a projective transform resamples the layer.
+    private func applyCoverage(of effects: GroupEffects, to layer: inout Raster, in bounds: CGRect) throws {
+        guard effects.mask != nil || effects.clipShape != nil else { return }
+        let image = try layer.makeImage()
+        let coverage = try effects.mask.map { try rasterize($0.clippedCommands, in: bounds).makeImage() }
+        layer = try SoftwareRenderer.bitmap(in: bounds, scale: scale) { context in
+            context.clip(to: effects.clipShape)
+            let area = pixelRect(bounds, scale: 1 / scale)
+            withFlippedRect(area, in: context) {
+                let target = CGRect(origin: .zero, size: area.size)
+                if let coverage { context.clip(to: target, mask: coverage) }
+                context.interpolationQuality = .none
+                context.draw(image, in: target)
+            }
+        }
+    }
+
+    /// Paints a plane onto a surface that starts at the given device pixel.
+    private func blend(
+        _ plane: Plane3D,
+        visible: CGRect,
+        over surface: CGContext,
+        at origin: CGPoint
+    ) throws {
+        let mode = plane.effects.blendMode
+        let projected = plane.transform.projectedBounds(of: plane.bounds) ?? visible
+        let target = pixelRect(projected.intersection(visible), scale: scale).integral
+        guard mode != .normal, target.width > 0, target.height > 0 else {
+            return try paint(plane, visible: visible, in: surface)
+        }
+        let layer = try SoftwareRenderer.bitmap(in: target, scale: scale) { context in
+            try paint(plane, visible: visible, in: context)
+        }
+        let position = target.offsetBy(dx: -origin.x, dy: -origin.y).origin
+        _ = layer.composite(into: surface, at: position, blend: mode.mix)
+    }
+
     private func paint(_ plane: Plane3D, visible: CGRect, in context: CGContext) throws {
         guard plane.effects.opacity > 0 else { return }
         if plane.effects.hidesBackface && plane.transform.facesBackward { return }
@@ -480,10 +581,7 @@ final class SoftwarePass {
             guard inverted.a.isFinite, inverted.b.isFinite, inverted.c.isFinite,
                 inverted.d.isFinite, inverted.tx.isFinite, inverted.ty.isFinite
             else { return }
-            var contentBounds = plane.bounds
-            if let mask = plane.effects.mask {
-                contentBounds = contentBounds.intersection(mask.bounds).intersection(mask.clip)
-            }
+            let contentBounds = plane.effects.covered(plane.bounds)
             let clipped = contentBounds.intersection(area.applying(inverted))
             guard !clipped.isEmpty, !clipped.isNull else { return }
             let local = pixelRect(clipped, scale: scale).integral
@@ -502,6 +600,7 @@ final class SoftwarePass {
             defer { context.restoreGState() }
             context.setAlpha(plane.effects.opacity)
             context.concatenate(affine)
+            context.clip(to: plane.effects.clipShape)
             let localCSS = pixelRect(local, scale: 1 / scale)
             withFlippedRect(localCSS, in: context) {
                 let dest = CGRect(origin: .zero, size: localCSS.size)
@@ -523,7 +622,8 @@ final class SoftwarePass {
             source.width <= RenderLimits.maximumDimension,
             source.height <= RenderLimits.maximumDimension
         else { return }
-        let layer = try rasterizeFiltered(plane.commands, in: source, effects: plane.effects)
+        var layer = try rasterizeFiltered(plane.commands, in: source, effects: plane.effects)
+        try applyCoverage(of: plane.effects, to: &layer, in: source)
         let warped = try layer.warped(from: source, through: plane.transform, into: target, scale: scale)
         let image = try warped.makeImage()
         context.saveGState()
@@ -725,7 +825,7 @@ public final class MetalRenderer {
             int kind;
             uint parameterCount;
             uint clipCount;
-            uint _pad;
+            uint blendMode;
         };
 
         struct VertexOutput {
@@ -944,6 +1044,7 @@ public final class MetalRenderer {
             return sampled * coverage;
         }
 
+        \(BlendMode.shaderSource)
         fragment float4 itemFragment(
             VertexOutput input [[stage_in]],
           #if FRAMEBUFFER_FETCH
@@ -987,6 +1088,9 @@ public final class MetalRenderer {
           #if !FRAMEBUFFER_FETCH
             float4 destination = backdrop.read(uint2(input.position.xy));
           #endif
+            if (uniforms.blendMode != \(BlendMode.normal.rawValue)) {
+                return round(blended(src, destination, uniforms.blendMode) * 255.0) / 255.0;
+            }
             if (kind == \(RenderKind.maskTexture.rawValue)) {
                 uint4 fg = uint4(round(src * 255.0));
                 uint4 bg = uint4(round(destination * 255.0));
@@ -1124,6 +1228,18 @@ public final class MetalRenderer {
         struct BlurUniforms {
             int2 step;
             uint radius;
+            uint mirrorsEdges;
+        };
+
+        struct BackdropUniforms {
+            uint2 origin;
+            uint2 size;
+            uint factor;
+        };
+
+        struct CoverageUniforms {
+            float2 origin;
+            float2 extent;
         };
 
         struct DropShadowUniforms {
@@ -1148,6 +1264,42 @@ public final class MetalRenderer {
             dst.write(clamp(result, 0.0, alpha), gid);
         }
 
+        /// Copies an area at a lower resolution. Each result is the average of a square of pixels.
+        kernel void filterBackdrop(
+            texture2d<float, access::read> src [[texture(0)]],
+            texture2d<float, access::write> dst [[texture(1)]],
+            constant BackdropUniforms& uniforms [[buffer(0)]],
+            uint2 gid [[thread_position_in_grid]]
+        ) {
+            if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) return;
+            float4 sum = 0.0;
+            uint factor = uniforms.factor;
+            for (uint y = 0; y < factor; ++y) {
+                for (uint x = 0; x < factor; ++x) {
+                    uint2 place = min(gid * factor + uint2(x, y), uniforms.size - 1);
+                    sum += src.read(uniforms.origin + place);
+                }
+            }
+            dst.write(sum / float(factor * factor), gid);
+        }
+
+        /// Multiplies an image, drawn over the extent, with the alpha of a mask.
+        kernel void filterCoverage(
+            texture2d<float> image [[texture(0)]],
+            texture2d<float, access::read> mask [[texture(1)]],
+            texture2d<float, access::write> dst [[texture(2)]],
+            constant CoverageUniforms& uniforms [[buffer(0)]],
+            uint2 gid [[thread_position_in_grid]]
+        ) {
+            if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) return;
+            constexpr sampler linear(coord::normalized, address::clamp_to_edge, filter::linear);
+            float2 place = (float2(gid) + 0.5 + uniforms.origin) / uniforms.extent;
+            bool inside = all(place >= 0.0) && all(place <= 1.0);
+            uint2 last = uint2(mask.get_width(), mask.get_height()) - 1;
+            float alpha = inside ? mask.read(min(gid, last)).a : 0.0;
+            dst.write(image.sample(linear, place) * alpha, gid);
+        }
+
         kernel void filterBlur1D(
             texture2d<float, access::read> src [[texture(0)]],
             texture2d<float, access::write> dst [[texture(1)]],
@@ -1160,6 +1312,22 @@ public final class MetalRenderer {
             float4 sum = src.read(gid) * weights[0];
             int radius = int(uniforms.radius);
             int2 step = uniforms.step;
+            if (uniforms.mirrorsEdges != 0) {
+                int count = step.x != 0 ? size.x : size.y;
+                int along = step.x != 0 ? int(gid.x) : int(gid.y);
+                int2 across = int2(gid) * (1 - step);
+                int period = 2 * count;
+                for (int k = 1; k <= radius; ++k) {
+                    int before = (((along - k) % period) + period) % period;
+                    int after = (along + k) % period;
+                    before = min(before, period - 1 - before);
+                    after = min(after, period - 1 - after);
+                    sum += (src.read(uint2(across + step * before)) + src.read(uint2(across + step * after)))
+                        * weights[k];
+                }
+                dst.write(sum, gid);
+                return;
+            }
             for (int k = 1; k <= radius; ++k) {
                 float w = weights[k];
                 int2 p1 = int2(gid) - step * k;
@@ -1242,7 +1410,7 @@ func pixelRect(_ rect: CGRect, scale: Double) -> CGRect {
         .standardized
 }
 
-private func withFlippedRect(
+func withFlippedRect(
     _ rect: CGRect,
     clip: CGRect? = nil,
     in context: CGContext,
@@ -1392,5 +1560,14 @@ private func paintGradient(_ gradient: Gradient, rect: CGRect, in context: CGCon
             color = next.color
         }
         return color
+    }
+}
+
+extension CGContext {
+    fileprivate func clip(to shape: ClipShape?) {
+        guard let shape else { return }
+        addPath(shape.path)
+        // An empty path would leave the clip unchanged.
+        if shape.path.isEmpty { clip(to: CGRect.zero) } else { clip(using: shape.rule) }
     }
 }

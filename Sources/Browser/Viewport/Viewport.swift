@@ -1618,9 +1618,14 @@ final class Viewport: NSView, NSMenuItemValidation {
         updateAnimationLink()
         if wasMarked && !hasMarkedText() { inputContext?.discardMarkedText() }
         if let change = frame.focus, frame.request.revision == revision { applyFocus(change) }
-        if pending == nil { scroll = frame.request.scroll }
+        let reveals = active?.revealTarget != nil
+        // A later request without a scroll of its own follows the element that this one revealed.
+        if reveals, pending?.scroll == active?.scroll { pending?.scroll = frame.request.scroll }
+        let isScrolled = reveals && scroll != frame.request.scroll
+        if pending == nil || pending?.scroll == frame.request.scroll { scroll = frame.request.scroll }
         presentSurface(frame.image, for: frame.request, on: drawable, focus: frame)
         scroller.synchronize(in: bounds, range: scrollRange, offset: scroll)
+        if isScrolled { scroller.reveal() }
         updatePointer(in: frame, previous: previous)
         if focusedTextControl != nil { inputContext?.invalidateCharacterCoordinates() }
         if frame.request.search == search { onSearchResults?(frame.searchResults) }
@@ -1648,6 +1653,8 @@ final class Viewport: NSView, NSMenuItemValidation {
     }
 
     private func scroll(to offset: Double) {
+        // A later scroll wins over an element that has yet to scroll into view.
+        pending?.revealTarget = nil
         let offset = scrollRange.clamped(offset)
         guard offset != scroll else { return }
         scroll = offset
@@ -1704,15 +1711,13 @@ final class Viewport: NSView, NSMenuItemValidation {
         }
         if revealFocus && isCurrent(frame) {
             revealFocus = false
+            // The document knows whether scrolling moves the target, its scroll margins and the scroll
+            // padding of the viewport.
+            requestFrame(revealing: id)
             if let clip = target.scrollClip, clip.isNull || target.bounds.revealOffset(in: clip) != .zero {
                 focusOverlay.isHidden = true
-                requestFrame(revealing: id)
                 return
             }
-            let visible = CGRect(origin: .zero, size: frame.request.cssSize)
-            let delta = KeyboardNavigation.revealOffset(for: target, in: visible)
-            // Use the scroll position that produced the target's rectangles.
-            scroll(to: frame.request.scroll + delta)
         }
         guard focusVisible, !focusSuspended, window?.isKeyWindow == true,
             !frame.overridesNativeFocus.contains(id)

@@ -66,7 +66,7 @@ struct JSFunctionCompiler {
             environment = .full
         } else {
             let layout = declareFunctionNames(captured, parameterCount: parameterCount)
-            if !captured.isEmpty || node.usesDynamicImport
+            if !captured.isEmpty
                 || (!node.isArrow && (node.usesFunctionObject || (node.usesThis && names.capturesThis)))
             {
                 environment = .captured(layout)
@@ -86,6 +86,7 @@ struct JSFunctionCompiler {
         return JSCompiledFunction(
             name: node.name ?? node.inferredName,
             strict: node.strict,
+            referrer: node.dynamicImportReferrer,
             resultRegister: resultRegister,
             isArrow: node.isArrow,
             needsReceiver: !node.isArrow && (node.usesThis || node.usesFunctionObject),

@@ -550,8 +550,7 @@ extension ScriptBridge {
             if clientGeometry?.scrollIntoView(
                 element,
                 block: block,
-                inline: inline,
-                computedStyle: computedStyle
+                inline: inline
             ) == true {
                 scrollChanged = true
             }
