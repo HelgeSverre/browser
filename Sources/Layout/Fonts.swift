@@ -116,7 +116,7 @@ final class FontBook {
             }
         }
         let fallback =
-            Self.systemCache.font(named: "Helvetica", for: request) ?? Self.systemCache.systemUI(for: request)
+            Self.systemCache.font(named: "serif", for: request) ?? Self.systemCache.systemUI(for: request)
         return FontCascade(faces: faces, fallback: fallback)
     }
 
