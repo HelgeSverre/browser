@@ -795,4 +795,35 @@ struct DeclarationTests {
         #expect(motion.value(for: "animation-name") == "k")
         #expect(motion.cssText == "transition: 1s; animation: 1s infinite k;")
     }
+
+    @Test("flex-basis and flex shorthand accept intrinsic sizing keywords and reject invalid values")
+    func flexBasisIntrinsicKeywords() {
+        for valid in [
+            "auto", "content", "min-content", "max-content", "fit-content",
+            "fit-content(120px)", "fit-content(50%)", "fit-content(calc(10px + 20px))",
+            "0", "20px", "25%",
+        ] {
+            #expect(StyleSheet.supports("flex-basis: \(valid)"))
+        }
+        for invalid in [
+            "-10px", "10", "fit-content(-5px)", "fit-content(auto)", "fit-content()",
+            "fit-content(10px 20px)", "bogus",
+        ] {
+            #expect(!StyleSheet.supports("flex-basis: \(invalid)"))
+        }
+        #expect(StyleSheet.propertyValue("0", for: "flex-basis") == "0px")
+        #expect(StyleSheet.propertyValue("MAX-CONTENT", for: "flex-basis") == "max-content")
+        #expect(StyleSheet.propertyValue("FIT-CONTENT(120PX)", for: "flex-basis") == "fit-content(120px)")
+
+        func expanded(_ value: String) -> [String] {
+            CSSParser.flexLonghands(value).map(\.value)
+        }
+        #expect(expanded("0 0 min-content") == ["0", "0", "min-content"])
+        #expect(expanded("max-content") == ["1", "1", "max-content"])
+        #expect(expanded("0 1 fit-content") == ["0", "1", "fit-content"])
+        #expect(expanded("1 0 fit-content(80px)") == ["1", "0", "fit-content(80px)"])
+        #expect(expanded("content") == ["1", "1", "content"])
+        #expect(expanded("1 0 inherit").isEmpty)
+        #expect(expanded("1 0 fit-content(-5px)").isEmpty)
+    }
 }

@@ -73,7 +73,11 @@ extension Box {
         // and passes a definite height basis to each in-flow item.
         for child in children where !child.outOfFlow {
             let basis = child["flex-basis"]
-            if !basis.isEmpty, basis != "auto", basis != "content" { return true }
+            if !basis.isEmpty, basis != "auto", basis != "content",
+                basis != "min-content", basis != "max-content", basis != "fit-content"
+            {
+                return true
+            }
             let grow = child["flex-grow"]
             if !grow.isEmpty, grow != "0" { return true }
             let shorthand = child["flex"]

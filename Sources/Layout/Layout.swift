@@ -2775,6 +2775,7 @@ final class Engine {
         forcedWidth: Double? = nil,
         forcedHeight: Double? = nil,
         forcedHeightIsDefinite: Bool = true,
+        ignoreSpecifiedHeight: Bool = false,
         availableWidth: Double? = nil,
         parent: BlockParent? = nil
     ) {
@@ -2804,7 +2805,7 @@ final class Engine {
         // The row reads a cell's own height, and it never limits the content (CSS 2.2 §17.5.3).
         let isCell = box.isTableCell
         let ownHeight: Double? =
-            if isCell {
+            if isCell || ignoreSpecifiedHeight {
                 nil
             } else if box.ignoresContentHeight {
                 extra.height

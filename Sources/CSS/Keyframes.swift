@@ -254,11 +254,17 @@ extension CSSParser {
                 } else {
                     return []
                 }
-            } else if basis == nil,
-                token.lowercased() == "auto" || token.lowercased() == "content"
-                    || isLengthOrPercentage(token, allowNegative: false)
-            {
-                basis = token
+            } else if basis == nil {
+                let tokenLower = token.asciiLowercased
+                if CSSPropertyValue.flexBasisKeywords.contains(tokenLower) {
+                    basis = tokenLower
+                } else if let fit = CSSPropertyValue.fitContentValue(token) {
+                    basis = fit
+                } else if isLengthOrPercentage(token, allowNegative: false) {
+                    basis = token
+                } else {
+                    return []
+                }
             } else {
                 return []
             }

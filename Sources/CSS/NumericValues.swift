@@ -306,6 +306,15 @@ enum CSSPropertyValue {
             if input.utf8.contains(0x28) { return mathFunction(input) }
             guard let number = cssNumber(input), number >= 0 else { return nil }
             return serialize(number)
+        case "flex-basis":
+            let keyword = input.asciiLowercased
+            if Self.flexBasisKeywords.contains(keyword) { return keyword }
+            if keyword.hasPrefix("fit-content(") { return Self.fitContentValue(input) }
+            if input.utf8.contains(0x28) { return mathFunction(input) }
+            guard let value = primitive(input), value.number >= 0 else { return nil }
+            if value.number == 0 && value.unit.isEmpty { return "0px" }
+            guard value.unit == "%" || lengthUnits.contains(value.unit) else { return nil }
+            return serialize(value.number) + value.unit
         case "line-height":
             if input.asciiLowercased == "normal" { return "normal" }
             return normalizedLengthPercentageOrNumber(input)
@@ -482,6 +491,27 @@ enum CSSPropertyValue {
     private static func normalizedInteger(_ input: String) -> String? {
         guard isASCIIInteger(input), let number = cssNumber(input) else { return nil }
         return serialize(number)
+    }
+
+    static let flexBasisKeywords: Set<String> = [
+        "auto", "content", "min-content", "max-content", "fit-content",
+    ]
+
+    /// Validates and normalizes `fit-content(<length-percentage [0,∞]>)`.
+    static func fitContentValue(_ input: String) -> String? {
+        guard let open = input.utf8.firstIndex(of: 0x28), input.utf8.last == 0x29,
+            String(input[..<open]).asciiLowercased == "fit-content",
+            matchingParen(in: input, from: open) == input.utf8.index(before: input.endIndex)
+        else { return nil }
+        let inner = String(input[input.index(after: open)..<input.index(before: input.endIndex)])
+            .trimmingASCIIWhitespace()
+        if inner.utf8.contains(0x28) {
+            return mathFunction(inner).map { "fit-content(\($0))" }
+        }
+        guard let value = primitive(inner), value.number >= 0 else { return nil }
+        if value.number == 0 && value.unit.isEmpty { return "fit-content(0px)" }
+        guard value.unit == "%" || lengthUnits.contains(value.unit) else { return nil }
+        return "fit-content(\(serialize(value.number) + value.unit))"
     }
 
     private static let mathFunctionNames = CSSMathReduction.mathFunctions.union(["env"])
