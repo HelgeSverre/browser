@@ -62,7 +62,7 @@ final class StickyLayout {
                 inner.levels.append(Level(port: ports.count - 1))
             }
             if !box.isInlineContainer, !box.isTableTrack {
-                inner.block = box.contentBox(in: frame)
+                inner.block = box.contentBox(in: box.tableGridFrame(in: frame) ?? frame)
                 if box.isTable {
                     inner.block = inner.block.union(box.gridArea(at: content.origin))
                 } else if box.isScrollContainer || box === root {

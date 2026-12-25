@@ -272,13 +272,14 @@ package struct SVGTextLayout {
     /// characters that keep their length.
     private func text(of run: SVGTextContent.Run) -> String {
         let source = String(decoding: content.units[run.range], as: UTF16.self)
-        guard let transform = run.style["text-transform"], transform != "none" else { return source }
-        let capitalizes = transform.lowercased() == "capitalize"
-        var startsWord = run.range.lowerBound == 0 || content.units[run.range.lowerBound - 1] == 32
+        guard let style = run.style["text-transform"], style != "none" else { return source }
+        let transform = TextTransform(style, of: run.element)
+        let preceding = String(decoding: content.units[..<run.range.lowerBound], as: UTF16.self)
+        var insideWord = TextTransform.endsInsideWord(preceding)
         return source.reduce(into: "") { result, character in
             let original = String(character)
-            let changed = capitalizes && !startsWord ? original : textTransform(original, style: transform)
-            startsWord = character.isWhitespace
+            let changed = transform.apply(to: original, continuesWord: insideWord)
+            insideWord = TextTransform.endsInsideWord(original, after: insideWord)
             result += changed.utf16.count == original.utf16.count ? changed : original
         }
     }

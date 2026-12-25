@@ -85,6 +85,17 @@ struct EscapedOverflow {
 
 extension Box {
     var clipsContents: Bool { overflow.clipsX || overflow.clipsY }
+
+    /// Where overflow clips the contents of a box with this frame. A table clips its grid box, and
+    /// its captions stay outside that. Half of a collapsed table's outer borders belong to its
+    /// cells, so the table clips at the outer edge of the borders.
+    func overflowClip(in frame: CGRect) -> CGRect {
+        let grid = tableGridFrame(in: frame) ?? frame
+        return overflow.clip(hasCollapsedBorders ? grid : grid.inset(by: border))
+    }
+
+    /// Whether the overflow of the table around this box leaves it alone.
+    var escapesTableClip: Bool { isTableCaption && !outOfFlow }
     var isScrollContainer: Bool {
         overflow.scrollable && !propagatesOverflowToViewport && !isReplaced && !isGenerated
             && !isInlineContainer
@@ -142,7 +153,11 @@ extension Box {
                     || ((node.tag == "#document" || child.propagatesOverflowToViewport)
                         && child.overflow.allowsWheelY)
                 ? child.overflowExtent.height : 0
-            let corner = CGPoint(x: child.frame.maxX + right, y: child.frame.maxY + below)
+            let overhang = captionOverhang(of: child)
+            let corner = CGPoint(
+                x: child.frame.maxX + right - overhang.width,
+                y: child.frame.maxY + below - overhang.height
+            )
             if let scroller = child.bypassedScrollers.first?.box {
                 escaped.append(EscapedOverflow(corner: corner, scroller: scroller))
                 continue

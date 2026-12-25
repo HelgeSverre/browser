@@ -88,6 +88,9 @@ extension Box {
         isInlineContainer && stacking(allowStatic: false)?.isolates == true
     }
 
+    /// Whether a part of a table paints apart from the table's own backgrounds and borders.
+    var leavesTableLayer: Bool { stacking(allowStatic: false) != nil }
+
     fileprivate var allowsStaticIndex: Bool { isFlex || isGrid }
 
     /// CSS 2 §9.9 with the properties that other modules add. A box that is not positioned but

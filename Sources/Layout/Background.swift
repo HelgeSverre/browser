@@ -74,6 +74,7 @@ extension Engine {
         radii: CornerRadii,
         root: Box? = nil,
         tableCell: CGRect? = nil,
+        insideBorders: Bool = false,
         slice: InlineSlice = .whole,
         recording: ScrollSnapshot.Recording? = nil,
         unclipped: Bool = false,
@@ -91,7 +92,8 @@ extension Engine {
         func clip(_ index: Int) -> (CGRect, CornerRadii) {
             if root != nil { return (canvas, .zero) }
             if let tableCell { return (space.snapped(tableCell), .zero) }
-            let clip = clips[index] == "text" ? "border-box" : clips[index]
+            var clip = clips[index] == "text" ? "border-box" : clips[index]
+            if insideBorders, clip == "border-box" { clip = "padding-box" }
             let bounds = box.backgroundBox(clip, in: rect, slice: slice)
             return (space.snapped(bounds), radii.inset(from: rect, to: bounds))
         }

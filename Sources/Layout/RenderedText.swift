@@ -271,7 +271,8 @@ final class RenderedText {
                     )
                 }
             }
-            if box.clipsContents { clip = clip.intersection(box.overflow.clip(frame.inset(by: box.border))) }
+            let outerClip = clip
+            if box.clipsContents { clip = clip.intersection(box.overflowClip(in: frame)) }
             let content = box.scrolledContent(in: frame)
             for (index, source) in box.textSources.enumerated()
             where source.isVisible && !source.isHyphen
@@ -311,7 +312,7 @@ final class RenderedText {
             for child in box.children {
                 visit(
                     child,
-                    clip: clip,
+                    clip: child.escapesTableClip ? outerClip : clip,
                     absoluteClip: nextAbsoluteClip,
                     fixedClip: containsFixed ? clip : fixedClip,
                     fixed: fixed,

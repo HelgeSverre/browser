@@ -154,29 +154,50 @@ extension Box {
                 ? CGRect(x: inner.minX, y: rect.minY, width: inner.width, height: rect.height)
                 : CGRect(x: rect.minX, y: inner.minY, width: rect.width, height: inner.height)
             let strip = edgeBox.divided(atDistance: side.width, from: edge).slice
-            let visible = strip.intersection(viewport)
-            guard !visible.isEmpty else { continue }
-            guard let pattern = side.pattern else {
-                commands.append(.fill(strip, side.color, radius: 0))
-                continue
-            }
-            let start = horizontal ? strip.minX : strip.minY
-            let lower = (horizontal ? visible.minX : visible.minY) - start
-            let upper = (horizontal ? visible.maxX : visible.maxY) - start
-            pattern.segments(
-                length: horizontal ? strip.width : strip.height,
-                thickness: side.width,
-                scale: scale,
-                visible: lower...upper
-            ) { offset, length, radius in
-                let segment =
-                    horizontal
-                    ? CGRect(x: start + offset, y: strip.minY, width: length, height: strip.height)
-                    : CGRect(x: strip.minX, y: start + offset, width: strip.width, height: length)
-                commands.append(.fill(segment, side.color, radius: radius))
-            }
+            commands.appendBorder(
+                strip,
+                color: side.color,
+                pattern: side.pattern,
+                isHorizontal: horizontal,
+                viewport: viewport,
+                scale: scale
+            )
         }
         if radii != .zero { commands.append(.restore) }
+    }
+}
+
+extension [DrawCommand] {
+    /// Fills one straight strip of a border, solid or in its pattern.
+    mutating func appendBorder(
+        _ strip: CGRect,
+        color: Color,
+        pattern: BorderPattern?,
+        isHorizontal: Bool,
+        viewport: CGRect,
+        scale: Double
+    ) {
+        let visible = strip.intersection(viewport)
+        guard !visible.isEmpty else { return }
+        guard let pattern else {
+            append(.fill(strip, color, radius: 0))
+            return
+        }
+        let start = isHorizontal ? strip.minX : strip.minY
+        let lower = (isHorizontal ? visible.minX : visible.minY) - start
+        let upper = (isHorizontal ? visible.maxX : visible.maxY) - start
+        pattern.segments(
+            length: isHorizontal ? strip.width : strip.height,
+            thickness: isHorizontal ? strip.height : strip.width,
+            scale: scale,
+            visible: lower...upper
+        ) { offset, length, radius in
+            let segment =
+                isHorizontal
+                ? CGRect(x: start + offset, y: strip.minY, width: length, height: strip.height)
+                : CGRect(x: strip.minX, y: start + offset, width: strip.width, height: length)
+            append(.fill(segment, color, radius: radius))
+        }
     }
 }
 
@@ -190,7 +211,7 @@ private struct BorderSide: Equatable {
 
 /// CSS Backgrounds §3.2 leaves spacing to the renderer. Keep both ends
 /// painted, distributing the remaining length over the gaps.
-private enum BorderPattern: String {
+enum BorderPattern: String {
     case dotted, dashed
 
     func segments(

@@ -958,6 +958,11 @@ final class Box {
     /// The unshifted baselines of the first and last text, when relative offsets move any of it.
     var unshiftedBaselines: (first: Double, last: Double)?
     var tableBackgrounds: [TableBackground] = []
+    var tableState: TableState?
+    /// This table's or cell's share of the borders of a collapsed table.
+    var collapsedBorder: Edges?
+    /// Set while a table measures the row around a scroll container that fits its cell.
+    var ignoresContentHeight = false
     var flowOffsetY = 0.0
     let overflow: Overflow
     let containment: SizeContainment
@@ -1125,8 +1130,7 @@ final class Box {
                 percentagesAreAuto: percentagesAreAuto
             )
         else { return nil }
-        guard node.tag == "img" || embedsDocument || node.tag == "object" else { return size }
-        return borderBoxLength(size, extra: extra)
+        return node.tag == "video" ? size : borderBoxLength(size, extra: extra)
     }
 
     init(
@@ -1639,11 +1643,13 @@ final class Engine {
     var columnMinimums: [ObjectIdentifier: (width: Double, height: Double)] = [:]
     var intrinsicWidths: [IntrinsicWidthKey: Double] = [:]
     var minimumWidths: [MinimumWidthKey: Double] = [:]
+    private(set) var prepareGeneration: UInt64 = 0
+    /// Counts the cells, flex and grid containers around the box in progress. See `TableMeasure.maximum`.
+    private(set) var percentageColumnBarriers = 0
     var besideFloatsSizes: [BesideFloatsKey: CGSize] = [:]
     var definiteHeight = DefiniteHeight()
     /// Whether any `svg` box has shown elements of another one.
     var sharesSVGElements = false
-    private var prepareGeneration: UInt64 = 0
     /// Counts the changes that can leave the unused contents of a query container out of date.
     private var cascadeGeneration: UInt64 = 0
     private(set) var inlineOutlines = Set<ObjectIdentifier>()
@@ -2387,6 +2393,8 @@ final class Engine {
             ),
             left: box.borderWidth(styleKey: "border-left-style", widthKey: "border-left-width", scale: scale)
         )
+        if box.isTable { tableState(of: box) }
+        if let shared = box.collapsedBorder { box.border = shared }
         if box.hasCollapsedBorders {
             box.padding = Edges()
         } else {
@@ -2416,7 +2424,9 @@ final class Engine {
     ) -> Double {
         guard NativeStackLimit().hasSpace else { return 0 }
         prepare(box, width: width)
-        if let size = box.dimension("width", width, percentagesAreAuto: percentagesAreAuto) { return size }
+        if let size = box.dimension("width", width, percentagesAreAuto: percentagesAreAuto) {
+            return box.isTable ? max(size, minimumTableWidth(of: box, width: width)) : size
+        }
         return intrinsicContentWidth(
             of: box,
             width: width,
@@ -2470,6 +2480,8 @@ final class Engine {
         percentagesAreAuto: Bool,
         maxContent: Bool
     ) -> Double {
+        if box.isPercentageColumnBarrier { percentageColumnBarriers += 1 }
+        defer { if box.isPercentageColumnBarrier { percentageColumnBarriers -= 1 } }
         let avail = max(0, width - box.extras.width)
         var preferred = 0.0
         let ratio = box.preferredRatio
@@ -2494,7 +2506,9 @@ final class Engine {
         } else if let embeddedViewportSize = box.embeddedViewportSize {
             preferred = embeddedViewportSize.width
         } else if box.isTable {
-            preferred = tableWidth(box, width: avail, constraint: maxContent ? .maxContent : .available)
+            preferred = measureTable(box, basis: avail).maximum(
+                allowsPercentages: percentageColumnBarriers == 0 && box["width"].lowercased() != "max-content"
+            )
         } else if box.isGrid {
             preferred = preferredGridWidth(of: box, width: width, height: height, constraint: .maxContent)
         } else if box.isFlex {
@@ -2548,7 +2562,7 @@ final class Engine {
             if (box.isReplaced || box.node.tag == "img") && box["max-width"].contains("%") {
                 return box.clampWidth(specified, in: 0)
             }
-            return specified
+            return box.isTable ? max(specified, minimumTableWidth(of: box, width: width)) : specified
         }
         return minimumContentWidth(of: box, width: width)
     }
@@ -2624,7 +2638,7 @@ final class Engine {
         let available = max(0, width - box.extras.width)
         var content = 0.0
         if box.isTable {
-            content = tableWidth(box, width: available, constraint: .minContent)
+            content = measureTable(box, basis: available).minimum
         } else if box.isGrid {
             content = preferredGridWidth(of: box, width: width, height: height, constraint: .minContent)
         } else if box.isFlex {
@@ -2744,9 +2758,17 @@ final class Engine {
         // Stretch fills the margin box when no preferred size resolves. Keep
         // the full containing block for percentages and apply min/max below.
         let stretchHeight = stretch.height ? height.map { max(0, $0 - box.margin.vertical) } : nil
-        let specifiedHeight =
-            forcedHeight ?? box.dimension("height", height ?? 0, percentagesAreAuto: height == nil)
-            ?? stretchHeight
+        // The row reads a cell's own height, and it never limits the content (CSS 2.2 §17.5.3).
+        let isCell = box.isTableCell
+        let ownHeight: Double? =
+            if isCell {
+                nil
+            } else if box.ignoresContentHeight {
+                extra.height
+            } else {
+                box.dimension("height", height ?? 0, percentagesAreAuto: height == nil)
+            }
+        let specifiedHeight = forcedHeight ?? ownHeight ?? stretchHeight
         let definiteWidth = forcedWidth ?? box.dimension("width", width) ?? (stretch.width ? available : nil)
         let specifiedWidth = forcedWidth ?? preferred ?? definiteWidth
         var transferredWidth: Double?
@@ -2757,11 +2779,13 @@ final class Engine {
         var outer: Double
         if let resolved = specifiedWidth ?? transferredWidth {
             outer = resolved
+        } else if box.isTable {
+            outer = fittedTableWidth(of: box, available: available)
         } else if let filled = box.widthFromRatio(filling: available, height: height) {
             outer = filled
         } else if fitContentWidth {
             outer = fittedWidth
-        } else if box.isTable || box.display.hasPrefix("inline-") || box.isReplaced
+        } else if box.display.hasPrefix("inline-") || box.isReplaced
             || box.select != nil || box.node.tag == "img" || box.usesNativeRange || box.usesTextControl
         {
             // CSS 2 §10.3.2. A replaced element keeps its natural width in a narrower container.
@@ -2781,6 +2805,7 @@ final class Engine {
                 height: height
             )
         }
+        if box.isTable { outer = max(outer, minimumTableWidth(of: box, width: available)) }
         let w = max(0, outer - extra.width)
         if parent != nil {
             // CSS 2 §10.3.3: resolve auto margins before positioning descendants.
@@ -2796,7 +2821,7 @@ final class Engine {
         }
         let limits =
             forcedHeight.map { max(extra.height, $0)...max(extra.height, $0) }
-            ?? box.heightLimits(in: height)
+            ?? (isCell ? extra.height ... .infinity : box.heightLimits(in: height))
         let minimum = limits.lowerBound - extra.height
         let maximum = limits.upperBound - extra.height
         let fixed = specifiedHeight ?? ratio?.height(forWidth: outer)
@@ -2806,6 +2831,8 @@ final class Engine {
             let actualHeight = empty.map { h ?? max(minimum, min($0, maximum)) }
             resizeContainer(box, to: (width: w, height: actualHeight))
         }
+        if box.isPercentageColumnBarrier { percentageColumnBarriers += 1 }
+        defer { if box.isPercentageColumnBarrier { percentageColumnBarriers -= 1 } }
         let flowButton = box.isFlowButton
         // CSS 2 §10.1 & §10.5: the root element's containing block is the
         // initial containing block, whose dimensions match the viewport.
@@ -2828,7 +2855,13 @@ final class Engine {
         } else if box.isFlex {
             natural = flex(box, width: w, height: h, heightLimits: minimum...maximum)
         } else if box.isTable {
-            natural = table(box, width: w)
+            natural = table(
+                box,
+                width: w,
+                height: h,
+                heightLimits: minimum...maximum,
+                heightCoversCaptions: forcedHeight != nil || ownHeight == nil && stretchHeight != nil
+            )
         } else {
             natural = blockWithFloats(box, width: w, height: childHeight, parent: flowButton ? nil : parent)
             if box.select != nil || box.node.isButtonInput, box.children.isEmpty {
@@ -2843,11 +2876,13 @@ final class Engine {
         {
             used = max(used, contentHeight)
         }
-        used = max(minimum, min(used, maximum))
+        used = box.isTable ? natural : max(minimum, min(used, maximum))
         box.frame.size = CGSize(width: w + extra.width, height: used + extra.height)
         // HTML buttons center their anonymous flow box when it fits. Flex and
         // grid buttons distribute the available space in their own layout.
         if flowButton { box.flowOffsetY = max(0, (used - natural) / 2) }
+        // A cell reports its free space here until the table aligns its content.
+        if isCell { box.flowOffsetY = max(0, used - natural) }
         // A block that clamps its lines has reported where the rest of them end.
         let bottom = max(natural, box.overflowExtent.height)
         box.overflowExtent.height = box.select != nil && box.node.isListBox ? 0 : max(0, bottom - used)

@@ -910,6 +910,10 @@ final class Builder {
     private static let tableBoundaries: Set<String> = ["table"]
     private static let trTags: Set<String> = ["tr"]
     private static let cellTags: Set<String> = ["td", "th"]
+    private static let captionTags: Set<String> = ["caption"]
+    private static let captionEndTags: Set<String> = [
+        "caption", "col", "colgroup", "tbody", "td", "tfoot", "th", "thead", "tr",
+    ]
     private static let cellBoundaries: Set<String> = ["tr", "table"]
 
     init(
@@ -1137,6 +1141,8 @@ final class Builder {
             popForeignContent(for: name)
         }
 
+        // HTML §13.2.6.4.12. A template is already handled above. Any other tag ends the group.
+        if name != "col", isInColumnGroup { popStack() }
         if name == "table", shouldCloseTableForNewTable {
             // A table start tag in table context closes the active table before
             // creating its sibling. This also handles a select opened from a
@@ -1250,6 +1256,7 @@ final class Builder {
             return
         }
         if isInTableContext, fostersContent, !value.allSatisfy(\.isWhitespace) {
+            if isInColumnGroup { popStack() }
             fosterText(value)
             return
         }
@@ -1277,6 +1284,10 @@ final class Builder {
         if Self.blockElements.contains(name) {
             closeInScope(Self.pTags, before: Self.pBoundaries)
             return
+        }
+        // HTML §13.2.6.4.11. The parts of a table end an open caption.
+        if Self.captionEndTags.contains(name) {
+            closeInScope(Self.captionTags, before: Self.tableBoundaries)
         }
         switch name {
         case "li":
@@ -1387,6 +1398,8 @@ final class Builder {
             }
         }
     }
+
+    private var isInColumnGroup: Bool { current.tag == "colgroup" && current.namespace == .html }
 
     private var shouldCloseTableForNewTable: Bool {
         guard let tableIndex else { return false }
