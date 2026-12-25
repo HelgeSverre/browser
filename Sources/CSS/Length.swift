@@ -42,6 +42,15 @@ package struct CSSLength {
     private let viewport: CGSize
     private let rootFontSize: Double
     private let zeroAdvance: Double?
+    private let capHeight: Double?
+    private let xHeight: Double?
+    private let icAdvance: Double?
+    private let lineHeight: Double?
+    private let rootZeroAdvance: Double?
+    private let rootCapHeight: Double?
+    private let rootXHeight: Double?
+    private let rootIcAdvance: Double?
+    private let rootLineHeight: Double?
     private let containerWidth: Double?
     private let containerHeight: Double?
     private let environment: Environment
@@ -51,6 +60,15 @@ package struct CSSLength {
         viewport: CGSize,
         rootFontSize: Double = 16,
         zeroAdvance: Double? = nil,
+        capHeight: Double? = nil,
+        xHeight: Double? = nil,
+        icAdvance: Double? = nil,
+        lineHeight: Double? = nil,
+        rootZeroAdvance: Double? = nil,
+        rootCapHeight: Double? = nil,
+        rootXHeight: Double? = nil,
+        rootIcAdvance: Double? = nil,
+        rootLineHeight: Double? = nil,
         containerWidth: Double? = nil,
         containerHeight: Double? = nil,
         environment: Environment = Environment()
@@ -59,6 +77,15 @@ package struct CSSLength {
         self.viewport = viewport
         self.rootFontSize = rootFontSize
         self.zeroAdvance = zeroAdvance
+        self.capHeight = capHeight
+        self.xHeight = xHeight
+        self.icAdvance = icAdvance
+        self.lineHeight = lineHeight
+        self.rootZeroAdvance = rootZeroAdvance
+        self.rootCapHeight = rootCapHeight
+        self.rootXHeight = rootXHeight
+        self.rootIcAdvance = rootIcAdvance
+        self.rootLineHeight = rootLineHeight
         self.containerWidth = containerWidth
         self.containerHeight = containerHeight
         self.environment = environment
@@ -160,10 +187,16 @@ package struct CSSLength {
         case "%": return .length(value * percentageBasis / 100)
         case "em": return .length(value * fontSize)
         case "rem": return .length(value * rootFontSize)
-        case "ex", "rex": return .length(value * fontSize * 0.5)
+        case "ex": return .length(value * (xHeight ?? fontSize * 0.5))
+        case "rex": return .length(value * (rootXHeight ?? rootFontSize * 0.5))
+        case "cap": return .length(value * (capHeight ?? fontSize * 0.7))
+        case "rcap": return .length(value * (rootCapHeight ?? rootFontSize * 0.7))
         case "ch": return .length(value * (zeroAdvance ?? fontSize * 0.5))
-        case "rch", "ic", "ric": return .length(value * fontSize * 0.5)
-        case "lh", "rlh": return .length(value * fontSize * 1.2)
+        case "rch": return .length(value * (rootZeroAdvance ?? rootFontSize * 0.5))
+        case "ic": return .length(value * (icAdvance ?? fontSize))
+        case "ric": return .length(value * (rootIcAdvance ?? rootFontSize))
+        case "lh": return .length(value * (lineHeight ?? fontSize * 1.2))
+        case "rlh": return .length(value * (rootLineHeight ?? rootFontSize * 1.2))
         case "vw", "svw", "lvw", "dvw", "vi", "svi", "lvi", "dvi":
             return .length(value * viewport.width / 100)
         case "vh", "svh", "lvh", "dvh", "vb", "svb", "lvb", "dvb":

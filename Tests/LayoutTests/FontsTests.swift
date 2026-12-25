@@ -229,4 +229,100 @@ struct FontsTests {
         #expect((CTFontCopyFamilyName(missingFallbackA) as String) == "Menlo")
         #expect(missingFallbackA === missingFallbackB)
     }
+
+    @Test("Font and line-height relative units use actual CoreText and computed line-height metrics")
+    func fontAndLineHeightUnitsUseRealMetrics() throws {
+        let book = FontBook(fonts: [:])
+        let menlo = book.font(family: "Menlo", size: 20, weight: 400, italic: false)
+        let times = book.font(family: "Times", size: 20, weight: 400, italic: false)
+        func zeroWidth(_ font: CTFont) -> CGFloat {
+            var zero: UniChar = 48
+            var glyph: CGGlyph = 0
+            CTFontGetGlyphsForCharacters(font, &zero, &glyph, 1)
+            return CTFontGetAdvancesForGlyphs(font, .horizontal, &glyph, nil, 1)
+        }
+        let document = HTMLParser.parse(
+            """
+            <div id="parent">
+              <div id="lh"></div>
+              <div id="rlh"></div>
+              <div id="lh-inherit"></div>
+              <div id="ex-m"></div>
+              <div id="cap-m"></div>
+              <div id="ch-m"></div>
+              <div id="ex-t"></div>
+              <div id="cap-t"></div>
+              <div id="ch-t"></div>
+              <div id="rex"></div>
+              <div id="rcap"></div>
+              <div id="rch"></div>
+              <div id="ic"></div>
+              <div id="ric"></div>
+              <div id="fs-ex"></div>
+            </div>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                html { font: 20px/30px Menlo }
+                body { margin: 0 }
+                #parent { font: 20px/32px Menlo }
+                #lh { width: 2lh }
+                #rlh { width: 2rlh }
+                #lh-inherit { line-height: 2lh; height: 1lh }
+                #ex-m { font: 20px Menlo; width: 10ex }
+                #cap-m { font: 20px Menlo; width: 10cap }
+                #ch-m { font: 20px Menlo; width: 10ch }
+                #ex-t { font: 20px Times; width: 10ex }
+                #cap-t { font: 20px Times; width: 10cap }
+                #ch-t { font: 20px Times; width: 10ch }
+                #rex { font: 10px Times; width: 10rex }
+                #rcap { font: 10px Times; width: 10rcap }
+                #rch { font: 10px Times; width: 10rch }
+                #ic { font: 20px Menlo; width: 10ic }
+                #ric { font: 10px Times; width: 10ric }
+                #fs-ex { font-size: 2ex; width: 10em }
+                """,
+            viewport: CGSize(width: 800, height: 600)
+        )
+        func frame(_ id: String) throws -> CGRect {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            return try #require(result.frames[ObjectIdentifier(node)])
+        }
+        #expect((try frame("lh")).width == 64)
+        #expect((try frame("rlh")).width == 60)
+        // line-height: 2lh resolves against parent's 32px line-height (64px) without circularity.
+        #expect((try frame("lh-inherit")).height == 64)
+
+        let menloEx = Double(CTFontGetXHeight(menlo) * 10)
+        let menloCap = Double(CTFontGetCapHeight(menlo) * 10)
+        let menloCh = Double(zeroWidth(menlo) * 10)
+        let timesEx = Double(CTFontGetXHeight(times) * 10)
+        let timesCap = Double(CTFontGetCapHeight(times) * 10)
+        let timesCh = Double(zeroWidth(times) * 10)
+
+        #expect(abs(Double((try frame("ex-m")).width) - menloEx) < 0.05)
+        #expect(abs(Double((try frame("cap-m")).width) - menloCap) < 0.05)
+        #expect(abs(Double((try frame("ch-m")).width) - menloCh) < 0.05)
+        #expect(abs(Double((try frame("ex-t")).width) - timesEx) < 0.05)
+        #expect(abs(Double((try frame("cap-t")).width) - timesCap) < 0.05)
+        #expect(abs(Double((try frame("ch-t")).width) - timesCh) < 0.05)
+        #expect(abs(menloEx - timesEx) > 1)
+        #expect(abs(menloCh - timesCh) > 1)
+        #expect(menloCap > menloEx)
+
+        // Root-relative units follow html's 20px Menlo even inside a 10px Times child.
+        #expect(abs(Double((try frame("rex")).width) - menloEx) < 0.05)
+        #expect(abs(Double((try frame("rcap")).width) - menloCap) < 0.05)
+        #expect(abs(Double((try frame("rch")).width) - menloCh) < 0.05)
+
+        // Menlo lacks U+6C34, so ic/ric fall back to 1em (200px for 10ic/10ric at 20px).
+        #expect(abs(Double((try frame("ic")).width) - 200) < 0.05)
+        #expect(abs(Double((try frame("ric")).width) - 200) < 0.05)
+
+        // font-size: 2ex resolves against parent's real x-height (2 * xHeight * 10).
+        let fsEx = Double((try frame("fs-ex")).width)
+        #expect(abs(fsEx - 2 * menloEx) < 0.1, "fsEx=\(fsEx), expected=\(2 * menloEx)")
+    }
 }
