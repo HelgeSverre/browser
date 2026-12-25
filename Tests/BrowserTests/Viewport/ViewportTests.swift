@@ -1992,4 +1992,29 @@ struct ViewportTests {
             #expect(viewport.frameData?.request.scroll == 95)
         }
     }
+
+    @Test func keyboardFocusKeepsScrollMarginsInsideTheScrollPadding() async throws {
+        try await withSelectionPage(
+            """
+            <style>
+              html { scroll-padding:10px 0 } body { margin:0; height:900px }
+              a { position:absolute; width:50px; font:10px/20px Menlo; scroll-margin:5px }
+            </style>
+            <a href="#a" style="top:300px">a</a><a href="#b" style="top:500px">b</a>
+            """
+        ) { viewport, _, _ in
+            // The viewport is 100 high, so an element shows between 10 and 90 with its margins.
+            for (direction, offset) in [
+                (KeyboardNavigation.FocusDirection.forward, 235.0), (.forward, 435), (.backward, 285),
+            ] {
+                viewport.moveFocus(direction)
+                await viewport.pageTasks?.value
+                let deadline = ContinuousClock.now + .seconds(2)
+                while viewport.frameData?.request.scroll != offset, ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                #expect(viewport.frameData?.request.scroll == offset)
+            }
+        }
+    }
 }

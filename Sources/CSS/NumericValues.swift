@@ -309,6 +309,8 @@ enum CSSPropertyValue {
             return normalizedBackgroundImages(input)
         case "transform":
             return normalizedTransform(input)
+        case let property where ScrollProperty.applies(to: property):
+            return ScrollProperty.normalized(input, for: property)
         default:
             return input
         }

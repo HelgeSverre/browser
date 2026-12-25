@@ -502,6 +502,73 @@ struct FontLoadingAndHitTestTests {
         #expect(page.title == "400|300|350|300|300|400|true|TypeError|200")
     }
 
+    /// Runs a script that sets the title, in a viewport of 200 by 200.
+    private func title(_ markup: String, _ script: String) async throws -> String? {
+        let page = Page(
+            html: "<!doctype html><body style='margin:0'>\(markup)<script>\(script)</script>",
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 200, height: 200))
+        )
+        #expect(page.diagnostics.isEmpty)
+        return page.title
+    }
+
+    @Test(
+        "Element.scrollIntoView adds the scroll margins of the element to the scroll padding of its container"
+    )
+    func scrollIntoViewOffsets() async throws {
+        // The element with its margins is at (293, 393) to (337, 427), and the port without its
+        // padding shows (12, 12) to (188, 88).
+        #expect(
+            try await title(
+                """
+                <div id=box style="overflow:auto;position:relative;width:200px;height:100px;scroll-padding:12px">
+                  <div style="width:900px;height:900px"></div>
+                  <div id=target style="position:absolute;left:300px;top:400px;width:30px;height:20px;
+                    scroll-margin:7px"></div>
+                </div>
+                """,
+                """
+                const read = (align, from) => {
+                  box.scrollLeft = box.scrollTop = from;
+                  target.scrollIntoView({ block: align, inline: align });
+                  return box.scrollLeft + "," + box.scrollTop;
+                };
+                document.title = [
+                  read("start", 0), read("center", 0), read("end", 0), read("nearest", 0), read("nearest", 800)
+                ].join("|");
+                """
+            ) == "281,381|215,360|149,339|149,339|281,381"
+        )
+    }
+
+    @Test("Element.scrollIntoView keeps to the scroll padding of the viewport")
+    func scrollIntoViewInPaddedViewport() async throws {
+        // The element with its margins is from 393 to 429.
+        #expect(
+            try await title(
+                """
+                <style>html { scroll-padding: 10% 0 15px }</style><div style="height:400px"></div>
+                <div id=target style="height:20px;scroll-margin:7px 0 9px"></div><div style="height:900px"></div>
+                """,
+                """
+                const read = (block, from) => {
+                  scrollTo(0, from);
+                  target.scrollIntoView({ block });
+                  return scrollY;
+                };
+                document.title = [
+                  read("start", 0), read("end", 0), read("nearest", 0), read("nearest", 800), read("nearest", 300)
+                ].join("|");
+                """
+            ) == "373|244|244|373|300"
+        )
+    }
+
     @Test(
         "elementFromPoint and elementsFromPoint respect CSS 3D projection, preserve-3d depth, and backface-visibility"
     )

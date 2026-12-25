@@ -337,12 +337,6 @@ private let transitionShorthandMap: [String: [String]] = [
         "text-decoration-line", "text-decoration-style",
         "text-decoration-color", "text-decoration-thickness",
     ],
-    "scroll-margin": [
-        "scroll-margin-top", "scroll-margin-right", "scroll-margin-bottom", "scroll-margin-left",
-    ],
-    "scroll-padding": [
-        "scroll-padding-top", "scroll-padding-right", "scroll-padding-bottom", "scroll-padding-left",
-    ],
     "inline-size": ["width"],
     "block-size": ["height"],
     "min-inline-size": ["min-width"],
@@ -363,7 +357,7 @@ private let transitionShorthandMap: [String: [String]] = [
     "inset-block-end": ["bottom"],
     "grid-row-gap": ["row-gap"],
     "grid-column-gap": ["column-gap"],
-]
+].merging(ScrollProperty.shorthands) { current, _ in current }
 
 extension StyleSheet {
     static func cssAnimationEffects(

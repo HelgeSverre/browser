@@ -454,7 +454,8 @@ public final class LayoutEngine {
         var port = scrollPorts[id]?.ancestor(of: id)
         var target = rect
         while let current = port {
-            let movement = scroll(current, by: target.revealOffset(in: current.bounds))
+            let area = current.bounds.inset(by: current.box.scrollPadding(in: current.bounds.size))
+            let movement = scroll(current, by: target.revealOffset(in: area))
             target = target.offsetBy(dx: -movement.dx, dy: -movement.dy)
             port = current.parent
         }
@@ -659,31 +660,24 @@ public final class LayoutEngine {
         // Use unclipped client rectangles so wrapped inlines and overflow descendants
         // can be reached without publishing a provisional paint to the document.
         let clients = clientBoxes(scroll: 0)
-        guard let rects = clients[ObjectIdentifier(target)]?.rects,
-            var top = rects.map(\.minY).min()
+        guard let client = clients[ObjectIdentifier(target)],
+            var element = revealedElement(target, client: client)
         else { return current }
-        var fixed = false
-        func align(_ box: Box) -> Bool {
-            if box.node === target {
-                top -= box.value("scroll-margin-top", 0) ?? 0
-            } else {
-                guard box.children.contains(where: align) else { return false }
-                if fixed { return true }
-                if box.node === root.node.firstElementChild {
-                    top -= max(0, box.value("scroll-padding-top", engine.viewport.height) ?? 0)
-                } else if box.isScrollContainer, let client = clients[ObjectIdentifier(box.node)],
-                    let bounds = client.rects.first
-                {
-                    let padding = max(0, box.value("scroll-padding-top", client.size.height) ?? 0)
-                    let delta = top - bounds.minY - box.border.top - padding
+        var fixed = client.isFixedToViewport
+        var ancestor = target.flatTreeParent
+        while !fixed, let node = ancestor {
+            if let client = clients[ObjectIdentifier(node)] {
+                if let box = client.scrollContainer, let port = client.scrollArea {
+                    let delta = element.area(in: client).minY - port.minY
                     let next = CGPoint(x: box.scrollOffset.x, y: box.scrollOffset.y + delta)
-                    top -= scroll(box, to: next).dy
+                    element.scroll(by: scroll(box, to: next))
                 }
+                fixed = client.isFixedToViewport
             }
-            if box.isViewportFixed { fixed = true }
-            return true
+            ancestor = node.flatTreeParent
         }
-        guard align(root), !fixed else { return current }
+        guard !fixed else { return current }
+        let top = element.area(in: nil).minY - scrollArea(of: engine.viewport).minY
         return max(0, min(top, contentHeight - engine.viewport.height))
     }
 

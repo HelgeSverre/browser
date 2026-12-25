@@ -841,7 +841,7 @@ extension Page {
     /// Unwind the embedding chain in local CSS pixels, starting in the focused document.
     package func reveal(_ id: ObjectIdentifier, in result: LayoutResult, layout: LayoutEngine) -> CGRect? {
         if let target = result.programmaticFocusTargets.first(where: { $0.id == id }) {
-            return layout.reveal(id, rect: target.bounds)
+            return layout.reveal(id, rect: layout.area(of: id, rect: target.bounds))
         }
         for (element, viewport) in result.embeddedViewports {
             guard let frame = inlineFrames[element], let child = frame.paintedResult,
@@ -849,7 +849,7 @@ extension Page {
                 var rect = frame.page.reveal(id, in: child, layout: childLayout)
             else { continue }
             let previous = frame.scroll
-            _ = frame.scroll(by: rect.verticalRevealOffset(in: viewport.size.rect))
+            _ = frame.scroll(by: rect.verticalRevealOffset(in: childLayout.scrollArea(of: viewport.size)))
             rect = rect.offsetBy(dx: viewport.minX, dy: viewport.minY - (frame.scroll - previous))
             return layout.reveal(element, rect: rect)
         }

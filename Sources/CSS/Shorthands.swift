@@ -110,24 +110,14 @@ extension CSSParser {
         case "padding":
             if expandPendingOrWide(longhands: paddingLonghands) { return }
             output.append(contentsOf: quad(name, values: splitWhitespace(value)))
-        case "scroll-margin", "scroll-padding":
-            let longhands = name == "scroll-margin" ? scrollMarginLonghands : scrollPaddingLonghands
+        case let property where ScrollProperty.applies(to: property):
+            guard let longhands = ScrollProperty.longhands[property] else {
+                output.append(declaration(name, value))
+                return
+            }
             if expandPendingOrWide(longhands: longhands) { return }
-            let values = splitWhitespace(value)
-            guard (1...4).contains(values.count),
-                values.allSatisfy({ token in
-                    if name == "scroll-padding" {
-                        return token.asciiLowercased == "auto"
-                            || isLengthOrPercentage(token, allowNegative: false)
-                    }
-                    return token.utf8.last != 0x25 && isLengthOrPercentage(token)
-                })
-            else { return }
-            output.append(contentsOf: quad(name, values: values))
-        case "scroll-margin-block-start":
-            output.append(declaration("scroll-margin-top", value))
-        case "scroll-padding-block-start":
-            output.append(declaration("scroll-padding-top", value))
+            guard let values = ScrollProperty.expanded(value, for: property) else { return }
+            output.append(contentsOf: zip(longhands, values).map(declaration))
         case "inset":
             if expandPendingOrWide(longhands: insetLonghands) { return }
             let values = splitWhitespace(value)
@@ -354,12 +344,6 @@ extension CSSParser {
 
 private let marginLonghands = ["margin-top", "margin-right", "margin-bottom", "margin-left"]
 private let paddingLonghands = ["padding-top", "padding-right", "padding-bottom", "padding-left"]
-private let scrollMarginLonghands = [
-    "scroll-margin-top", "scroll-margin-right", "scroll-margin-bottom", "scroll-margin-left",
-]
-private let scrollPaddingLonghands = [
-    "scroll-padding-top", "scroll-padding-right", "scroll-padding-bottom", "scroll-padding-left",
-]
 private let insetLonghands = ["top", "right", "bottom", "left"]
 private let borderRadiusLonghands = [
     "border-top-left-radius", "border-top-right-radius",

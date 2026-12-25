@@ -1648,6 +1648,8 @@ final class Viewport: NSView, NSMenuItemValidation {
     }
 
     private func scroll(to offset: Double) {
+        // A later scroll wins over an element that has yet to scroll into view.
+        pending?.revealTarget = nil
         let offset = scrollRange.clamped(offset)
         guard offset != scroll else { return }
         scroll = offset
@@ -1713,6 +1715,8 @@ final class Viewport: NSView, NSMenuItemValidation {
             let delta = KeyboardNavigation.revealOffset(for: target, in: visible)
             // Use the scroll position that produced the target's rectangles.
             scroll(to: frame.request.scroll + delta)
+            // The document knows the target's scroll margins and the viewport's scroll padding.
+            requestFrame(revealing: id)
         }
         guard focusVisible, !focusSuspended, window?.isKeyWindow == true,
             !frame.overridesNativeFocus.contains(id)

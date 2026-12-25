@@ -561,9 +561,7 @@ actor Content {
         if let id = request.revealTarget,
             let rect = page.reveal(id, in: result, layout: layout)
         {
-            offset = range.clamped(
-                offset + rect.verticalRevealOffset(in: CGRect(origin: .zero, size: size))
-            )
+            offset = range.clamped(offset + rect.verticalRevealOffset(in: layout.scrollArea(of: size)))
             result = paint()
         }
         result.highlight(matches, scroll: offset)

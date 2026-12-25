@@ -1,0 +1,55 @@
+/// CSS Scroll Snap 1 §4 and §5. The logical properties map to the
+/// sides of a horizontal line, like the other logical properties.
+enum ScrollProperty {
+    /// The physical longhands that each property sets, in the order of its values.
+    static let longhands: [String: [String]] = {
+        var result: [String: [String]] = [:]
+        for prefix in ["scroll-margin", "scroll-padding"] {
+            result[prefix] = ["top", "right", "bottom", "left"].map { "\(prefix)-\($0)" }
+            for (axis, start, end) in [("inline", "left", "right"), ("block", "top", "bottom")] {
+                result["\(prefix)-\(axis)"] = ["\(prefix)-\(start)", "\(prefix)-\(end)"]
+                result["\(prefix)-\(axis)-start"] = ["\(prefix)-\(start)"]
+                result["\(prefix)-\(axis)-end"] = ["\(prefix)-\(end)"]
+            }
+            for longhand in result[prefix]! { result[longhand] = [longhand] }
+        }
+        return result
+    }()
+
+    /// The properties that set other ones.
+    static let shorthands = longhands.filter { $0.value != [$0.key] }
+
+    static func applies(to name: String) -> Bool {
+        name.hasPrefix("scroll-")
+    }
+
+    /// Returns the specified text of a valid value. Other scrolling properties keep theirs.
+    static func normalized(_ input: String, for name: String) -> String? {
+        guard longhands[name] != nil else { return input }
+        return values(input, for: name).map { $0.joined(separator: " ") }
+    }
+
+    /// Returns the values for the longhands of a property.
+    static func expanded(_ input: String, for name: String) -> [String]? {
+        guard let count = longhands[name]?.count, let values = values(input, for: name) else { return nil }
+        return Array(expandedQuad(values).prefix(count))
+    }
+
+    private static func values(_ input: String, for name: String) -> [String]? {
+        guard let count = longhands[name]?.count else { return nil }
+        let tokens = splitWhitespace(input)
+        guard (1...count).contains(tokens.count) else { return nil }
+        let values = tokens.compactMap { component($0, of: name) }
+        return values.count == tokens.count ? values : nil
+    }
+
+    private static func component(_ token: String, of name: String) -> String? {
+        let keyword = token.asciiLowercased
+        let isMargin = name.hasPrefix("scroll-margin")
+        if keyword == "auto" { return isMargin ? nil : keyword }
+        guard isLengthOrPercentage(token, allowNegative: isMargin), !isMargin || !token.contains("%") else {
+            return nil
+        }
+        return CSSPropertyValue.normalized(token, for: isMargin ? "margin-top" : "padding-top")
+    }
+}
