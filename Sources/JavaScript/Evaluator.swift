@@ -1174,7 +1174,7 @@ extension JSInterpreter {
             }
         }
         let array = makeArray()
-        array.elements.reserveCapacity(elements.count)
+        array.reserveElements(elements.count)
         var dense = true
         for element in elements {
             guard let element else {
@@ -1184,7 +1184,7 @@ extension JSInterpreter {
             }
             let value = try evaluate(element, in: scope)
             if dense {
-                array.elements.append(value)
+                array.appendElement(value)
             } else {
                 array.defineOwn(String(array.arrayLength), JSProperty(slot: .data(value)))
             }
@@ -1837,9 +1837,8 @@ extension JSInterpreter {
                             let value = self.evaluatePureValue(expression, in: scope)
                         else { return nil }
                         if baseObject.kind == .array, !baseObject.isProxy,
-                            index < baseObject.elements.count
+                            baseObject.replaceElement(at: index, with: value)
                         {
-                            baseObject.elements[index] = value
                             return value
                         }
                         if baseObject.kind == .typedArray, let view = baseObject.typedArray,

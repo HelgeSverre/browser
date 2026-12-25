@@ -374,7 +374,7 @@ final class JSInterpreter {
 
     func makeArray(_ values: [JSValue] = []) -> JSObject {
         let array = makeObject(prototype: arrayPrototype, kind: .array)
-        array.elements = JSDenseElements(values)
+        array.setElements(values)
         return array
     }
 
@@ -835,8 +835,7 @@ final class JSInterpreter {
     func fastPutElement(_ base: JSValue, _ key: JSValue, _ value: JSValue) throws -> Bool? {
         guard let index = integerElementIndex(key), case .object(let object) = base, !object.isProxy
         else { return nil }
-        if object.kind == .array, index < object.elements.count {
-            object.elements[index] = value
+        if object.kind == .array, object.replaceElement(at: index, with: value) {
             return true
         }
         if object.kind == .typedArray, let view = object.typedArray, !view.isOutOfBounds, index < view.length

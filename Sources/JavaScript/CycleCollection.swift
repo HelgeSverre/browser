@@ -372,7 +372,7 @@ extension JSObject: JSReferenceHolder {
         graph.visit(prototype)
         extra?.visitReferences(&graph)
         if !elements.isEmpty {
-            elements.claimStorage()
+            claimElements()
             for element in elements { graph.visit(element) }
         }
         visitStored(&graph)

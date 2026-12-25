@@ -1532,6 +1532,10 @@ struct JavaScriptTests {
             "Promise.resolve(chain)",
             "(function (inner) { return function () { return inner; }; })(chain)",
             "(() => 1).bind(null, chain)",
+            "Object.assign(() => 1, { next: chain })",
+            "Object.assign(Object.create(chain), { last: i })",
+            "new Proxy({}, { next: chain })",
+            "(inner => ({ __proto__: inner, method() { return super.value; } }))(chain)",
         ]
     )
     func releasingLongChainsStaysShallow(link: String) throws {

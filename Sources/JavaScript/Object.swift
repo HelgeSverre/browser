@@ -218,6 +218,8 @@ public class JSObject: CustomStringConvertible {
         static let constructsProxy = Flags(rawValue: 128)
         /// The object has entered its realm, which counts it as one of its own.
         static let registered = Flags(rawValue: 256)
+        /// A slot or an element holds an object, or did so before. Set before the first one is stored.
+        static let holdsObjects = Flags(rawValue: 512)
         /// Everything that says how the object is called.
         static let anyCall = Flags(rawValue: 64 | 128)
 
@@ -249,7 +251,7 @@ public class JSObject: CustomStringConvertible {
     /// Without one, every slot belongs to a lazy property.
     private final var slots: UnsafeMutablePointer<JSValue>?
     /// The length of an array and its dense prefix. Indexes past the prefix are stored properties.
-    final var elements = JSDenseElements()
+    private(set) final var elements = JSDenseElements()
     /// The position that a cycle pass gave this object. It says nothing about any other pass.
     final var graphPosition: Int32 = 0
     private(set) final var builtinSlots: BuiltinSlots? {
@@ -267,6 +269,9 @@ public class JSObject: CustomStringConvertible {
     /// The realm that the object belongs to for good. Nil until a host object is first given to one.
     final var realm: JSRealm? { @inline(__always) get { shape.realm } }
     final var isRegistered: Bool { flags.contains(.registered) }
+    /// Whether a slot or an element may hold an object. Without one, nothing has to look through them.
+    @inline(__always)
+    final var holdsObjects: Bool { flags.contains(.holdsObjects) }
     final var prototype: JSObject? {
         @inline(__always) get { prototypeRef?.takeUnretainedValue() }
         set {
@@ -763,29 +768,7 @@ public class JSObject: CustomStringConvertible {
         kind == .array && !isProxy && !hasStoredNames && lengthWritable && elements.isComplete
     }
 
-    deinit {
-        // Most objects only hold script references in their properties, and a function also in
-        // what it calls. Move just those fields through the constant-depth release queue.
-        // Primitive data needs no queue entry at all.
-        func holdsObject(_ value: JSValue) -> Bool {
-            if case .object = value { return true }
-            return false
-        }
-        if builtinSlots == nil, extra == nil || extra!.holdsNoReferences,
-            prototype == nil || prototype!.isIntrinsicPrototype,
-            !elements.contains(where: holdsObject)
-        {
-            if asFunction?.holdsTarget == true || storedValues.contains(where: holdsObject) {
-                JSRelease.discardProperties(of: self)
-            } else {
-                StoredValues(taking: self).destroy()
-            }
-            prototypeRef?.release()
-            return
-        }
-        // Releasing a long chain of objects must not recurse once per link. See `JSRelease`.
-        if let remains = Remains(taking: self) { JSRelease.discard(consume remains) }
-    }
+    deinit { destroyContents() }
 
     /// Creates a plain JavaScript object for values exposed by the host.
     public init() {
@@ -825,6 +808,7 @@ public class JSObject: CustomStringConvertible {
         self.slots = slots
         self.slotClass = slotClass
         prototypeRef = .passRetained(prototype)
+        noteStored(storedValues)
     }
 
     /// Gets or sets an own property. Array indexes and `length` are supported for arrays.
@@ -1154,14 +1138,14 @@ public class JSObject: CustomStringConvertible {
         if kind == .array, let index = JSObject.arrayIndex(key) {
             if index < elements.count {
                 if property.isPlainData, case .data(let value) = property.slot {
-                    elements[index] = value
+                    _ = replaceElement(at: index, with: value)
                     return
                 }
                 sparsify(from: index)
             } else if index == elements.count, property.isPlainData, case .data(let value) = property.slot,
                 !hasStoredNames || storedProperty(.string(key)) == nil
             {
-                elements.append(value)
+                appendElement(value)
                 return
             }
             arrayLength = max(arrayLength, index + 1)
@@ -1282,7 +1266,9 @@ public class JSObject: CustomStringConvertible {
     /// Like a date and an error, an array and a regular expression stay what they are: the length and
     /// the pattern refer to no script value.
     package final func releaseReferences() {
-        let storedValues = StoredValues(taking: self)
+        let (storedSlots, storedCount, storedClass) = (slots, Int(shape.slotCount), slotClass)
+        slots = nil
+        slotClass = 0
         let previousExtra = extra
         extra = previousExtra?.withoutReferences
         // The object stays one of its realm, so that no other realm can take it for its own.
@@ -1290,7 +1276,7 @@ public class JSObject: CustomStringConvertible {
         flags.set(.anyCall, false)
         let target = asFunction?.takeTarget()
         refreshShapeID()
-        storedValues.destroy()
+        if let storedSlots { JSSlotBuffer.destroy(storedSlots, storedClass, initialized: storedCount) }
         elements = JSDenseElements(holes: kind == .array ? arrayLength : 0)
         prototype = nil
         collection?.removeAll()
@@ -1534,8 +1520,7 @@ final class JSScope {
     }
 
     deinit {
-        // A chain of closures nests scopes as deeply as objects. See `JSRelease`.
-        if let remains = Remains(taking: self) { JSRelease.discard(consume remains) }
+        destroyContents()
         header.deinitialize(count: 1)
         header.deallocate()
     }
@@ -1860,6 +1845,90 @@ extension JSObject {
         return realm.shapes.child(of: shape, transition, origin: origin)
     }
 
+    // MARK: Values
+
+    /// Every value goes through this before a slot or an element holds it.
+    @inline(__always)
+    private func noteStored(_ value: JSValue) {
+        if case .object = value { flags.set(.holdsObjects) }
+    }
+
+    private func noteStored(_ values: some Collection<JSValue>) {
+        guard !holdsObjects else { return }
+        for case .object in values {
+            flags.set(.holdsObjects)
+            return
+        }
+    }
+
+    /// Visits every slot in use and every element. `body` must not use the object.
+    func forEachStoredValue(_ body: (inout JSValue) -> Void) {
+        if let slots { for index in 0..<Int(shape.slotCount) { body(&slots[index]) } }
+        elements.forEachSlot(body)
+    }
+
+    /// Releases the values of the slots and the elements, for the destruction of the object.
+    @inline(__always)
+    func destroyStoredValues() {
+        if let slots {
+            self.slots = nil
+            JSSlotBuffer.destroy(slots, slotClass, initialized: Int(shape.slotCount))
+        }
+    }
+
+    /// Takes the prototype, for the destruction of the object. The caller owns its reference.
+    @inline(__always)
+    func takePrototype() -> Unmanaged<JSObject>? {
+        defer { prototypeRef = nil }
+        return prototypeRef
+    }
+
+    func clearBuiltinSlots() { builtinSlots = nil }
+
+    /// Replaces an element that the array has. Returns false when `index` is out of range.
+    @inline(__always)
+    func replaceElement(at index: Int, with value: JSValue) -> Bool {
+        noteStored(value)
+        return elements.replace(at: index, with: value)
+    }
+
+    /// Adds an element behind the last one. The array gets longer if it had no hole there.
+    @inline(__always)
+    func appendElement(_ value: JSValue) {
+        noteStored(value)
+        elements.append(value)
+    }
+
+    func appendElements(_ values: some Collection<JSValue>) {
+        noteStored(values)
+        elements.append(contentsOf: values)
+    }
+
+    /// Replaces elements as `JSDenseElements.replaceSubrange` does.
+    func replaceElements(_ range: Range<Int>, with values: some Collection<JSValue>) {
+        noteStored(values)
+        elements.replaceSubrange(range, with: values)
+    }
+
+    /// Makes `values` the elements of an array.
+    func setElements(_ values: [JSValue]) {
+        noteStored(values)
+        elements = JSDenseElements(values)
+    }
+
+    func reserveElements(_ capacity: Int) { elements.reserveCapacity(capacity) }
+
+    /// Removes the last element of an array that is complete.
+    func popElement() -> JSValue? { elements.popLast() }
+
+    /// Removes the first element of an array that is complete and not empty.
+    func removeFirstElement() -> JSValue { elements.removeFirst() }
+
+    func reverseElements() { elements.reverse() }
+
+    /// Gives the elements storage that no other value shares, so that their references can be counted.
+    func claimElements() { elements.claimStorage() }
+
     // MARK: Slots
 
     /// The slots in use, which are valid until the object changes.
@@ -1882,6 +1951,7 @@ extension JSObject {
 
     @inline(__always)
     private func exchangeSlot(_ index: UInt32, _ value: inout JSValue) {
+        noteStored(value)
         assert(slots != nil && index < shape.slotCount, "the slot is not in use")
         swap(&value, &slots.unsafelyUnwrapped[Int(index)])
     }
@@ -1936,6 +2006,7 @@ extension JSObject {
         precondition(shape.isEmptyRoot && slots == nil && next.slotCount == values.count)
         assert(next.kindClass == shape.kindClass)
         slotClass = JSSlotBuffer.sizeClass(for: values.count)
+        noteStored(values)
         let buffer = JSSlotBuffer.allocate(slotClass)
         _ = UnsafeMutableBufferPointer(start: buffer, count: values.count).initialize(from: values)
         slots = buffer
@@ -1954,6 +2025,7 @@ extension JSObject {
             let realm, source.realm === realm
         else { return false }
         let values = source.storedValues
+        if source.holdsObjects { noteStored(values) }
         growSlots(from: 0, toHold: values.count)
         if let slots, let start = values.baseAddress { slots.initialize(from: start, count: values.count) }
         shape = next
@@ -2177,6 +2249,7 @@ extension JSObject {
     @inline(__always)
     func appendCachedData(_ name: JSString, _ value: JSValue, reaching next: JSShape) {
         assert(next.parent === shape && next.transition == .add(.string(name), .plain), "another property")
+        noteStored(value)
         let count = Int(shape.slotCount)
         growSlots(from: count, toHold: count + 1)
         (slots.unsafelyUnwrapped + count).initialize(to: value)
@@ -2237,6 +2310,8 @@ extension JSObject {
         _ value: JSValue,
         _ second: JSValue = .undefined
     ) {
+        noteStored(value)
+        noteStored(second)
         let count = Int(shape.slotCount)
         if sequence == nil, let next = sharedShape(after: .add(key, attributes), origin: origin) {
             growSlots(from: count, toHold: Int(next.slotCount))
@@ -2372,106 +2447,27 @@ extension JSObject {
     }
 }
 
-extension JSObject {
-    /// The slots taken from an object. Whoever has this value calls `destroy` once.
-    struct StoredValues {
-        private let slots: UnsafeMutablePointer<JSValue>?
-        private let count: Int
-        private let sizeClass: UInt8
-
-        /// Leaves the object with a shape that has no values, so it either is being destroyed or gets
-        /// another shape.
-        init(taking object: JSObject) {
-            slots = object.slots
-            count = Int(object.shape.slotCount)
-            sizeClass = object.slotClass
-            object.slots = nil
-            object.slotClass = 0
-        }
-
-        func destroy() {
-            if let slots { JSSlotBuffer.destroy(slots, sizeClass, initialized: count) }
-        }
-    }
-
-    /// The stored values of an object, and what it calls, when it holds no other references.
-    struct PropertyRemains {
-        private let storedValues: StoredValues
-        private let target: JSFunction.Target?
-
-        init(taking object: JSObject) {
-            storedValues = StoredValues(taking: object)
-            target = object.asFunction?.takeTarget()
-        }
-
-        /// Releases the stored values, which nothing does when this value goes away.
-        func destroy() { storedValues.destroy() }
-    }
-
-    /// The references an object holds to other script values, and to the records that hold more.
-    /// A record moves whole: destroying it inside the drain loop releases its contents at the
-    /// same constant depth.
-    struct Remains {
-        private var storedValues: StoredValues
-        var elements = JSDenseElements()
-        var prototype: JSObject?
-        var target: JSFunction.Target?
-        var extra: JSObjectExtra?
-        var builtinSlots: BuiltinSlots?
-
-        /// Takes the references out of `object`. Returns nil for an object that holds none.
-        init?(taking object: JSObject) {
-            guard
-                object.slots != nil || !object.elements.isEmpty || object.prototype != nil
-                    || object.asFunction?.holdsTarget == true || object.extra != nil
-                    || object.builtinSlots != nil
-            else { return nil }
-            storedValues = StoredValues(taking: object)
-            swap(&elements, &object.elements)
-            prototype = object.prototypeRef?.takeRetainedValue()
-            object.prototypeRef = nil
-            target = object.asFunction?.takeTarget()
-            swap(&extra, &object.extra)
-            swap(&builtinSlots, &object.builtinSlots)
-        }
-
-        /// Releases the stored values, which nothing does when this value goes away.
-        func destroy() { storedValues.destroy() }
-    }
-}
-
 extension JSScope {
-    /// The references a scope holds to other script values.
-    struct Remains {
-        var parent: JSScope?
-        var bindings = FastStringMap<JSString, Binding>()
-        var imports: [JSString: ImportTarget] = [:]
-        var resources: [JSDisposableResource] = []
-        var object: JSObject?
-        var thisValue: JSValue?
-        var importMeta: JSObject?
-        var function: JSObject?
-        var newTarget: JSObject?
-
-        /// Takes the references out of `scope`. Returns nil for a scope that holds none.
-        init?(taking scope: JSScope) {
-            guard
-                scope.parentStorage != nil || !scope.bindings.isEmpty || !scope.resources.isEmpty
-                    || scope.objectStorage != nil || scope.thisValue != nil || scope.importMeta != nil
-                    || scope.function != nil || scope.newTarget != nil
-            else { return nil }
-            swap(&parent, &scope.parentStorage)
-            scope.header.pointee.parentRaw = nil
-            scope.header.pointee.parentHeader = nil
-            swap(&bindings, &scope.bindings)
-            swap(&imports, &scope.imports)
-            swap(&resources, &scope.resources)
-            swap(&object, &scope.objectStorage)
-            scope.objectRaw = nil
-            swap(&thisValue, &scope.thisValue)
-            swap(&importMeta, &scope.importMeta)
-            swap(&function, &scope.function)
-            swap(&newTarget, &scope.newTarget)
+    /// Passes on what the fields and tables of the record hold, for the destruction of the record.
+    func takeReferences(_ heap: JSThreadHeap) {
+        heap.takeScope(from: &parentStorage)
+        heap.takeObject(from: &objectStorage)
+        heap.takeObject(from: &importMeta)
+        heap.takeObject(from: &function)
+        heap.takeObject(from: &newTarget)
+        if var value = thisValue {
+            thisValue = nil
+            heap.takeObject(from: &value)
+        }
+        if !imports.isEmpty {
+            var scopes = imports.values.map { Optional($0.scope) }
+            imports = [:]
+            for index in scopes.indices { heap.takeScope(from: &scopes[index]) }
+        }
+        if !resources.isEmpty {
+            var values = resources.flatMap { [$0.value, $0.method ?? .undefined] }
+            resources = []
+            for index in values.indices { heap.takeObject(from: &values[index]) }
         }
     }
 }

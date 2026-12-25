@@ -10,7 +10,7 @@ class JSFunction: JSObject {
     /// one reference, which a call need not count again because the function stays alive.
     private(set) final var nodeRef: Unmanaged<JSFunctionNode>?
     private(set) final var closureRef: Unmanaged<JSScope>?
-    fileprivate final let isNative: Bool
+    final let isNative: Bool
     /// Only a native function has another value.
     final var forwarding = Forwarding.none
     /// The value of a lazy `length` property of a native function.
@@ -63,6 +63,14 @@ class JSFunction: JSObject {
 
     /// False once the function has given up its references.
     final var holdsTarget: Bool { nodeRef != nil || native?.callee.isReleased == false }
+
+    /// Releases the syntax and takes the closure, for the destruction of a function that a script
+    /// defines. The caller owns the reference to the closure.
+    final func takeClosure() -> Unmanaged<JSScope>? {
+        nodeRef?.release()
+        defer { (nodeRef, closureRef) = (nil, nil) }
+        return closureRef
+    }
 
     /// What a function held. The references go away with this value.
     struct Target {

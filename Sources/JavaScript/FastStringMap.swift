@@ -503,6 +503,15 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
         return result
     }
 
+    /// Visits every value, unless another map shares them. Empty places of the table are visited too.
+    mutating func forEachOwnedValue(_ body: (inout Value) -> Void) {
+        if table != nil, isKnownUniquelyReferenced(&table) {
+            let values = table!.values
+            for index in 0..<table!.capacity { body(&values[index]) }
+        }
+        if !long.isEmpty { for index in long.values.indices { body(&long.values[index]) } }
+    }
+
     func forEachValue(_ body: (Value) -> Void) {
         if let table {
             for index in 0..<table.capacity where table.slots[index].state == 1 {
