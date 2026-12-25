@@ -254,6 +254,8 @@ struct CompositingRenderingTests {
             [(5, 20, 1), (20, 20, 0), (35, 20, 1)]
         )
         try expectReds("mask-image:none, none", [(20, 20, 1)])
+        // A hint between two opaque stops changes nothing.
+        try expectReds("mask-image:linear-gradient(black, 60%, black)", [(20, 20, 1), (20, 35, 1)])
         try expectReds(
             "mask-image:linear-gradient(to right, black 50%, transparent 50%); transform:rotate(90deg)",
             [(20, 10, 1), (20, 30, 0)]

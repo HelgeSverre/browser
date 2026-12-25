@@ -571,7 +571,7 @@ struct FocusTargetTests {
         arguments: [
             ("", false), ("will-change:top", false), ("contain:size; width:20px; height:20px", false),
             ("will-change:transform", true), ("will-change:opacity", true), ("contain:paint", true),
-            ("clip-path:circle(50%)", true),
+            ("mask-image:none, none", false), ("clip-path:circle(50%)", true),
             ("mask-image:linear-gradient(black, black)", true),
             ("mix-blend-mode:multiply", true), ("view-transition-name:a", true),
         ]

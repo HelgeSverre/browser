@@ -104,9 +104,8 @@ extension Box {
         if let opacity = style["opacity"], opacity != "1", (normalizedComponent(opacity) ?? 1) < 1 {
             return true
         }
-        for name in ["clip-path", "mask-image", "offset-path"] {
-            if let value = style[name], value.lowercased() != "none" { return true }
-        }
+        if hasClipPath || hasImageMask { return true }
+        if let path = style["offset-path"], path.lowercased() != "none" { return true }
         if let name = style["view-transition-name"], !["none", "auto"].contains(name.lowercased()) {
             return true
         }

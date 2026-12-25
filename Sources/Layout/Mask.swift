@@ -83,8 +83,11 @@ extension Engine {
                     : .tile(image, geometry.bounds, pattern: geometry.pattern)
             } else if let gradient = Gradient(layer, box: box, geometry: geometry) {
                 command = .gradient(gradient, geometry.bounds)
-            } else {
+            } else if layer == "none" || !cssResourceURLs(in: layer).isEmpty {
                 continue
+            } else {
+                // A gradient with unsupported syntax must not hide the box.
+                return effects
             }
             painted.append((command, geometry.bounds, clip))
         }
