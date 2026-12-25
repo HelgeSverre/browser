@@ -69,6 +69,7 @@ private func clamped(_ value: Int) -> Int { max(Int(Int32.min), min(value, Int(I
 /// Counters pass between siblings, so they cannot be resolved while a box is built on its own.
 private struct CounterPass {
     var scopes: CounterScopes
+    let customStyles: [String: CounterStyle]
     /// The number of counters with each name outside the innermost query container. Style containment
     /// lets its contents read these but not change them (CSS Containment 2 §3.4).
     var outer: [String: Int]
@@ -80,8 +81,9 @@ private struct CounterPass {
         case counters([CounterScopes.Active], separator: String, style: String)
     }
 
-    init(scopes: CounterScopes) {
+    init(scopes: CounterScopes, customStyles: [String: CounterStyle] = [:]) {
         self.scopes = scopes
+        self.customStyles = customStyles
         outer = scopes.active.mapValues(\.count)
     }
 
@@ -247,7 +249,7 @@ private struct CounterPass {
                 case .text(let text): return text
                 case .counters(_, _, "none"): return ""
                 case .counters(let counters, let separator, let style):
-                    return counters.map { CounterStyle.text(for: $0.number, in: style) }
+                    return counters.map { CounterStyle.text(for: $0.number, in: style, custom: customStyles) }
                         .joined(separator: separator)
                 }
             }.joined()
@@ -262,7 +264,7 @@ extension Engine {
     func resolveCounters(in root: Box) {
         counterRoot = root
         guard usesCounters else { return }
-        var pass = CounterPass(scopes: CounterScopes())
+        var pass = CounterPass(scopes: CounterScopes(), customStyles: sheet.counterStyles)
         pass.visitChildren(of: root)
         pass.finish()
     }
@@ -275,7 +277,7 @@ extension Engine {
             if let counterRoot { resolveCounters(in: counterRoot) }
             return
         }
-        var pass = CounterPass(scopes: scopes)
+        var pass = CounterPass(scopes: scopes, customStyles: sheet.counterStyles)
         pass.visitChildren(of: box)
         pass.finish()
     }

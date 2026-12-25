@@ -18,6 +18,8 @@ public struct StyleSheet: Sendable {
     private let partPseudoElementRules: [String: [String: [SelectorRule]]]
     package private(set) var hasContainerQueries: Bool = false
     package let fontFaces: [FontFaceRule]
+    private let counterStyleRules: [CounterStyleRule]
+    package private(set) var counterStyles: [String: CounterStyle]
     private let registrationRules: [RegisteredPropertyRule]
     private var scriptRegistrations: [String: PropertyRegistration] = [:]
     private let keyframeRules: [KeyframesRule]
@@ -104,6 +106,7 @@ public struct StyleSheet: Sendable {
             overridingWith: updated.scriptRegistrations
         )
         updated.keyframes = KeyframesRule.active(keyframeRules, at: width, height: height)
+        updated.counterStyles = CounterStyleRule.active(counterStyleRules, at: width, height: height)
         return updated
     }
 
@@ -187,6 +190,8 @@ public struct StyleSheet: Sendable {
         userStyles = nil
         let parsed = CSSParser(css, viewportWidth: viewportWidth).parse()
         fontFaces = parsed.fontFaces
+        counterStyleRules = parsed.counterStyles
+        counterStyles = CounterStyleRule.active(counterStyleRules, at: viewportWidth, height: viewportHeight)
         registrationRules = parsed.registrations
         keyframeRules = parsed.keyframes
         keyframes = KeyframesRule.active(keyframeRules, at: viewportWidth, height: viewportHeight)
@@ -270,6 +275,8 @@ public struct StyleSheet: Sendable {
         userStyles = user
         let ua = Self.parsedUserAgent(userAgentCSS)
         fontFaces = ua.fontFaces + author.fontFaces
+        counterStyleRules = ua.counterStyles + author.counterStyles
+        counterStyles = CounterStyleRule.active(counterStyleRules, at: viewportWidth, height: viewportHeight)
         registrationRules = ua.registrations + author.registrations
         keyframeRules = ua.keyframes + author.keyframes
         keyframes = KeyframesRule.active(keyframeRules, at: viewportWidth, height: viewportHeight)
@@ -580,7 +587,7 @@ public struct StyleSheet: Sendable {
     /// CSS Conditional 5, and `@page` is CSSOM-only rather than implemented in layout.
     private static let supportedAtRules: Set<String> = [
         "@import", "@namespace", "@layer", "@media", "@container", "@supports",
-        "@scope", "@font-face", "@keyframes", "@-webkit-keyframes", "@property",
+        "@scope", "@font-face", "@keyframes", "@-webkit-keyframes", "@property", "@counter-style",
     ]
 
     /// Parses a single `<ident-token>` inside `@supports` functions like `font-format()` / `font-tech()`.
@@ -2278,12 +2285,14 @@ struct ParsedStyleSheet: Sendable {
     var registrations: [RegisteredPropertyRule] = []
     var keyframes: [KeyframesRule] = []
     var fontFaces: [FontFaceRule] = []
+    var counterStyles: [CounterStyleRule] = []
 
     static func += (lhs: inout ParsedStyleSheet, rhs: ParsedStyleSheet) {
         lhs.rules += rhs.rules
         lhs.registrations += rhs.registrations
         lhs.keyframes += rhs.keyframes
         lhs.fontFaces += rhs.fontFaces
+        lhs.counterStyles += rhs.counterStyles
     }
 }
 
@@ -2348,6 +2357,9 @@ package struct ParsedAuthorStyleSheet: Sendable {
         }
         for i in result.keyframes.indices { result.keyframes[i].media = condition(result.keyframes[i].media) }
         for i in result.fontFaces.indices { result.fontFaces[i].media = condition(result.fontFaces[i].media) }
+        for i in result.counterStyles.indices {
+            result.counterStyles[i].media = condition(result.counterStyles[i].media)
+        }
         return result
     }
 }
