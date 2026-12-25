@@ -1795,6 +1795,9 @@ struct StyleSheetTests {
             @container card (min-width: 400px) {
                 .body { padding-top: 12px; }
             }
+            @container panel {
+                .body { margin-left: 6px; }
+            }
             @layer high, low;
             @layer low { .body { color: blue; } }
             @supports (color: red) { @layer high { .body { color: red; } } }
@@ -1803,7 +1806,7 @@ struct StyleSheetTests {
         let rules = StyleSheet.cssRules(in: source, viewportWidth: 800)
         #expect(
             rules.map(\.kind) == [
-                .style, .style, .container, .layerStatement, .layerBlock, .supports, .supports,
+                .style, .style, .container, .container, .layerStatement, .layerBlock, .supports, .supports,
             ]
         )
         #expect(rules[0].selectorText == "::slotted(:is([closed], [closed=\"true\"]))")
@@ -1812,6 +1815,11 @@ struct StyleSheetTests {
         #expect(rules[2].containerName == "card")
         #expect(rules[2].containerQuery == "(min-width: 400px)")
         #expect(rules[2].children.count == 1)
+        #expect(rules[3].kind == .container)
+        #expect(rules[3].containerName == "panel")
+        #expect(rules[3].containerQuery == "")
+        #expect(rules[3].selectorText == "panel")
+        #expect(rules[3].cssText == "@container panel {\n  .body { margin-left: 6px; }\n}")
 
         // Reserializing (as CSSStyleSheet.replaceSync() does) preserves every rule for the cascade.
         let roundTripped = rules.map(\.cssText).joined(separator: "\n")
@@ -1819,8 +1827,11 @@ struct StyleSheetTests {
         let body = Node(tag: "div", attributes: ["class": "body"])
         let wideCard = [ContainerSnapshot(names: ["card"], width: 500, height: nil)]
         let narrowCard = [ContainerSnapshot(names: ["card"], width: 300, height: nil)]
+        let namedPanel = [ContainerSnapshot(names: ["panel"], width: nil, height: nil)]
         #expect(reparsed.style(for: body, containers: wideCard)["padding-top"] == "12px")
         #expect(reparsed.style(for: body, containers: narrowCard)["padding-top"] == nil)
+        #expect(reparsed.style(for: body, containers: namedPanel)["margin-left"] == "6px")
+        #expect(reparsed.style(for: body, containers: wideCard)["margin-left"] == nil)
         #expect(reparsed.style(for: body)["color"] == "blue")
     }
 
@@ -1856,6 +1867,39 @@ struct StyleSheetTests {
         #expect(inlineStyle["color"] == "green")
         #expect(inlineStyle["background-color"] == nil)
         #expect(inlineStyle["margin-top"] == nil)
+
+        // Name-only queries match normal containers, and unknown/missing axes obey Kleene logic.
+        #expect(ContainerQuery("none") == nil)
+        #expect(ContainerQuery("not") == nil)
+        #expect(ContainerQuery("initial") == nil)
+        let kleeneSheet = StyleSheet(
+            """
+            @container panel { .item { border-top-width: 2px; } }
+            @container (min-width: 400px) or (min-height: 900px) { .item { border-right-width: 3px; } }
+            @container (min-width: 900px) or (min-height: 900px) { .item { border-bottom-width: 4px; } }
+            @container (min-width: 400px) and (unknown-feature) { .item { border-left-width: 5px; } }
+            @container not (unknown-feature) { .item { outline-width: 6px; } }
+            @container not ((max-width: 200px) and (min-height: 900px)) { .item { margin-left: 7px; } }
+            @container (unknown-feature) or (min-width: 400px) { .item { margin-right: 8px; } }
+            """,
+            viewportWidth: 800
+        )
+        let normalPanel = ContainerSnapshot(names: ["panel"], width: nil, height: nil)
+        let normalStyle = kleeneSheet.style(for: item, containers: [normalPanel])
+        #expect(normalStyle["border-top-width"] == "2px")
+        #expect(normalStyle["border-right-width"] == nil)
+        #expect(normalStyle["margin-right"] == nil)
+
+        let inlineKleene = kleeneSheet.style(for: item, containers: [inlineOnly])
+        #expect(inlineKleene["border-top-width"] == nil)
+        #expect(inlineKleene["border-right-width"] == "3px")
+        #expect(inlineKleene["border-bottom-width"] == nil)
+        #expect(inlineKleene["border-left-width"] == nil)
+        #expect(inlineKleene["outline-width"] == nil)
+        #expect(inlineKleene["margin-left"] == "7px")
+        #expect(inlineKleene["margin-right"] == "8px")
+        #expect(!StyleSheet.supports("(unknown-feature: 1)"))
+        #expect(StyleSheet.supports("not (unknown-fn(1))"))
     }
 
     /// The bound is far from both sides: copying the values to each element takes about 100 times longer.
