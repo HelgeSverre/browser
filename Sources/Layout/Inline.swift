@@ -110,6 +110,8 @@ extension Engine {
                                 + kerning(from: previous, to: space)
                             previous = space
                         }
+                    case .preservedSpace("\t", _):
+                        append(tabAdvance(from: line + (pendingSpace ?? 0), box: item), text: nil)
                     case .word(let word, let advanceWidth, _, _), .preservedSpace(let word, let advanceWidth):
                         append(advanceWidth ?? textWidth(word, box: item), text: (word, item, baselineRoot))
                     }
@@ -230,6 +232,8 @@ extension Engine {
                         spacing: spaceSpacing(in: box, left: left, right: right)
                     )
                 }
+            case .preservedSpace("\t", _):
+                advance += tabAdvance(from: advance, box: box)
             case .preservedSpace(let space, let advanceWidth):
                 // CSS Text §4.1.3: preserved spaces hang at the end of each line.
                 advance += advanceWidth ?? textWidth(space, box: box)
@@ -251,6 +255,36 @@ extension Engine {
             }
         }
         return width
+    }
+
+    /// CSS Text 3 §4.2. The tab-stop interval for `box`, in CSS pixels.
+    func tabStopSize(for box: Box) -> Double {
+        let raw = box["tab-size"]
+        let value = raw.isEmpty ? "8" : raw
+        if let number = cssNumber(value) {
+            guard number > 0, number.isFinite else { return 0 }
+            return number * textWidth(" ", box: box, spacing: box.spacing)
+        }
+        if let length = box.lengths.resolve(value, basis: 0) {
+            return max(0, length)
+        }
+        switch box.lengths.evaluate(value, basis: 0) {
+        case .number(let number)? where number > 0 && number.isFinite:
+            return number * textWidth(" ", box: box, spacing: box.spacing)
+        case .length(let length)? where length > 0 && length.isFinite:
+            return length
+        default:
+            return 0
+        }
+    }
+
+    /// Distance from inline offset `position` (from line start) to the next tab stop.
+    func tabAdvance(from position: Double, box: Box) -> Double {
+        let step = tabStopSize(for: box)
+        guard step > 0, step.isFinite else { return 0 }
+        let remainder = max(0, position).truncatingRemainder(dividingBy: step)
+        let advance = step - remainder
+        return advance <= 1e-4 ? step : advance
     }
 
     /// Measures shaped text in CSS pixels.  Tracking is encoded in the
@@ -296,7 +330,8 @@ extension Engine {
     fileprivate func kerning(from left: InlineText?, to right: InlineText?) -> Double {
         guard let left, let right, left.box !== right.box,
             left.baselineRoot === right.baselineRoot, left.box.spacing == right.box.spacing,
-            let last = left.text.last, let first = right.text.first
+            let last = left.text.last, let first = right.text.first,
+            last != "\t", first != "\t"
         else { return 0 }
         if left.box.fontCascade.spaceKerning === right.box.fontCascade.spaceKerning {
             if last == " " { return spaceKerning(in: left.box, left: nil, right: first) }
@@ -598,11 +633,15 @@ extension Engine {
                 finishWord()
                 finishSpace()
                 result.append(.break)
+            } else if character == "\t", !mode.collapses {
+                finishWord()
+                finishSpace()
+                result.append(.preservedSpace("\t", nil))
             } else if !mode.breaksSpaces,
                 character == " " || character == "\t" || character == "\u{000C}" || character == "\n"
             {
                 finishWord()
-                if mode.collapses { space = " " } else { space.append(character == "\t" ? "\t" : character) }
+                if mode.collapses { space = " " } else { space.append(character) }
             } else {
                 finishSpace(before: character)
                 word.append(character)
@@ -1289,7 +1328,29 @@ private struct InlineLineAccumulator {
 
     private mutating func startLine(with content: ArraySlice<InlineItem>) {
         items.removeAll(keepingCapacity: true)
-        for item in content where resume(at: item) { items.append(item) }
+        var offset = 0.0
+        var previous: InlineText?
+        for var item in content where resume(at: item) {
+            if case .text(let run) = item, run.kind == .preservedSpace, run.text == "\t" {
+                let advance = engine.tabAdvance(from: offset, box: run.box)
+                item = .text(
+                    InlineTextRun(
+                        text: "\t",
+                        kind: .preservedSpace,
+                        box: run.box,
+                        context: run.context,
+                        breakBefore: run.breakBefore,
+                        spacing: run.spacing,
+                        advanceWidth: advance
+                    )
+                )
+            }
+            if !item.joinsText {
+                offset += engine.kerning(from: previous, to: item.text) + measure(item)
+                previous = item.text
+            }
+            items.append(item)
+        }
         lastOpportunity = items.lastIndex(where: \.hasOpportunity)
     }
 
@@ -1316,10 +1377,25 @@ private struct InlineLineAccumulator {
     }
 
     mutating func add(
-        _ item: InlineItem,
+        _ rawItem: InlineItem,
         precedesPreservedSpace: Bool = false,
         endsParagraph: Bool = false
     ) {
+        var item = rawItem
+        if case .text(let run) = item, run.kind == .preservedSpace, run.text == "\t", run.advanceWidth == nil
+        {
+            item = .text(
+                InlineTextRun(
+                    text: "\t",
+                    kind: .preservedSpace,
+                    box: run.box,
+                    context: run.context,
+                    breakBefore: run.breakBefore,
+                    spacing: run.spacing,
+                    advanceWidth: engine.tabAdvance(from: used, box: run.box)
+                )
+            )
+        }
         guard resume(at: item) else { return }
         if case .atomic(let box, _, _) = item, box.frame.size == .zero || box.usesPercentageHeight {
             // Atomic inline boxes establish their own formatting context. Text
@@ -2114,48 +2190,50 @@ private struct InlineLineAccumulator {
                     )
                 }
                 let textStart = container.lines.count
-                _ = engine.textWidth(string, box: box, spacing: spacing, measured: run.advanceWidth) {
-                    run,
-                    font,
-                    offset,
-                    width in
-                    let origin = CGPoint(x: paintX + offset, y: baseline)
-                    let command = DrawCommand.text(
+                if !(run.kind == .preservedSpace && run.text == "\t") {
+                    _ = engine.textWidth(string, box: box, spacing: spacing, measured: run.advanceWidth) {
                         run,
                         font,
-                        box.textInk,
-                        origin: origin,
-                        spacing: spacing
-                    )
-                    let (ascent, descent) = lineExtent(of: font)
-                    // Selection backgrounds meet at the logical edge even
-                    // when the glyphs overlap it. Only adjust the outer runs.
-                    let start = remaining == string.utf8.count && leading != 0 ? x : origin.x
-                    remaining -= run.utf8.count
-                    let end =
-                        remaining == 0 && trailing != 0
-                        ? x + leading + offset + width + trailing : origin.x + width
-                    container.textSources.append(
-                        TextSource(
-                            node: ObjectIdentifier(box.node),
-                            owner: owner,
-                            command: command,
-                            bounds: CGRect(
-                                x: start,
-                                y: origin.y - ascent,
-                                width: end - start,
-                                height: ascent + descent
-                            ),
-                            separator: separator,
-                            selectable: visible && !generated && !isHyphen && box.usedUserSelect != .none,
-                            isVisible: visible,
-                            isHyphen: isHyphen,
-                            underlay: container.lines.count - decorationStart,
-                            styleSource: box
+                        offset,
+                        width in
+                        let origin = CGPoint(x: paintX + offset, y: baseline)
+                        let command = DrawCommand.text(
+                            run,
+                            font,
+                            box.textInk,
+                            origin: origin,
+                            spacing: spacing
                         )
-                    )
-                    if visible && !generated && !isHyphen { separator = .none }
-                    container.lines.append(command)
+                        let (ascent, descent) = lineExtent(of: font)
+                        // Selection backgrounds meet at the logical edge even
+                        // when the glyphs overlap it. Only adjust the outer runs.
+                        let start = remaining == string.utf8.count && leading != 0 ? x : origin.x
+                        remaining -= run.utf8.count
+                        let end =
+                            remaining == 0 && trailing != 0
+                            ? x + leading + offset + width + trailing : origin.x + width
+                        container.textSources.append(
+                            TextSource(
+                                node: ObjectIdentifier(box.node),
+                                owner: owner,
+                                command: command,
+                                bounds: CGRect(
+                                    x: start,
+                                    y: origin.y - ascent,
+                                    width: end - start,
+                                    height: ascent + descent
+                                ),
+                                separator: separator,
+                                selectable: visible && !generated && !isHyphen && box.usedUserSelect != .none,
+                                isVisible: visible,
+                                isHyphen: isHyphen,
+                                underlay: container.lines.count - decorationStart,
+                                styleSource: box
+                            )
+                        )
+                        if visible && !generated && !isHyphen { separator = .none }
+                        container.lines.append(command)
+                    }
                 }
                 container.finishText(
                     baseline: baseline,

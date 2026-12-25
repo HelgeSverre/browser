@@ -279,6 +279,29 @@ struct DeclarationTests {
         #expect(style["background-clip"] == "border-box")
     }
 
+    @Test("tab-size validates non-negative numbers and lengths and inherits")
+    func tabSizeValidationAndInheritance() {
+        #expect(StyleSheet.supports("tab-size: 8"))
+        #expect(StyleSheet.supports("tab-size: 4"))
+        #expect(StyleSheet.supports("tab-size: 0"))
+        #expect(StyleSheet.supports("tab-size: 2.5"))
+        #expect(StyleSheet.supports("tab-size: 40px"))
+        #expect(StyleSheet.supports("tab-size: 2em"))
+        #expect(!StyleSheet.supports("tab-size: -4"))
+        #expect(!StyleSheet.supports("tab-size: -10px"))
+        #expect(!StyleSheet.supports("tab-size: 50%"))
+        #expect(!StyleSheet.supports("tab-size: auto"))
+
+        let parent = Node(tag: "pre")
+        let child = Node(tag: "span")
+        parent.append(child)
+        let sheet = StyleSheet("pre { tab-size: 4; tab-size: -2 }", viewportWidth: 320)
+        let parentStyle = sheet.style(for: parent)
+        let childStyle = sheet.style(for: child, inheriting: parentStyle)
+        #expect(parentStyle["tab-size"] == "4")
+        #expect(childStyle["tab-size"] == "4")
+    }
+
     @Test(
         "background-position-x/-y and -webkit-mask-position-x/-y validate, override shorthands, and resolve"
     )
