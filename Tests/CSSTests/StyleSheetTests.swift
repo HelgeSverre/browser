@@ -521,6 +521,34 @@ struct StyleSheetTests {
         #expect(style["text-wrap-mode"] == "wrap")
         #expect(style["white-space-collapse"] == "preserve")
         #expect(style["text-wrap-style"] == "pretty")
+        let resetColor = stylesheet.style(
+            for: Node(tag: "a", attributes: ["style": "color: initial"]),
+            inheriting: inherited
+        )
+        #expect(resetColor["color"] == "black")
+        #expect(
+            CSSResolvedStyle(
+                style: resetColor,
+                viewport: CGSize(width: 900, height: 600),
+                rootFontSize: { 16 },
+                box: nil
+            ).value(for: "color") == "rgb(0, 0, 0)"
+        )
+        let inheritedColor = stylesheet.style(
+            for: Node(tag: "a", attributes: ["style": "color: inherit"]),
+            inheriting: inherited
+        )
+        #expect(inheritedColor["color"] == "purple")
+        let unsetColor = stylesheet.style(
+            for: Node(tag: "a", attributes: ["style": "color: unset"]),
+            inheriting: inherited
+        )
+        #expect(unsetColor["color"] == "purple")
+        let substitutedInitial = stylesheet.style(
+            for: Node(tag: "a", attributes: ["style": "color: var(--absent, initial)"]),
+            inheriting: inherited
+        )
+        #expect(substitutedInitial["color"] == "black")
     }
 
     @Test func allResetsEligiblePropertiesAtItsCascadePosition() {
@@ -565,6 +593,8 @@ struct StyleSheetTests {
         let reset = style("initial !important; color: green !important")
         #expect(reset["color"] == "green")
         #expect(reset["letter-spacing"] == nil)
+        #expect(style("initial !important")["color"] == "black")
+        #expect(style("var(--absent, initial) !important")["color"] == "black")
         #expect(style("unset !important")["color"] == "purple")
         #expect(style("var(--absent, inherit)")["width"] == "12px")
         #expect(style("var(--absent, auto)")["display"] == nil)
