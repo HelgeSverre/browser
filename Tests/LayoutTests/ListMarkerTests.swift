@@ -285,4 +285,43 @@ struct ListMarkerTests {
             #expect(frame.minX == 40 && frame.width == 120)
         }
     }
+
+    @Test("Two-value display syntax builds matching flex, grid, table, inline-block, and list-item boxes")
+    func twoValueDisplayProducesMatchingBoxes() throws {
+        let document = HTMLParser.parse(
+            """
+            <body>
+              <div id="fx" class="fx"><b style="width:20px;height:10px"></b><b style="width:30px;height:10px"></b></div>
+              <div id="gr" class="gr"><b style="height:10px"></b><b style="height:10px"></b></div>
+              <div id="ib" style="display:flow-root inline;width:25px;height:12px"></div>
+              <div id="li" style="display:list-item flow-root;margin-left:24px">a</div>
+              <div id="tb" class="tb"><span style="display:table-cell;width:15px;height:10px"></span><span style="display:table-cell;width:25px;height:10px"></span></div>
+            </body>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: base + """
+                .fx { display: flex block }
+                .gr { display: block grid; grid-template-columns: 40px 50px }
+                .tb { display: table inline; border-spacing: 0 }
+                """,
+            viewport: CGSize(width: 200, height: 200)
+        )
+        func frame(_ id: String) throws -> CGRect {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            return try #require(result.frames[ObjectIdentifier(node)])
+        }
+        let fx = try #require(document.descendants.first { $0["id"] == "fx" })
+        let fxItems = fx.children.compactMap { result.frames[ObjectIdentifier($0)] }
+        #expect(fxItems.count == 2)
+        #expect(fxItems[1].minX == fxItems[0].maxX)
+        let gr = try #require(document.descendants.first { $0["id"] == "gr" })
+        let grItems = gr.children.compactMap { result.frames[ObjectIdentifier($0)] }
+        #expect(grItems.map(\.width) == [40, 50])
+        #expect((try frame("ib")).size == CGSize(width: 25, height: 12))
+        let tb = try frame("tb")
+        #expect(tb.width == 40)
+        #expect(fills(result.displayList.commands).count == 1)
+    }
 }

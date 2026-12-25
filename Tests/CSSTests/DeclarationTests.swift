@@ -795,4 +795,60 @@ struct DeclarationTests {
         #expect(motion.value(for: "animation-name") == "k")
         #expect(motion.cssText == "transition: 1s; animation: 1s infinite k;")
     }
+
+    @Test("display accepts CSS Display 3 two-value and list-item combinations and rejects invalid pairs")
+    func twoValueDisplaySyntax() {
+        let valid: [(String, String)] = [
+            ("block flow", "block"),
+            ("flow block", "block"),
+            ("flow", "block"),
+            ("inline flow", "inline"),
+            ("flow inline", "inline"),
+            ("block flow-root", "flow-root"),
+            ("flow-root block", "flow-root"),
+            ("inline flow-root", "inline-block"),
+            ("flow-root inline", "inline-block"),
+            ("block flex", "flex"),
+            ("flex block", "flex"),
+            ("inline flex", "inline-flex"),
+            ("FLEX INLINE", "inline-flex"),
+            ("block grid", "grid"),
+            ("grid block", "grid"),
+            ("inline grid", "inline-grid"),
+            ("grid inline", "inline-grid"),
+            ("block table", "table"),
+            ("table block", "table"),
+            ("inline table", "inline-table"),
+            ("table inline", "inline-table"),
+            ("list-item", "list-item"),
+            ("block list-item", "list-item"),
+            ("list-item flow block", "list-item"),
+            ("inline list-item", "inline list-item"),
+            ("flow list-item inline", "inline list-item"),
+            ("flow-root list-item", "flow-root list-item"),
+            ("block flow-root list-item", "flow-root list-item"),
+            ("inline flow-root list-item", "inline flow-root list-item"),
+            ("list-item flow-root inline", "inline flow-root list-item"),
+            ("none", "none"),
+            ("contents", "contents"),
+            ("-webkit-box", "-webkit-box"),
+            ("-webkit-inline-box", "-webkit-inline-box"),
+            ("table-row-group", "table-row-group"),
+        ]
+        for (input, expected) in valid {
+            #expect(StyleSheet.propertyValue(input, for: "display") == expected, "\(input)")
+            #expect(StyleSheet.supports("display: \(input)"), "supports \(input)")
+        }
+
+        for invalid in [
+            "flex grid", "inline inline", "block block", "flow flex", "flex table",
+            "inline-block flex", "block inline-flex", "inline-flex list-item",
+            "flex list-item", "grid list-item", "table list-item",
+            "none block", "contents inline", "table-row block", "block none",
+            "list-item list-item", "block flow list-item flex", "bogus",
+        ] {
+            #expect(StyleSheet.propertyValue(invalid, for: "display") == nil, "\(invalid)")
+            #expect(!StyleSheet.supports("display: \(invalid)"), "rejects \(invalid)")
+        }
+    }
 }

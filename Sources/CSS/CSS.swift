@@ -1452,6 +1452,11 @@ public struct StyleSheet: Sendable {
             result["padding-left"] = nil
             if winners["padding-right"] == nil { result["padding-right"] = start.declaration.value }
         }
+        if let display = result["display"],
+            let normalized = CSSPropertyValue.normalized(display, for: "display")
+        {
+            result["display"] = normalized
+        }
         return resolvingFloat(in: result)
     }
 
@@ -1559,7 +1564,8 @@ public struct StyleSheet: Sendable {
     }
 
     private func storesNormalizedSubstitution(_ name: String) -> Bool {
-        name == "image-rendering" || name == "overflow-x" || name == "overflow-y" || name == "text-overflow"
+        name == "display" || name == "image-rendering" || name == "overflow-x" || name == "overflow-y"
+            || name == "text-overflow"
             || name == "position"
             || name.hasPrefix("animation-") || name.hasPrefix("transition-")
             || CSSFontProperties.validates(name)
