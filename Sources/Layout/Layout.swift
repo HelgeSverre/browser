@@ -607,7 +607,7 @@ public final class LayoutEngine {
         case .paint:
             textIndex = nil
             engine.scrollGeometry = nil
-            if engine.hasPositionedBoxes { engine.positionedOrder = PositionedOrder(root: root) }
+            if engine.hasStackingLevels { engine.positionedOrder = PositionedOrder(root: root) }
             return .paint
         case .rebuild:
             textIndex = nil
@@ -1108,7 +1108,9 @@ final class Box {
             engine.hasPositionedBoxes = true
         } else {
             positioning = resolvedPositioning
-            if positioning != .static || style["z-index"] != nil { engine.hasPositionedBoxes = true }
+            if !engine.hasPositionedBoxes, node.tag != "#text", positioning != .static || style.mayStack {
+                engine.hasPositionedBoxes = true
+            }
         }
         let parentSize = parent?.fontSize ?? 16
         let size =
@@ -1485,7 +1487,9 @@ final class Engine {
     fileprivate(set) var hasQueryContainers = false
     fileprivate(set) var hasFixedBoxes = false
     fileprivate(set) var hasAbsoluteBoxes = false
+    /// Set for any style that can take a box out of the normal paint order.
     fileprivate var hasPositionedBoxes = false
+    fileprivate var hasStackingLevels: Bool { hasPositionedBoxes || timeline?.changesStacking == true }
     fileprivate(set) var positionedOrder: PositionedOrder?
     var scrollGeometry: ScrollGeometry?
 
@@ -1500,7 +1504,7 @@ final class Engine {
         case .paint: break
         }
         scrollGeometry = nil
-        if hasPositionedBoxes { positionedOrder = PositionedOrder(root: root) }
+        if hasStackingLevels { positionedOrder = PositionedOrder(root: root) }
         return true
     }
     struct IntrinsicWidthKey: Hashable {
@@ -2071,6 +2075,7 @@ final class Engine {
                     )
                 }
                 box.cascadedStyle = updated
+                if !changed.isDisjoint(with: ComputedStyle.stackingProperties) { hasPositionedBoxes = true }
                 for property in changed {
                     if box.animatedBaseStyle[property] != nil {
                         box.animatedBaseStyle.updateValue(updated[property], forKey: property)
@@ -2143,7 +2148,7 @@ final class Engine {
                 case .unchanged: break
                 }
             }
-            if hasPositionedBoxes
+            if hasStackingLevels
                 && (update.invalidatesScrollGeometry || update.effectsChanged || update.changedIDs == nil)
             {
                 positionedOrder = PositionedOrder(root: box)
@@ -2448,7 +2453,7 @@ final class Engine {
         layout(root, width: viewport.width, height: viewport.height)
         root.propagateOverflowToViewport(offsets: scrollOffsets)
         if hasAbsoluteBoxes || hasFixedBoxes { positionOutOfFlowBoxes(in: root) }
-        positionedOrder = hasPositionedBoxes ? PositionedOrder(root: root) : nil
+        positionedOrder = hasStackingLevels ? PositionedOrder(root: root) : nil
         columnMinimums.removeAll(keepingCapacity: true)
         intrinsicWidths.removeAll(keepingCapacity: true)
         minimumWidths.removeAll(keepingCapacity: true)

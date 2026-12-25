@@ -264,6 +264,35 @@ struct FontLoadingAndHitTestTests {
         )
     }
 
+    @Test("elementFromPoint follows negative levels, also after a change")
+    func hitTestingFollowsPaint() async throws {
+        let page = Page(
+            html: """
+                <!doctype html>
+                <style>
+                  body { margin:0 } div { position:absolute; width:40px; height:40px }
+                  #back { z-index:-1; left:0 }
+                </style>
+                <div id=parent><div id=back></div></div>
+                <script>
+                  const at = (x, y = 20) => document.elementFromPoint(x, y)?.closest('[id]')?.id || '-';
+                  const result = [at(10)];
+                  document.getElementById('parent').style.zIndex = 0;
+                  result.push(at(10));
+                  document.title = result.join(' ');
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 300, height: 200))
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "parent back")
+    }
+
     @Test("elementFromPoint and elementsFromPoint respect z-index, pointer-events, bounds, and shadow DOM")
     func hitTestingAndShadowRetargeting() async throws {
         let page = Page(

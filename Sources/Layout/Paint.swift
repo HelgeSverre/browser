@@ -54,61 +54,10 @@ struct PaintSpace {
 private final class FlowPaint {
     var floats: [() -> Void] = []
     var inline: [() -> Void] = []
-    var positioned: [(level: Int, paint: () -> Void)] = []
 
     func finish() {
         for paint in floats { paint() }
         for paint in inline { paint() }
-        for item in positioned.sorted(by: { $0.level < $1.level }) { item.paint() }
-    }
-}
-
-/// CSS 2 Appendix E.2, steps 8–9. Nonnegative positioned descendants paint
-/// after in-flow content in their nearest stacking context. An auto z-index
-/// on a relative or absolute ancestor leaves them in the same context.
-struct PositionedOrder {
-    private(set) var contexts: [ObjectIdentifier: [ObjectIdentifier]] = [:]
-    private(set) var deferred: Set<ObjectIdentifier> = []
-
-    init(root: Box) {
-        var remaining = [root]
-        while let context = remaining.popLast() {
-            var pending = [(box: Box, allowStatic: Bool)]()
-            var entries = [(id: ObjectIdentifier, level: Int)]()
-            func descend(_ box: Box) {
-                for child in box.children.reversed() {
-                    pending.append((child, box.allowsStaticIndex))
-                }
-            }
-            descend(context)
-            while let (box, allowStatic) = pending.popLast() {
-                // Top-layer boxes paint after the root stacking context in activation
-                // order, each establishing its own independent stacking context.
-                if box.isTopLayer {
-                    if !box.children.isEmpty { remaining.append(box) }
-                    continue
-                }
-                let level = box.stackLevel(allowStatic: allowStatic)
-                let isolates =
-                    box.positioning == .fixed || box["position"] == "sticky"
-                    || (level != nil && Int(box["z-index"]) != nil)
-                    || box.insetClipPath != nil || box.establishesFixedContainingBlock
-                    || box["transform-style"].lowercased() == "preserve-3d"
-                    || box.groupEffects != nil || box.hasImageMask || box["isolation"] == "isolate"
-                if isolates {
-                    if !box.children.isEmpty { remaining.append(box) }
-                } else {
-                    descend(box)
-                }
-                if let level = level ?? (isolates ? 0 : nil), level >= 0 {
-                    entries.append((ObjectIdentifier(box), level))
-                }
-            }
-            guard !entries.isEmpty else { continue }
-            let order = entries.sorted { $0.level < $1.level }.map(\.id)
-            contexts[ObjectIdentifier(context)] = order
-            deferred.formUnion(order)
-        }
     }
 }
 
@@ -174,6 +123,8 @@ private final class PaintPass {
     private var elidedAtomics = Set<ObjectIdentifier>()
     private var inlineBounds: [ObjectIdentifier: CGRect] = [:]
     private var deferred: [ObjectIdentifier: () -> Void] = [:]
+    /// Negative levels of inline stacking contexts that are already beneath the text.
+    private var paintedBehindText = Set<ObjectIdentifier>()
 
     init(
         engine: Engine,
@@ -534,6 +485,8 @@ private final class PaintPass {
         let inheritedVisibility: String
         let ancestorTextVisible: Bool
         let flow: FlowPaint?
+        /// Whether to paint only the negative levels of inline stacking contexts.
+        var behindText = false
 
         static func root(canvas: CGRect) -> Self {
             Self(
@@ -620,9 +573,7 @@ private final class PaintPass {
         if Box.isVisibilityHidden(visibility) { return }
         // Enter every parent before its ordinary and deferred descendants.
         if collecting, !box.children.isEmpty { parents.append(box) }
-        if box.select != nil, box.node.isListBox {
-            result.listBoxes.append(ListBoxSnapshot(box, rect: rect))
-        }
+        recordListBox(box, rect: rect)
         let effects = engine.groupEffects(
             for: box,
             rect: local,
@@ -630,8 +581,7 @@ private final class PaintPass {
             parentPerspective: parentPerspective,
             recording: recording
         )
-        let boxTransform: Transform3D =
-            effects?.transformEffect?(.now).transform ?? effects?.transform ?? .identity
+        let boxTransform = effects?.currentTransform ?? .identity
         let childPerspective = box.childPerspective(in: rect)
         let step = context.transform3D.entering(
             effects: effects,
@@ -667,7 +617,8 @@ private final class PaintPass {
         let hitClip =
             clipPath.map { ownHitBase.intersecting(space.map($0.rect), radii: $0.radii) } ?? ownHitBase
         let radii = box.cornerRadii(in: rect.size)
-        if !box.isGenerated && !ownPlaneHidden {
+        let behindText = context.behindText
+        if !box.isGenerated && !ownPlaneHidden && !behindText {
             interactions.recordHit(
                 box.node,
                 bounds: rect,
@@ -692,7 +643,7 @@ private final class PaintPass {
         let imageStart = recording?.uncachedImages.count ?? 0
         let paintViewport = childInTransform ? .infinite : canvas
         var scrollLayer: CGRect?
-        let textVisible = ancestorTextVisible && effects?.isAlwaysTransparent != true
+        let textVisible = ancestorTextVisible && canShow(effects)
         // While selecting or scrolling horizontally, expose the original
         // line, including the part normally covered by the ellipsis.
         let ellipsized = box.ellipsized.flatMap { content in
@@ -783,7 +734,7 @@ private final class PaintPass {
                 isolated: effects != nil || clipPath != nil || scrollLayer != nil || box.ellipsized != nil
             )
         }
-        if !rect.isEmpty {
+        if !rect.isEmpty, !behindText {
             paintDecorations(
                 box,
                 local: local,
@@ -803,28 +754,24 @@ private final class PaintPass {
         let origin = space.map(scrolled).origin
         let clip =
             (box.clipsContents && !box.propagatesOverflowToViewport) || box.isReplaced && radii != .zero
-        var contentClip = hitClip
         let positioned = order?.contexts[ObjectIdentifier(box)]
+        let background = positioned?.behind.isEmpty == false ? paintMark : nil
         let flow = positioned == nil ? inheritedFlow : nil
         var clips = positioned == nil ? context.clips.overflowCommands : []
-        if clip {
-            let area = box.isReplaced ? content : box.overflow.clip(local.inset(by: box.border))
-            let innerRadii =
-                box.overflow.clipsX == box.overflow.clipsY
-                ? radii.inset(from: local, to: area) : .zero
-            let snapped = space.snapped(area)
-            let command = DrawCommand.clip(snapped, radii: innerRadii)
-            if let port, port.box === box, port.hasScrollableOverflow, box.backgroundColor?.w != 1 {
-                // The renderer clips to its destination after any ancestor
-                // rotation has brought offscreen content into view.
-                scrollLayer = snapped
-            }
-            result.displayList.commands.append(command)
-            if order != nil { clips.append(command) }
-            let rect = space.map(area)
-            contentClip = hitClip.intersecting(rect, radii: innerRadii)
-            if observe { result.ancestorClips.recordOverflow(box, bounds: rect, frame: space.map(local)) }
-        }
+        let contentClip =
+            clip
+            ? clipContents(
+                of: box,
+                local: local,
+                content: content,
+                radii: radii,
+                space: space,
+                port: port,
+                hitClip: hitClip,
+                observe: observe,
+                clips: &clips,
+                scrollLayer: &scrollLayer
+            ) : hitClip
         let innerClips = context.clips.inside(
             box,
             containsFixed: (engine.hasAbsoluteBoxes || engine.hasFixedBoxes)
@@ -850,6 +797,11 @@ private final class PaintPass {
             skipHits: ownPlaneHidden
         )
         let paintContents = {
+            if self.order?.linesWithContexts.contains(ObjectIdentifier(box)) == true {
+                for child in box.children where child.isInlineContainer {
+                    paintChild(child, behindText: true)
+                }
+            }
             if !ownPlaneHidden && (in3DContext || effects?.preserves3D == true)
                 && self.interactions.needsActive3DPlane
             {
@@ -862,12 +814,20 @@ private final class PaintPass {
                 ellipsized: ellipsized
             )
         }
-        func paintChild(_ child: Box, flow: FlowPaint? = nil, bandChecked: Bool = false) {
+        func paintChild(
+            _ child: Box,
+            flow: FlowPaint? = nil,
+            bandChecked: Bool = false,
+            behindText: Bool = false
+        ) {
             if child.isTopLayer { return }
             let fixed = child.isViewportFixed
             let id = ObjectIdentifier(child)
             if !childInTransform, !bandChecked, retained?.bands[id]?.misses(visible) == true { return }
-            let delayed = order?.deferred.contains(id) == true
+            let paintsLevel = order?.behindText.contains(id) == true
+            if paintsLevel, !paintedBehindText.isEmpty, paintedBehindText.contains(id) { return }
+            if behindText, paintsLevel { paintedBehindText.insert(id) }
+            let delayed = !behindText && order?.deferred.contains(id) == true
             let childClips = innerClips.applying(to: child)
             let replayClips = childClips.overflowCommands
             var childPort = fixed ? nil : port
@@ -879,7 +839,8 @@ private final class PaintPass {
                 enclosingPort: childPort,
                 inheritedVisibility: visibility,
                 ancestorTextVisible: textVisible,
-                flow: delayed ? nil : flow
+                flow: delayed ? nil : flow,
+                behindText: behindText && !paintsLevel
             )
             func paint() {
                 visit(
@@ -915,18 +876,26 @@ private final class PaintPass {
                 }
                 return
             }
-            let ordered = box.childrenInPaintOrder(hasPositionedBoxes: order != nil)
-            if collecting, ordered.count > 1 {
-                orderedChildren[ObjectIdentifier(box)] = ordered
+            if collecting, box.children.count > 1 {
+                orderedChildren[ObjectIdentifier(box)] = box.children
             }
-            for child in ordered { body(child, false) }
+            for child in box.children { body(child, false) }
+        }
+
+        if behindText {
+            for child in box.children
+            where child.isInlineContainer || order?.behindText.contains(ObjectIdentifier(child)) == true {
+                paintChild(child, behindText: true)
+            }
+            if clip { result.displayList.commands.append(.restore) }
+            return
         }
 
         // Flex and grid items ignore float. In normal flow, let ordinary
         // blocks share the queues, keeping clips and effects self-contained.
         let layers =
             flow
-            ?? (!box.allowsStaticIndex
+            ?? (!(box.isFlex || box.isGrid)
                 && box.children.contains { engine.floatSide(of: $0) != nil && !$0.outOfFlow }
                 ? FlowPaint() : nil)
         if let layers {
@@ -936,18 +905,13 @@ private final class PaintPass {
                 layers.inline.append(paintContents)
             }
             visitChildren { child, bandChecked in
-                if let level = child.stackLevel(allowStatic: false) {
-                    if level < 0 {
-                        paintChild(child, bandChecked: bandChecked)
-                    } else {
-                        layers.positioned.append((level, { paintChild(child, bandChecked: bandChecked) }))
-                    }
+                if order?.deferred.contains(ObjectIdentifier(child)) == true {
+                    paintChild(child, bandChecked: bandChecked)
                 } else if engine.floatSide(of: child) != nil {
                     layers.floats.append { paintChild(child, bandChecked: bandChecked) }
                 } else if child.display.hasPrefix("inline") {
                     layers.inline.append { paintChild(child, bandChecked: bandChecked) }
-                } else if child.display != "block" || child.clipsContents || child.groupEffects != nil
-                    || child.hasImageMask || child.hasTransformEffect
+                } else if child.display != "block" || child.clipsContents || child.hasTransformEffect
                     || child.isReplaced && child.hasBorderRadius
                 {
                     paintChild(child, bandChecked: bandChecked)
@@ -969,19 +933,94 @@ private final class PaintPass {
         }
         if let positioned, !deferred.isEmpty {
             // An auto-level ancestor can enqueue further entries in this order.
-            for id in positioned { deferred.removeValue(forKey: id)?() }
-        }
-        if let style = box.style["outline-style"]?.lowercased(), style == "solid" || style == "none" {
-            result.overridesNativeFocus.insert(ObjectIdentifier(box.node))
-            if style == "solid" {
-                box.paintOutline(
-                    in: interactions.outlineRects(for: box, bounds: bounds),
-                    scale: scale,
-                    viewport: paintViewport,
-                    commands: &result.displayList.commands
-                )
+            for id in positioned.front { deferred.removeValue(forKey: id)?() }
+            if let background {
+                // The negative levels come last, once all their ancestors have been visited.
+                // Then their commands and hit regions move beneath the in-flow content.
+                let end = paintMark
+                for id in positioned.behind { deferred.removeValue(forKey: id)?() }
+                movePaint(since: end, behind: background)
             }
         }
+        paintOutline(of: box, bounds: bounds, viewport: paintViewport)
+    }
+
+    // These steps do not recurse. Their temporary values stay out of the stack frame of `visit`,
+    // which limits how deep boxes and embedded documents can nest.
+
+    private func recordListBox(_ box: Box, rect: CGRect) {
+        guard box.select != nil, box.node.isListBox else { return }
+        result.listBoxes.append(ListBoxSnapshot(box, rect: rect))
+    }
+
+    private func canShow(_ effects: GroupEffects?) -> Bool { effects?.isAlwaysTransparent != true }
+
+    /// Clips to the overflow edge of a box and returns the clip for hits on its contents.
+    private func clipContents(
+        of box: Box,
+        local: CGRect,
+        content: CGRect,
+        radii: CornerRadii,
+        space: PaintSpace,
+        port: ScrollPort?,
+        hitClip: HitClip,
+        observe: Bool,
+        clips: inout [DrawCommand],
+        scrollLayer: inout CGRect?
+    ) -> HitClip {
+        let area = box.isReplaced ? content : box.overflow.clip(local.inset(by: box.border))
+        let innerRadii =
+            box.overflow.clipsX == box.overflow.clipsY
+            ? radii.inset(from: local, to: area) : .zero
+        let snapped = space.snapped(area)
+        let command = DrawCommand.clip(snapped, radii: innerRadii)
+        if let port, port.box === box, port.hasScrollableOverflow, box.backgroundColor?.w != 1 {
+            // The renderer clips to its destination after any ancestor
+            // rotation has brought offscreen content into view.
+            scrollLayer = snapped
+        }
+        result.displayList.commands.append(command)
+        if order != nil { clips.append(command) }
+        let rect = space.map(area)
+        if observe { result.ancestorClips.recordOverflow(box, bounds: rect, frame: space.map(local)) }
+        return hitClip.intersecting(rect, radii: innerRadii)
+    }
+
+    private func paintOutline(of box: Box, bounds: CGRect, viewport: CGRect) {
+        guard let style = box.style["outline-style"]?.lowercased(), style == "solid" || style == "none"
+        else { return }
+        result.overridesNativeFocus.insert(ObjectIdentifier(box.node))
+        guard style == "solid" else { return }
+        box.paintOutline(
+            in: interactions.outlineRects(for: box, bounds: bounds),
+            scale: scale,
+            viewport: viewport,
+            commands: &result.displayList.commands
+        )
+    }
+
+    private struct PaintMark {
+        let commands: Int
+        let viewports: Int
+        let hits: InteractionGeometry.Mark
+    }
+
+    private var paintMark: PaintMark {
+        PaintMark(
+            commands: result.displayList.commands.count,
+            viewports: result.embeddedViewportOrder.count,
+            hits: interactions.mark
+        )
+    }
+
+    private func movePaint(since end: PaintMark, behind start: PaintMark) {
+        recording?.moveCommands(
+            from: end.commands..<result.displayList.commands.count,
+            to: start.commands
+        )
+        result.displayList.commands.moveTail(from: end.commands, to: start.commands)
+        result.embeddedViewportOrder.moveTail(from: end.viewports, to: start.viewports)
+        interactions.moveHits(since: end.hits, behind: start.hits)
     }
 
     private func paintDecorations(
@@ -1358,58 +1397,6 @@ extension Box {
 }
 
 extension Box {
-    fileprivate var allowsStaticIndex: Bool { isFlex || isGrid }
-
-    fileprivate func stackLevel(allowStatic: Bool) -> Int? {
-        if positioning != .static { return Int(self["z-index"]) ?? 0 }
-        if allowStatic, let level = Int(self["z-index"]) { return level }
-        return insetClipPath == nil ? nil : 0
-    }
-
-    fileprivate func childrenInPaintOrder(hasPositionedBoxes: Bool) -> [Box] {
-        guard children.count > 1 else { return children }
-        if !hasPositionedBoxes {
-            // Only clip-path can elevate a static child when no box is positioned or has z-index.
-            var seenClip = false
-            var needsSort = false
-            for child in children {
-                if child.style["clip-path"] != nil, child.insetClipPath != nil {
-                    seenClip = true
-                } else if seenClip {
-                    needsSort = true
-                    break
-                }
-            }
-            if !needsSort { return children }
-        }
-        let allowStatic = allowsStaticIndex
-        var previous = (level: Int.min, phase: 0)
-        var sorted = true
-        for child in children {
-            let key: (level: Int, phase: Int)
-            if let level = child.stackLevel(allowStatic: allowStatic) {
-                key = (level, 1)
-            } else {
-                key = (0, 0)
-            }
-            if key < previous {
-                sorted = false
-                break
-            }
-            previous = key
-        }
-        if sorted { return children }
-        // CSS 2 Appendix E. Positioned siblings at auto and zero share a
-        // level above ordinary flow. Stable sorting preserves their tree order.
-        let keyed = children.map { child -> (box: Box, level: Int, phase: Int) in
-            if let level = child.stackLevel(allowStatic: allowStatic) {
-                return (child, level, 1)
-            }
-            return (child, 0, 0)
-        }
-        return keyed.sorted { ($0.level, $0.phase) < ($1.level, $1.phase) }.map(\.box)
-    }
-
     fileprivate func shadows(in rect: CGRect, radii: CornerRadii) -> [BoxShadow] {
         let value = self["box-shadow"]
         guard !value.isEmpty, value != "none" else { return [] }
@@ -1654,4 +1641,8 @@ extension CGRect {
         let y = minY.snapped(to: scale)
         return CGRect(x: x, y: y, width: maxX.snapped(to: scale) - x, height: maxY.snapped(to: scale) - y)
     }
+}
+
+extension GroupEffects {
+    fileprivate var currentTransform: Transform3D { transformEffect?(.now).transform ?? transform }
 }

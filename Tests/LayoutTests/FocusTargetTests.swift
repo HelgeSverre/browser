@@ -491,6 +491,69 @@ struct FocusTargetTests {
         #expect(fills.last == laterOnTop)
     }
 
+    @Test(
+        "A negative level paints right above the background of its stacking context",
+        arguments: [
+            // The background of the parent covers the child unless the parent is the stacking context.
+            ("position:relative", false), ("position:relative; z-index:0", true), ("opacity:0.9", true),
+            ("isolation:isolate", true), ("will-change:transform", true), ("contain:paint", true),
+        ]
+    )
+    func negativeLevels(parent: String, childOnTop: Bool) throws {
+        let document = parse("<section><div></div><p></p></section>")
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin:0 } section { height:40px; background:red; \(parent) }
+                div { position:absolute; z-index:-1; top:0; width:40px; height:40px; background:blue }
+                p { margin:0; height:10px; background:lime }
+                """,
+            viewport: CGSize(width: 60, height: 50)
+        )
+        func top(_ y: Double) -> String? {
+            let id = result.hitRegions.last { $0.contains(CGPoint(x: 10, y: y)) }?.nodeID
+            return document.descendants.first { ObjectIdentifier($0) == id }?.tag
+        }
+        func paint(_ commands: [DrawCommand]) -> [Color] {
+            commands.flatMap { command -> [Color] in
+                switch command {
+                case .fill(let rect, let color, _) where rect.contains(CGPoint(x: 10, y: 20)): [color]
+                case .group(_, _, let children): paint(children)
+                default: []
+                }
+            }
+        }
+        #expect(top(20) == (childOnTop ? "div" : "section"))
+        #expect(top(5) == "p")
+        let color = try #require(paint(result.displayList.commands).last)
+        #expect(color == (childOnTop ? Color(0, 0, 1, 1) : Color(1, 0, 0, 1)))
+    }
+
+    @Test(
+        "Properties that create a stacking context hold the levels of their descendants",
+        arguments: [
+            ("", false), ("will-change:top", false), ("contain:size; width:20px; height:20px", false),
+            ("will-change:transform", true), ("will-change:opacity", true), ("contain:paint", true),
+            ("clip-path:inset(0)", true), ("mask-image:linear-gradient(black, black)", true),
+            ("mix-blend-mode:multiply", true), ("view-transition-name:a", true),
+        ]
+    )
+    func stackingContexts(style: String, holdsLevels: Bool) {
+        let document = parse("<section><div></div></section><p></p>")
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin:0 } section { height:20px; \(style) }
+                div { position:relative; z-index:5; height:20px }
+                p { position:relative; z-index:1; margin:-20px 0 0; height:20px }
+                """,
+            viewport: CGSize(width: 40, height: 40)
+        )
+        let id = result.hitRegions.last { $0.contains(CGPoint(x: 10, y: 10)) }?.nodeID
+        let top = document.descendants.first { ObjectIdentifier($0) == id }
+        #expect(top?.tag == (holdsLevels ? "p" : "div"))
+    }
+
     @Test("Inline content paints above a float, which covers in-flow block backgrounds")
     func floatStacking() throws {
         let document = parse("<div><span></span></div><section></section><aside></aside>")

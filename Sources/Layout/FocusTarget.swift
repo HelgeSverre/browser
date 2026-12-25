@@ -273,6 +273,49 @@ struct InteractionGeometry {
         hits.append(recorded)
     }
 
+    /// A position in paint order, within the plane that receives the next hit.
+    struct Mark {
+        fileprivate let hits: Int
+        fileprivate let plane: Int?
+        fileprivate let planes: Int
+    }
+
+    var mark: Mark {
+        guard let context = contexts3D.last else { return Mark(hits: hits.count, plane: nil, planes: 0) }
+        return Mark(
+            hits: context.activePlaneIndex.map { context.planes[$0].hits.count } ?? 0,
+            plane: context.activePlaneIndex,
+            planes: context.planes.count
+        )
+    }
+
+    /// The hits recorded since `end` move behind those recorded since `start`.
+    mutating func moveHits(since end: Mark, behind start: Mark) {
+        guard let last = contexts3D.indices.last else {
+            hits.moveTail(from: end.hits, to: start.hits)
+            return
+        }
+        var planes = contexts3D[last].planes
+        if let plane = start.plane, plane == end.plane, planes.count == end.planes {
+            planes[plane].hits.moveTail(from: end.hits, to: start.hits)
+            contexts3D[last].planes = planes
+            return
+        }
+        guard planes.count > end.planes else { return }
+        var tail = end.planes
+        if let plane = start.plane, planes[plane].hits.count > start.hits {
+            // The contents of this box share its plane. They stay in front of coplanar boxes.
+            var contents = planes[plane]
+            contents.hits.removeFirst(start.hits)
+            planes[plane].hits.removeSubrange(start.hits...)
+            planes.insert(contents, at: start.planes)
+            tail += 1
+        }
+        planes.moveTail(from: tail, to: start.planes)
+        contexts3D[last].planes = planes
+        contexts3D[last].activePlaneIndex = nil
+    }
+
     /// Keep the layout's fragment ownership and tab order. Only hit tests and
     /// the focused text control depend on which part of the document is shown.
     mutating func prepareForScroll(by delta: Double) {
