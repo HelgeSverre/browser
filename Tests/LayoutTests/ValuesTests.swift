@@ -1,6 +1,7 @@
 import CSS
 import CoreGraphics
 import Graphics
+import HTML
 import Testing
 
 @testable import Layout
@@ -303,6 +304,89 @@ import Testing
         }
     }
 
+    @Test("CSS Color 4 lab(), lch(), and all nine color() spaces convert, validate, and reject bad inputs")
+    func convertsLabLchAndPredefinedColorSpaces() throws {
+        // lab() and lch() against CSS Color 4 reference values.
+        #expect(color(parseColor("lab(0 0 0)"), is: Color(0, 0, 0, 1)))
+        #expect(color(parseColor("lab(100% 0 0 / 25%)"), is: Color(1, 1, 1, 0.25)))
+        #expect(color(parseColor("lab(54.2917 80.8125 69.8851)"), is: Color(1, 0, 0, 1), accuracy: 0.003))
+        #expect(
+            color(parseColor("lch(54.2917 106.839 40.8526deg)"), is: Color(1, 0, 0, 1), accuracy: 0.003)
+        )
+        #expect(parseColor("lch(60% 40 90)") == parseColor("lch(60% 40 0.25turn)"))
+        #expect(parseColor("lab(120% 0 0)") == parseColor("lab(100% 0 0)"))
+        #expect(parseColor("lch(50% -10 20deg)") == parseColor("lch(50% 0 20deg)"))
+        #expect(parseColor("lab(50% none none / none)") == parseColor("lab(50% 0 0 / 0)"))
+        #expect(parseColor("lab(50% 100% -100%)") != nil)
+        #expect(parseColor("lch(50% 50% 180deg)") != nil)
+
+        // All 9 color() spaces converting sRGB red/white/mid-gray references.
+        #expect(color(parseColor("color(srgb 1 0 0)"), is: Color(1, 0, 0, 1)))
+        #expect(
+            color(
+                parseColor("color(srgb-linear 0.21404114 0.21404114 0.21404114)"),
+                is: Color(0.5, 0.5, 0.5, 1),
+                accuracy: 0.001
+            )
+        )
+        #expect(
+            color(
+                parseColor("color(display-p3 0.917488 0.200287 0.138561)"),
+                is: Color(1, 0, 0, 1),
+                accuracy: 0.002
+            )
+        )
+        #expect(
+            color(parseColor("color(a98-rgb 0.858594 0 0)"), is: Color(1, 0, 0, 1), accuracy: 0.002)
+        )
+        #expect(
+            color(
+                parseColor("color(prophoto-rgb 0.702241 0.275743 0.103563)"),
+                is: Color(1, 0, 0, 1),
+                accuracy: 0.003
+            )
+        )
+        #expect(
+            color(
+                parseColor("color(rec2020 0.791977 0.230976 0.073761)"),
+                is: Color(1, 0, 0, 1),
+                accuracy: 0.003
+            )
+        )
+        #expect(color(parseColor("color(xyz 0.950456 1 1.089058)"), is: Color(1, 1, 1, 1), accuracy: 0.002))
+        #expect(
+            color(
+                parseColor("color(xyz-d65 0.412391 0.212639 0.019331)"),
+                is: Color(1, 0, 0, 1),
+                accuracy: 0.002
+            )
+        )
+        #expect(
+            color(
+                parseColor("color(xyz-d50 0.436066 0.222493 0.013924)"),
+                is: Color(1, 0, 0, 1),
+                accuracy: 0.002
+            )
+        )
+        #expect(parseColor("color(display-p3 1 none 0 / none)") == parseColor("color(display-p3 1 0 0 / 0)"))
+
+        // CSS.supports & invalid rejection.
+        for valid in [
+            "lab(50% 40 -20)", "lch(50% 40 120deg / 50%)", "color(display-p3 1 0.5 0)",
+            "color(xyz-d50 0.5 0.5 0.5)",
+        ] {
+            #expect(StyleSheet.supports("color: \(valid)"))
+        }
+        for invalid in [
+            "lab(50% 10)", "lab(50%, 10, 20)", "lab(50% 10 20 / 0.5 0.2)", "lab(nan 0 0)",
+            "lch(50% 10 20px)", "lch(50% 10)", "color(unknown 1 0 0)", "color(srgb 1 0)",
+            "color(srgb, 1, 0, 0)",
+        ] {
+            #expect(parseColor(invalid) == nil)
+            #expect(!StyleSheet.supports("color: \(invalid)"))
+        }
+    }
+
     private func color(_ actual: Color?, is expected: Color, accuracy: Float = 0.0001) -> Bool {
         guard let actual else { return false }
         return zip(
@@ -310,5 +394,71 @@ import Testing
             [expected.x, expected.y, expected.z, expected.w]
         )
         .allSatisfy { abs($0 - $1) <= accuracy }
+    }
+
+    @Test func backgroundAndMaskPositionLonghandsDrivePaintGeometry() throws {
+        let context = CGContext(
+            data: nil,
+            width: 10,
+            height: 10,
+            bitsPerComponent: 8,
+            bytesPerRow: 40,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )
+        let image = try #require(context?.makeImage())
+        let document = HTMLParser.parse("<!doctype html><div id='bg'></div><div id='mk'></div>")
+        let layout = LayoutEngine(
+            document,
+            css: """
+                body { margin: 0 }
+                #bg {
+                  width: 100px; height: 80px;
+                  background-image: url(a.png), url(b.png);
+                  background-repeat: no-repeat;
+                  background-size: 20px 10px;
+                  background-position: left top, center;
+                  background-position-x: 7px, right 10px;
+                  background-position-y: 12px;
+                }
+                #mk {
+                  width: 100px; height: 80px;
+                  background-color: red;
+                  mask-image: url(m.png);
+                  mask-repeat: no-repeat;
+                  mask-size: 20px 10px;
+                  -webkit-mask-position-x: 15px;
+                  -webkit-mask-position-y: bottom 5px;
+                }
+                """,
+            viewport: CGSize(width: 200, height: 200),
+            images: ["a.png": image, "b.png": image, "m.png": image],
+            fonts: [:]
+        )
+        let commands = layout.paint(scroll: 0).displayList.commands
+        // Paint order draws later layers before earlier layers.
+        // Remaining space is (80, 70):
+        // - layer 1 (b.png): right 10px => x = 80 - 10 = 70, y = 12
+        // - layer 0 (a.png): x = 7, y = 12
+        let bgBounds = commands.compactMap { command -> CGRect? in
+            if case .image(_, let rect, _) = command { return rect }
+            return nil
+        }
+        #expect(
+            bgBounds == [
+                CGRect(x: 70, y: 12, width: 20, height: 10),
+                CGRect(x: 7, y: 12, width: 20, height: 10),
+            ]
+        )
+        // Mask group sits below #bg at y = 80, remaining space is (80, 70):
+        // - x = 15, y = 80 + (70 - 5) = 145
+        let maskBounds = commands.compactMap { command -> CGRect? in
+            guard case .group(_, let effects, _) = command, let mask = effects.mask else { return nil }
+            return mask.commands.compactMap { inner -> CGRect? in
+                if case .image(_, let rect, _) = inner { return rect }
+                return nil
+            }.first
+        }.first
+        #expect(maskBounds == CGRect(x: 15, y: 145, width: 20, height: 10))
     }
 }

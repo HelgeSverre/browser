@@ -54,6 +54,8 @@ public enum CSSProperty: String, CaseIterable, Sendable {
     case cssWebkitMaskImage = "-webkit-mask-image"
     case cssWebkitMaskOrigin = "-webkit-mask-origin"
     case cssWebkitMaskPosition = "-webkit-mask-position"
+    case cssWebkitMaskPositionX = "-webkit-mask-position-x"
+    case cssWebkitMaskPositionY = "-webkit-mask-position-y"
     case cssWebkitMaskRepeat = "-webkit-mask-repeat"
     case cssWebkitMaskSize = "-webkit-mask-size"
     case cssWebkitOrder = "-webkit-order"

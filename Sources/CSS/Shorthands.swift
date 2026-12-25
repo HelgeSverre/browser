@@ -109,7 +109,8 @@ extension CSSParser {
             let axes = splitWhitespace(normalized)
             output.append(declaration("overflow-x", axes[0]))
             output.append(declaration("overflow-y", axes[axes.count - 1]))
-        case "overflow-x", "overflow-y", "text-overflow", "float", "image-rendering", "object-position",
+        case "overflow-x", "overflow-y", "text-overflow", "float", "image-rendering", "image-orientation",
+            "object-position",
             "object-fit", "box-decoration-break", "position", "list-style-type", "list-style-position",
             "list-style-image", "counter-reset", "counter-increment", "counter-set",
             _ where CSSPropertyValue.lineProperties.contains(name):
@@ -370,7 +371,22 @@ extension CSSParser {
                     make: declaration
                 )
             )
-        case "-webkit-mask-image", "-webkit-mask-position", "-webkit-mask-size", "-webkit-mask-repeat",
+        case "background-position", "mask-position", "-webkit-mask-position":
+            let canonical = name == "background-position" ? "background-position" : "mask-position"
+            let longhands =
+                name == "background-position"
+                ? ["background-position-x", "background-position-y"]
+                : ["-webkit-mask-position-x", "-webkit-mask-position-y"]
+            if expandPendingOrWide(canonical, longhands: longhands) { return }
+            guard let pairs = CSSPosition.expandList(value) else { return }
+            output.append(declaration(longhands[0], pairs.x.joined(separator: ", ")))
+            output.append(declaration(longhands[1], pairs.y.joined(separator: ", ")))
+        case "background-position-x", "background-position-y",
+            "-webkit-mask-position-x", "-webkit-mask-position-y":
+            if expandPendingOrWide(longhands: [name]) { return }
+            guard let normalized = CSSPropertyValue.normalized(value, for: name) else { return }
+            output.append(declaration(name, normalized))
+        case "-webkit-mask-image", "-webkit-mask-size", "-webkit-mask-repeat",
             "-webkit-mask-origin", "-webkit-mask-clip",
             "-webkit-background-clip", "-webkit-background-origin", "-webkit-background-size":
             output.append(declaration(String(name.dropFirst("-webkit-".count)), value))
