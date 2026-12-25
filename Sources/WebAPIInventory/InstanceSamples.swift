@@ -309,5 +309,25 @@ enum InstanceSamples {
         samples["CSSKeyframeRule"] = "\(keyframes)?.cssRules?.[0]"
         samples["CSSScopeRule"] = firstRule("@scope (.a) to (.b) { p { color: red } }")
         samples["CSSNamespaceRule"] = firstRule("@namespace svg url(\"http://www.w3.org/2000/svg\");")
+
+        samples["FontFaceSetLoadEvent"] = construct("FontFaceSetLoadEvent", "'loadingdone'")
+        samples["XPathEvaluator"] = construct("XPathEvaluator")
+        samples["XPathExpression"] = "(\(construct("XPathEvaluator")))?.createExpression?.('/')"
+        samples["CaretPosition"] = """
+            (() => {
+                const body = globalThis.document?.body;
+                if (!body) return;
+                const p = document.createElement('p');
+                p.textContent = 'a';
+                body.appendChild(p);
+                const rect = p.getBoundingClientRect();
+                const caret = document.caretPositionFromPoint?.(rect.left + 1, rect.top + 1);
+                p.remove();
+                return caret;
+            })()
+            """
+        let rtcError = construct("RTCError", "{ errorDetail: 'dtls-failure' }")
+        samples["RTCError"] = rtcError
+        samples["RTCErrorEvent"] = construct("RTCErrorEvent", "'error', { error: \(rtcError) }")
     }
 }
