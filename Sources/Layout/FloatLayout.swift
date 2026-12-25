@@ -548,7 +548,7 @@ extension Engine {
         }
     }
 
-    fileprivate func clearMode(of box: Box) -> ClearMode {
+    func clearMode(of box: Box) -> ClearMode {
         switch box["clear"].lowercased() {
         case "left", "inline-start": return .left
         case "right", "inline-end": return .right

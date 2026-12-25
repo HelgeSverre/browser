@@ -121,7 +121,8 @@ private struct NumericGrammar {
             (
                 """
                 background-position-x background-position-y background-position background-size \
-                object-position transform-origin perspective-origin mask-position mask-size translate
+                object-position transform-origin perspective-origin mask-position mask-size \
+                -webkit-mask-position-x -webkit-mask-position-y translate
                 """, compound(lengths)
             ),
             ("grid-auto-rows grid-auto-columns", compound(Self(bases: [.length, .percent, .flex]))),
@@ -156,6 +157,8 @@ extension CSSTypedValue {
     private static let listProperties: Set<String> = {
         var names: Set = [
             "font-family", "box-shadow", "text-shadow", "will-change", "mask-image", "mask-position",
+            "background-position-x", "background-position-y",
+            "-webkit-mask-position-x", "-webkit-mask-position-y",
         ]
         names.formUnion([
             "mask-size", "mask-repeat", "mask-origin", "mask-clip", "mask-composite", "mask-mode",

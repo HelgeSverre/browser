@@ -67,6 +67,31 @@ struct ClipAndFilterRenderingTests {
         #expect(try hint("") != expected)
     }
 
+    @Test("placeholder background stays inside borders and opacity applies to decoration")
+    func placeholderVisualStyling() throws {
+        let size = CGSize(width: 140, height: 50)
+        let border = try render(
+            "<input placeholder=hi>",
+            css: """
+                body { margin: 0; background: white }
+                input { border: 4px solid #0000ff; padding: 4px; background: #ffffff;
+                    font: 16px Arial; width: 100px; height: 24px }
+                ::placeholder { background-color: #ffff00; color: #000000;
+                    text-transform: uppercase; text-decoration: underline solid #ff0000;
+                    opacity: 0.5 }
+                """,
+            size: size
+        )
+        // Border pixel stays pure blue; content area shows blended yellow (not raw yellow or white).
+        #expect(pixel(border, x: 1, y: 1) == [0, 0, 255, 255])
+        // Padding pixel (between border 4 and content edge 8) stays white.
+        #expect(pixel(border, x: 5, y: 5) == [255, 255, 255, 255])
+        let contentPixel = pixel(border, x: 100, y: 10)
+        #expect(
+            contentPixel[0] == 255 && contentPixel[1] == 255 && contentPixel[2] > 100 && contentPixel[2] < 160
+        )
+    }
+
     /// CSS Values 4 §10.12. Each calculation is negative where only positive lengths are allowed.
     @Test("negative calculations take the nearest allowed length")
     func clampedLengths() throws {

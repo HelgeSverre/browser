@@ -39,7 +39,8 @@ extension Engine {
         let clips = BackgroundValues(box["mask-clip"], initial: "border-box")
         let origins = BackgroundValues(box["mask-origin"], initial: "border-box")
         let sizes = BackgroundValues(box["mask-size"], initial: "auto")
-        let positions = BackgroundValues(box["mask-position"], initial: "0% 0%")
+        let positionsX = BackgroundValues(box["-webkit-mask-position-x"], initial: "0%")
+        let positionsY = BackgroundValues(box["-webkit-mask-position-y"], initial: "0%")
         let repeats = BackgroundValues(box["mask-repeat"], initial: "repeat")
         let areas = box.maskAreas(in: rect)
         guard !areas.isEmpty else { return effects }
@@ -50,7 +51,8 @@ extension Engine {
             let clip = space.snapped(box.backgroundBox(clips[index], in: area.whole))
                 .intersection(space.snapped(area.fragment))
             let origin = space.snapped(box.backgroundBox(origins[index], in: area.whole))
-            let source = cssResourceURLs(in: layer).first.flatMap { images[$0.value] }
+            let source = cssResourceURLs(in: layer).first.flatMap { images[$0.value] }?
+                .oriented(ignoringEXIF: box["image-orientation"] == "none")
             // A layer without an image, such as one that failed to load, is transparent black.
             guard
                 let geometry = BackgroundGeometry(
@@ -60,7 +62,8 @@ extension Engine {
                     intrinsic: source?.tileSize(in: origin.size),
                     scale: scale,
                     size: sizes[index],
-                    position: positions[index],
+                    positionX: positionsX[index],
+                    positionY: positionsY[index],
                     repeatValue: repeats[index]
                 )
             else { continue }

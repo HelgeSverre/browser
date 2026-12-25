@@ -77,7 +77,8 @@ extension Engine {
     func layoutOutOfFlow(
         _ box: Box,
         in area: CGSize,
-        insets: (left: Double?, right: Double?, top: Double?, bottom: Double?)
+        insets: (left: Double?, right: Double?, top: Double?, bottom: Double?),
+        stretch: (x: Bool, y: Bool) = (true, true)
     ) {
         func isAutomatic(_ property: String) -> Bool { box[property].isEmpty || box[property] == "auto" }
         let margin = box.margin
@@ -93,7 +94,7 @@ extension Engine {
             return
         }
         var height: Double?
-        if let top = insets.top, let bottom = insets.bottom, isAutomatic("height"), !box.isTable {
+        if let top = insets.top, let bottom = insets.bottom, isAutomatic("height"), !box.isTable, stretch.y {
             let limits = box.heightLimits(in: area.height)
             let stretched = area.height - top - bottom - margin.vertical
             height = max(limits.lowerBound, min(stretched, limits.upperBound))
@@ -116,7 +117,7 @@ extension Engine {
         }
         let used =
             width
-            ?? (hasBothSides && !box.isTable
+            ?? (hasBothSides && !box.isTable && stretch.x
                 ? available : shrinkToFit(box, width: area.width, available: available))
         layout(
             box,

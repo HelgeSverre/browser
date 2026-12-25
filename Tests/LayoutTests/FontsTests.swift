@@ -46,7 +46,7 @@ struct FontsTests {
     }
 
     @Test("a missing family moves through fallback list")
-    func fallsBack() {
+    func fallsBack() throws {
         let font = FontBook(fonts: [:]).font(
             family: "Definitely Missing Browser Face, Menlo",
             size: 13,
@@ -56,6 +56,53 @@ struct FontsTests {
         #expect(CTFontGetSize(font) == 13)
         #expect((CTFontCopyFamilyName(font) as String) == "Menlo")
         #expect(CTFontGetSymbolicTraits(font).contains([.traitBold, .traitItalic]))
+
+        let book = FontBook(fonts: [:])
+        let defaultFont = book.font(family: "serif", size: 16, weight: 400, italic: false)
+        let defaultFamily = CTFontCopyFamilyName(defaultFont) as String
+        for missing in ["Missing Font", "Missing One, Missing Two", ""] {
+            let resolved = book.font(family: missing, size: 16, weight: 400, italic: false)
+            #expect((CTFontCopyFamilyName(resolved) as String) == defaultFamily)
+            #expect(CTFontGetSize(resolved) == 16)
+        }
+
+        // Layout and painting use the default font metrics for missing families and unloaded @font-face rules.
+        func renderedRun(_ properties: String, extra: String = "") throws -> (family: String, width: Double) {
+            let doc = HTMLParser.parse("<!doctype html><p>mmmm</p>")
+            let engine = LayoutEngine(
+                doc,
+                css:
+                    "body { margin:0 } \(extra) p { margin:0; display:inline-block; font-size:16px; \(properties) }",
+                viewport: CGSize(width: 200, height: 60),
+                images: [:],
+                fonts: [:]
+            )
+            let p = try #require(doc.descendants.first { $0.tag == "p" })
+            let painted = engine.paint(scroll: 0)
+            let frame = try #require(painted.frames[ObjectIdentifier(p)])
+            let family = try #require(
+                painted.displayList.commands.compactMap { command -> String? in
+                    if case .text(_, let font, _, _, _) = command {
+                        return CTFontCopyFamilyName(font) as String
+                    }
+                    return nil
+                }.first
+            )
+            return (family, frame.width)
+        }
+        let baseline = try renderedRun("")
+        let singleMissing = try renderedRun("font-family: 'No Such Family'")
+        let multiMissing = try renderedRun("font-family: 'No Such One', 'No Such Two'")
+        let unloadedFace = try renderedRun(
+            "font-family: Unloaded",
+            extra: "@font-face { font-family: Unloaded; src: url(missing.woff2) }"
+        )
+        #expect(singleMissing.family == baseline.family)
+        #expect(singleMissing.width == baseline.width)
+        #expect(multiMissing.family == baseline.family)
+        #expect(multiMissing.width == baseline.width)
+        #expect(unloadedFace.family == baseline.family)
+        #expect(unloadedFace.width == baseline.width)
     }
 
     @Test("system UI aliases use native macOS weights at the requested CSS size")
@@ -228,5 +275,101 @@ struct FontsTests {
         )
         #expect((CTFontCopyFamilyName(missingFallbackA) as String) == "Menlo")
         #expect(missingFallbackA === missingFallbackB)
+    }
+
+    @Test("Font and line-height relative units use actual CoreText and computed line-height metrics")
+    func fontAndLineHeightUnitsUseRealMetrics() throws {
+        let book = FontBook(fonts: [:])
+        let menlo = book.font(family: "Menlo", size: 20, weight: 400, italic: false)
+        let times = book.font(family: "Times", size: 20, weight: 400, italic: false)
+        func zeroWidth(_ font: CTFont) -> CGFloat {
+            var zero: UniChar = 48
+            var glyph: CGGlyph = 0
+            CTFontGetGlyphsForCharacters(font, &zero, &glyph, 1)
+            return CTFontGetAdvancesForGlyphs(font, .horizontal, &glyph, nil, 1)
+        }
+        let document = HTMLParser.parse(
+            """
+            <div id="parent">
+              <div id="lh"></div>
+              <div id="rlh"></div>
+              <div id="lh-inherit"></div>
+              <div id="ex-m"></div>
+              <div id="cap-m"></div>
+              <div id="ch-m"></div>
+              <div id="ex-t"></div>
+              <div id="cap-t"></div>
+              <div id="ch-t"></div>
+              <div id="rex"></div>
+              <div id="rcap"></div>
+              <div id="rch"></div>
+              <div id="ic"></div>
+              <div id="ric"></div>
+              <div id="fs-ex"></div>
+            </div>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                html { font: 20px/30px Menlo }
+                body { margin: 0 }
+                #parent { font: 20px/32px Menlo }
+                #lh { width: 2lh }
+                #rlh { width: 2rlh }
+                #lh-inherit { line-height: 2lh; height: 1lh }
+                #ex-m { font: 20px Menlo; width: 10ex }
+                #cap-m { font: 20px Menlo; width: 10cap }
+                #ch-m { font: 20px Menlo; width: 10ch }
+                #ex-t { font: 20px Times; width: 10ex }
+                #cap-t { font: 20px Times; width: 10cap }
+                #ch-t { font: 20px Times; width: 10ch }
+                #rex { font: 10px Times; width: 10rex }
+                #rcap { font: 10px Times; width: 10rcap }
+                #rch { font: 10px Times; width: 10rch }
+                #ic { font: 20px Menlo; width: 10ic }
+                #ric { font: 10px Times; width: 10ric }
+                #fs-ex { font-size: 2ex; width: 10em }
+                """,
+            viewport: CGSize(width: 800, height: 600)
+        )
+        func frame(_ id: String) throws -> CGRect {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            return try #require(result.frames[ObjectIdentifier(node)])
+        }
+        #expect((try frame("lh")).width == 64)
+        #expect((try frame("rlh")).width == 60)
+        // line-height: 2lh resolves against parent's 32px line-height (64px) without circularity.
+        #expect((try frame("lh-inherit")).height == 64)
+
+        let menloEx = Double(CTFontGetXHeight(menlo) * 10)
+        let menloCap = Double(CTFontGetCapHeight(menlo) * 10)
+        let menloCh = Double(zeroWidth(menlo) * 10)
+        let timesEx = Double(CTFontGetXHeight(times) * 10)
+        let timesCap = Double(CTFontGetCapHeight(times) * 10)
+        let timesCh = Double(zeroWidth(times) * 10)
+
+        #expect(abs(Double((try frame("ex-m")).width) - menloEx) < 0.05)
+        #expect(abs(Double((try frame("cap-m")).width) - menloCap) < 0.05)
+        #expect(abs(Double((try frame("ch-m")).width) - menloCh) < 0.05)
+        #expect(abs(Double((try frame("ex-t")).width) - timesEx) < 0.05)
+        #expect(abs(Double((try frame("cap-t")).width) - timesCap) < 0.05)
+        #expect(abs(Double((try frame("ch-t")).width) - timesCh) < 0.05)
+        #expect(abs(menloEx - timesEx) > 1)
+        #expect(abs(menloCh - timesCh) > 1)
+        #expect(menloCap > menloEx)
+
+        // Root-relative units follow html's 20px Menlo even inside a 10px Times child.
+        #expect(abs(Double((try frame("rex")).width) - menloEx) < 0.05)
+        #expect(abs(Double((try frame("rcap")).width) - menloCap) < 0.05)
+        #expect(abs(Double((try frame("rch")).width) - menloCh) < 0.05)
+
+        // Menlo lacks U+6C34, so ic/ric fall back to 1em (200px for 10ic/10ric at 20px).
+        #expect(abs(Double((try frame("ic")).width) - 200) < 0.05)
+        #expect(abs(Double((try frame("ric")).width) - 200) < 0.05)
+
+        // font-size: 2ex resolves against parent's real x-height (2 * xHeight * 10).
+        let fsEx = Double((try frame("fs-ex")).width)
+        #expect(abs(fsEx - 2 * menloEx) < 0.1, "fsEx=\(fsEx), expected=\(2 * menloEx)")
     }
 }
