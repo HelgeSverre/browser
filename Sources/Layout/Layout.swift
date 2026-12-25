@@ -2386,7 +2386,7 @@ final class Engine {
             "text-transform", "text-shadow",
             "-webkit-text-fill-color", "overflow-wrap", "word-break", "line-break", "hyphens",
             "hyphenate-character",
-            "cursor", "pointer-events", "visibility",
+            "cursor", "pointer-events", "visibility", "tab-size",
         ] + CSSFontProperties.details
 
     private static let blockInheritedProperties = [

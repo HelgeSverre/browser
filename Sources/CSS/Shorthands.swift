@@ -396,6 +396,10 @@ extension CSSParser {
                 let isInitial = value == CSSFontProperties.initialValue(of: longhand.name)
                 output.append(isInitial ? longhand.resettingToInitial : longhand)
             }
+        case "tab-size":
+            if expandPendingOrWide(longhands: [name]) { return }
+            guard let normalized = CSSPropertyValue.normalized(value, for: name) else { return }
+            output.append(declaration(name, normalized))
         case "font-style", "font-kerning", "font-optical-sizing", "font-feature-settings",
             "font-variation-settings", "font-synthesis-weight", "font-synthesis-style",
             "font-synthesis-small-caps", "font-variant-ligatures", "font-variant-caps",

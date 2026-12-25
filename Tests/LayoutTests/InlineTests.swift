@@ -189,6 +189,64 @@ struct InlineTests {
         #expect(radii == expected)
     }
 
+    @Test func tabSizeAdvancesTabStopsInMeasurementLayoutAndPaint() throws {
+        func glyphX(_ html: String, css: String) -> [(text: String, x: Double)] {
+            let result = LayoutEngine.render(
+                HTMLParser.parse("<!doctype html>" + html),
+                css: "body { margin:0 } pre { margin:0; font:16px/20px Menlo }" + css,
+                viewport: CGSize(width: 400, height: 100)
+            )
+            return result.displayList.commands.compactMap { command in
+                if case .text(let text, _, _, let origin, _) = command {
+                    return (text, origin.x)
+                }
+                return nil
+            }
+        }
+
+        // Fixed length tab stop: "a" starts at 0, tab snaps to 40px, second tab snaps to 80px.
+        let lengthTabs = glyphX("<pre>a\t\tb</pre>", css: "pre { tab-size: 40px }")
+        #expect(!lengthTabs.contains { $0.text.contains("\t") })
+        let bLength = try #require(lengthTabs.first { $0.text == "b" })
+        #expect(abs(bLength.x - 80) < 0.01)
+
+        // Exact multiple advances one full stop: width of "X" is < 40, tab1 -> 40, two tabs from 0 -> 80.
+        let leadingTabs = glyphX("<pre>\t\tZ</pre>", css: "pre { tab-size: 40px }")
+        let zLeading = try #require(leadingTabs.first { $0.text == "Z" })
+        #expect(abs(zLeading.x - 80) < 0.01)
+
+        // tab-size: 0 collapses tab advance to zero.
+        let zeroTab = glyphX("<pre>a\tb</pre>", css: "pre { tab-size: 0 }")
+        let zeroPlain = glyphX("<pre>ab</pre>", css: "pre { tab-size: 0 }")
+        let zeroAb = try #require(zeroPlain.first)
+        let zeroB = try #require(zeroTab.first { $0.text == "b" })
+        #expect(zeroB.x < zeroAb.x + 20)
+
+        // Number tab sizes: default 8 is strictly wider than 4, and inherits into inline span.
+        let default8 = try #require(glyphX("<pre>a\tb</pre>", css: "").first { $0.text == "b" })
+        let custom4 = try #require(
+            glyphX("<pre>a\t<span>b</span></pre>", css: "pre { tab-size: 4 }").first { $0.text == "b" }
+        )
+        #expect(default8.x > custom4.x)
+        #expect(abs(default8.x - custom4.x * 2) < 0.5)
+
+        // Measured preferred width matches length-based tab stop position for pre-wrap and break-spaces.
+        for mode in ["pre", "pre-wrap", "break-spaces"] {
+            let doc = HTMLParser.parse("<!doctype html><pre>\t\tX</pre>")
+            let engine = LayoutEngine(
+                doc,
+                css:
+                    "body { margin:0 } pre { margin:0; display:inline-block; white-space:\(mode); tab-size:40px; font:16px/20px Menlo }",
+                viewport: CGSize(width: 400, height: 100),
+                images: [:],
+                fonts: [:]
+            )
+            let pre = try #require(doc.descendants.first { $0.tag == "pre" })
+            let frame = try #require(engine.paint(scroll: 0).frames[ObjectIdentifier(pre)])
+            #expect(frame.width > 80 && frame.width < 100)
+        }
+    }
+
     @Test(arguments: [
         ("ltr", "slice", [(0.0, 160.0), (-60.0, 160.0)], [70.0]),
         ("rtl", "slice", [(80.0, 160.0), (140.0, 160.0)], [210.0]),

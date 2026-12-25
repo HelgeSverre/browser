@@ -328,6 +328,12 @@ enum CSSPropertyValue {
             if value.number == 0 && value.unit.isEmpty { return "0px" }
             guard value.unit == "%" || lengthUnits.contains(value.unit) else { return nil }
             return serialize(value.number) + value.unit
+        case "tab-size":
+            if input.utf8.contains(0x28) { return mathFunction(input) }
+            guard let value = primitive(input), value.number >= 0, value.number.isFinite else { return nil }
+            if value.unit.isEmpty { return serialize(value.number) }
+            guard lengthUnits.contains(value.unit) else { return nil }
+            return serialize(value.number) + value.unit
         case "row-gap", "column-gap":
             if input.asciiLowercased == "normal" { return "normal" }
             if input.utf8.contains(0x28) { return mathFunction(input) }

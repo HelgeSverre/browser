@@ -1934,7 +1934,7 @@ let inheritedProperties = svgPaintProperties.union([
     "text-wrap-mode", "text-wrap-style",
     "text-underline-offset", "text-underline-position",
     "word-spacing", "word-break", "overflow-wrap", "line-break", "hyphens", "hyphenate-character",
-    "list-style", "list-style-image", "list-style-position", "list-style-type", "quotes",
+    "list-style", "list-style-image", "list-style-position", "list-style-type", "quotes", "tab-size",
     "image-rendering", "text-anchor", "dominant-baseline",
 ]).union(CSSFontProperties.details)
 
