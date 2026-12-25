@@ -522,7 +522,10 @@ public struct StyleSheet: Sendable {
             case "":
                 if let nested = supportsCondition(inner) { return nested }
                 return firstTopLevelColon(inner) != nil && supportsDeclaration(inner)
-            case "selector": return ElementSelector(validating: inner)?.isSupported == true
+            case "selector": return ElementSelector.supports(inner)
+            case "font-format": return supportsIdent(inner).map(FontFaceSource.supportsFormat) ?? false
+            case "font-tech": return supportsIdent(inner).map(FontFaceSource.supportsTechnology) ?? false
+            case "at-rule": return supportsAtRule(inner).map(supportedAtRules.contains) ?? false
             default: return false
             }
         }
@@ -542,6 +545,51 @@ public struct StyleSheet: Sendable {
             combinator = word
             result = word == "and" ? result && operand : result || operand
         }
+    }
+
+    /// At-rules implemented by the cascade and stylesheet parser. `@charset` is excluded per
+    /// CSS Conditional 5, and `@page` is CSSOM-only rather than implemented in layout.
+    private static let supportedAtRules: Set<String> = [
+        "@import", "@namespace", "@layer", "@media", "@container", "@supports",
+        "@scope", "@font-face", "@keyframes", "@-webkit-keyframes", "@property",
+    ]
+
+    /// Parses a single `<ident-token>` inside `@supports` functions like `font-format()` / `font-tech()`.
+    private static func supportsIdent(_ raw: String) -> String? {
+        let trimmed = CSSComponentScanner.strippingComments(raw, separator: " ").trimmingCSSWhitespace()
+        return singleCSSIdentifier(trimmed[...])
+    }
+
+    /// Parses a single `<at-keyword-token>` inside `@supports at-rule()`.
+    private static func supportsAtRule(_ raw: String) -> String? {
+        let trimmed = CSSComponentScanner.strippingComments(raw, separator: " ").trimmingCSSWhitespace()
+        guard trimmed.utf8.first == 0x40 else { return nil }
+        return singleCSSIdentifier(trimmed.dropFirst()).map { "@" + $0 }
+    }
+
+    private static func singleCSSIdentifier(_ source: Substring) -> String? {
+        guard let first = source.first else { return nil }
+        // CSS Syntax §4.3.10: an identifier cannot start with a digit, "--" is valid, lone "-" is not.
+        if first.isASCII && first.isNumber { return nil }
+        if first == "-", source.count == 1 { return nil }
+        var output = ""
+        var index = source.startIndex
+        while index < source.endIndex {
+            let character = source[index]
+            if character == "\\" {
+                guard let escaped = cssEscape(in: source, at: index) else { return nil }
+                output.append(escaped.character)
+                index = escaped.end
+            } else if !character.isASCII || character.isLetter || character.isNumber
+                || character == "-" || character == "_"
+            {
+                output.append(character)
+                index = source.index(after: index)
+            } else {
+                return nil
+            }
+        }
+        return output.isEmpty ? nil : output.asciiLowercased
     }
 
     private static func supportsDeclaration(_ source: String) -> Bool {

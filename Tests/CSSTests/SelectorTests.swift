@@ -471,6 +471,22 @@ import Testing
         #expect(ElementSelector.serialized("a::-webkit-FOO") == "a::-webkit-foo")
         #expect(StyleSheet.supportsCondition("selector(::-webkit-foo)") == false)
         #expect(StyleSheet.supportsCondition("selector(::-webkit-input-placeholder)") == true)
+        #expect(StyleSheet.supportsCondition("selector(:is(div, span))") == true)
+        #expect(StyleSheet.supportsCondition("selector(:where(div, span))") == true)
+        #expect(StyleSheet.supportsCondition("selector(:is(div, :unknown))") == false)
+        #expect(StyleSheet.supportsCondition("selector(:where(div, :unknown))") == false)
+        #expect(StyleSheet.supportsCondition("selector(:is(:unknown))") == false)
+        #expect(StyleSheet.supportsCondition("selector(:is())") == false)
+        #expect(StyleSheet.supportsCondition("selector(:where())") == false)
+        #expect(StyleSheet.supportsCondition("selector(:is(div, :where(:unknown)))") == false)
+        #expect(StyleSheet.supportsCondition("selector(:is(div, ))") == false)
+        #expect(StyleSheet.supportsCondition("selector(:has(> :is(div, :unknown)))") == false)
+        #expect(StyleSheet.supportsCondition("selector(:nth-child(2n of :is(div, :unknown)))") == false)
+        #expect(StyleSheet.supportsCondition("selector(:is(div, ::-webkit-foo))") == false)
+        #expect(StyleSheet.supportsCondition("selector(div, span)") == false)
+        #expect(StyleSheet.supportsCondition("selector()") == false)
+        #expect(ElementSelector(validating: ":is(div, :unknown)")?.matches(Node(tag: "div")) == true)
+        #expect(ElementSelector(validating: ":where(div, :unknown)")?.matches(Node(tag: "div")) == true)
 
         let sheet = StyleSheet(
             "::-webkit-input-placeholder { color: red } ::-webkit-input-placeholder:hover { color: blue }",

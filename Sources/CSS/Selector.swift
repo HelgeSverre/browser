@@ -60,6 +60,13 @@ public struct ElementSelector: Sendable {
     /// `::-webkit-` pseudo-element, but `@supports selector()` must not promise one.
     var isSupported: Bool { !selectors.contains(where: \.isUnsupported) }
 
+    /// CSS Conditional 4 §2.2: `selector()` accepts a single supported complex selector
+    /// without forgiving list parsing inside `:is()` or `:where()`.
+    static func supports(_ source: String) -> Bool {
+        let selectors = Selector.list(source, strict: true)
+        return selectors.count == 1 && !selectors[0].isUnsupported
+    }
+
     /// Validates a selector list and serializes the syntax that CSSOM exposes.
     /// This is deliberately independent of matching, because callers can keep
     /// a valid selector whose current document has no matching elements.
@@ -438,7 +445,8 @@ struct Selector: Sendable {
         relative: Bool = false,
         allowsHas: Bool = true,
         parents: [Selector]? = nil,
-        namespaces: NamespaceMap = NamespaceMap()
+        namespaces: NamespaceMap = NamespaceMap(),
+        strict: Bool = false
     ) -> [Selector] {
         var selectors = components(of: source).map {
             Selector(
@@ -447,7 +455,8 @@ struct Selector: Sendable {
                 relative: relative,
                 allowsHas: allowsHas,
                 parents: parents,
-                namespaces: namespaces
+                namespaces: namespaces,
+                strict: strict
             )
         }
         if forgiving {
@@ -516,14 +525,16 @@ struct Selector: Sendable {
         relative: Bool = false,
         allowsHas: Bool = true,
         parents: [Selector]? = nil,
-        namespaces: NamespaceMap = NamespaceMap()
+        namespaces: NamespaceMap = NamespaceMap(),
+        strict: Bool = false
     ) {
         var parser = SelectorParser(
             input: Array(source),
             depth: depth,
             allowsHas: allowsHas,
             parents: parents,
-            namespaces: namespaces
+            namespaces: namespaces,
+            strict: strict
         )
         let parts = parser.parse(relative: relative)
         components = parts
@@ -1043,6 +1054,7 @@ private struct SelectorParser {
     let allowsHas: Bool
     let parents: [Selector]?
     let namespaces: NamespaceMap
+    let strict: Bool
     var index = 0
     var pseudoElement: String?
     var slottedCompound: Compound?
@@ -1060,7 +1072,8 @@ private struct SelectorParser {
         allowsHas: Bool,
         parents: [Selector]? = nil,
         namespaces: NamespaceMap = NamespaceMap(),
-        serialized: String? = nil
+        serialized: String? = nil,
+        strict: Bool = false
     ) {
         self.input = input
         self.depth = depth
@@ -1068,6 +1081,7 @@ private struct SelectorParser {
         self.parents = parents
         self.namespaces = namespaces
         self.serialized = serialized
+        self.strict = strict
     }
 
     static func beginsCustomDeclaration(_ prelude: String) -> Bool {
@@ -1084,6 +1098,7 @@ private struct SelectorParser {
             userActions.formUnion(selector.userActions)
             attributeNames.formUnion(selector.attributeNames)
             if selector.isContextual { isContextual = true }
+            if selector.isUnsupported { isUnsupported = true }
         }
     }
 
@@ -1092,6 +1107,7 @@ private struct SelectorParser {
         userActions.formUnion(nested.userActions)
         attributeNames.formUnion(nested.attributeNames)
         if nested.isContextual { isContextual = true }
+        if nested.isUnsupported { isUnsupported = true }
     }
 
     mutating func parse(relative: Bool) -> [Compound] {
@@ -1171,15 +1187,17 @@ private struct SelectorParser {
                     } else if take("(") {
                         guard let argument = argument() else { return [] }
                         if ["not", "is", "where"].contains(name) {
+                            let forgiving = !strict && name != "not"
                             let list = Selector.list(
                                 argument,
-                                forgiving: name != "not",
+                                forgiving: forgiving,
                                 depth: depth + 1,
                                 allowsHas: allowsHas,
                                 parents: parents,
-                                namespaces: namespaces
+                                namespaces: namespaces,
+                                strict: strict
                             )
-                            guard name != "not" || !list.isEmpty else { return [] }
+                            guard forgiving || !list.isEmpty else { return [] }
                             includeDependencies(of: list)
                             part.conditions.append(.alternatives(list, negated: name == "not"))
                             if name != "where" {
@@ -1197,7 +1215,8 @@ private struct SelectorParser {
                                 relative: true,
                                 allowsHas: false,
                                 parents: parents,
-                                namespaces: namespaces
+                                namespaces: namespaces,
+                                strict: strict
                             )
                             guard !list.isEmpty else { return [] }
                             includeDependencies(of: list)
@@ -1530,14 +1549,16 @@ private struct SelectorParser {
                 guard !argument.trimmingASCIIWhitespaceSlice().isEmpty else { return nil }
                 return (.never, 100)
             case "not", "is", "where":
+                let forgiving = !strict && name != "not"
                 let list = Selector.list(
                     argument,
-                    forgiving: name != "not",
+                    forgiving: forgiving,
                     depth: depth + 1,
                     allowsHas: false,
-                    parents: parents
+                    parents: parents,
+                    strict: strict
                 )
-                guard name != "not" || !list.isEmpty else { return nil }
+                guard forgiving || !list.isEmpty else { return nil }
                 includeDependencies(of: list)
                 let spec = name == "where" ? 0 : (list.lazy.map(\.specificity).max() ?? 0)
                 return (.alternatives(list, negated: name == "not"), spec)
@@ -1571,7 +1592,8 @@ private struct SelectorParser {
                 depth: depth + 1,
                 allowsHas: allowsHas,
                 parents: parents,
-                serialized: serialized != nil ? "" : nil
+                serialized: serialized != nil ? "" : nil,
+                strict: strict
             )
             let nestedParts = nested.parse(relative: false)
             guard nestedParts.count == 1, nested.pseudoElement == nil,
@@ -1614,7 +1636,8 @@ private struct SelectorParser {
             input: Array(argument),
             depth: depth + 1,
             allowsHas: allowsHas,
-            parents: parents
+            parents: parents,
+            strict: strict
         )
         let parts = nested.parse(relative: false)
         guard parts.count == 1 else { return false }
@@ -1638,7 +1661,13 @@ private struct SelectorParser {
             part.conditions.append(.nth(pattern, reversed: reversed, sameType: sameType))
             return pattern.serialized
         }
-        let list = Selector.list(source, depth: depth + 1, allowsHas: allowsHas, parents: parents)
+        let list = Selector.list(
+            source,
+            depth: depth + 1,
+            allowsHas: allowsHas,
+            parents: parents,
+            strict: strict
+        )
         guard !list.isEmpty else { return nil }
         includeDependencies(of: list)
         part.conditions.append(.nthOf(pattern, reversed: reversed, SiblingFilter(list)))
@@ -1655,7 +1684,13 @@ private struct SelectorParser {
 
     /// Compatibility §4.3. The class-like specificity does not depend on the argument.
     private mutating func parseWebkitAny(_ argument: String, into part: inout Compound) -> Bool {
-        let list = Selector.list(argument, depth: depth + 1, allowsHas: allowsHas, parents: parents)
+        let list = Selector.list(
+            argument,
+            depth: depth + 1,
+            allowsHas: allowsHas,
+            parents: parents,
+            strict: strict
+        )
         guard !list.isEmpty, list.allSatisfy({ $0.components.count == 1 }) else { return false }
         includeDependencies(of: list)
         part.conditions.append(.alternatives(list, negated: false))
