@@ -27,10 +27,12 @@ package struct JSSourcePosition: Sendable {
 
 extension JSFrame {
     var sourceFrame: JSSourceFrame {
-        JSSourceFrame(
-            functionName: code.takeUnretainedValue().name,
-            position: site?.takeUnretainedValue().position,
-            function: ObjectIdentifier(code.takeUnretainedValue())
+        let code = code.takeUnretainedValue()
+        return JSSourceFrame(
+            functionName: code.name,
+            position: (code as? JSBytecode)?.position(of: instruction)
+                ?? site?.takeUnretainedValue().position,
+            function: ObjectIdentifier(code)
         )
     }
 }

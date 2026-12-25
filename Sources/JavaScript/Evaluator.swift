@@ -1363,7 +1363,7 @@ extension JSInterpreter {
             let node = target.node.takeUnretainedValue()
             if node.isDirectCallable, !(object === evalFunction && isEvalCallee(callee)) {
                 let closure = target.closure.takeUnretainedValue()
-                if !closure.hasWith, let code = compiledCode(for: node) {
+                if !closure.hasWith, let code = try compiledCode(for: node) {
                     return try callCompiled(
                         code,
                         node: node,
@@ -1395,7 +1395,7 @@ extension JSInterpreter {
     /// Evaluates arguments into the registers of the compiled function they are for.
     @inline(never)
     private func callCompiled(
-        _ code: JSCompiledFunction,
+        _ code: JSCode,
         node: JSFunctionNode,
         closure: JSScope,
         function: JSObject,
@@ -1403,8 +1403,8 @@ extension JSInterpreter {
         _ arguments: [JSExpression],
         in scope: JSScope
     ) throws -> JSValue {
-        let registers = try executionState.pointee.frameStack.reserve(code.registerCount)
-        defer { executionState.pointee.frameStack.release(registers, count: code.registerCount) }
+        let registers = try executionState.pointee.frameStack.reserve(for: code)
+        defer { executionState.pointee.frameStack.release(registers, for: code) }
         for index in 0..<arguments.count {
             let value = try evaluate(arguments[index], in: scope)
             if index < code.parameterCount { registers[index] = value }

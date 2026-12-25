@@ -2066,7 +2066,7 @@ final class JSInterpreter {
         recycleScopes: Bool,
         scopeOut: UnsafeMutablePointer<JSScope?>?
     ) throws -> JSValue {
-        if recycleScopes, let this, !closure.hasWith, let code = compiledCode(for: node) {
+        if recycleScopes, let this, !closure.hasWith, let code = try compiledCode(for: node) {
             return try runCompiled(
                 code,
                 node: node,

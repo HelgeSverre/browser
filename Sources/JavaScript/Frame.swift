@@ -1,17 +1,52 @@
 import Darwin
 
-/// What every form of compiled code tells about its function while a frame runs it.
+/// What every form of compiled code tells a call of its function and the traces of it.
 class JSCode {
+    /// Whether this is a `JSBytecode`. Otherwise it is a `JSCompiledFunction`.
+    final let isBytecode: Bool
     /// The name that traces show.
     final let name: String?
     final let strict: Bool
     /// The script or module that defined the function.
     final let referrer: JSDynamicImportReferrer?
+    /// The first registers receive the arguments.
+    final let parameterCount: Int
+    final let registerCount: Int
+    /// The registers in front of register 0 that a call has to provide.
+    final let leadingRegisterCount: Int
+    /// The register that a `return` of a `JSCompiledFunction` stores its value in, or 0.
+    final let resultRegister: Int
+    /// The parameter list needs every argument, including those without a parameter.
+    final let needsArguments: Bool
+    /// The function or its closures read `this` or the function object.
+    final let needsReceiver: Bool
+    /// What `JSInterpreter.charge` takes when the body starts.
+    final let entrySteps: Int
 
-    init(name: String?, strict: Bool, referrer: JSDynamicImportReferrer?) {
+    init(
+        isBytecode: Bool,
+        name: String?,
+        strict: Bool,
+        referrer: JSDynamicImportReferrer?,
+        parameterCount: Int,
+        registerCount: Int,
+        leadingRegisterCount: Int,
+        resultRegister: Int,
+        needsArguments: Bool,
+        needsReceiver: Bool,
+        entrySteps: Int
+    ) {
+        self.isBytecode = isBytecode
         self.name = name
         self.strict = strict
         self.referrer = referrer
+        self.parameterCount = parameterCount
+        self.registerCount = registerCount
+        self.leadingRegisterCount = leadingRegisterCount
+        self.resultRegister = resultRegister
+        self.needsArguments = needsArguments
+        self.needsReceiver = needsReceiver
+        self.entrySteps = entrySteps
     }
 }
 
@@ -22,8 +57,11 @@ struct JSFrame {
     /// The innermost environment record, from `JSScope.reference`. A block that creates a record
     /// holds it while this points to it.
     var scope: UnsafeMutableRawPointer
-    /// The source site being evaluated, for traces.
+    /// The source site being evaluated, for traces of a `JSCompiledFunction`.
     var site: Unmanaged<JSSourceSite>?
+    /// The instruction of a `JSBytecode` that runs. It is up to date while code outside the loop runs
+    /// that can throw, call a function or take a trace.
+    var instruction: UnsafePointer<Int32>?
     /// The target of a labeled completion.
     var label: Int32 = -1
     /// Every argument, for a parameter list that needs them.
@@ -59,6 +97,20 @@ struct JSFrameStack {
     init(registerBytes: Int = registerBytes, frameBytes: Int = frameBytes) {
         registers = JSStackRegion(capacity: registerBytes, step: 1 << 20)
         frames = JSStackRegion(capacity: frameBytes, step: 1 << 18)
+    }
+
+    /// The registers of a call, from register 0. All of them hold `undefined`.
+    @inline(__always)
+    mutating func reserve(for code: JSCode) throws -> UnsafeMutablePointer<JSValue> {
+        try reserve(code.leadingRegisterCount &+ code.registerCount) + code.leadingRegisterCount
+    }
+
+    @inline(__always)
+    mutating func release(_ registers: UnsafeMutablePointer<JSValue>, for code: JSCode) {
+        release(
+            registers - code.leadingRegisterCount,
+            count: code.leadingRegisterCount &+ code.registerCount
+        )
     }
 
     /// Registers that hold `undefined`, above all others that are in use.

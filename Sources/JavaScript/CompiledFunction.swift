@@ -4,22 +4,12 @@
 /// name stays in a `JSScope`, where closures and the syntax-tree evaluator find it by name,
 /// so compiled and evaluated functions can call and enclose each other freely.
 final class JSCompiledFunction: JSCode {
-    /// The register of a `return` value.
-    let resultRegister: Int
     let isArrow: Bool
-    /// The function or its closures read `this` or the function object.
-    let needsReceiver: Bool
-    let parameterCount: Int
-    let registerCount: Int
-    /// The parameter list needs every argument, including those without a parameter.
-    let needsArguments: Bool
     /// The register that receives `this`, or -1.
     let thisRegister: Int
     let environment: JSCompiledEnvironment
     /// The call needs no receiver and no environment record of its own.
     let entersPlainly: Bool
-    /// What `JSInterpreter.charge` takes when the body starts.
-    let entrySteps: Int
     /// Runs the parameter list and instantiates declarations.
     let prologue: JSNodeList<JSCompiledStatement>
     let body: JSCompiledStatement
@@ -46,12 +36,7 @@ final class JSCompiledFunction: JSCode {
         result: JSCompiledExpression?,
         caches: JSPropertyCaches
     ) {
-        self.resultRegister = resultRegister
         self.isArrow = isArrow
-        self.needsReceiver = needsReceiver
-        self.parameterCount = parameterCount
-        self.registerCount = registerCount
-        self.needsArguments = needsArguments
         self.thisRegister = thisRegister
         self.environment = environment
         if case .none = environment {
@@ -59,12 +44,23 @@ final class JSCompiledFunction: JSCode {
         } else {
             entersPlainly = false
         }
-        self.entrySteps = entrySteps
         self.prologue = JSNodeList(prologue)
         self.body = body
         self.result = result
         self.caches = caches
-        super.init(name: name, strict: strict, referrer: referrer)
+        super.init(
+            isBytecode: false,
+            name: name,
+            strict: strict,
+            referrer: referrer,
+            parameterCount: parameterCount,
+            registerCount: registerCount,
+            leadingRegisterCount: 0,
+            resultRegister: resultRegister,
+            needsArguments: needsArguments,
+            needsReceiver: needsReceiver,
+            entrySteps: entrySteps
+        )
     }
 }
 
@@ -245,7 +241,7 @@ extension JSInterpreter {
     /// Enters a compiled function whose arguments are already in its registers.
     /// `arguments` is set when the function needs the whole list.
     func enter(
-        _ code: JSCompiledFunction,
+        _ code: JSCode,
         node: JSFunctionNode,
         registers: UnsafeMutablePointer<JSValue>,
         closure: JSScope,
@@ -284,6 +280,13 @@ extension JSInterpreter {
             state.pointee.frameStack.pop(frame)
         }
         do {
+            if code.isBytecode {
+                if code.needsReceiver {
+                    (registers + JSBytecode.thisRegister).store(try receiver(this, strict: code.strict))
+                }
+                return try execute(frame)
+            }
+            let code = unsafeDowncast(code, to: JSCompiledFunction.self)
             if code.entersPlainly { return try runBody(code, frame) }
             return try run(
                 code,
@@ -410,7 +413,7 @@ extension JSInterpreter {
 
     /// Calls a compiled function with an argument list.
     func runCompiled(
-        _ code: JSCompiledFunction,
+        _ code: JSCode,
         node: JSFunctionNode,
         closure: JSScope,
         function: JSObject?,
@@ -418,8 +421,8 @@ extension JSInterpreter {
         _ arguments: [JSValue],
         newTarget: JSObject?
     ) throws -> JSValue {
-        let registers = try executionState.pointee.frameStack.reserve(code.registerCount)
-        defer { executionState.pointee.frameStack.release(registers, count: code.registerCount) }
+        let registers = try executionState.pointee.frameStack.reserve(for: code)
+        defer { executionState.pointee.frameStack.release(registers, for: code) }
         for index in 0..<min(arguments.count, code.parameterCount) {
             (registers + index).initialize(to: arguments[index])
         }
@@ -441,14 +444,22 @@ extension JSInterpreter {
 extension JSInterpreter {
     /// The compiled form of `node`, or nil when the evaluator has to run it.
     @inline(__always)
-    func compiledCode(for node: JSFunctionNode) -> JSCompiledFunction? {
+    func compiledCode(for node: JSFunctionNode) throws -> JSCode? {
         if let code = node.compiled { return code }
-        return node.canCompile ? compile(node) : nil
+        return node.canCompile ? try compile(node) : nil
     }
 
     @inline(never)
-    private func compile(_ node: JSFunctionNode) -> JSCompiledFunction? {
-        node.compiled = JSFunctionCompiler.compile(node, stackLimit: executionState.pointee.stackLimit)
+    private func compile(_ node: JSFunctionNode) throws -> JSCode? {
+        let stackLimit = executionState.pointee.stackLimit
+        do {
+            node.compiled = try JSBytecodeCompiler.compile(node, stackLimit: stackLimit)
+        } catch JSBytecodeCompiler.Failure.stackExhausted {
+            // A call with more room on the stack can compile the function.
+            throw JSError.range("native stack nesting is too deep")
+        } catch {
+            node.compiled = JSFunctionCompiler.compile(node, stackLimit: stackLimit)
+        }
         node.canCompile = node.compiled != nil
         return node.compiled
     }

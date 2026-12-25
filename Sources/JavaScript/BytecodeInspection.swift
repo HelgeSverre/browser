@@ -16,20 +16,24 @@ extension JSBytecode {
     private func text(of kind: JSOperandKind, _ word: Int32, in instruction: JSInstruction) -> String {
         switch kind {
         case .source, .destination, .update:
-            switch Self.register(ofOperand: word) {
+            switch Self.value(ofOperand: word) {
             case Self.thisRegister?: return "this"
             case Self.functionRegister?: return "function"
             case let index?: return "r\(index)"
             case nil: return "invalid \(word)"
             }
         case .constant, .number:
-            guard word >= 0, word < constantCount else { return "invalid \(word)" }
-            let value = constants[Int(word)]
+            guard let value = constant(ofOperand: word) else { return "invalid \(word)" }
             if case .string(let text) = value { return "\"\(text.text)\"" }
             return value.description
         case .jump, .backJump: return "-> \(instruction.start + Int(word))"
         case .cost: return "\(word) steps"
         }
+    }
+
+    private func constant(ofOperand word: Int32) -> JSValue? {
+        guard let index = Self.value(ofOperand: word), index >= 0, index < constantCount else { return nil }
+        return constants[index]
     }
 
     // MARK: Verification
@@ -75,14 +79,17 @@ extension JSBytecode {
         switch kind {
         case .source, .destination, .update:
             // Calls rely on the function in its register to keep the code alive.
-            let first = kind == .source ? Self.functionRegister : Self.thisRegister
-            guard let index = Self.register(ofOperand: word), index >= first, index < registerCount else {
+            let first = max(
+                kind == .source ? Self.functionRegister : Self.thisRegister,
+                -leadingRegisterCount
+            )
+            guard let index = Self.value(ofOperand: word), index >= first, index < registerCount else {
                 return "is not a register it can use"
             }
         case .constant, .number:
-            guard word >= 0, word < constantCount else { return "is not a constant" }
+            guard let value = constant(ofOperand: word) else { return "is not a constant" }
             if kind == .number {
-                guard case .number = constants[Int(word)] else { return "is not a number" }
+                guard case .number = value else { return "is not a number" }
             }
         case .jump: if word <= 0 { return "does not jump forward" }
         case .backJump: if word > 0 { return "does not jump back" }

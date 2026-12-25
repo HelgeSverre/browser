@@ -1,3 +1,15 @@
+extension UnsafePointer<JSValue> {
+    /// Whether the value holds no reference, so that it can be overwritten without releasing it and
+    /// copied byte by byte.
+    @inline(__always)
+    var holdsPlainData: Bool {
+        switch pointee {
+        case .number, .undefined, .null, .boolean: return true
+        default: return false
+        }
+    }
+}
+
 extension UnsafeMutablePointer<JSValue> {
     /// The object that the value is, without a reference of its own. It lives for as long
     /// as the value stays in this storage.
@@ -7,14 +19,8 @@ extension UnsafeMutablePointer<JSValue> {
         return nil
     }
 
-    /// Whether the value holds no reference, so that it can be overwritten without releasing it.
     @inline(__always)
-    var holdsPlainData: Bool {
-        switch pointee {
-        case .number, .undefined, .null, .boolean: return true
-        default: return false
-        }
-    }
+    var holdsPlainData: Bool { UnsafePointer(self).holdsPlainData }
 
     @inline(__always)
     func store(_ value: JSValue) {
@@ -28,4 +34,24 @@ extension UnsafeMutablePointer<JSValue> {
             (self + index).deinitialize(count: 1)
         }
     }
+}
+
+/// The parts of a `JSValue` in memory, for code that reads or writes them one by one.
+///
+/// The compiler puts the case of a value in the top bits of its last two bytes. Those of a number have
+/// no other bits set. A reader still has to treat a value with an unexpected tag correctly, by looking
+/// at the value itself.
+struct JSValueWords {
+    /// The bits of a number, or a Boolean in the lowest byte.
+    var payload: Double
+    var second: UInt64
+    var tag: UInt16
+
+    @_transparent
+    static var numberTag: UInt16 { 0x2000 }
+    @_transparent
+    static var booleanTag: UInt16 { 0 }
+    /// Values with a smaller tag are numbers and Booleans.
+    @_transparent
+    static var otherTags: UInt16 { 0x4000 }
 }

@@ -74,7 +74,7 @@ struct BytecodeTests {
         let length = Int32(opcode.format.length)
         let operands = opcode.format.operands.map { kind -> Int32 in
             switch kind {
-            case .source, .destination, .update: JSBytecode.operand(ofRegister: 0)
+            case .source, .destination, .update: JSBytecode.operand(ofValue: 0)
             case .constant, .number: 0
             case .jump: length
             case .backJump: -2
@@ -101,7 +101,7 @@ struct BytecodeTests {
     }
 
     private static func word(_ opcode: JSOpcode) -> Int32 { Int32(opcode.rawValue) }
-    private static let register = JSBytecode.operand(ofRegister: 1)
+    private static let register = JSBytecode.operand(ofValue: 1)
 
     @Test(
         "Code that breaks a rule of the instruction set is rejected",

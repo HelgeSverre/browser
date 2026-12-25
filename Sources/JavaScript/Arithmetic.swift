@@ -20,7 +20,8 @@ enum JSNumericOperation {
         }
     }
 
-    @inline(__always)
+    /// Transparent, so that a caller with a known operator keeps only the code for that one.
+    @_transparent
     func apply(_ x: Double, _ y: Double) -> Double {
         switch self {
         case .add: return x + y
@@ -37,10 +38,21 @@ enum JSNumericOperation {
         }
     }
 
+    @_transparent
     private static func remainder(_ x: Double, _ y: Double) -> Double {
-        // Exact and much faster for the common non-negative integers. A negative
-        // dividend can produce negative zero.
-        if x >= 0, y > 0, x <= 9_007_199_254_740_991, y <= 9_007_199_254_740_991 {
+        let dividend = JSNumber.toInt32(x)
+        let divisor = JSNumber.toInt32(y)
+        if dividend > 0, divisor > 0, Double(dividend) == x, Double(divisor) == y {
+            return Double(UInt32(bitPattern: dividend) % UInt32(bitPattern: divisor))
+        }
+        return exactRemainder(x, y)
+    }
+
+    @inline(never)
+    private static func exactRemainder(_ x: Double, _ y: Double) -> Double {
+        // Exact and much faster for the common positive integers. A dividend that is negative, or
+        // negative zero, can produce negative zero.
+        if x > 0, y > 0, x <= 9_007_199_254_740_991, y <= 9_007_199_254_740_991 {
             let dividend = Int64(x)
             let divisor = Int64(y)
             if Double(dividend) == x, Double(divisor) == y { return Double(dividend % divisor) }
@@ -62,7 +74,7 @@ enum JSNumericComparison {
         }
     }
 
-    @inline(__always)
+    @_transparent
     func compare(_ x: Double, _ y: Double) -> Bool {
         switch self {
         case .less: return x < y

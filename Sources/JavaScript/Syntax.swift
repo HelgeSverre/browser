@@ -143,7 +143,7 @@ final class JSFunctionNode {
     var scopeNames = JSRepeatedNames()
     /// How the names of this function relate to the code around and inside it, once analyzed.
     var names: JSFunctionNames?
-    var compiled: JSCompiledFunction? {
+    var compiled: JSCode? {
         didSet {
             compiledRaw = compiled.map { Unmanaged.passUnretained($0).toOpaque() }
             directCodeRaw = kind == .normal && compiled?.needsArguments == false ? compiledRaw : nil

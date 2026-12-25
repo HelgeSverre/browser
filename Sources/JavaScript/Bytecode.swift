@@ -55,6 +55,10 @@ enum JSOpcode: UInt8, CaseIterable {
     /// Adds or subtracts one, after `toNumeric`, in place.
     case increment
     case decrement
+    /// The same, and stores the converted old value in the first register. If both are the same
+    /// register, it keeps the old value.
+    case postIncrement
+    case postDecrement
 
     // MARK: Comparison
     case less
@@ -115,9 +119,9 @@ enum JSOperandKind {
     case destination
     /// A register that it reads and then writes.
     case update
-    /// An index in the constants.
+    /// A constant, as its distance from the first one in bytes.
     case constant
-    /// An index of a constant that is a number.
+    /// The same for a constant that is a number.
     case number
     /// The distance to a later instruction in words, from the start of this one.
     case jump
@@ -162,6 +166,7 @@ extension JSOpcode {
             Format(.destination, .source, .number)
         case .negate, .bitwiseNot, .not, .typeOf, .toNumber, .toNumeric: Format(.destination, .source)
         case .increment, .decrement: Format(.update)
+        case .postIncrement, .postDecrement: Format(.destination, .update)
         case .jump: Format(.jump, continues: false)
         case .jumpIfTrue, .jumpIfFalse, .jumpIfNullish, .jumpIfNotNullish: Format(.source, .jump)
         case .jumpIfLess, .jumpIfNotLess, .jumpIfGreater, .jumpIfNotGreater, .jumpIfLessOrEqual,
@@ -189,12 +194,10 @@ final class JSBytecode: JSCode {
     /// Primitive values. An object would escape the collection of cycles here.
     let constants: UnsafeMutablePointer<JSValue>
     let constantCount: Int
-    /// The parameters, local names and temporaries. Two more registers lie in front of them.
-    let registerCount: Int
-    /// The first registers receive the arguments.
-    let parameterCount: Int
+    /// The source position of each instruction, in ascending order of `word`.
+    let positions: [JSPositionEntry]
 
-    /// The registers in front of register 0.
+    /// The registers in front of register 0. The first one is reserved for the function.
     static let thisRegister = -1
     static let functionRegister = -2
 
@@ -204,8 +207,12 @@ final class JSBytecode: JSCode {
         referrer: JSDynamicImportReferrer?,
         words: [Int32],
         constants: [JSValue],
+        positions: [JSPositionEntry] = [],
         registerCount: Int,
-        parameterCount: Int
+        parameterCount: Int,
+        leadingRegisterCount: Int = -JSBytecode.functionRegister,
+        needsReceiver: Bool = false,
+        entrySteps: Int = 1
     ) {
         wordCount = words.count
         self.words = .allocate(capacity: max(words.count, 1))
@@ -213,9 +220,20 @@ final class JSBytecode: JSCode {
         constantCount = constants.count
         self.constants = .allocate(capacity: max(constants.count, 1))
         for index in constants.indices { (self.constants + index).initialize(to: constants[index]) }
-        self.registerCount = registerCount
-        self.parameterCount = parameterCount
-        super.init(name: name, strict: strict, referrer: referrer)
+        self.positions = positions
+        super.init(
+            isBytecode: true,
+            name: name,
+            strict: strict,
+            referrer: referrer,
+            parameterCount: parameterCount,
+            registerCount: registerCount,
+            leadingRegisterCount: leadingRegisterCount,
+            resultRegister: 0,
+            needsArguments: false,
+            needsReceiver: needsReceiver,
+            entrySteps: entrySteps
+        )
     }
 
     deinit {
@@ -224,16 +242,36 @@ final class JSBytecode: JSCode {
         constants.deallocate()
     }
 
-    /// The operand word of a register.
-    static func operand(ofRegister index: Int) -> Int32 {
+    /// The operand word of a register or constant.
+    static func operand(ofValue index: Int) -> Int32 {
         Int32(index * MemoryLayout<JSValue>.stride)
     }
 
-    /// The register of an operand word, or nil if the word points between two of them.
-    static func register(ofOperand word: Int32) -> Int? {
+    /// The register or constant of an operand word, or nil if the word points between two of them.
+    static func value(ofOperand word: Int32) -> Int? {
         let (index, rest) = Int(word).quotientAndRemainder(dividingBy: MemoryLayout<JSValue>.stride)
         return rest == 0 ? index : nil
     }
+
+    /// Where the source has the statement or call of an instruction.
+    func position(of instruction: UnsafePointer<Int32>?) -> JSSourcePosition? {
+        guard let instruction else { return nil }
+        let word = instruction - UnsafePointer(words)
+        // The entry in front of the first one that starts later.
+        var low = 0
+        var high = positions.count
+        while low < high {
+            let middle = (low + high) / 2
+            if positions[middle].word <= word { low = middle + 1 } else { high = middle }
+        }
+        return low == 0 ? nil : positions[low - 1].position
+    }
+}
+
+/// The source position of the instructions from `word` up to the next entry.
+struct JSPositionEntry {
+    let word: Int
+    let position: JSSourcePosition?
 }
 
 /// An instruction in the words of a function, for code that inspects them.

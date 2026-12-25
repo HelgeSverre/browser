@@ -1,5 +1,9 @@
 import Foundation
 
+#if arch(arm64)
+    import _Builtin_intrinsics.arm.acle
+#endif
+
 /// Number conversions defined by ECMAScript.
 enum JSNumber {
     static func isWhitespaceOrLineTerminator(_ scalar: Unicode.Scalar) -> Bool {
@@ -170,30 +174,29 @@ enum JSNumber {
         return negative ? -magnitude : magnitude
     }
 
-    @inline(__always)
+    @_transparent
     static func toInt32(_ number: Double) -> Int32 {
-        // Every integer in this range converts exactly, and its low bits are the result.
-        if abs(number) < 9_007_199_254_740_992 { return Int32(truncatingIfNeeded: Int64(number)) }
-        return wrapToInt32(number)
+        #if arch(arm64)
+            // The processor has an instruction for exactly this conversion.
+            return __jcvt(number)
+        #else
+            // Every integer in this range converts exactly, and its low bits are the result.
+            if abs(number) < 9_007_199_254_740_992 { return Int32(truncatingIfNeeded: Int64(number)) }
+            return wrapToInt32(number)
+        #endif
     }
 
-    @inline(never)
-    private static func wrapToInt32(_ number: Double) -> Int32 {
-        Int32(truncatingIfNeeded: wrapToUint32(number))
-    }
+    @_transparent
+    static func toUint32(_ number: Double) -> UInt32 { UInt32(bitPattern: toInt32(number)) }
 
-    @inline(__always)
-    static func toUint32(_ number: Double) -> UInt32 {
-        if abs(number) < 9_007_199_254_740_992 { return UInt32(truncatingIfNeeded: Int64(number)) }
-        return wrapToUint32(number)
-    }
-
-    @inline(never)
-    private static func wrapToUint32(_ number: Double) -> UInt32 {
-        guard number.isFinite, number != 0 else { return 0 }
-        let modulo = number.rounded(.towardZero).truncatingRemainder(dividingBy: 4_294_967_296)
-        return UInt32(modulo < 0 ? modulo + 4_294_967_296 : modulo)
-    }
+    #if !arch(arm64)
+        @inline(never)
+        private static func wrapToInt32(_ number: Double) -> Int32 {
+            guard number.isFinite, number != 0 else { return 0 }
+            let modulo = number.rounded(.towardZero).truncatingRemainder(dividingBy: 4_294_967_296)
+            return Int32(truncatingIfNeeded: Int64(modulo))
+        }
+    #endif
 
     static func toIntegerOrInfinity(_ number: Double) -> Double {
         if number.isNaN { return 0 }

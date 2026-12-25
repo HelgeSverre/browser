@@ -370,7 +370,7 @@ extension JSInterpreter {
     ) throws -> JSValue {
         // `object` keeps its node, code and closure alive for the call.
         if arguments.spreads == nil, let (node, closure) = object.scriptFunction {
-            if let code = node._withUnsafeGuaranteedRef({ directCode(for: $0) }),
+            if let code = try node._withUnsafeGuaranteedRef({ try directCode(for: $0) }),
                 !closure._withUnsafeGuaranteedRef({ $0.hasWith })
             {
                 return try code._withUnsafeGuaranteedRef { code in
@@ -395,15 +395,15 @@ extension JSInterpreter {
 
     /// The code of a function that takes its arguments in registers.
     @inline(__always)
-    func directCode(for node: JSFunctionNode) -> Unmanaged<JSCompiledFunction>? {
+    func directCode(for node: JSFunctionNode) throws -> Unmanaged<JSCode>? {
         if let raw = node.directCodeRaw { return Unmanaged.fromOpaque(raw) }
-        return compiledDirectCode(for: node)
+        return try compiledDirectCode(for: node)
     }
 
     /// Compiles `node` on its first call.
     @inline(never)
-    private func compiledDirectCode(for node: JSFunctionNode) -> Unmanaged<JSCompiledFunction>? {
-        guard node.kind == .normal, node.compiledRaw == nil, compiledCode(for: node) != nil else {
+    private func compiledDirectCode(for node: JSFunctionNode) throws -> Unmanaged<JSCode>? {
+        guard node.kind == .normal, node.compiledRaw == nil, try compiledCode(for: node) != nil else {
             return nil
         }
         return node.directCodeRaw.map { Unmanaged.fromOpaque($0) }
@@ -412,7 +412,7 @@ extension JSInterpreter {
     /// Evaluates the arguments into the registers of the function they are for.
     @inline(__always)
     private func call(
-        _ code: JSCompiledFunction,
+        _ code: JSCode,
         node: JSFunctionNode,
         closure: JSScope,
         function: JSObject,
@@ -421,8 +421,7 @@ extension JSInterpreter {
         _ frame: JSFramePointer
     ) throws -> JSValue {
         let state = executionState
-        let count = code.registerCount
-        let registers = try state.pointee.frameStack.reserve(count)
+        let registers = try state.pointee.frameStack.reserve(for: code)
         do {
             for index in 0..<arguments.operands.count {
                 let value = try arguments.value(index, self, frame)
@@ -438,10 +437,10 @@ extension JSInterpreter {
                 arguments: nil,
                 newTarget: nil
             )
-            state.pointee.frameStack.release(registers, count: count)
+            state.pointee.frameStack.release(registers, for: code)
             return result
         } catch {
-            state.pointee.frameStack.release(registers, count: count)
+            state.pointee.frameStack.release(registers, for: code)
             throw error
         }
     }
@@ -497,16 +496,16 @@ extension JSInterpreter {
 
     /// The parts of a function that a call enters with its arguments in registers.
     private struct DirectTarget {
-        let code: Unmanaged<JSCompiledFunction>
+        let code: Unmanaged<JSCode>
         let node: Unmanaged<JSFunctionNode>
         let closure: Unmanaged<JSScope>
     }
 
     /// `function` keeps the parts alive.
     @inline(__always)
-    private func directTarget(_ function: JSObject) -> DirectTarget? {
+    private func directTarget(_ function: JSObject) throws -> DirectTarget? {
         guard let (node, closure) = function.scriptFunction,
-            let code = node._withUnsafeGuaranteedRef({ directCode(for: $0) }),
+            let code = try node._withUnsafeGuaranteedRef({ try directCode(for: $0) }),
             !closure._withUnsafeGuaranteedRef({ $0.hasWith })
         else { return nil }
         return DirectTarget(code: code, node: node, closure: closure)
@@ -521,9 +520,8 @@ extension JSInterpreter {
     ) throws -> JSValue {
         try target.code._withUnsafeGuaranteedRef { code in
             let state = executionState
-            let count = code.registerCount
-            let registers = try state.pointee.frameStack.reserve(count)
-            defer { state.pointee.frameStack.release(registers, count: count) }
+            let registers = try state.pointee.frameStack.reserve(for: code)
+            defer { state.pointee.frameStack.release(registers, for: code) }
             let this = try fill(registers, code.parameterCount)
             return try target.node._withUnsafeGuaranteedRef { node in
                 try target.closure._withUnsafeGuaranteedRef { closure in
@@ -556,7 +554,7 @@ extension JSInterpreter {
         switch method.forwarding {
         case .none:
             guard let native = method.native, case .bound(let function, let this) = native.callee,
-                let target = directTarget(function)
+                let target = try directTarget(function)
             else { return nil }
             // Evaluating an operand can release what the function holds.
             let bound = native.boundArguments
@@ -574,7 +572,7 @@ extension JSInterpreter {
             }
         case .call:
             guard case .object(let function) = receiver else { return nil }
-            guard let target = directTarget(function) else {
+            guard let target = try directTarget(function) else {
                 // Another callable takes a list, which needs no copy without its first value.
                 guard function.isCallable else { return nil }
                 var this = JSValue.undefined
@@ -601,7 +599,7 @@ extension JSInterpreter {
             }
         case .apply:
             guard operands.count == 2, case .object(let function) = receiver,
-                let target = directTarget(function)
+                let target = try directTarget(function)
             else { return nil }
             return try enter(target, function) { registers, parameterCount in
                 let this = try operands.value(0, self, frame)
@@ -612,7 +610,7 @@ extension JSInterpreter {
             guard operands.count == 3 else { return nil }
             let function = try operands.value(0, self, frame)
             let this = try operands.value(1, self, frame)
-            guard case .object(let object) = function, let target = directTarget(object) else {
+            guard case .object(let object) = function, let target = try directTarget(object) else {
                 let list = try operands.value(2, self, frame)
                 try checkStack()
                 guard let body = method.builtinBody else {
