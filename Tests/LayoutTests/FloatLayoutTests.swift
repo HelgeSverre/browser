@@ -1,5 +1,6 @@
 import CoreGraphics
 import DOM
+import HTML
 import Layout
 import Testing
 
@@ -467,6 +468,189 @@ struct FloatLayoutTests {
         let floatBox = frame(withFloat.container, withFloatResult)
         let textBox = frame(textOnly.container, textOnlyResult)
         #expect(floatBox.width == textBox.width + 35)
+    }
+
+    @Test(
+        "a formatting context sits beside a float, or below it when it does not fit",
+        arguments: [
+            ("overflow:hidden", 40, 0, 160), ("display:flow-root", 40, 0, 160),
+            ("display:flex", 40, 0, 160), ("display:grid", 40, 0, 160),
+            ("contain:layout", 40, 0, 160), ("display:table; width:70px", 40, 0, 70),
+            ("display:block", 0, 0, 200), ("overflow:hidden; width:180px", 0, 30, 180),
+            ("overflow:hidden; min-width:180px", 0, 30, 200),
+            ("overflow:hidden; margin-left:60px", 60, 0, 140),
+            ("overflow:hidden; margin-left:10px", 40, 0, 160),
+            ("overflow:hidden; width:60px; margin:0 auto", 90, 0, 60),
+            ("overflow:hidden; clear:left", 0, 30, 200),
+            // Margins do not take part in whether the border box fits.
+            ("overflow:hidden; margin-right:20px; width:155px", 40, 0, 155),
+            ("overflow:hidden; margin:0 -10px", 40, 0, 160),
+            ("overflow:hidden; margin:0 -10px; width:165px", -10, 30, 165),
+            ("overflow:hidden; width:80%", 40, 0, 160),
+        ]
+    )
+    func formattingContextBesideFloat(style: String, x: Int, y: Int, width: Int) {
+        let sample = fixture(
+            [("float", "float:left; width:40px; height:30px"), ("box", "height:10px; \(style)")],
+            containerStyle: "width:200px; display:flow-root"
+        )
+        let result = render(sample)
+        let container = frame(sample.container, result)
+        let box = frame(sample.nodes["box"]!, result)
+        #expect(
+            box.offsetBy(dx: -container.minX, dy: -container.minY)
+                == CGRect(x: x, y: y, width: width, height: 10)
+        )
+    }
+
+    @Test(
+        "negative margins widen a formatting context below a float that leaves no space",
+        arguments: [("0 -10px", -10, 220), ("0 0 0 -10px", -10, 210), ("0 -10px 0 0", 0, 210)]
+    )
+    func negativeMarginsBelowFloat(margin: String, x: Int, width: Int) {
+        let sample = fixture(
+            [
+                ("float", "float:left; width:100%; height:30px"),
+                ("box", "display:flex; height:10px; margin:\(margin)"),
+            ],
+            containerStyle: "width:200px; display:flow-root"
+        )
+        let result = render(sample)
+        let container = frame(sample.container, result)
+        #expect(
+            frame(sample.nodes["box"]!, result).offsetBy(dx: -container.minX, dy: -container.minY)
+                == CGRect(x: x, y: 30, width: width, height: 10)
+        )
+    }
+
+    @Test(
+        "an automatic table wraps to fit beside a float, down to its narrowest content",
+        arguments: [(40, 40, 0, 160), (130, 130, 0, 70), (150, 0, 30, 180)]
+    )
+    func automaticTableBesideFloat(float: Int, x: Int, y: Int, width: Int) throws {
+        let document = HTMLParser.parse(
+            """
+            <section><div></div><table><td><b></b><b></b><b></b></td></table></section>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin:0 }
+                section { width:200px; display:flow-root }
+                div { float:left; width:\(float)px; height:30px }
+                table { border-spacing:0 } td { padding:0 }
+                b { display:inline-block; width:60px; height:10px }
+                """,
+            viewport: CGSize(width: 500, height: 200)
+        )
+        let table = try #require(document.descendants.first { $0.tag == "table" })
+        let box = frame(table, result)
+        #expect(box.origin == CGPoint(x: x, y: y))
+        #expect(box.width == CGFloat(width))
+    }
+
+    @Test(
+        "nested formatting contexts beside floats of two widths take polynomial time",
+        .timeLimit(.minutes(1))
+    )
+    @MainActor func nestedFormattingContextsBesideFloats() throws {
+        // The box starts beside the narrow float but reaches the wide one below it, so each level
+        // has to be measured at two widths. Paint needs the stack of the main thread.
+        let depth = 24
+        let open = "<i></i><u></u><div>"
+        let document = HTMLParser.parse(
+            String(repeating: open, count: depth) + "<b></b>" + String(repeating: "</div>", count: depth)
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin:0 }
+                i { float:left; width:3px; height:9px }
+                u { float:left; clear:left; width:5px; height:900px }
+                div { overflow:hidden }
+                b { display:block; height:10px }
+                """,
+            viewport: CGSize(width: 500, height: 200)
+        )
+        let inner = try #require(document.descendants.first { $0.tag == "b" })
+        #expect(frame(inner, result).minX == CGFloat(5 * depth))
+        #expect(frame(inner, result).width == CGFloat(500 - 5 * depth))
+    }
+
+    @Test(
+        "a formatting context clears every float beside its whole height",
+        arguments: [
+            ("height:20px", 40, 0, 160), ("height:50px", 80, 0, 120),
+            ("height:50px; width:150px", 0, 60, 150),
+        ]
+    )
+    func tallFormattingContextBesideFloats(style: String, x: Int, y: Int, width: Int) {
+        let sample = fixture(
+            [
+                ("first", "float:left; width:40px; height:30px"),
+                ("second", "float:left; clear:left; width:80px; height:30px"),
+                ("box", "overflow:hidden; \(style)"),
+            ],
+            containerStyle: "width:200px; display:flow-root"
+        )
+        let result = render(sample)
+        let container = frame(sample.container, result)
+        let box = frame(sample.nodes["box"]!, result)
+        #expect(box.minX - container.minX == CGFloat(x))
+        #expect(box.minY - container.minY == CGFloat(y))
+        #expect(box.width == CGFloat(width))
+    }
+
+    @Test(
+        "preferred width adds a formatting context to the float beside it",
+        arguments: [(0, 94), (30, 94), (50, 104)]
+    )
+    func formattingContextPreferredWidth(margin: Int, expected: Int) {
+        let sample = fixture(
+            [
+                ("outer", "float:left"),
+                ("float", "float:left; width:40px; height:30px"),
+                ("box", "overflow:hidden; margin-left:\(margin)px"),
+                ("content", "width:54px; height:10px"),
+            ],
+            structure: [("box", ["content"]), ("outer", ["float", "box"])]
+        )
+        let result = render(sample)
+        #expect(frame(sample.nodes["outer"]!, result).width == CGFloat(expected))
+    }
+
+    @Test(
+        "the margins of an empty formatting context do not collapse",
+        arguments: [("visible", 9), ("hidden", 16)]
+    )
+    func emptyFormattingContextMargins(overflow: String, expected: Int) {
+        let sample = fixture([
+            ("first", "height:10px"),
+            ("empty", "margin:7px 0 9px; overflow:\(overflow)"),
+            ("last", "height:10px"),
+        ])
+        let result = render(sample)
+        let gap = frame(sample.nodes["last"]!, result).minY - frame(sample.nodes["first"]!, result).maxY
+        #expect(gap == CGFloat(expected))
+    }
+
+    @Test("a later float never starts above an earlier one", arguments: [("left", 120), ("right", 170)])
+    func laterFloatStaysBelowEarlierFloats(side: String, x: Int) {
+        let sample = fixture(
+            [
+                ("first", "float:left; width:120px; height:20px"),
+                ("second", "float:left; width:120px; height:20px"),
+                ("third", "float:\(side); width:30px; height:20px"),
+            ],
+            containerStyle: "width:200px; display:flow-root"
+        )
+        let result = render(sample)
+        let container = frame(sample.container, result)
+        let third = frame(sample.nodes["third"]!, result)
+        #expect(third.minY == frame(sample.nodes["second"]!, result).minY)
+        #expect(third.minY - container.minY == 20)
+        #expect(third.minX - container.minX == CGFloat(x))
     }
 
     private func render(_ fixture: Fixture) -> LayoutResult {

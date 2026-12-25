@@ -231,7 +231,9 @@ extension JSInterpreter {
             setFunctionName(function, key: key, prefix: prefix)
         }
         switch property.kind {
-        case .value: object.defineOwn(key, JSProperty(slot: .data(value)))
+        case .value:
+            let origin: JSKeyOrigin = if case .computed = property.key { .data } else { .fixed }
+            object.defineOwn(key, JSProperty(slot: .data(value)), origin: origin)
         case .prototype:
             switch value {
             case .object(let prototype): object.prototype = prototype

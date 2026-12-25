@@ -655,6 +655,8 @@ enum ScriptWebRTC {
         )
         let statsReportPrototype = installStatsReport(in: context)
         let certificatePrototype = installCertificate(in: context)
+        let rtcErrorPrototype = installRTCError(in: context)
+        installRTCErrorEvent(in: context, events: events, rtcErrorPrototype: rtcErrorPrototype)
         installPeerConnection(
             in: context,
             events: events,
@@ -689,6 +691,122 @@ enum ScriptWebRTC {
                 iceErrorTextSlot: iceErrorEvent.errorTextSlot
             )
         )
+    }
+
+    private static let rtcErrorDetails: Set<String> = [
+        "data-channel-failure",
+        "dtls-failure",
+        "fingerprint-failure",
+        "sctp-failure",
+        "sdp-syntax-error",
+        "hardware-encoder-not-available",
+        "hardware-encoder-error",
+    ]
+
+    private static func installRTCError(in context: JSContext) -> JSObject? {
+        guard let domException = DOMException.baseType(in: context) else { return nil }
+        let rtcError = context.installHostException(
+            "RTCError",
+            length: 1,
+            inheriting: domException,
+            attributes: [
+                ("errorDetail", { _ in .string("") }),
+                ("sdpLineNumber", { _ in .null }),
+                ("sctpCauseCode", { _ in .null }),
+                ("receivedAlert", { _ in .null }),
+                ("sentAlert", { _ in .null }),
+            ]
+        ) { [weak context] arguments, toString in
+            guard let context else { throw JSError.host("Context closed") }
+            guard let first = arguments.first, case .object = first else {
+                throw JSError.type("RTCErrorInit is required")
+            }
+            let detailValue = try context.property("errorDetail", of: first)
+            if case .undefined = detailValue {
+                throw JSError.type("RTCErrorInit.errorDetail is required")
+            }
+            let detail = try toString(detailValue)
+            guard rtcErrorDetails.contains(detail) else {
+                throw JSError.type("Invalid RTCErrorDetailType '\(detail)'")
+            }
+            let message: String
+            if let second = arguments.dropFirst().first {
+                if case .undefined = second {
+                    message = ""
+                } else {
+                    message = try toString(second)
+                }
+            } else {
+                message = ""
+            }
+            func optionalInt(_ key: String, unsigned: Bool = false) throws -> JSValue {
+                let raw = try context.property(key, of: first)
+                if case .undefined = raw { return .null }
+                if case .null = raw { return .null }
+                let value = try context.int32(raw)
+                return .number(Double(unsigned ? Int(UInt32(bitPattern: value)) : Int(value)))
+            }
+            let values: [String: JSValue] = [
+                "errorDetail": .string(detail),
+                "sdpLineNumber": try optionalInt("sdpLineNumber"),
+                "sctpCauseCode": try optionalInt("sctpCauseCode"),
+                "receivedAlert": try optionalInt("receivedAlert", unsigned: true),
+                "sentAlert": try optionalInt("sentAlert", unsigned: true),
+            ]
+            return (JSHostException("OperationError", message), values)
+        }
+        guard rtcError != nil,
+            case .object(let constructor) = context.globalObject["RTCError"],
+            case .object(let prototype) = constructor["prototype"]
+        else { return nil }
+        return prototype
+    }
+
+    private static func installRTCErrorEvent(
+        in context: JSContext,
+        events: EventInterfaces,
+        rtcErrorPrototype: JSObject?
+    ) {
+        let errorSlot = JSHostSlot("rtcErrorEventError")
+        let interface = context.installHostInterface(
+            "RTCErrorEvent",
+            length: 2,
+            inheriting: events.eventPrototype
+        ) { [weak context, weak events] object, arguments in
+            guard let context, let events else { throw JSError.host("Context closed") }
+            guard arguments.count >= 2 else {
+                throw JSError.type("RTCErrorEvent requires type and eventInitDict")
+            }
+            let options = try events.initializeConstructedEvent(object, arguments: arguments)
+            guard case .object = options else {
+                throw JSError.type("RTCErrorEventInit is required")
+            }
+            let errorValue = try context.property("error", of: options)
+            guard case .object = errorValue,
+                let rtcErrorPrototype,
+                let objectGlobal = context.globalObject["Object"],
+                let getDescriptor = try? context.callback(
+                    from: context.property("getOwnPropertyDescriptor", of: objectGlobal)
+                ),
+                let descriptor = try? context.invoke(
+                    getDescriptor,
+                    arguments: [.object(rtcErrorPrototype), .string("errorDetail")]
+                ),
+                let getterValue = try? context.property("get", of: descriptor),
+                let getter = try? context.callback(from: getterValue)
+            else {
+                throw JSError.type("RTCErrorEventInit.error must be an RTCError")
+            }
+            // Private-slot brand check via RTCError.prototype.errorDetail getter.
+            _ = try context.invokeCallback(getter, this: errorValue, arguments: [])
+            errorSlot[object] = errorValue
+        }
+        interface.getter("error") { receiver in
+            guard case .object(let object) = receiver, let value = errorSlot[object] else {
+                throw JSError.type("Expected an RTCErrorEvent")
+            }
+            return value
+        }
     }
 
     private static func installSessionDescription(in context: JSContext) -> JSObject {

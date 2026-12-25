@@ -1277,6 +1277,14 @@ import Testing
             root.hidden = false;
             root.style.setProperty("--case", "lowercase");
             check(label.innerText === "a b", "updated inherited transform");
+            root.style.setProperty("--case", "capitalize");
+            label.firstChild.after("c d");
+            label.lastChild.before(document.createElement("b"));
+            label.children[0].textContent = "x";
+            check(label.innerText === "A B Xc D", "capitals start words across elements");
+            label.innerHTML = "<div style='display:flex'><i>a</i><b>b</b>c<u style='display:contents'>d<i>e</i></u></div>";
+            check(label.innerText === "A\\nB\\nCd\\nE", "items of a flex container are blocks");
+            label.replaceChildren(" a   b ");
             root.remove();
             check(root.innerText === " a   b hidecdei {}f", "detached");
             """
@@ -1929,6 +1937,34 @@ import Testing
               rejects("TypeError", () => first.numberValue) &&
               rejects("TypeError", () => document.evaluate("//div", {}, null, 0, null)),
               "error handling");
+            """
+        )
+    }
+
+    @Test func xpathEvaluatorAndExpressionInterfacesSupportCompilationAndBrandChecks() async throws {
+        try await check(
+            "<section><p data-k='1'>One</p><p data-k='2'>Two</p></section>",
+            """
+            const evaluator = new XPathEvaluator();
+            check(evaluator instanceof XPathEvaluator && XPathEvaluator.length === 0, "evaluator ctor");
+            check(rejects("TypeError", () => new XPathExpression()), "expression non-constructible");
+
+            const expr = evaluator.createExpression(".//p[@data-k='2']");
+            const docExpr = document.createExpression("count(.//p)");
+            check(expr instanceof XPathExpression && docExpr instanceof XPathExpression, "expression instances");
+            check(evaluator.createNSResolver(root) === root && document.createNSResolver(root) === root, "ns resolver");
+
+            const single = expr.evaluate(root, XPathResult.FIRST_ORDERED_NODE_TYPE, null);
+            const direct = evaluator.evaluate("string(.//p[@data-k='1'])", root, null, XPathResult.STRING_TYPE, null);
+            const count = docExpr.evaluate(root, XPathResult.NUMBER_TYPE, null);
+            check(single instanceof XPathResult && single.singleNodeValue.textContent === "Two", "compiled eval");
+            check(direct.stringValue === "One" && count.numberValue === 2, "evaluator and doc expression");
+
+            check(rejects("TypeError", () => XPathExpression.prototype.evaluate.call({}, root)) &&
+              rejects("TypeError", () => XPathEvaluator.prototype.createExpression.call({}, "/")) &&
+              rejects("TypeError", () => XPathEvaluator.prototype.evaluate.call({}, "/", root)) &&
+              rejects("SyntaxError", () => evaluator.createExpression("//p[")),
+              "brand and syntax checks");
             """
         )
     }

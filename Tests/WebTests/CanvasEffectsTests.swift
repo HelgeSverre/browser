@@ -302,7 +302,7 @@ import Web
         )
     }
 
-    @Test func relativeFilterLengthsUseTheCanvasElementStyle() async throws {
+    @Test func relativeLengthsAndColorsUseTheCanvasElementStyle() async throws {
         let page = Page(
             html: """
                 <canvas width=20 height=1 style="font-size: 4px; color: lime"></canvas><script>
@@ -313,14 +313,16 @@ import Web
                   ctx.fillRect(0, 0, 1, 1);
                   canvas.style.fontSize = '8px';
                   ctx.fillRect(0, 0, 1, 1);
-                  document.title = [pixel(4), pixel(8), pixel(9)].join('|');
+                  ctx.fillStyle = 'color-mix(in srgb, currentcolor 50%, blue)';
+                  ctx.strokeStyle = 'currentcolor';
+                  document.title = [pixel(4), pixel(8), pixel(9), ctx.fillStyle, ctx.strokeStyle].join('|');
                 </script>
                 """,
             url: url
         )
         try await page.prepare(session: BrowserSession())
         #expect(page.diagnostics.isEmpty)
-        #expect(page.title == "0/255/0/255|0/255/0/255|0/0/0/0")
+        #expect(page.title == "0/255/0/255|0/255/0/255|0/0/0/0|#008080|#00ff00")
     }
 
     @Test func conicGradientsSweepClockwiseFromTheStartAngle() async throws {
@@ -455,6 +457,9 @@ import Web
               equal(value, width('Ab'), expected);
             }
             ctx.fontVariantCaps = 'normal';
+            ctx.font = 'small-caps 20px sans-serif';
+            const shorthand = width('Ab');
+            equal('font shorthand', shorthand, small('B') + width('A'));
 
             ctx.font = '20px system-ui';
             const regular = width('mmmm');

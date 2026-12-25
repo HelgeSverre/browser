@@ -285,6 +285,7 @@ actor Content {
         if traversing, let target, let page, history.current == page.history.current,
             page.traverse(to: target)
         {
+            page.restyleTarget(in: layout)
             textSelection.endDrag()
             return Navigation(page)
         }
@@ -294,6 +295,7 @@ actor Content {
         {
             textSelection.endDrag()
             page.updateFragment(to: url, replace: target != nil)
+            page.restyleTarget(in: layout)
             return Navigation(page)
         }
         let source: NavigationSource =
@@ -487,7 +489,7 @@ actor Content {
     func scroll(at hit: DocumentHitRegion, by delta: CGVector) -> CGVector {
         page?.scroll(
             in: hit.documentID,
-            at: hit.nodeID,
+            at: hit.wheelTarget,
             by: delta,
             layout: paintedLayout
         ) ?? delta
@@ -550,7 +552,7 @@ actor Content {
         try Task.checkCancellation()
         let range = ScrollRange(viewportHeight: size.height, contentHeight: layout.contentHeight)
         let desired = page.takeRequestedScroll(in: layout) ?? scrolling?.latest ?? request.scroll
-        let matches = request.search.results(in: layout)
+        var matches = request.search.results(in: layout, scroll: desired)
         var offset =
             request.revealSearch
             ? range.revealing(matches.current, from: desired) : range.clamped(desired)
@@ -559,13 +561,13 @@ actor Content {
         }
         var result = paint()
         if let id = request.revealTarget,
-            let rect = page.reveal(id, in: result, layout: layout)
+            let target = page.reveal(id, in: result, layout: layout)
         {
-            offset = range.clamped(
-                offset + rect.verticalRevealOffset(in: CGRect(origin: .zero, size: size))
-            )
+            offset = range.clamped(offset + target.scrollDistance(in: layout.scrollArea(of: size)))
             result = paint()
         }
+        // Matches in sticky boxes move with the scroll position.
+        matches = request.search.results(in: layout, scroll: offset)
         result.highlight(matches, scroll: offset)
         let focusTargets = page.compositedFocusTargets(in: result)
         if let settled = request.presentedFullscreen {

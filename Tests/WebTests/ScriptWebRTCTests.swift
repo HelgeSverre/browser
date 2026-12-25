@@ -1145,4 +1145,53 @@ struct ScriptWebRTCTests {
         #expect(weakPageDC == nil)
         #expect(weakPageDesc == nil)
     }
+
+    @Test func rtcErrorAndRtcErrorEventValidateAndInheritProperly() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const errorName = fn => { try { fn(); return "ok"; } catch (e) { return e.name; } };
+                  const err = new RTCError({
+                    errorDetail: "dtls-failure",
+                    sdpLineNumber: 12,
+                    sctpCauseCode: 3,
+                    receivedAlert: 40,
+                    sentAlert: 42,
+                  }, "handshake failed");
+                  const minimal = new RTCError({ errorDetail: "sdp-syntax-error" });
+                  const ev = new RTCErrorEvent("error", { error: err });
+                  const detailGetter = Object.getOwnPropertyDescriptor(RTCError.prototype, "errorDetail").get;
+                  const evErrorGetter = Object.getOwnPropertyDescriptor(RTCErrorEvent.prototype, "error").get;
+
+                  document.title = [
+                    err instanceof Error && err instanceof DOMException && err instanceof RTCError,
+                    Object.getPrototypeOf(RTCError) === DOMException && RTCError.length === 1,
+                    err.name === "OperationError" && err.message === "handshake failed" && err.code === 0,
+                    err.errorDetail === "dtls-failure" && err.sdpLineNumber === 12 &&
+                      err.sctpCauseCode === 3 && err.receivedAlert === 40 && err.sentAlert === 42,
+                    minimal.message === "" && minimal.sdpLineNumber === null &&
+                      minimal.sctpCauseCode === null && minimal.receivedAlert === null && minimal.sentAlert === null,
+                    errorName(() => new RTCError()) === "TypeError",
+                    errorName(() => new RTCError({})) === "TypeError",
+                    errorName(() => new RTCError({ errorDetail: "not-a-valid-detail" })) === "TypeError",
+                    errorName(() => detailGetter.call(new DOMException("x"))) === "TypeError",
+                    ev instanceof Event && ev instanceof RTCErrorEvent && RTCErrorEvent.length === 2,
+                    ev.error === err,
+                    errorName(() => new RTCErrorEvent("error")) === "TypeError",
+                    errorName(() => new RTCErrorEvent("error", { error: new DOMException("x") })) === "TypeError",
+                    errorName(() => new RTCErrorEvent("error", { error: { errorDetail: "dtls-failure" } })) === "TypeError",
+                    errorName(() => evErrorGetter.call(new Event("error"))) === "TypeError",
+                  ].join("|");
+                </script>
+                """,
+            url: URL(string: "https://webrtc.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "true|true|true|true|true|true|true|true|true|true|true|true|true|true|true"
+        )
+    }
 }

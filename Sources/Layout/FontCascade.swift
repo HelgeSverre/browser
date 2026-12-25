@@ -8,28 +8,36 @@ package struct FontSource {
     let family: String
     let rule: FontFaceRule?
     let file: FontFile?
+    /// What to request before the face can be used.
+    let pending: String?
 
-    package init(rule: FontFaceRule, file: FontFile?) {
+    package init(rule: FontFaceRule, file: FontFile) {
+        self.init(family: rule.family, rule: rule, file: file)
+    }
+
+    package init(rule: FontFaceRule, pending: String) {
         family = rule.family
         self.rule = rule
-        self.file = file
+        file = nil
+        self.pending = pending
     }
 
     private init(family: String, rule: FontFaceRule?, file: FontFile) {
         self.family = family
         self.rule = rule
         self.file = file
+        pending = nil
     }
 
     static func sources(_ fonts: [String: [Data]], rules: [FontFaceRule] = []) -> [Self] {
         let families = Dictionary(grouping: rules, by: { $0.family.lowercased() })
-        var decoded: [String: FontFile] = [:]
+        var decoded: [[FontFaceSource]: FontFile] = [:]
         return fonts.flatMap { family, files in
             let matches = families[family.lowercased()] ?? []
             return files.enumerated().map { index, data in
                 let rule = matches.indices.contains(index) ? matches[index] : nil
-                let file = rule.flatMap { decoded[$0.source] } ?? FontFile(data)
-                if let rule { decoded[rule.source] = file }
+                let file = rule.flatMap { decoded[$0.sources] } ?? FontFile(data)
+                if let rule { decoded[rule.sources] = file }
                 return Self(family: family, rule: rule, file: file)
             }
         }
@@ -46,6 +54,16 @@ package final class FontFile {
         self.data = data
         descriptors = CTFontManagerCreateFontDescriptorsFromData(data as CFData) as? [CTFontDescriptor] ?? []
     }
+
+    /// CSS Fonts 4 §4.3.3. The installed face with this full name or PostScript name, without its data.
+    package init?(localName: String) {
+        let faces = [kCTFontNameAttribute, kCTFontDisplayNameAttribute].lazy.compactMap {
+            SystemFace.named(localName, attribute: $0)
+        }
+        guard let face = faces.first else { return nil }
+        data = Data()
+        descriptors = [face.descriptor]
+    }
 }
 
 /// Requests are collected during a pass and handed to the document as a batch.
@@ -55,10 +73,10 @@ final class FontDemand {
 
 /// A composite family may use a different face for each character. Keep
 /// grapheme clusters intact and coalesce adjacent matches before shaping.
-final class FontCascade {
+package final class FontCascade {
     struct Face {
         enum Source {
-            case loaded(CTFont, CharacterSet)
+            case loaded(StyledFont, CharacterSet)
             case pending(String, FontDemand)
         }
 
@@ -66,7 +84,7 @@ final class FontCascade {
         let ranges: RangeSet<UInt32>?
         var metrics = FontMetricOverrides()
 
-        var font: CTFont? {
+        var font: StyledFont? {
             guard case .loaded(let font, _) = source else { return nil }
             return font
         }
@@ -93,26 +111,31 @@ final class FontCascade {
         CTFontGetGlyphsForCharacters(primary, &zero, &glyph, 1)
         return CTFontGetAdvancesForGlyphs(primary, .horizontal, &glyph, nil, 1)
     }()
-    let primary: CTFont
+    package let primary: CTFont
     private let primaryMetrics: FontMetricOverrides
     let spaceKerning = SpaceKerning()
     private let faces: [Face]
-    private let fallback: CTFont
+    private let fallback: StyledFont
     private let ascii: CTFont?
+    /// The font of all text, if there is no choice.
+    private let single: CTFont?
 
-    init(faces: [Face], fallback: CTFont) {
+    init(faces: [Face], fallback: StyledFont) {
         hasPendingFaces = faces.contains { $0.font == nil }
         self.faces = faces
         self.fallback = fallback
         let first = faces.first { $0.font != nil && $0.covers(" ") }
-        primary = first?.font ?? fallback
+        primary = (first?.font ?? fallback).font
         primaryMetrics = first?.metrics ?? FontMetricOverrides()
         // Skip per-cluster lookups for the common case of one full ASCII face.
-        if let first = faces.first, (32...126).allSatisfy({ first.covers(Unicode.Scalar($0)) }) {
-            ascii = first.font
+        if let first = faces.isEmpty ? fallback : faces[0].font, first.mixesFonts {
+            ascii = nil
+        } else if let first = faces.first, (32...126).allSatisfy({ first.covers(Unicode.Scalar($0)) }) {
+            ascii = first.font?.font
         } else {
             ascii = nil
         }
+        single = faces.isEmpty && !fallback.mixesFonts ? fallback.font : nil
     }
 
     func metrics(scale: Double) -> FontMetrics {
@@ -138,7 +161,7 @@ final class FontCascade {
 
     /// A possible match suspends the search until its cmap is known. While
     /// waiting, use an already available face without starting other requests.
-    private func font(for cluster: Character) -> CTFont {
+    private func font(for cluster: Character) -> StyledFont {
         guard let match = faces.first(where: { $0.matches(cluster) }) else { return fallback }
         switch match.source {
         case .loaded(let font, _): return font
@@ -149,22 +172,26 @@ final class FontCascade {
     }
 
     func singleFont(for text: String) -> CTFont? {
-        if faces.isEmpty { return fallback }
+        if let single { return single }
         guard let ascii, text.utf8.allSatisfy({ (32...126).contains($0) }) else { return nil }
         return ascii
     }
 
-    func forEachRun(in text: String, _ body: (String, CTFont) -> Void) {
+    /// A synthetic capital with another length than its letter is a run of its own, so that the edges of
+    /// runs always correspond to offsets in the text.
+    package func forEachRun(in text: String, _ body: (String, CTFont) -> Void) {
         if let font = singleFont(for: text) { return body(text, font) }
         var start = text.startIndex
         var current: CTFont?
+        var isAlone = false
         for index in text.indices {
-            let font = font(for: text[index])
-            if let current, current !== font {
+            let (font, changesLength) = font(for: text[index]).font(for: text[index])
+            if let current, current !== font || changesLength || isAlone {
                 body(String(text[start..<index]), current)
                 start = index
             }
             current = font
+            isAlone = changesLength
         }
         if let current { body(start == text.startIndex ? text : String(text[start...]), current) }
     }

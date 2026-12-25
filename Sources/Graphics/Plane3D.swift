@@ -23,7 +23,7 @@ package struct Plane3D: Sendable {
             return result
         }
         func append(_ commands: [DrawCommand], _ transform: Transform3D, _ effects: GroupEffects) {
-            guard var bounds = DrawCommand.paintBounds(of: commands), !bounds.isEmpty else { return }
+            guard var bounds = effects.paintBounds(of: commands), !bounds.isEmpty else { return }
             bounds = effects.filterOutputBounds(for: bounds)
             planes.append(Plane3D(transform: transform, commands: commands, effects: effects, bounds: bounds))
         }

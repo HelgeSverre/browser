@@ -21,6 +21,10 @@ struct TextSource {
     let separator: Separator
     let selectable: Bool
     let isVisible: Bool
+    /// A hyphen drawn at a line break is not part of the document's text.
+    var isHyphen = false
+    /// The number of draw commands between the text and the start of its decorations below it.
+    var underlay = 0
     // A hover change can re-cascade the box without reshaping this run.
     // Text laid out in its own box must not retain itself through its sources.
     weak var styleSource: Box?
@@ -90,19 +94,26 @@ final class RenderedText {
             self.fixed = fixed
         }
 
+        /// The offset of a character edge. A synthetic capital that is longer than its letter has a run of
+        /// its own, so only the end of the shaped text can differ from the end of the document text.
+        func offset(ofCharacterAt index: Int) -> Double {
+            let shaped = index == length ? CTLineGetStringRange(line).length : index
+            return CTLineGetOffsetForStringIndex(line, shaped, nil)
+        }
+
         func rect(for range: NSRange) -> CGRect {
-            let start = CTLineGetOffsetForStringIndex(line, range.location, nil)
-            let end = CTLineGetOffsetForStringIndex(line, NSMaxRange(range), nil)
+            let start = offset(ofCharacterAt: range.location)
+            let end = offset(ofCharacterAt: NSMaxRange(range))
             return rect(from: min(start, end), to: max(start, end))
         }
 
         private func rect(from start: Double, to end: Double) -> CGRect {
-            let ascent = CTFontGetAscent(font)
+            let (ascent, descent) = lineExtent(of: font)
             return CGRect(
                 x: origin.x + start,
                 y: origin.y - ascent,
                 width: end - start,
-                height: ascent + CTFontGetDescent(font)
+                height: ascent + descent
             ).intersection(clip)
         }
 
@@ -138,9 +149,9 @@ final class RenderedText {
         func offset(at x: Double) -> Int {
             let x = x - origin.x
             let index = CTLineGetStringIndexForPosition(line, CGPoint(x: x, y: 0))
-            if index != kCFNotFound { return index }
-            let start = CTLineGetOffsetForStringIndex(line, 0, nil)
-            let end = CTLineGetOffsetForStringIndex(line, length, nil)
+            if index != kCFNotFound, CTLineGetStringRange(line).length == length { return index }
+            let start = offset(ofCharacterAt: 0)
+            let end = offset(ofCharacterAt: length)
             return abs(x - start) <= abs(x - end) ? 0 : length
         }
     }
@@ -196,7 +207,7 @@ final class RenderedText {
     private var lastQuery = ""
     private var matches: [TextMatch] = []
 
-    init(root: Box, frames: [ObjectIdentifier: CGRect], viewport: CGSize) {
+    init(root: Box, frames: [ObjectIdentifier: CGRect], viewport: CGSize, sticky: StickyLayout?) {
         // Blocks own the draw commands for all their inline descendants. Index them by source
         // so a block between two runs appears between them even if paint order differs.
         var sources: [ObjectIdentifier: [Run]] = [:]
@@ -221,6 +232,8 @@ final class RenderedText {
         func visit(
             _ box: Box,
             clip: CGRect,
+            absoluteClip: CGRect,
+            fixedClip: CGRect,
             fixed: Bool,
             paths inheritedPaths: ClipPaths = ClipPaths(),
             atom: OpenGroup? = nil
@@ -228,20 +241,24 @@ final class RenderedText {
             let initialRun = ordered.count
             let id = ObjectIdentifier(box.node)
             guard !box.isGenerated, let frame = frames[id],
-                !box.isHidden,
                 box.groupEffects?.isAlwaysTransparent != true,
                 box.node["inert"] == nil
             else { return }
             let blocked = box.node.isBlockedByModalDialog
             if blocked && !modalAncestors.contains(id) { return }
-            let fixed = fixed || box.positioning == .fixed
-            var clip = box.positioning == .fixed ? CGRect(origin: .zero, size: viewport) : clip
+            let fixed = fixed || box.isViewportFixed
+            var clip =
+                switch box.positioning {
+                case .fixed: box.isViewportFixed ? CGRect(origin: .zero, size: viewport) : fixedClip
+                case .absolute: absoluteClip
+                default: clip
+                }
             // A fixed run remains stationary while a clipping ancestor may scroll.
             var paths = inheritedPaths
-            if let shape = box.insetClip(in: frame) { paths.intersect(shape.rect, fixed: fixed) }
+            if let shape = box.clipPath(in: frame) { paths.intersect(shape.bounds, fixed: fixed) }
             if let path = fixed ? paths.stationary : paths.scrolling { clip = clip.intersection(path) }
             let scrollingClip = fixed ? paths.scrolling : nil
-            if !blocked, box.node.tag != "#text", box["pointer-events"] != "none" {
+            if !blocked, !box.isHidden, box.node.tag != "#text", box["pointer-events"] != "none" {
                 let bounds = frame.intersection(clip)
                 if !bounds.isEmpty {
                     boxRegions.append(
@@ -254,15 +271,19 @@ final class RenderedText {
                     )
                 }
             }
-            if box.clipsContents { clip = clip.intersection(box.overflow.clip(frame.inset(by: box.border))) }
+            let outerClip = clip
+            if box.clipsContents { clip = clip.intersection(box.overflowClip(in: frame)) }
             let content = box.scrolledContent(in: frame)
             for (index, source) in box.textSources.enumerated()
-            where source.isVisible && (!blocked || source.owner?.isBlockedByModalDialog == false) {
+            where source.isVisible && !source.isHyphen
+                && (!blocked || source.owner?.isBlockedByModalDialog == false)
+            {
+                let shift = sticky?.lineOffset(of: source.owner) ?? .zero
                 if let run = Run(
                     source,
                     container: id,
                     index: index,
-                    content: content,
+                    content: content.offsetBy(dx: shift.x, dy: shift.y),
                     clip: clip,
                     scrollingClip: scrollingClip,
                     fixed: fixed
@@ -285,7 +306,20 @@ final class RenderedText {
                 }
             }
             let group = !blocked && box.usedUserSelect == .all ? (atom ?? OpenGroup()) : nil
-            for child in box.children { visit(child, clip: clip, fixed: fixed, paths: paths, atom: group) }
+            // Overflow clips only the descendants whose containing block it encloses.
+            let containsFixed = box.establishesFixedContainingBlock
+            let nextAbsoluteClip = containsFixed || box.positioning != .static ? clip : absoluteClip
+            for child in box.children {
+                visit(
+                    child,
+                    clip: child.escapesTableClip ? outerClip : clip,
+                    absoluteClip: nextAbsoluteClip,
+                    fixedClip: containsFixed ? clip : fixedClip,
+                    fixed: fixed,
+                    paths: paths,
+                    atom: group
+                )
+            }
             guard initialRun < ordered.count else { return }
             let range = ordered[initialRun].0.location..<string.length
             // Include exceptions anywhere below an uninterrupted chain of `all` boxes.
@@ -295,7 +329,7 @@ final class RenderedText {
                 atom?.exceptions.append(range)
             }
         }
-        visit(root, clip: .infinite, fixed: false)
+        visit(root, clip: .infinite, absoluteClip: .infinite, fixedClip: .infinite, fixed: false)
         text = string
         runs = ordered
         self.viewport = CGRect(origin: .zero, size: viewport)
@@ -404,6 +438,36 @@ final class RenderedText {
     func position(at point: CGPoint, scroll: Double, extendingFrom anchor: Int? = nil) -> Int? {
         guard let index = run(at: point, scroll: scroll, nearest: anchor != nil) else { return nil }
         return position(in: index, at: point.x, extendingFrom: anchor)
+    }
+
+    /// CSSOM View §5: hit-test a point in viewport CSS coordinates and return
+    /// the DOM text node, UTF-16 offset within that node, and viewport caret rect.
+    func caretPosition(at point: CGPoint, scroll: Double) -> (node: Node, offset: Int, rect: CGRect)? {
+        guard let index = run(at: point, scroll: scroll, nearest: false) else { return nil }
+        let hit = runs[index].run
+        guard let node = hit.source.styleSource?.node ?? hit.source.owner else { return nil }
+        let localOffset = hit.offset(at: point.x)
+        var nodeOffset = localOffset
+        for prior in runs[..<index] where prior.run.source.node == hit.source.node {
+            nodeOffset += prior.run.length
+        }
+        if node.tag == "#text" {
+            nodeOffset = min(nodeOffset, node.data.utf16.count)
+        }
+        let caretX = hit.origin.x + hit.offset(ofCharacterAt: localOffset)
+        let (ascent, descent) = lineExtent(of: hit.font)
+        let yOffset = hit.fixed ? 0 : -scroll
+        var caretY = hit.origin.y - ascent + yOffset
+        var caretHeight = ascent + descent
+        if let scrollingClip = hit.scrollingClip {
+            let clipY = scrollingClip.minY - scroll
+            let clipMaxY = scrollingClip.maxY - scroll
+            let top = max(caretY, clipY)
+            let bottom = min(caretY + caretHeight, clipMaxY)
+            caretY = top
+            caretHeight = max(0, bottom - top)
+        }
+        return (node, nodeOffset, CGRect(x: caretX, y: caretY, width: 0, height: caretHeight))
     }
 
     private func position(in index: Int, at x: Double, extendingFrom anchor: Int?) -> Int? {
@@ -521,8 +585,8 @@ final class RenderedText {
         let left = max(cluster.location - span.location, 0)
         let right = min(NSMaxRange(cluster) - span.location, span.length)
         let localX = x - run.origin.x
-        let start = CTLineGetOffsetForStringIndex(run.line, left, nil)
-        let end = CTLineGetOffsetForStringIndex(run.line, right, nil)
+        let start = run.offset(ofCharacterAt: left)
+        let end = run.offset(ofCharacterAt: right)
         return abs(localX - start) <= abs(localX - end) ? cluster.location : NSMaxRange(cluster)
     }
 

@@ -23,8 +23,8 @@ public struct PageSearch: Sendable, Equatable {
         public var current: TextMatch? { currentIndex.map { matches[$0] } }
     }
 
-    public func results(in layout: LayoutEngine) -> Results {
-        let matches = layout.matches(for: query)
+    public func results(in layout: LayoutEngine, scroll: Double = 0) -> Results {
+        let matches = layout.matches(for: query, scroll: scroll)
         guard !matches.isEmpty else { return Results(matches: [], currentIndex: nil) }
         let index = position % matches.count
         return Results(matches: matches, currentIndex: index < 0 ? index + matches.count : index)

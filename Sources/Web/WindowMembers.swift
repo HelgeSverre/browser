@@ -19,6 +19,50 @@ extension ScriptBridge {
         )
         installBars()
         installExternal()
+        installWindowActions()
+    }
+
+    private func installWindowActions() {
+        window["reportError"] = .object(
+            context.makeHostFunction("reportError", length: 1) { [weak self] arguments in
+                guard let self else { return .undefined }
+                guard let value = arguments.first else {
+                    throw JSError.type("reportError requires 1 argument")
+                }
+                reportThrownValue(value, allowMuting: false)
+                return .undefined
+            }
+        )
+        window["stop"] = .object(
+            context.makeHostFunction("stop", length: 0) { [weak self] _ in
+                self?.onStop?()
+                return .undefined
+            }
+        )
+        for name in ["focus", "blur"] {
+            window[name] = .object(context.makeHostFunction(name, length: 0) { _ in .undefined })
+        }
+        window["print"] = .object(
+            context.makeHostFunction("print", length: 0) { [weak self] _ in
+                guard let self else { return .undefined }
+                _ = try events.dispatch(DOMEvent(type: "beforeprint"), on: window)
+                _ = try events.dispatch(DOMEvent(type: "afterprint"), on: window)
+                return .undefined
+            }
+        )
+        for name in ["moveTo", "moveBy", "resizeTo", "resizeBy"] {
+            window[name] = .object(
+                context.makeHostFunction(name, length: 2) { [weak context] arguments in
+                    guard let context else { return .undefined }
+                    guard arguments.count >= 2 else {
+                        throw JSError.type("\(name) requires 2 arguments")
+                    }
+                    _ = try context.int32(arguments[0])
+                    _ = try context.int32(arguments[1])
+                    return .undefined
+                }
+            )
+        }
     }
 
     private func installReplaceable(_ name: String, _ object: JSObject) {

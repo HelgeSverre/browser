@@ -19,11 +19,7 @@ enum FileServerDocument {
         let title = "Index of " + address.host + name(address.directory)
         let document = NavigatedDocument.generatedDocument(
             "<h1></h1><table><thead><tr><th>Name<th>Size<th>Changed</thead><tbody></tbody></table>",
-            style: """
-                h1 { font-size: 1.25em }
-                th, td { padding: 2px 24px 2px 0; text-align: left }
-                th:nth-child(2), td:nth-child(2) { text-align: right }
-                """,
+            style: PackageResources.file_server_css,
             titled: title
         )
         document.documentCharset = WebTextEncoding.utf8.documentName

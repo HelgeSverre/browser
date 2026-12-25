@@ -34,7 +34,7 @@ extension JSInterpreter {
             let object = try target(arguments, "defineProperty")
             let key = try interpreter.toPropertyKey(arguments.at(1))
             let descriptor = try interpreter.toPropertyDescriptor(arguments.at(2))
-            return .boolean(try interpreter.defineOwnProperty(object, key, descriptor))
+            return .boolean(try interpreter.defineOwnProperty(object, key, descriptor, origin: .data))
         }
         method(reflect, "deleteProperty", 2) { interpreter, _, arguments, _ in
             let object = try target(arguments, "deleteProperty")
@@ -81,7 +81,9 @@ extension JSInterpreter {
             let object = try target(arguments, "set")
             let key = try interpreter.toPropertyKey(arguments.at(1))
             let receiver = arguments.count > 3 ? arguments[3] : arguments[0]
-            return .boolean(try interpreter.set(object, key, arguments.at(2), receiver: receiver))
+            return .boolean(
+                try interpreter.set(object, key, arguments.at(2), receiver: receiver, origin: .data)
+            )
         }
         method(reflect, "setPrototypeOf", 2) { interpreter, _, arguments, _ in
             let object = try target(arguments, "setPrototypeOf")
