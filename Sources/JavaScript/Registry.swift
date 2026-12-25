@@ -1,0 +1,119 @@
+/// One strong reference to each object or scope that a realm has to find again.
+///
+/// Strong references avoid the side tables of weak ones. Only the script thread changes a registry. A
+/// host on another thread can release its own reference at any time, and the next look at the entry on
+/// the script thread finds that it is the last one and drops it.
+///
+/// Most entries die young. The latest ones form a window, which is searched for dead entries each time
+/// that it is full. Those that survive it are searched again when their number has doubled.
+final class JSRegistry<Value: AnyObject> {
+    private static var windowSize: Int { 64 }
+    private static var minimumCompactionThreshold: Int { 4096 }
+
+    private var entries = UnsafeMutableBufferPointer<Value>(start: nil, count: 0)
+    private(set) var count = 0
+    /// Where the window starts.
+    private var settledCount = 0
+    private var compactionThreshold = JSRegistry.minimumCompactionThreshold
+    /// Dropping an entry can run code of the embedding application, which can register others.
+    private var isSearching = false
+
+    deinit {
+        entries.baseAddress?.deinitialize(count: count)
+        entries.deallocate()
+    }
+
+    /// Adds a value that the caller keeps alive, after dropping dead entries when it is time to.
+    @inline(__always)
+    func insert(_ value: Value) {
+        if count - settledCount >= Self.windowSize { dropRecent() }
+        append(.passRetained(value))
+    }
+
+    /// Adds a value and takes over the reference of the caller. Drops nothing.
+    @inline(__always)
+    func append(_ value: Unmanaged<Value>) {
+        if count == entries.count { grow() }
+        (entries.baseAddress.unsafelyUnwrapped + count).initialize(to: value.takeRetainedValue())
+        count += 1
+    }
+
+    @inline(never)
+    private func grow() {
+        let larger = UnsafeMutableBufferPointer<Value>.allocate(capacity: max(256, entries.count * 2))
+        if let start = entries.baseAddress {
+            larger.baseAddress.unsafelyUnwrapped.moveInitialize(from: start, count: count)
+        }
+        entries.deallocate()
+        entries = larger
+    }
+
+    /// Drops the entries of the window that nothing else keeps alive.
+    func dropRecent() {
+        guard !isSearching else { return }
+        search(from: settledCount)
+        settledCount = count
+        if count >= compactionThreshold { compact() }
+    }
+
+    /// Drops all entries that nothing else keeps alive.
+    func compact() {
+        guard !isSearching else { return }
+        // An entry can hold a newer one, which is then found dead only by another search.
+        for _ in 0..<3 {
+            let before = count
+            search(from: 0)
+            if count == before || count == 0 { break }
+        }
+        settle()
+    }
+
+    /// Takes the entries as they are for survivors.
+    func settle() {
+        settledCount = count
+        compactionThreshold = max(Self.minimumCompactionThreshold, count * 2)
+    }
+
+    /// Goes from new to old, so that a container is dropped before what it holds. The survivors collect
+    /// at the end of the range and then move down together.
+    private func search(from start: Int) {
+        guard start < count else { return }
+        isSearching = true
+        let end = count
+        var first = end
+        var index = end
+        while index > start {
+            index -= 1
+            // Dropping an entry can add others, and so replace the storage.
+            let entry = entries.baseAddress.unsafelyUnwrapped + index
+            if isKnownUniquelyReferenced(&entry.pointee) {
+                let last = entry.move()
+                withExtendedLifetime(last) {}
+            } else {
+                first -= 1
+                if first != index {
+                    (entries.baseAddress.unsafelyUnwrapped + first).moveInitialize(from: entry, count: 1)
+                }
+            }
+        }
+        if first != start {
+            let base = entries.baseAddress.unsafelyUnwrapped
+            (base + start).moveInitialize(from: base + first, count: count - first)
+            count -= first - start
+        }
+        isSearching = false
+    }
+
+    /// Passes on every reference.
+    func removeAll(_ body: (Unmanaged<Value>) -> Void) {
+        let taken = entries
+        let takenCount = count
+        entries = UnsafeMutableBufferPointer(start: nil, count: 0)
+        count = 0
+        settledCount = 0
+        for index in 0..<takenCount {
+            body(.passRetained((taken.baseAddress.unsafelyUnwrapped + index).move()))
+        }
+        taken.deallocate()
+    }
+}

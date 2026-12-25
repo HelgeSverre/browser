@@ -1861,7 +1861,8 @@ extension JSObject {
         }
     }
 
-    /// Visits every slot in use and every element. `body` must not use the object.
+    /// Visits every slot in use and every element, which no other value shares afterwards. `body` must
+    /// not use the object.
     func forEachStoredValue(_ body: (inout JSValue) -> Void) {
         if let slots { for index in 0..<Int(shape.slotCount) { body(&slots[index]) } }
         elements.forEachSlot(body)
@@ -1925,9 +1926,6 @@ extension JSObject {
     func removeFirstElement() -> JSValue { elements.removeFirst() }
 
     func reverseElements() { elements.reverse() }
-
-    /// Gives the elements storage that no other value shares, so that their references can be counted.
-    func claimElements() { elements.claimStorage() }
 
     // MARK: Slots
 
@@ -2440,11 +2438,6 @@ extension JSObject {
 
     /// Whether an array index may be the key of a stored property.
     var mayHoldIndexKeys: Bool { shape.flags.contains(.mayHoldIndexKeys) }
-
-    /// Reports the references that stored properties hold.
-    func visitStored(_ graph: inout JSReferenceGraph) {
-        for value in storedValues { graph.visit(value) }
-    }
 }
 
 extension JSScope {

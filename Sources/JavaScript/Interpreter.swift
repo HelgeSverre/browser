@@ -279,7 +279,7 @@ final class JSInterpreter {
 
     func makeObject(prototype: JSObject?, kind: JSObject.Kind = .ordinary) -> JSObject {
         let object = JSObject(prototype: prototype, kind: kind, shapes: realm.shapes)
-        realm.register(object, duringScript: activations > 0)
+        realm.register(object)
         return object
     }
 
@@ -292,7 +292,7 @@ final class JSInterpreter {
         _ slotClass: UInt8
     ) -> JSObject {
         let object = JSObject(prototype: objectPrototype, shape: shape, slots, slotClass)
-        realm.register(object, duringScript: activations > 0)
+        realm.register(object)
         return object
     }
 

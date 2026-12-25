@@ -169,14 +169,12 @@ struct JSDenseElements: RandomAccessCollection, MutableCollection {
         slots.withUnsafeMutableBufferPointer { $0[first...].reverse() }
     }
 
-    /// Visits every element. The vacant slots, which hold `undefined`, are visited as well.
+    /// Visits every element, in storage that no other value shares. The vacant slots, which hold
+    /// `undefined`, are visited as well.
     mutating func forEachSlot(_ body: (inout JSValue) -> Void) {
         guard !slots.isEmpty else { return }
         slots.withUnsafeMutableBufferPointer { for index in $0.indices { body(&$0[index]) } }
     }
-
-    /// Gives the elements storage that no other value shares.
-    mutating func claimStorage() { slots.claimStorage() }
 }
 
 extension JSObject {
