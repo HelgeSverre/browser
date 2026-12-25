@@ -20,7 +20,7 @@ struct LineAlignment {
     let isRightToLeft: Bool
 
     init(_ box: Box) {
-        let rtl = box["direction"] == "rtl"
+        let rtl = box["direction"].lowercased() == "rtl"
         isRightToLeft = rtl
         func position(_ keyword: String) -> Position {
             switch keyword {

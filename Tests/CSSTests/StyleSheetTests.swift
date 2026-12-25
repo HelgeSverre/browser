@@ -1,4 +1,5 @@
 import DOM
+import Foundation
 import Testing
 
 @testable import CSS
@@ -208,6 +209,7 @@ struct StyleSheetTests {
         ("text-align", "match-parent", "left"), ("text-align", "-webkit-center", "-webkit-center"),
         ("text-align-last", "AUTO", "auto"), ("text-align-last", "match-parent", ""),
         ("text-justify", "inter-word", "inter-word"), ("text-justify", "justify", ""),
+        ("text-justify", "Distribute", "inter-character"),
         ("text-transform", "Capitalize", "capitalize"), ("text-transform", "title-case", ""),
         ("text-indent", "0", "0px"), ("text-indent", "-3EM", "-3em"), ("text-indent", "hanging", ""),
         ("text-indent", "Each-Line 5% hanging", "5% hanging each-line"),
@@ -235,6 +237,23 @@ struct StyleSheetTests {
         let style = StyleSheet("p { \(property): \(value) }", viewportWidth: 100).style(for: Node(tag: "p"))
         #expect(style[property] == expected)
         #expect(StyleSheet.supports("\(property): \(value)") == (expected != nil))
+    }
+
+    /// One em is 20px, and one percent of the viewport is 2px.
+    @Test(arguments: [
+        ("2em", "40px"), ("calc(1em + 4px) hanging", "24px hanging"), ("max(1em, 2vw)", "20px"),
+        ("10%", "10%"), ("calc(1.5em + 10%) each-line", "calc(30px + 10%) each-line"),
+        ("min(1e1vw, 5%)", "min(20px, 5%)"), ("5cqw", "5cqw"),
+    ])
+    func textIndentInheritsAnAbsoluteLength(value: String, expected: String) {
+        var style: ComputedStyle = ["font-size": "20px", "text-indent": value]
+        absolutizeInheritedLengths(
+            in: &style,
+            parentFontSize: "10px",
+            rootFontSize: "10px",
+            viewport: CGSize(width: 200, height: 100)
+        )
+        #expect(style["text-indent"] == expected)
     }
 
     /// CSS Text Decoration 4 §2.6: the components come in any order, and an omitted one resets.

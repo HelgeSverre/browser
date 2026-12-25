@@ -81,8 +81,9 @@ struct LegacyFlexbox {
             }
     }
 
-    /// The properties of an item of this container.
+    /// The properties of an item of this container, which cannot align itself.
     static func applyItem(to style: inout ComputedStyle) {
+        style["align-self"] = nil
         let flex = style["-webkit-box-flex"] ?? "0"
         style["flex"] = nil
         style["flex-grow"] = flex

@@ -87,6 +87,8 @@ struct LineAlignmentTests {
             // The length keeps the font size of the box that declares it.
             ("<p style='font-size:8px'>aa</p>", "text-indent:16px", [16 / 9.6]),
             ("<p style='font-size:8px'>aa</p>", "text-indent:1em", [16 / 9.6]),
+            ("<p style='font-size:8px'>aa</p>", "text-indent:calc(1em + 3.2px)", [19.2 / 9.6]),
+            ("<p style='font-size:8px'>aa</p>", "text-indent:calc(1em + 10%)", [16 / 9.6 + 1]),
         ] as [(String, String, [Double])]
     )
     func linesStartAfterTheirIndent(content: String, style: String, expected: [Double]) {

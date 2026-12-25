@@ -25,7 +25,8 @@ extension CSSPropertyValue {
             return keyword(input, in: alignments.union(["auto"]))
         case "text-justify":
             // CSS Text 3 §6.4: `distribute` is a legacy name for `inter-character`.
-            return keyword(input, in: ["auto", "none", "inter-word", "inter-character", "distribute"])
+            if tokens == ["distribute"] { return "inter-character" }
+            return keyword(input, in: ["auto", "none", "inter-word", "inter-character"])
         case "text-transform":
             return keyword(input, in: ["none", "capitalize", "uppercase", "lowercase"])
         case "-webkit-line-clamp":

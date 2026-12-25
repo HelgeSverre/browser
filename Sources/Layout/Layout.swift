@@ -1155,7 +1155,8 @@ final class Box {
         LegacyFlexbox(style)?.apply(to: &computed)
         if parent?.isLegacyFlexbox == true { LegacyFlexbox.applyItem(to: &computed) }
         if let indent = style["text-indent"] {
-            computed["text-indent"] = TextIndent.computed(indent, lengths: lengths)
+            // A descendant with a different font inherits the length it has here.
+            computed["text-indent"] = lengths.computedTextIndent(indent)
         }
         spacing = TextSpacing(
             letter: resolvedSpacing("letter-spacing"),
@@ -1795,7 +1796,7 @@ final class Engine {
     }
 
     private func hasViewportTypography(_ cascaded: ComputedStyle) -> Bool {
-        ["font-size", "line-height", "letter-spacing", "word-spacing"].contains { key in
+        ["font-size", "line-height", "letter-spacing", "word-spacing", "text-indent"].contains { key in
             guard let value = cascaded[key]?.lowercased() else { return false }
             // Skip substring searches for absolute and font-relative lengths.
             guard value.utf8.contains(where: { $0 == UInt8(ascii: "v") || $0 == UInt8(ascii: "q") })

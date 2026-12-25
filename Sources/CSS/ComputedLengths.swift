@@ -25,16 +25,31 @@ package func absolutizeInheritedLengths(
     let fontSize = pixels(style["font-size"]) ?? parentSize
     let context = CSSLength(fontSize: fontSize, viewport: viewport, rootFontSize: rootSize ?? fontSize)
     for property in ["line-height", "letter-spacing", "word-spacing", "text-indent"] {
-        guard let specified = style[property] else { continue }
-        // The keywords of text-indent follow its length.
-        let keywords = property == "text-indent" ? specified.firstIndex(of: " ") : nil
-        let value = String(specified[..<(keywords ?? specified.endIndex)])
+        guard let value = style[property] else { continue }
+        if property == "text-indent", !isContainerRelative(value) {
+            style[property] = context.computedTextIndent(value)
+        }
         guard let parsed = CSSPropertyValue.primitive(value),
             !parsed.unit.isEmpty, parsed.unit != "%", parsed.unit != "px", !isContainerRelative(value),
             let length = context.resolve(value, basis: fontSize)
         else { continue }
-        let rest = keywords.map { specified[$0...] } ?? ""
-        style[property] = CSSPropertyValue.serialize(length) + "px" + rest
+        style[property] = CSSPropertyValue.serialize(length) + "px"
+    }
+}
+
+extension CSSLength {
+    /// The length of `text-indent` in pixels, followed by its keywords. Layout resolves percentages,
+    /// so an expression that contains them stays, with every other length in pixels.
+    package func computedTextIndent(_ value: String) -> String {
+        func pixels(_ value: String) -> String? {
+            resolve(value, basis: 0).map { CSSPropertyValue.serialize($0) + "px" }
+        }
+        return splitWhitespace(value).map { token in
+            guard token.contains("%") else { return pixels(token) ?? token }
+            return token.replacing(/[0-9]*\.?[0-9]+(?:[eE][+-]?[0-9]+)?[a-zA-Z]+/) { match in
+                pixels(String(match.output)) ?? String(match.output)
+            }
+        }.joined(separator: " ")
     }
 }
 

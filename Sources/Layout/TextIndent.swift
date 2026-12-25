@@ -37,18 +37,6 @@ struct TextIndent {
             }
         return applies != hanging ? length : 0
     }
-
-    /// A descendant with a different font inherits the length it has here.
-    static func computed(_ value: String, lengths: CSSLength) -> String {
-        guard value.contains(where: { $0.isLetter }), !value.contains("%") else { return value }
-        return splitWhitespace(value).map { token in
-            let unit = token.drop { !$0.isLetter }
-            guard ["em", "ex", "ch", "cap", "ic", "lh"].contains(unit),
-                let pixels = lengths.resolve(token, basis: 0)
-            else { return token }
-            return "\(pixels)px"
-        }.joined(separator: " ")
-    }
 }
 
 extension Engine {

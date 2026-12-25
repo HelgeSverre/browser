@@ -108,6 +108,11 @@ struct LineClampTests {
                 CGRect(x: 2, y: 0, width: 1, height: 40), CGRect(x: 0, y: 0, width: 2, height: 40),
             ]
         ),
+        // The container alone aligns its items.
+        (
+            "<p style='align-self:end'>a</p><p>bb</p>", "",
+            [CGRect(x: 0, y: 0, width: 1, height: 40), CGRect(x: 1, y: 0, width: 2, height: 40)]
+        ),
         // Items wrap at the width of the box, and then stay as wide.
         (
             "<p>aa bb cc</p><p>dd</p>", "",
