@@ -3282,9 +3282,10 @@ import Web
 
         #expect(page.inlineFrameCount == 1)
         #expect(page.diagnostics.isEmpty)
+        // The frame keeps its default width of 300 in the narrower viewport, which clips it.
         #expect(
             fills.contains {
-                $0.0 == CGRect(x: 2, y: 12, width: 98, height: 150) && $0.1 == Color(0, 0, 1, 1)
+                $0.0 == CGRect(x: 2, y: 12, width: 150, height: 150) && $0.1 == Color(0, 0, 1, 1)
             }
         )
         #expect(
@@ -3292,7 +3293,7 @@ import Web
         )
         #expect(
             result.displayList.commands.contains {
-                if case .clip(let rect, _) = $0 { return rect == CGRect(x: 2, y: 12, width: 196, height: 88) }
+                if case .clip(let rect, _) = $0 { return rect == CGRect(x: 2, y: 12, width: 198, height: 88) }
                 return false
             }
         )
@@ -3300,14 +3301,14 @@ import Web
         #expect(
             scrolled.displayList.commands.contains {
                 if case .fill(let rect, let color, _) = $0 {
-                    return rect == CGRect(x: 2, y: -8, width: 98, height: 150) && color == Color(0, 0, 1, 1)
+                    return rect == CGRect(x: 2, y: -8, width: 150, height: 150) && color == Color(0, 0, 1, 1)
                 }
                 return false
             }
         )
         #expect(
             scrolled.displayList.commands.contains {
-                if case .clip(let rect, _) = $0 { return rect == CGRect(x: 2, y: 0, width: 196, height: 100) }
+                if case .clip(let rect, _) = $0 { return rect == CGRect(x: 2, y: 0, width: 198, height: 100) }
                 return false
             }
         )

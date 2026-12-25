@@ -817,6 +817,82 @@ struct StyleSheetTests {
         #expect(secondGap["row-gap"] == "10px" && secondGap["column-gap"] == "12px")
     }
 
+    @Test(
+        "Alignment shorthands set a value for each axis",
+        arguments: [
+            ("content", "center", "center", "center"),
+            ("content", "SPACE-between Right", "space-between", "right"),
+            ("content", "safe center unsafe end", "safe center", "unsafe end"),
+            ("content", "first baseline", "baseline", "start"),
+            ("content", "auto", nil, nil),
+            ("content", "left", nil, nil),
+            ("content", "center baseline", nil, nil),
+            ("content", "center end start", nil, nil),
+            ("items", "stretch", "stretch", "stretch"),
+            ("items", "last baseline center", "last baseline", "center"),
+            ("items", "center left legacy", "center", "legacy left"),
+            ("items", "auto", nil, nil),
+            ("self", "auto end", "auto", "end"),
+            ("self", "center legacy", nil, nil),
+            ("self", "center inherit", nil, nil),
+        ] as [(String, String, String?, String?)]
+    )
+    func alignmentShorthands(name: String, value: String, align: String?, justify: String?) {
+        let sheet = StyleSheet("b { place-\(name): \(value) }", viewportWidth: 320)
+        let style = sheet.style(for: Node(tag: "b"))
+        #expect([style["align-\(name)"], style["justify-\(name)"]] == [align, justify])
+        #expect(StyleSheet.supports("(place-\(name): \(value))") == (align != nil))
+    }
+
+    /// The expected values are rows, columns, areas and, for `grid`, flow, automatic rows and columns.
+    @Test(
+        "grid and grid-template set tracks, areas and automatic placement",
+        arguments: [
+            ("grid-template: none", ["none", "none", "none"]),
+            (
+                "grid-template: [a] 10px / repeat(2, [b] 1FR) [c]",
+                ["[a] 10px", "repeat(2, [b] 1fr) [c]", "none"]
+            ),
+            (
+                "grid-template: [w] 'a a' 10px [x] [y] 'b ...' [z] / 1fr minmax(0,2fr)",
+                ["[w] 10px [x y] auto [z]", "1fr minmax(0, 2fr)", "\"a a\" \"b .\""]
+            ),
+            ("grid-template: 'a'20px'b'", ["20px auto", "none", "\"a\" \"b\""]),
+            ("grid: 10px / 20%", ["10px", "20%", "none", "row", "auto", "auto"]),
+            ("grid: auto-flow / 1fr 1fr", ["none", "1fr 1fr", "none", "row", "auto", "auto"]),
+            ("grid: dense auto-flow 5px 6px / none", ["none", "none", "none", "dense", "5px 6px", "auto"]),
+            ("grid: 10px / auto-flow dense 5px", ["10px", "none", "none", "column dense", "auto", "5px"]),
+            ("--t: auto-flow; grid: var(--t) / 1fr", ["none", "1fr", "none", "row", "auto", "auto"]),
+            ("grid: inherit", ["none", "none", "none", "row", "auto", "auto"]),
+        ]
+    )
+    func gridShorthands(css: String, expected: [String]) {
+        let names = [
+            "grid-template-rows", "grid-template-columns", "grid-template-areas", "grid-auto-flow",
+            "grid-auto-rows", "grid-auto-columns",
+        ]
+        let sheet = StyleSheet("b { grid-auto-rows: 9px; \(css) }", viewportWidth: 320)
+        let style = sheet.style(for: Node(tag: "b"))
+        let initial = ["none", "none", "none", "row", "auto", "auto"]
+        let values = zip(names, initial).map { style[$0] ?? $1 }
+        #expect(Array(values.prefix(expected.count)) == expected)
+        if expected.count == 3 { #expect(values[4] == "9px") }
+    }
+
+    @Test(
+        "Invalid grid shorthands are dropped",
+        arguments: [
+            "10px", "10px / 20px / 30px", "-1px / 1fr", "minmax(1fr, 2px) / 1fr", "repeat(0, 1px) / 1fr",
+            "[a] / 1fr", "[a] [b] 1px / 1fr", "repeat(auto-fill, 1fr) / 1px",
+            "repeat(auto-fit, 1px) 1fr / 1px",
+            "'a b' 'c'", "'a b' 'b a'", "'a' / repeat(2, 1px)", "''", "auto-flow", "dense / 1px",
+            "auto-flow / auto-flow", "auto-flow [a] 1px / 1px", "[span] 1px / 1px", "none none",
+        ]
+    )
+    func invalidGridShorthands(value: String) {
+        #expect(!StyleSheet.supports("(grid: \(value))"))
+    }
+
     @Test("Unlayered declarations take precedence and expand box shorthands")
     func unlayeredShorthands() {
         let node = Node(tag: "section", attributes: ["class": "card"])

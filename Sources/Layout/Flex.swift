@@ -38,7 +38,16 @@ extension Engine {
             if let stretched {
                 // CSS Sizing 3 §5.2.2: a percentage maximum compresses the minimum contribution.
                 let compresses = constraint == .minContent && item["max-width"].contains("%")
-                itemWidth = item.clampWidth(stretched, in: compresses ? 0 : width)
+                itemWidth =
+                    compresses
+                    ? item.clampWidth(stretched, in: 0)
+                    : item.clampWidth(
+                        stretched,
+                        through: nil,
+                        in: width,
+                        height: nil,
+                        percentagesAreAuto: cyclic
+                    )
             } else if constraint == .minContent {
                 itemWidth = minimumIntrinsicWidth(of: item, width: width)
             } else {
@@ -67,7 +76,7 @@ extension Engine {
                     )
                     if flex.grow == 0 { itemWidth = min(itemWidth, basis) }
                     if flex.shrink == 0 { itemWidth = max(itemWidth, basis) }
-                    let limits = item.widthLimits(in: width)
+                    let limits = item.widthLimits(in: width, percentagesAreAuto: cyclic)
                     itemWidth = max(minimum, min(itemWidth, limits.upperBound))
                 }
             }
@@ -118,12 +127,14 @@ extension Engine {
             let item = items[index].box
             let alignment = flexAlignment(of: item, default: defaultAlignment)
             if !alignment.isEmpty, alignment != "normal" { items[index].alignment = alignment }
+            items[index].isInMultilineContainer = flexWraps(wrap)
+            items[index].fillsWidth = isColumn && !items[index].fitsCrossContent
             let extra = isColumn ? item.extras.height : item.extras.width
             let properties = flexProperties(of: item)
             items[index].grow = properties.grow
             let stretched = widthFromStretch(
                 of: item,
-                stretches: !isColumn && !flexWraps(wrap) && !items[index].fitsCrossContent,
+                stretches: !isColumn && !items[index].fitsCrossContent,
                 height: height,
                 width: width
             )
@@ -164,7 +175,10 @@ extension Engine {
                 }
             } else {
                 let limits = item.widthLimits(in: width)
-                items[index].minimum = flexRowMinimum(of: item, width: width, measured: stretched)
+                items[index].minimum = min(
+                    flexRowMinimum(of: item, width: width, measured: stretched),
+                    limits.upperBound
+                )
                 items[index].maximum = limits.upperBound
             }
             items[index].hypothetical = min(
@@ -206,6 +220,7 @@ extension Engine {
         distributeFlexLines(
             &lines,
             box: box,
+            wraps: flexWraps(wrap),
             usedCross: usedCross,
             gap: crossGap,
             reverse: wrap == "wrap-reverse"
@@ -255,7 +270,8 @@ extension Engine {
         func offset(_ alignment: String, horizontal: Bool, reversed: Bool) -> Double {
             let free = horizontal ? width : height
             let rtl = horizontal && box["direction"] == "rtl"
-            switch alignment {
+            let value = BoxAlignment(alignment)
+            switch value.isSafe && free < 0 ? "start" : value.position {
             case "start", "self-start": return rtl ? free : 0
             case "end", "self-end": return rtl ? 0 : free
             case "left" where horizontal: return 0
@@ -280,8 +296,11 @@ extension Engine {
         count: Int,
         baseGap: Double
     ) -> (start: Double, gap: Double) {
-        let value = rawAlignment.isEmpty ? "start" : rawAlignment.lowercased()
-        switch value {
+        let alignment = BoxAlignment(rawAlignment)
+        // Box Alignment §4.4. A position can overflow both sides unless it is safe. The values that
+        // share out the space fall back to the start.
+        if free < 0, alignment.isSafe || alignment.position.hasPrefix("space-") { return (0, baseGap) }
+        switch alignment.position {
         case "end", "flex-end", "right", "bottom":
             return (free, baseGap)
         case "center":
@@ -325,14 +344,19 @@ extension Engine {
         var cross = 0.0
         var alignment = "stretch"
         var baseline: Double?
+        // Flexbox §9.4. The width of the only column is known before the heights of its items, so an
+        // item that stretches takes its width at once and transfers it through a ratio.
+        var fillsWidth = false
+
+        var isInMultilineContainer = false
 
         // Flexbox §9.2 and §9.4: an item's automatic cross size fits its
         // contents unless it stretches. Auto cross margins prevent stretch.
+        // A container that can wrap sizes its lines before it stretches items.
         var fitsCrossContent: Bool {
-            alignment != "stretch" || crossStartAutoMargin || crossEndAutoMargin
+            alignment != "stretch" || crossStartAutoMargin || crossEndAutoMargin || isInMultilineContainer
         }
 
-        var outerBase: Double { base + mainStartMargin + mainEndMargin }
         var outerHypothetical: Double { hypothetical + mainStartMargin + mainEndMargin }
         var outerTarget: Double { target + mainStartMargin + mainEndMargin }
     }
@@ -466,7 +490,12 @@ extension Engine {
         // Measure the content without supplying a percentage height basis.
         // The post-flexing main size is definite only if the container is
         // definite or we resolved a definite basis above (Flexbox §9.8).
-        layout(box, width: cross, fitContentWidth: item.fitsCrossContent)
+        layout(
+            box,
+            width: cross,
+            stretch: (item.fillsWidth, false),
+            fitContentWidth: item.fitsCrossContent
+        )
         return (max(0, Double(box.frame.height)), false)
     }
 
@@ -475,7 +504,12 @@ extension Engine {
     private func columnMinimum(of item: FlexItem, width: Double) -> Double {
         let id = ObjectIdentifier(item.box)
         if let cached = columnMinimums[id], cached.width == width { return cached.height }
-        layout(item.box, width: width, fitContentWidth: item.fitsCrossContent)
+        layout(
+            item.box,
+            width: width,
+            stretch: (item.fillsWidth, false),
+            fitContentWidth: item.fitsCrossContent
+        )
         let height = Double(item.box.frame.height)
         columnMinimums[id] = (width, height)
         return height
@@ -552,11 +586,15 @@ extension Engine {
 
     fileprivate func resolveFlexibleLengths(_ line: inout FlexLine, availableMain: Double, gap: Double) {
         guard !line.items.isEmpty else { return }
-        let initialOuter = line.occupiedMain(gap: gap, using: \.outerBase)
-        let useGrow = initialOuter < availableMain
+        // Flexbox §9.7. Clamped sizes decide whether the line grows or shrinks, and an item that was
+        // clamped the other way keeps its size.
+        let useGrow = line.occupiedMain(gap: gap, using: \.outerHypothetical) < availableMain
         for index in line.items.indices {
             let item = line.items[index]
-            let frozen = useGrow ? item.grow == 0 : item.scaledShrink == 0
+            let frozen =
+                useGrow
+                ? item.grow == 0 || item.base > item.hypothetical
+                : item.scaledShrink == 0 || item.base < item.hypothetical
             line.items[index].frozen = frozen
             line.items[index].target = frozen ? item.hypothetical : item.base
         }
@@ -628,6 +666,7 @@ extension Engine {
                     layout(
                         item.box,
                         width: containerWidth,
+                        stretch: (item.fillsWidth, false),
                         fitContentWidth: item.fitsCrossContent,
                         forcedHeight: item.target,
                         forcedHeightIsDefinite: item.mainIsDefinite
@@ -656,44 +695,62 @@ extension Engine {
     fileprivate func distributeFlexLines(
         _ lines: inout [FlexLine],
         box: Box,
+        wraps: Bool,
         usedCross: Double,
         gap: Double,
         reverse: Bool
     ) {
         guard !lines.isEmpty else { return }
-        // A single flex line has the flex container's entire inner cross size.
-        // `align-content` distributes a set of lines, while `align-items`
-        // places items within this one line.
-        if lines.count == 1 {
+        // The line of a container that cannot wrap has the entire inner cross
+        // size. `align-content` distributes the lines of one that can, even if
+        // there is only one, while `align-items` places items within a line.
+        if !wraps {
             lines[0].cross = usedCross
             lines[0].crossStart = 0
             return
         }
-        let occupied = trackTotal(lines.map(\.cross), gap: gap)
-        let free = max(0, usedCross - occupied)
+        var free = usedCross - trackTotal(lines.map(\.cross), gap: gap)
         // `normal` computes to stretch for a flex container. The cascade keeps
         // that initial value explicit, so recognize both spellings here.
-        let rawAlignment = box["align-content"].lowercased()
-        let alignment = rawAlignment.isEmpty || rawAlignment == "normal" ? "stretch" : rawAlignment
-        let distribution: (start: Double, gap: Double)
-        if alignment == "stretch" {
+        let alignment = box["align-content"].lowercased()
+        if free > 0, alignment.isEmpty || alignment == "normal" || alignment == "stretch" {
             let extra = free / Double(lines.count)
             for index in lines.indices { lines[index].cross += extra }
-            distribution = (0, gap)
-        } else {
-            distribution = Self.distributeContent(alignment, free: free, count: lines.count, baseGap: gap)
+            free = 0
         }
-
+        let distribution = flexDistribution(
+            alignment,
+            free: free,
+            count: lines.count,
+            gap: gap,
+            isReversed: reverse
+        )
         var cursor = distribution.start
-        for index in lines.indices {
+        for index in reverse ? Array(lines.indices.reversed()) : Array(lines.indices) {
             lines[index].crossStart = cursor
             cursor += lines[index].cross + distribution.gap
         }
-        if reverse {
-            for index in lines.indices {
-                lines[index].crossStart = usedCross - lines[index].crossStart - lines[index].cross
-            }
+    }
+
+    /// Distributes lines or items from the left or the top. A reversed axis starts at the other side,
+    /// except for the values that name a side of the container.
+    private func flexDistribution(
+        _ rawAlignment: String,
+        free: Double,
+        count: Int,
+        gap: Double,
+        isReversed: Bool
+    ) -> (start: Double, gap: Double) {
+        let (start, spacing) = Self.distributeContent(
+            rawAlignment,
+            free: free,
+            count: count,
+            baseGap: gap
+        )
+        guard isReversed, !BoxAlignment(rawAlignment).ignoresReversal(free: free) else {
+            return (start, spacing)
         }
+        return (free - start - Double(count - 1) * (spacing - gap), spacing)
     }
 
     fileprivate func positionFlexItems(
@@ -709,6 +766,7 @@ extension Engine {
         gap: Double
     ) {
         guard !line.items.isEmpty else { return }
+        let isCrossReversed = box["flex-wrap"].lowercased() == "wrap-reverse"
         let autoMargins = line.items.reduce(0) {
             $0 + ($1.mainStartAutoMargin ? 1 : 0) + ($1.mainEndAutoMargin ? 1 : 0)
         }
@@ -721,20 +779,24 @@ extension Engine {
                 if line.items[index].mainEndAutoMargin { line.items[index].mainEndMargin = share }
             }
         }
-        let free = max(0, availableMain - line.occupiedMain(gap: gap))
-        let distribution = Self.distributeContent(
+        // Rows from right to left are not supported yet. Reversing one gives the start edge.
+        let distribution = flexDistribution(
             box["justify-content"],
-            free: free,
+            free: availableMain - line.occupiedMain(gap: gap),
             count: line.items.count,
-            baseGap: gap
+            gap: gap,
+            isReversed: reverse && (isColumn || box["direction"] != "rtl")
         )
         var cursor = distribution.start
         let sequence = reverse ? Array(line.items.indices.reversed()) : Array(line.items.indices)
         for index in sequence {
             var item = line.items[index]
             cursor += item.mainStartMargin
-            let crossSpace = lineCrossSize - item.cross - item.crossStartMargin - item.crossEndMargin
-            let alignment = item.alignment
+            let alignment = BoxAlignment(item.alignment)
+            func freeCross() -> Double {
+                lineCrossSize - item.cross - item.crossStartMargin - item.crossEndMargin
+            }
+            let crossSpace = alignment.isSafe ? max(0, freeCross()) : freeCross()
             var crossOffset = lineCrossStart + item.crossStartMargin
             if item.crossStartAutoMargin || item.crossEndAutoMargin {
                 let autoCount = (item.crossStartAutoMargin ? 1 : 0) + (item.crossEndAutoMargin ? 1 : 0)
@@ -744,14 +806,11 @@ extension Engine {
                 }
             } else if let baseline = item.baseline {
                 crossOffset = lineCrossStart + line.baseline - baseline
-            } else if alignment == "end" || alignment == "flex-end" || alignment == "self-end" {
-                crossOffset += max(0, crossSpace)
-            } else if alignment == "center" {
-                crossOffset += max(0, crossSpace) / 2
-            } else if alignment == "stretch",
-                item.box[isColumn ? "width" : "height"].isEmpty
-                    || item.box[isColumn ? "width" : "height"] == "auto"
-            {
+            } else if ["end", "flex-end", "self-end"].contains(alignment.position) {
+                crossOffset += crossSpace
+            } else if alignment.position == "center" {
+                crossOffset += crossSpace / 2
+            } else if alignment.position == "stretch", item.box.isAutomatic(isColumn ? "width" : "height") {
                 // Flexbox §9.4: the item's own limits still apply when it stretches.
                 let limits =
                     isColumn
@@ -782,6 +841,14 @@ extension Engine {
                     )
                     item.cross = Double(item.box.frame.height)
                 }
+            }
+
+            // Flexbox §8.3. The cross axis of a container with `wrap-reverse` starts at the other side.
+            if isCrossReversed, item.baseline == nil, !item.crossStartAutoMargin, !item.crossEndAutoMargin,
+                !alignment.ignoresReversal(free: freeCross())
+            {
+                let start = lineCrossStart + item.crossStartMargin
+                crossOffset = start + freeCross() - (crossOffset - start)
             }
 
             let mainOrigin = cursor

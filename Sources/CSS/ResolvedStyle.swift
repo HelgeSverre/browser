@@ -329,10 +329,6 @@ package struct CSSResolvedStyle {
             return declared("flex").flatMap { value in
                 CSSParser.flexLonghands(value).first { $0.name == property }?.value
             }
-        case "align-content", "justify-content", "align-items", "justify-items", "align-self", "justify-self":
-            guard let value = declared("place-" + property.drop { $0 != "-" }.dropFirst()) else { return nil }
-            let parts = splitWhitespace(value)
-            return property.hasPrefix("align") ? parts.first : parts.last
         case "column-width", "column-count":
             guard let value = declared("columns") else { return nil }
             let count = splitWhitespace(value).first { Int($0) != nil }
@@ -477,14 +473,7 @@ package struct CSSResolvedStyle {
         case "grid-area", "grid-row", "grid-column":
             return gridLines(name)
         case "grid", "grid-template":
-            if name == "grid" {
-                let implicit = values(["grid-auto-flow", "grid-auto-rows", "grid-auto-columns"])
-                guard implicit == ["row", "auto", "auto"] else { return "" }
-            }
-            let rows = value(for: "grid-template-rows")
-            let columns = value(for: "grid-template-columns")
-            guard value(for: "grid-template-areas") == "none" else { return "" }
-            return rows == "none" && columns == "none" ? "none" : rows + " / " + columns
+            return serializedGridShorthand(name, values(gridShorthandLonghands[name, default: []]))
         case "background", "mask": return layered(name)
         case "animation":
             return motion(
