@@ -99,11 +99,21 @@ extension CSSPropertyValue {
         guard let grammar = svgGrammars[name] else { return input }
         switch grammar {
         case .paint:
-            let paint = CSSPaintValue(input)
-            guard case .url(_, let fallback) = paint else { return paint == nil ? nil : input }
-            return fallback == nil || CSSPaintValue(fallback!) != nil ? input : nil
+            guard let paint = CSSPaintValue(input) else { return nil }
+            switch paint {
+            case .url(let url, let fallback):
+                let serializedURL = "url(\(serializedCSSString(url)))"
+                guard let fallback else { return serializedURL }
+                guard CSSPaintValue(fallback) != nil else { return nil }
+                let serializedFallback = serializedSpecifiedCSSColor(fallback) ?? fallback.asciiLowercased
+                return "\(serializedURL) \(serializedFallback)"
+            case .color, .dependentColor:
+                return serializedSpecifiedCSSColor(input) ?? input
+            case .none:
+                return "none"
+            }
         case .color:
-            return isCSSColor(input) ? input : nil
+            return serializedSpecifiedCSSColor(input)
         case .opacity:
             if input.utf8.contains(0x28) { return mathFunction(input) }
             guard let value = primitive(input), value.unit.isEmpty || value.unit == "%" else { return nil }

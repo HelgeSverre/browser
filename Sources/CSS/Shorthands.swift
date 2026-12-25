@@ -2,11 +2,22 @@ import DOM
 import Foundation
 
 extension CSSParser {
-    static func expand(name: String, value: String, important: Bool, checkUnitless: Bool = true)
-        -> [Declaration]
-    {
+    static func expand(
+        name: String,
+        value: String,
+        important: Bool,
+        checkUnitless: Bool = true,
+        reduceMath: Bool = true
+    ) -> [Declaration] {
         var output: [Declaration] = []
-        expand(name: name, value: value, important: important, checkUnitless: checkUnitless, into: &output)
+        expand(
+            name: name,
+            value: value,
+            important: important,
+            checkUnitless: checkUnitless,
+            reduceMath: reduceMath,
+            into: &output
+        )
         return output
     }
 
@@ -15,12 +26,15 @@ extension CSSParser {
         value: String,
         important: Bool,
         checkUnitless: Bool = true,
+        reduceMath: Bool = true,
         into output: inout [Declaration]
     ) {
         if checkUnitless, rejectsNonzeroUnitlessLength(property: name, value: value) { return }
         var value = value
         var needsElement = false
-        if value.utf8.contains(UInt8(ascii: "(")) || name == "color", !containsSubstitutionFunction(value) {
+        if reduceMath, value.utf8.contains(UInt8(ascii: "(")) || name == "color",
+            !containsSubstitutionFunction(value)
+        {
             guard let cascaded = CSSCascadedValue(value, for: name) else { return }
             value = cascaded.text
             needsElement = cascaded.needsElement
@@ -31,7 +45,7 @@ extension CSSParser {
             return declaration
         }
         func quad(_ prefix: String, values: [String]) -> [Declaration] {
-            guard !values.isEmpty else { return [] }
+            guard (1...4).contains(values.count) else { return [] }
             return zip(["top", "right", "bottom", "left"], expandedQuad(values)).map {
                 declaration("\(prefix)-\($0.0)", $0.1)
             }
@@ -142,7 +156,7 @@ extension CSSParser {
         case "inset":
             if expandPendingOrWide(longhands: insetLonghands) { return }
             let values = splitWhitespace(value)
-            guard !values.isEmpty else { return }
+            guard (1...4).contains(values.count) else { return }
             for (side, val) in zip(insetLonghands, expandedQuad(values)) {
                 output.append(declaration(side, val))
             }
@@ -248,8 +262,9 @@ extension CSSParser {
         case "gap", "grid-gap":
             if expandPendingOrWide(longhands: ["row-gap", "column-gap"]) { return }
             let values = splitWhitespace(value)
-            let row = values.first ?? value
-            let column = values.dropFirst().first ?? row
+            guard (1...2).contains(values.count) else { return }
+            let row = values[0]
+            let column = values.count == 2 ? values[1] : row
             output.append(declaration("row-gap", row))
             output.append(declaration("column-gap", column))
         case "grid-row-gap": output.append(declaration("row-gap", value))
@@ -394,10 +409,10 @@ extension CSSParser {
     }
 }
 
-private let marginLonghands = ["margin-top", "margin-right", "margin-bottom", "margin-left"]
-private let paddingLonghands = ["padding-top", "padding-right", "padding-bottom", "padding-left"]
-private let insetLonghands = ["top", "right", "bottom", "left"]
-private let borderRadiusLonghands = [
+let marginLonghands = ["margin-top", "margin-right", "margin-bottom", "margin-left"]
+let paddingLonghands = ["padding-top", "padding-right", "padding-bottom", "padding-left"]
+let insetLonghands = ["top", "right", "bottom", "left"]
+let borderRadiusLonghands = [
     "border-top-left-radius", "border-top-right-radius",
     "border-bottom-right-radius", "border-bottom-left-radius",
 ]
@@ -407,12 +422,12 @@ private let borderLonghands = [
     "border-top-style", "border-right-style", "border-bottom-style", "border-left-style",
     "border-top-color", "border-right-color", "border-bottom-color", "border-left-color",
 ]
-private let flexFlowLonghands = ["flex-direction", "flex-wrap"]
+let flexFlowLonghands = ["flex-direction", "flex-wrap"]
 let fontLonghands =
     ["font-style", "font-weight", "font-width", "font-size", "line-height", "font-family"]
     + CSSFontVariant.longhands + CSSFontProperties.resetByFont
 
-private let gridPlacementLonghands = [
+let gridPlacementLonghands = [
     "grid-area": ["grid-row-start", "grid-column-start", "grid-row-end", "grid-column-end"],
     "grid-row": ["grid-row-start", "grid-row-end"],
     "grid-column": ["grid-column-start", "grid-column-end"],
@@ -441,7 +456,7 @@ package func gridPlacementLines(_ shorthand: String, _ value: String) -> [String
     return lines
 }
 
-private let wrappingLonghands = [
+let wrappingLonghands = [
     "white-space": ["white-space-collapse", "text-wrap-mode", "white-space-trim"],
     "text-wrap": ["text-wrap-style", "text-wrap-mode"],
 ]
@@ -547,14 +562,19 @@ private func lineShorthand(
     for value in values {
         let lower = value.asciiLowercased
         if lineStyles.contains(lower) || (allowAutoStyle && lower == "auto") {
+            guard !hasStyle else { return [] }
             output.append(make("\(prefix)-style", value))
             hasStyle = true
         } else if lineWidthKeywords.contains(lower) || isLineWidth(value) {
+            guard !hasWidth else { return [] }
             output.append(make("\(prefix)-width", value))
             hasWidth = true
-        } else {
+        } else if isCSSColor(value) {
+            guard !hasColor else { return [] }
             output.append(make("\(prefix)-color", value))
             hasColor = true
+        } else {
+            return []
         }
     }
     guard !output.isEmpty else {
@@ -613,7 +633,7 @@ func expandedQuad(_ values: [String]) -> [String] {
 private func borderQuad(component: String, values: [String], make: (String, String) -> Declaration)
     -> [Declaration]
 {
-    guard !values.isEmpty else { return [] }
+    guard (1...4).contains(values.count) else { return [] }
     return zip(["top", "right", "bottom", "left"], expandedQuad(values)).map {
         make("border-\($0.0)-\(component)", $0.1)
     }

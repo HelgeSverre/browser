@@ -297,6 +297,15 @@ package struct CSSSpecifiedDeclaration: Sendable, Equatable {
     package let name: String
     package let value: String
     package let important: Bool
+    /// Non-nil when this longhand was populated by a shorthand containing `var()`/`env()`.
+    let pendingShorthand: String?
+
+    init(name: String, value: String, important: Bool, pendingShorthand: String? = nil) {
+        self.name = name
+        self.value = value
+        self.important = important
+        self.pendingShorthand = pendingShorthand
+    }
 }
 
 /// Specified declaration values shared by style rules and inline styles.
@@ -308,15 +317,28 @@ package struct CSSStyleDeclaration: Sendable, Equatable {
     init(_ input: [CSSSpecifiedDeclaration]) {
         var declarations: [CSSSpecifiedDeclaration] = []
         var indices: [String: Int] = [:]
-        for declaration in input {
-            if let index = indices[declaration.name] {
-                if !declarations[index].important || declaration.important {
-                    declarations[index] = declaration
+        for item in input {
+            let expanded = Self.expandIfShorthand(item)
+            for declaration in expanded {
+                if let index = indices[declaration.name] {
+                    if !declarations[index].important || declaration.important {
+                        declarations[index] = declaration
+                    }
+                } else {
+                    indices[declaration.name] = declarations.count
+                    declarations.append(declaration)
                 }
-            } else {
-                indices[declaration.name] = declarations.count
-                declarations.append(declaration)
             }
+        }
+        self.declarations = declarations
+        self.indices = indices
+    }
+
+    private init(normalized declarations: [CSSSpecifiedDeclaration]) {
+        var indices: [String: Int] = [:]
+        indices.reserveCapacity(declarations.count)
+        for (index, declaration) in declarations.enumerated() {
+            indices[declaration.name] = index
         }
         self.declarations = declarations
         self.indices = indices
@@ -325,17 +347,74 @@ package struct CSSStyleDeclaration: Sendable, Equatable {
     package var propertyNames: [String] { declarations.map(\.name) }
 
     package func value(for property: String) -> String {
-        selectedDeclaration(for: property)?.value ?? ""
+        let name = canonicalCSSProperty(property)
+        if let declaration = indices[name].map({ declarations[$0] }) {
+            return declaration.pendingShorthand == nil ? declaration.value : ""
+        }
+        if Self.isExpandedShorthand(name) {
+            return serializeShorthand(name)?.value ?? ""
+        }
+        return ""
     }
 
     package func priority(for property: String) -> String {
-        selectedDeclaration(for: property)?.important == true ? "important" : ""
+        let name = canonicalCSSProperty(property)
+        if let declaration = indices[name].map({ declarations[$0] }) {
+            return declaration.important ? "important" : ""
+        }
+        if let longhands = Self.shorthandLonghands(for: name) {
+            var allImportant = !longhands.isEmpty
+            for longhand in longhands {
+                guard let index = indices[longhand], declarations[index].important else {
+                    allImportant = false
+                    break
+                }
+            }
+            return allImportant ? "important" : ""
+        }
+        return ""
     }
 
     package var cssText: String {
-        declarations.map { declaration in
-            declaration.name + ": " + declaration.value + (declaration.important ? " !important" : "") + ";"
-        }.joined(separator: " ")
+        var emitted = Set<String>()
+        var parts: [String] = []
+        parts.reserveCapacity(declarations.count)
+        for declaration in declarations {
+            if emitted.contains(declaration.name) { continue }
+            if let shorthand = declaration.pendingShorthand {
+                if let result = serializeShorthand(shorthand),
+                    let longhands = Self.shorthandLonghands(for: shorthand),
+                    longhands.allSatisfy({ !emitted.contains($0) })
+                {
+                    emitted.formUnion(longhands)
+                    parts.append(
+                        shorthand + ": " + result.value + (result.important ? " !important" : "") + ";"
+                    )
+                }
+                continue
+            }
+            var serializedAsShorthand = false
+            for shorthand in Self.candidateShorthands(for: declaration.name) {
+                guard let longhands = Self.shorthandLonghands(for: shorthand),
+                    longhands.allSatisfy({ !emitted.contains($0) }),
+                    let result = serializeShorthand(shorthand), !result.value.isEmpty
+                else { continue }
+                emitted.formUnion(longhands)
+                parts.append(
+                    shorthand + ": " + result.value + (result.important ? " !important" : "") + ";"
+                )
+                serializedAsShorthand = true
+                break
+            }
+            if !serializedAsShorthand {
+                emitted.insert(declaration.name)
+                parts.append(
+                    declaration.name + ": " + declaration.value
+                        + (declaration.important ? " !important" : "") + ";"
+                )
+            }
+        }
+        return parts.joined(separator: " ")
     }
 
     /// Returns a declaration with the same CSS property replaced. A property
@@ -346,23 +425,420 @@ package struct CSSStyleDeclaration: Sendable, Equatable {
         important: Bool
     ) -> CSSStyleDeclaration {
         let name = canonicalCSSProperty(property)
+        let incoming = Self.expandIfShorthand(
+            CSSSpecifiedDeclaration(name: name, value: value, important: important)
+        )
         var updated = declarations
-        let declaration = CSSSpecifiedDeclaration(name: name, value: value, important: important)
-        if let index = indices[name] {
-            updated[index] = declaration
-        } else {
-            updated.append(declaration)
+        var map = indices
+        for declaration in incoming {
+            if let index = map[declaration.name] {
+                updated[index] = declaration
+            } else {
+                map[declaration.name] = updated.count
+                updated.append(declaration)
+            }
         }
-        return CSSStyleDeclaration(updated)
+        return CSSStyleDeclaration(normalized: updated)
     }
 
     package func removing(property: String) -> CSSStyleDeclaration {
         let name = canonicalCSSProperty(property)
-        return CSSStyleDeclaration(declarations.filter { $0.name != name })
+        if let longhands = Self.shorthandLonghands(for: name) {
+            let removed = Set(longhands)
+            return CSSStyleDeclaration(normalized: declarations.filter { !removed.contains($0.name) })
+        }
+        return CSSStyleDeclaration(normalized: declarations.filter { $0.name != name })
     }
 
-    private func selectedDeclaration(for property: String) -> CSSSpecifiedDeclaration? {
-        indices[canonicalCSSProperty(property)].map { declarations[$0] }
+    // MARK: - CSSOM §6.6 / §6.7.2 Shorthand Expansion & Serialization
+
+    private static let sides = ["top", "right", "bottom", "left"]
+
+    private static let borderLeafLonghands: [String] = sides.flatMap { side in
+        ["border-\(side)-width", "border-\(side)-style", "border-\(side)-color"]
+    }
+
+    private static let shorthandTable: [String: [String]] = {
+        var table: [String: [String]] = [
+            "margin": marginLonghands,
+            "padding": paddingLonghands,
+            "inset": insetLonghands,
+            "scroll-margin": ScrollProperty.longhands["scroll-margin"]!,
+            "scroll-padding": ScrollProperty.longhands["scroll-padding"]!,
+            "border-width": sides.map { "border-\($0)-width" },
+            "border-style": sides.map { "border-\($0)-style" },
+            "border-color": sides.map { "border-\($0)-color" },
+            "border-radius": borderRadiusLonghands,
+            "border": borderLeafLonghands,
+            "border-top": ["border-top-width", "border-top-style", "border-top-color"],
+            "border-right": ["border-right-width", "border-right-style", "border-right-color"],
+            "border-bottom": ["border-bottom-width", "border-bottom-style", "border-bottom-color"],
+            "border-left": ["border-left-width", "border-left-style", "border-left-color"],
+            "outline": ["outline-width", "outline-style", "outline-color"],
+            "overflow": ["overflow-x", "overflow-y"],
+            "overscroll-behavior": ["overscroll-behavior-x", "overscroll-behavior-y"],
+            "gap": ["row-gap", "column-gap"],
+            "grid-gap": ["row-gap", "column-gap"],
+            "place-content": ["align-content", "justify-content"],
+            "place-items": ["align-items", "justify-items"],
+            "place-self": ["align-self", "justify-self"],
+            "flex-flow": flexFlowLonghands,
+            "-webkit-flex-flow": flexFlowLonghands,
+            "list-style": listStyleLonghands,
+            "text-decoration": [
+                "text-decoration-line", "text-decoration-thickness",
+                "text-decoration-style", "text-decoration-color",
+            ],
+            "white-space": wrappingLonghands["white-space"]!,
+            "text-wrap": wrappingLonghands["text-wrap"]!,
+            "container": ["container-name", "container-type"],
+            "font-variant": CSSFontVariant.longhands,
+            "font-synthesis": CSSFontProperties.synthesis,
+            "font": fontLonghands,
+            "transition": MotionShorthand.transition.longhands,
+            "animation": MotionShorthand.animation.longhands,
+            "background": backgroundLonghands,
+            "mask": maskLonghands,
+            "-webkit-mask": maskLonghands,
+            "grid-area": gridPlacementLonghands["grid-area"]!,
+            "grid-row": gridPlacementLonghands["grid-row"]!,
+            "grid-column": gridPlacementLonghands["grid-column"]!,
+            "grid": gridShorthandLonghands["grid"]!,
+            "grid-template": gridShorthandLonghands["grid-template"]!,
+        ]
+        return table
+    }()
+
+    /// Preferred shorthand order for `cssText` recombination (broadest to narrowest).
+    private static let shorthandCandidatesByLonghand: [String: [String]] = {
+        let orderedShorthands = [
+            "margin", "padding", "inset", "scroll-margin", "scroll-padding",
+            "border", "border-top", "border-right", "border-bottom", "border-left",
+            "border-width", "border-style", "border-color", "border-radius",
+            "outline", "overflow", "overscroll-behavior", "gap",
+            "place-content", "place-items", "place-self", "flex-flow",
+            "list-style", "text-decoration", "white-space", "text-wrap", "container",
+            "font", "font-variant", "font-synthesis",
+            "transition", "animation", "background", "mask",
+            "grid-area", "grid-row", "grid-column", "grid", "grid-template",
+        ]
+        var result: [String: [String]] = [:]
+        for shorthand in orderedShorthands {
+            for longhand in shorthandTable[shorthand, default: []] {
+                result[longhand, default: []].append(shorthand)
+            }
+        }
+        return result
+    }()
+
+    static func isExpandedShorthand(_ name: String) -> Bool {
+        shorthandTable[name] != nil
+    }
+
+    static func shorthandLonghands(for name: String) -> [String]? {
+        shorthandTable[name]
+    }
+
+    private static func candidateShorthands(for longhand: String) -> [String] {
+        shorthandCandidatesByLonghand[longhand] ?? []
+    }
+
+    private static func expandIfShorthand(_ declaration: CSSSpecifiedDeclaration) -> [CSSSpecifiedDeclaration]
+    {
+        guard isExpandedShorthand(declaration.name) else { return [declaration] }
+        return expandShorthand(
+            name: declaration.name,
+            value: declaration.value,
+            important: declaration.important
+        ) ?? [declaration]
+    }
+
+    static func expandShorthand(
+        name: String,
+        value: String,
+        important: Bool
+    ) -> [CSSSpecifiedDeclaration]? {
+        guard let expected = shorthandLonghands(for: name) else { return nil }
+        if containsSubstitutionFunction(value) {
+            let canonicalShorthand: String
+            switch name {
+            case "grid-gap": canonicalShorthand = "gap"
+            case "-webkit-flex-flow": canonicalShorthand = "flex-flow"
+            case "-webkit-mask": canonicalShorthand = "mask"
+            default: canonicalShorthand = name
+            }
+            return expected.map {
+                CSSSpecifiedDeclaration(
+                    name: $0,
+                    value: value,
+                    important: important,
+                    pendingShorthand: canonicalShorthand
+                )
+            }
+        }
+        let lower = value.asciiLowercased
+        if CSSPropertyValue.cssWideKeywords.contains(lower) {
+            return expected.map {
+                CSSSpecifiedDeclaration(name: $0, value: lower, important: important)
+            }
+        }
+        let raw = CSSParser.expand(name: name, value: value, important: important, reduceMath: false)
+        var byName: [String: String] = [:]
+        byName.reserveCapacity(expected.count)
+        let expectedSet = Set(expected)
+        for item in raw where expectedSet.contains(item.name) {
+            guard let normalized = CSSPropertyValue.normalized(item.value, for: item.name) else {
+                return nil
+            }
+            byName[item.name] = normalized
+        }
+        guard byName.count == expected.count else { return nil }
+        return expected.map {
+            CSSSpecifiedDeclaration(name: $0, value: byName[$0]!, important: important)
+        }
+    }
+
+    private func serializeShorthand(_ shorthand: String) -> (value: String, important: Bool)? {
+        guard let longhands = Self.shorthandLonghands(for: shorthand), !longhands.isEmpty else {
+            return nil
+        }
+        var found: [CSSSpecifiedDeclaration] = []
+        found.reserveCapacity(longhands.count)
+        for longhand in longhands {
+            guard let index = indices[longhand] else { return nil }
+            found.append(declarations[index])
+        }
+        let important = found[0].important
+        guard found.allSatisfy({ $0.important == important }) else { return nil }
+
+        // Pending-substitution shorthand: all longhands must carry the same shorthand and value.
+        if let pending = found[0].pendingShorthand {
+            let canonical: String
+            switch shorthand {
+            case "grid-gap": canonical = "gap"
+            case "-webkit-flex-flow": canonical = "flex-flow"
+            case "-webkit-mask": canonical = "mask"
+            default: canonical = shorthand
+            }
+            guard pending == canonical,
+                found.allSatisfy({ $0.pendingShorthand == pending && $0.value == found[0].value })
+            else { return nil }
+            return (found[0].value, important)
+        }
+        guard found.allSatisfy({ $0.pendingShorthand == nil }) else { return nil }
+
+        // CSS-wide keyword: all longhands must match the same CSS-wide keyword.
+        if CSSPropertyValue.cssWideKeywords.contains(found[0].value) {
+            guard found.allSatisfy({ $0.value == found[0].value }) else { return nil }
+            return (found[0].value, important)
+        }
+        guard found.allSatisfy({ !CSSPropertyValue.cssWideKeywords.contains($0.value) }) else {
+            return nil
+        }
+
+        let byName = Dictionary(uniqueKeysWithValues: found.map { ($0.name, $0.value) })
+        let serialized = Self.combineShorthand(shorthand) { byName[$0] ?? "" }
+        guard !serialized.isEmpty else { return nil }
+        return (serialized, important)
+    }
+
+    private static func combineShorthand(_ name: String, value: (String) -> String) -> String {
+        func values(_ names: [String]) -> [String] { names.map(value) }
+        func quad(_ parts: [String]) -> String {
+            var sides = parts
+            if sides[3] == sides[1] {
+                sides.removeLast()
+                if sides[2] == sides[0] {
+                    sides.removeLast()
+                    if sides[1] == sides[0] { sides.removeLast() }
+                }
+            }
+            return sides.joined(separator: " ")
+        }
+        func pair(_ first: String, _ second: String) -> String {
+            let a = value(first)
+            let b = value(second)
+            return a == b ? a : a + " " + b
+        }
+        func omitInitial(_ names: [String], defaults: [String], empty: String) -> String {
+            let parts = zip(values(names), defaults).filter { $0 != $1 }.map(\.0)
+            return parts.isEmpty ? empty : parts.joined(separator: " ")
+        }
+        func borderLine(_ prefix: String) -> String {
+            omitInitial(
+                ["\(prefix)-width", "\(prefix)-style", "\(prefix)-color"],
+                defaults: ["medium", "none", "currentcolor"],
+                empty: "none"
+            )
+        }
+
+        switch name {
+        case "margin", "padding", "scroll-margin", "scroll-padding":
+            return quad(values(sides.map { "\(name)-\($0)" }))
+        case "inset":
+            return quad(values(sides))
+        case "border-width", "border-style", "border-color":
+            let part = name.dropFirst("border-".count)
+            return quad(values(sides.map { "border-\($0)-\(part)" }))
+        case "border-radius":
+            let radii = values(borderRadiusLonghands).map(splitWhitespace)
+            let x = quad(radii.map { $0.first ?? "0px" })
+            let y = quad(radii.map { $0.last ?? "0px" })
+            return x == y ? x : x + " / " + y
+        case "border":
+            let lines = sides.map { borderLine("border-" + $0) }
+            return lines.allSatisfy { $0 == lines[0] } ? lines[0] : ""
+        case "border-top", "border-right", "border-bottom", "border-left":
+            return borderLine(name)
+        case "outline":
+            return omitInitial(
+                ["outline-color", "outline-style", "outline-width"],
+                defaults: ["currentcolor", "none", "medium"],
+                empty: "none"
+            )
+        case "overflow":
+            return pair("overflow-x", "overflow-y")
+        case "overscroll-behavior":
+            return pair("overscroll-behavior-x", "overscroll-behavior-y")
+        case "gap", "grid-gap":
+            return pair("row-gap", "column-gap")
+        case "place-content":
+            return pair("align-content", "justify-content")
+        case "place-items":
+            return pair("align-items", "justify-items")
+        case "place-self":
+            return pair("align-self", "justify-self")
+        case "flex-flow", "-webkit-flex-flow":
+            return omitInitial(flexFlowLonghands, defaults: ["row", "nowrap"], empty: "row")
+        case "list-style":
+            return omitInitial(
+                listStyleLonghands,
+                defaults: ["outside", "none", "disc"],
+                empty: "disc"
+            )
+        case "text-decoration":
+            return omitInitial(
+                [
+                    "text-decoration-line", "text-decoration-thickness",
+                    "text-decoration-style", "text-decoration-color",
+                ],
+                defaults: ["none", "auto", "solid", "currentcolor"],
+                empty: "none"
+            )
+        case "white-space":
+            return serializedCSSWhiteSpace(
+                collapse: value("white-space-collapse"),
+                wrap: value("text-wrap-mode"),
+                trim: value("white-space-trim")
+            )
+        case "text-wrap":
+            return omitInitial(
+                ["text-wrap-mode", "text-wrap-style"],
+                defaults: ["wrap", "auto"],
+                empty: "wrap"
+            )
+        case "container":
+            let type = value("container-type")
+            return value("container-name") + (type == "normal" ? "" : " / " + type)
+        case "font-variant":
+            return CSSFontVariant.shorthand(value)
+        case "font-synthesis":
+            return CSSFontProperties.synthesisShorthand(value)
+        case "font":
+            let reset = (CSSFontVariant.longhands + CSSFontProperties.resetByFont).filter {
+                value($0) != CSSFontProperties.initialValue(of: $0)
+            }
+            guard reset.isEmpty || (reset == ["font-variant-caps"] && value(reset[0]) == "small-caps") else {
+                return ""
+            }
+            var parts: [String] = []
+            let style = value("font-style")
+            if style != "normal" { parts.append(style) }
+            let caps = value("font-variant-caps")
+            if caps == "small-caps" { parts.append(caps) }
+            let weight = value("font-weight")
+            if weight != "normal" { parts.append(weight) }
+            let width = value("font-width")
+            if width != "normal" {
+                if CSSFontWidth.keywords[width] != nil {
+                    parts.append(width)
+                } else if width.hasSuffix("%"),
+                    let keyword = CSSFontWidth.keywords.first(where: {
+                        CSSPropertyValue.serialize($0.value) + "%" == width
+                    })
+                {
+                    if keyword.key != "normal" { parts.append(keyword.key) }
+                } else {
+                    return ""
+                }
+            }
+            let size = value("font-size")
+            let lineHeight = value("line-height")
+            parts.append(lineHeight == "normal" ? size : "\(size) / \(lineHeight)")
+            parts.append(value("font-family"))
+            return parts.joined(separator: " ")
+        case "transition", "animation":
+            return MotionShorthand.serialize(shorthand: name, value: value)
+        case "background", "mask", "-webkit-mask":
+            let prefix = name == "background" ? "background" : "mask"
+            return serializeLayered(prefix, value: value)
+        case "grid-area", "grid-row", "grid-column":
+            let longhands = gridPlacementLonghands[name, default: []]
+            let lines = longhands.map(value)
+            for count in 1..<lines.count {
+                let text = lines.prefix(count).joined(separator: " / ")
+                if gridPlacementLines(name, text) == lines { return text }
+            }
+            return lines.joined(separator: " / ")
+        case "grid", "grid-template":
+            return serializedGridShorthand(name, values(gridShorthandLonghands[name, default: []]))
+        default:
+            return ""
+        }
+    }
+
+    private static func serializeLayered(_ name: String, value: (String) -> String) -> String {
+        func list(_ part: String) -> [String] {
+            CSSComponentScanner.splitTopLevel(value("\(name)-\(part)"), separator: ",", keepEmptyLast: true)
+                .map { $0.trimmingCSSWhitespace() }
+        }
+        let images = list("image")
+        let positions = list("position")
+        let sizes = list("size")
+        let repeats = list("repeat")
+        let origins = list("origin")
+        let clips = list("clip")
+        let attachments =
+            name == "background" ? list("attachment") : Array(repeating: "scroll", count: images.count)
+        let count = images.count
+        guard count > 0,
+            positions.count == count, sizes.count == count, repeats.count == count,
+            origins.count == count, clips.count == count, attachments.count == count
+        else { return "" }
+        let baseOrigin = name == "background" ? "padding-box" : "border-box"
+        return (0..<count).map { index in
+            var parts: [String] = []
+            if images[index] != "none" { parts.append(images[index]) }
+            let position = positions[index]
+            let size = sizes[index]
+            if size != "auto" {
+                parts.append(position + " / " + size)
+            } else if position != "0% 0%" {
+                parts.append(position)
+            }
+            if repeats[index] != "repeat" { parts.append(repeats[index]) }
+            if name == "background", attachments[index] != "scroll" { parts.append(attachments[index]) }
+            let origin = origins[index]
+            let clip = clips[index]
+            if origin != baseOrigin || clip != "border-box" {
+                parts.append(origin == clip ? origin : origin + " " + clip)
+            }
+            if name == "background", index == count - 1 {
+                let color = value("background-color")
+                if color != "transparent" { parts.append(color) }
+            }
+            return parts.isEmpty ? "none" : parts.joined(separator: " ")
+        }.joined(separator: ", ")
     }
 }
 

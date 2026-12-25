@@ -916,8 +916,26 @@ final class CSSParser {
     static func normalizedValue(_ value: String, for name: String, validateShorthand: Bool = true) -> String?
     {
         guard let normalized = CSSPropertyValue.normalized(value, for: name) else { return nil }
-        guard validateShorthand, validatedShorthands.contains(name),
-            !CSSPropertyValue.cssWideKeywords.contains(normalized)
+        guard validateShorthand else { return normalized }
+        if CSSStyleDeclaration.isExpandedShorthand(name) {
+            if CSSPropertyValue.cssWideKeywords.contains(normalized)
+                || containsSubstitutionFunction(normalized)
+            {
+                return normalized
+            }
+            guard
+                let expanded = CSSStyleDeclaration.expandShorthand(
+                    name: name,
+                    value: normalized,
+                    important: false
+                ),
+                !expanded.isEmpty
+            else { return nil }
+            let declaration = CSSStyleDeclaration(expanded)
+            let serialized = declaration.value(for: name)
+            return serialized.isEmpty ? normalized : serialized
+        }
+        guard validatedShorthands.contains(name), !CSSPropertyValue.cssWideKeywords.contains(normalized)
         else {
             return normalized
         }
