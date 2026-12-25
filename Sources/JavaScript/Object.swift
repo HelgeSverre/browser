@@ -2017,10 +2017,18 @@ extension JSObject {
 
     /// Makes a stored property non-configurable and, if `frozen`, a data property read-only.
     func restrictStored(_ key: JSPropertyKey, frozen: Bool) {
-        guard var property = storedProperty(key) else { return }
-        property.configurable = false
-        if frozen, case .data = property.slot { property.writable = false }
-        setStored(key, property)
+        func restrict(_ property: inout JSProperty) {
+            property.configurable = false
+            if frozen, case .data = property.slot { property.writable = false }
+        }
+        switch key {
+        case .string(let name):
+            guard storage.withValue(name, restrict) else { return }
+        case .symbol(let symbol):
+            guard let index = symbolStorage.index(forKey: symbol) else { return }
+            restrict(&symbolStorage.values[index])
+        }
+        baseShapeID &+= 1
     }
 
     func removeStored(_ key: JSPropertyKey) {
@@ -2040,8 +2048,8 @@ extension JSObject {
 
     /// The names, then the symbols, each in no particular order.
     var storedKeys: [JSPropertyKey] {
-        var keys: [JSPropertyKey] = []
-        forEachStored { key, _ in keys.append(key) }
+        var keys = storage.keys.map(JSPropertyKey.string)
+        if hasStoredSymbols { keys.append(contentsOf: symbolStorage.keys.map(JSPropertyKey.symbol)) }
         return keys
     }
 
