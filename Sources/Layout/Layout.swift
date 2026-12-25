@@ -2690,9 +2690,9 @@ final class Engine {
         } else if box.containment != .none {
             preferred = emptyWidth(of: box)
         } else if let control = box.select {
-            preferred = control.widestLabel
+            preferred = box.usesContentFieldSizing ? control.selectedLabelWidth : control.widestLabel
         } else if box.usesTextControl {
-            preferred = box.textControlWidth
+            preferred = box.usesContentFieldSizing ? box.textControlContentWidth() : box.textControlWidth
         } else if let size = box.nativeControlSize {
             preferred = size.width
         } else if let width = box.widthFromRatio(filling: 0, height: height) {
@@ -3135,7 +3135,8 @@ final class Engine {
         } else if let size = box.nativeControlSize {
             natural = size.height
         } else if box.usesTextControl {
-            natural = box.textControlHeight
+            natural =
+                box.usesContentFieldSizing ? box.textControlContentHeight(width: w) : box.textControlHeight
         } else if box.select != nil, box.node.isListBox {
             natural = box.layoutListBox(width: w)
         } else if box.isGrid {
