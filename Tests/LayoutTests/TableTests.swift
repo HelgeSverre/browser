@@ -1352,21 +1352,47 @@ struct TableTests {
 
     @Test("Collapsed row borders do not leak into adjacent visible rows in border-collapse mode")
     func suppressesCollapsedRowBorders() {
+        let lime = SIMD4<Float>(0, 1, 0, 1)
         let page = Rendering(
             """
             <table>
-              <tr><td><b></b></td></tr>
+              <tr><td style="border-bottom:6px solid lime;border-left:hidden"><b></b></td></tr>
               <tr style="visibility:collapse"><td style="border:6px solid red"><b></b></td></tr>
-              <tr><td><b></b></td></tr>
+              <tr><td style="border-top:2px solid blue;border-left:hidden"><b></b></td></tr>
             </table>
             """,
-            css: Self.collapse + "td { border:2px solid blue }"
+            css: Self.collapse + "table { border-left:8px solid red } td { border:2px solid blue }"
         )
-        #expect(page.frames("tr").map(\.height) == [12, 0, 12])
+        #expect(page.frames("tr").map(\.height) == [14, 0, 14])
+        // The stronger 6px lime border from row 0 must beat row 2's 2px blue border, and the
+        // collapsed row must not leak either its own red border or the table's hidden left border.
+        #expect(page.color(x: 10, y: 14) == lime)
+        // 20px content + 1px inner right border half + 1px outer right border half (0px left).
+        #expect(page.frames("table").map(\.width) == [22])
         let hasRed = page.result.displayList.commands.contains {
             if case .fill(_, Self.red, _) = $0 { true } else { false }
         }
         #expect(!hasRed)
+    }
+
+    @Test("A colspan cell starting in a collapsed middle column aligns with the next visible column")
+    func alignsColspanStartingInCollapsedColumn() throws {
+        let page = Rendering(
+            """
+            <table>
+              <col><col style="visibility:collapse"><col>
+              <tr><td><b></b></td><td colspan="2"><b></b></td></tr>
+              <tr><td><b></b></td><td><b></b></td><td><b></b></td></tr>
+            </table>
+            """,
+            css: "table { border-spacing:4px }"
+        )
+        let cells = page.frames("td")
+        try #require(cells.count == 5)
+        // col 0 is at x=4..24, 4px gap, col 2 is at x=28..48.
+        #expect(cells[1].width == 20)
+        #expect(cells[1].minX == cells[4].minX)
+        #expect(cells[1].minX == cells[0].maxX + 4)
     }
 
     @Test(

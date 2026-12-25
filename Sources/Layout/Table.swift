@@ -370,8 +370,11 @@ extension Engine {
         )
         let gridWidth = columns.isEmpty ? max(0, width - 2 * spacing.horizontal) : totalWidth
         let gridTop = top + spacing.vertical
-        state.borders?.columnLines = columnOrigins + [gridWidth]
-        state.borders?.rowLines = (rowOrigins + [totalHeight]).map { $0 + gridTop }
+        state.borders?.columnLines =
+            visibleColumns.indices.filter { !collapsedColumns[$0] }.map { columnOrigins[$0] } + [gridWidth]
+        state.borders?.rowLines =
+            (rowHeights.indices.filter { !collapsedRows[$0] }.map { rowOrigins[$0] } + [totalHeight])
+            .map { $0 + gridTop }
         TableGrid.place(grid.rows) { index in
             CGRect(
                 x: spacing.horizontal,
@@ -421,7 +424,11 @@ extension Engine {
                 layout(cell, width: width, forcedWidth: layoutWidth, forcedHeight: layoutHeight)
                 free = cell.flowOffsetY
             }
-            cell.frame.origin = CGPoint(x: columnOrigins[slot.column], y: 0)
+            let originColumn =
+                slot.columns.first { $0 >= collapsedColumns.count || !collapsedColumns[$0] } ?? slot.column
+            let originRow =
+                slot.rows.first { $0 >= collapsedRows.count || !collapsedRows[$0] } ?? slot.row
+            cell.frame.origin = CGPoint(x: columnOrigins[originColumn], y: 0)
             cell.frame.size = CGSize(width: cellWidth, height: height)
             switch cell["vertical-align"].asciiLowercased {
             case "top": cell.flowOffsetY = 0
@@ -430,8 +437,8 @@ extension Engine {
             default: cell.flowOffsetY = cellBaselines[index].map { rowBaselines[slot.row] - $0 } ?? 0
             }
             let origin = CGPoint(
-                x: spacing.horizontal + columnOrigins[slot.column],
-                y: gridTop + rowOrigins[slot.row]
+                x: spacing.horizontal + columnOrigins[originColumn],
+                y: gridTop + rowOrigins[originRow]
             )
             cell.tableBackgrounds.removeAll(keepingCapacity: true)
             if !isCollapsedCell {
