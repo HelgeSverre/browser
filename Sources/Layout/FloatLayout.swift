@@ -176,6 +176,39 @@ extension Engine {
             && height == nil
         var endsWithClearance = false
 
+        // HTML §15.5.8: the first in-flow <legend> child of a <fieldset> straddles its top border.
+        let renderedLegend =
+            box.node.namespace == .html && box.node.tag == "fieldset"
+            ? box.children.first {
+                $0.node.namespace == .html && $0.node.tag == "legend"
+                    && !$0.outOfFlow && floatSide(of: $0) == nil && $0.display != "none"
+            }
+            : nil
+        if let legend = renderedLegend {
+            layout(legend, width: width, height: nil, fitContentWidth: true)
+            let legendMargin = preparedMargin(of: legend, available: width)
+            let legendX = Self.blockHorizontalOffset(for: legend, textAlign: "", availableWidth: width)
+            let legendOuterHeight = legend.frame.height + legendMargin.vertical
+            let borderTopInset = max(0, (legendOuterHeight - box.border.top) / 2)
+            let legendBorderY =
+                legendOuterHeight >= box.border.top
+                ? legendMargin.top
+                : (box.border.top - legendOuterHeight) / 2 + legendMargin.top
+            legend.frame.origin = CGPoint(
+                x: legendX,
+                y: legendBorderY - (box.border.top + box.padding.top)
+            )
+            let notchMinX = box.border.left + box.padding.left + legendX
+            box.legendLayout = FieldsetLegendLayout(
+                borderTopInset: borderTopInset,
+                notchMinX: notchMinX,
+                notchMaxX: notchMinX + legend.frame.width,
+                borderTopWidth: box.border.top
+            )
+            y = max(0, legendOuterHeight - box.border.top)
+            hasInFlowBox = true
+        }
+
         func flushInlineRun() {
             guard !inlineRun.isEmpty else { return }
             let top = y + adjoining.value
@@ -228,6 +261,7 @@ extension Engine {
         }
 
         func visit(_ child: Box, inlineContext: InlineContext? = nil) {
+            if child === renderedLegend { return }
             if child.isOutsideMarker { return }
             if child.outOfFlow {
                 inlineRun.append(.outOfFlow(child, inlineContext))

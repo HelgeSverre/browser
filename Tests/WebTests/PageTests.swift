@@ -3864,6 +3864,45 @@ import Web
         )
         #expect(page.diagnostics.isEmpty)
     }
+
+    @Test func registeredCustomPropertiesComputeLengthsAnglesAndColorsInGetComputedStyle() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  @property --step { syntax: "<length>"; inherits: true; initial-value: 0px; }
+                  @property --root-step { syntax: "<length>"; inherits: true; initial-value: 0px; }
+                  @property --rot { syntax: "<angle>"; inherits: true; initial-value: 0deg; }
+                  @property --tint { syntax: "<color>"; inherits: true; initial-value: black; }
+                  html { font-size: 20px; }
+                  #parent { font-size: 10px; color: rgb(0, 128, 255); --step: 2em; --root-step: 2rem; --rot: 0.25turn; --tint: currentColor; }
+                  #child { font-size: 30px; color: rgb(255, 0, 0); }
+                </style>
+                <div id="parent"><div id="child"></div></div>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        let session = BrowserSession()
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 400, height: 300)))
+        let result = try await page.automationEvaluate(
+            expression: """
+                (() => {
+                  const cs = getComputedStyle(document.getElementById("child"));
+                  return [
+                    cs.getPropertyValue("--step"),
+                    cs.getPropertyValue("--root-step"),
+                    cs.getPropertyValue("--rot"),
+                    cs.getPropertyValue("--tint"),
+                  ].join("|");
+                })()
+                """,
+            awaitPromise: false,
+            returnByValue: true,
+            session: session,
+            timeout: .seconds(5)
+        )
+        #expect(result.result.value == .string("20px|40px|90deg|rgb(0, 128, 255)"))
+        #expect(page.diagnostics.isEmpty)
+    }
 }
 
 private final class ImageWidthProtocol: URLProtocol, @unchecked Sendable {

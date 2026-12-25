@@ -58,6 +58,17 @@ struct DeclarationTests {
         #expect(!StyleSheet.supports("color: env(, red)"))
     }
 
+    @Test func imageSetValidationInSupports() {
+        #expect(StyleSheet.supports(#"background-image: image-set("a.png" 1x, url(b.png) 2x)"#))
+        #expect(
+            StyleSheet.supports(#"background-image: -webkit-image-set("a.png" type("image/png") 96dpi)"#)
+        )
+        #expect(StyleSheet.supports("background-image: image-set(linear-gradient(red, blue) 1x)"))
+        #expect(!StyleSheet.supports("background-image: image-set()"))
+        #expect(!StyleSheet.supports(#"background-image: image-set("a.png" -2x)"#))
+        #expect(!StyleSheet.supports(#"background-image: image-set("a.png" 1x,)"#))
+    }
+
     @Test func colorMixRespectsFallbacksAndCustomProperties() {
         let sheet = StyleSheet(
             """
@@ -727,6 +738,65 @@ struct DeclarationTests {
         }
     }
 
+    @Test("Gradient color interpolation spaces validate and interpolate rectangular and polar colors")
+    func gradientColorInterpolationSpaces() throws {
+        for valid in [
+            "linear-gradient(in oklch, red, blue)",
+            "linear-gradient(in hsl longer hue, red, blue)",
+            "linear-gradient(to right in hsl shorter hue, red, blue)",
+            "linear-gradient(in oklab to right, red, blue)",
+            "radial-gradient(in display-p3, red, blue)",
+            "radial-gradient(circle at center in oklch, red, blue)",
+            "repeating-linear-gradient(in lch increasing hue, red, blue)",
+            "repeating-radial-gradient(in xyz-d65, red, blue)",
+        ] {
+            #expect(StyleSheet.propertyValue(valid, for: "background-image") != nil, "\(valid)")
+        }
+
+        for invalid in [
+            "linear-gradient(in bogus, red, blue)",
+            "linear-gradient(in srgb longer hue, red, blue)",
+            "linear-gradient(in oklab increasing hue, red, blue)",
+            "linear-gradient(in hsl sideways hue, red, blue)",
+            "linear-gradient(in, red, blue)",
+            "linear-gradient(in srgb in oklch, red, blue)",
+            "radial-gradient(in display-p3 shorter hue, red, blue)",
+        ] {
+            #expect(StyleSheet.propertyValue(invalid, for: "background-image") == nil, "\(invalid)")
+        }
+
+        let red = SIMD4<Float>(1, 0, 0, 1)
+        let blue = SIMD4<Float>(0, 0, 1, 1)
+        let shorterMid = ColorMixSpace.hsl(.shorter)
+            .interpolateGradientStop(red, missingFirst: 0, blue, missingSecond: 0, t: 0.5)
+        let longerMid = ColorMixSpace.hsl(.longer)
+            .interpolateGradientStop(red, missingFirst: 0, blue, missingSecond: 0, t: 0.5)
+        // Shorter 0->240 goes through 300 (magenta); longer goes through 120 (green).
+        #expect(shorterMid.x > 0.9 && shorterMid.y < 0.05 && shorterMid.z > 0.9)
+        #expect(longerMid.x < 0.05 && longerMid.y > 0.9 && longerMid.z < 0.05)
+
+        // Powerless hue on transparent stop must not poison interpolation with NaN.
+        let transparentMid = ColorMixSpace.oklch(.shorter)
+            .interpolateGradientStop(.zero, missingFirst: 0, red, missingSecond: 0, t: 0.5)
+        #expect(transparentMid.x.isFinite && transparentMid.y.isFinite && transparentMid.z.isFinite)
+        #expect(abs(transparentMid.w - 0.5) < 0.01)
+    }
+
+    @Test("Legacy -webkit- prefixed gradient functions validate in background-image")
+    func legacyWebKitGradientSyntax() {
+        for valid in [
+            "-webkit-linear-gradient(top, red, blue)",
+            "-webkit-linear-gradient(0deg, red, blue)",
+            "-webkit-repeating-linear-gradient(left, red 0, blue 20px)",
+            "-webkit-radial-gradient(center, circle contain, red, blue)",
+            "-webkit-repeating-radial-gradient(10px 20px, cover, red 0, blue 20px)",
+            "-webkit-gradient(linear, left top, right bottom, from(red), color-stop(0.5, green), to(blue))",
+            "-webkit-gradient(radial, 20 20, 0, 20 20, 40, from(red), to(blue))",
+        ] {
+            #expect(StyleSheet.propertyValue(valid, for: "background-image") != nil, "\(valid)")
+        }
+    }
+
     @Test("container shorthand expands container-name and container-type and validates values")
     func containerShorthandExpansion() {
         let sheet = StyleSheet(
@@ -1304,5 +1374,21 @@ struct DeclarationTests {
         #expect(overrideStyle["image-orientation"] == "from-image")
         let invalidStyle = sheet.style(for: Node(tag: "img", attributes: ["class": "invalid"]))
         #expect(invalidStyle["image-orientation"] == nil)
+    }
+
+    @Test func fieldSizingValidatesAndDefaultsToFixed() {
+        #expect(StyleSheet.propertyValue("fixed", for: "field-sizing") == "fixed")
+        #expect(StyleSheet.propertyValue("content", for: "field-sizing") == "content")
+        #expect(StyleSheet.propertyValue("CONTENT", for: "field-sizing") == "content")
+        #expect(StyleSheet.propertyValue("auto", for: "field-sizing") == nil)
+        #expect(StyleSheet.supports("field-sizing: content"))
+        #expect(!StyleSheet.supports("field-sizing: auto"))
+        let resolved = CSSResolvedStyle(
+            style: [:],
+            viewport: CGSize(width: 320, height: 240),
+            rootFontSize: { 16 },
+            box: nil
+        )
+        #expect(resolved.value(for: "field-sizing") == "fixed")
     }
 }

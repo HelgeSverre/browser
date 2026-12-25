@@ -159,6 +159,8 @@ enum CSSPropertyValue {
                 prefixLength = 3
             } else if lower.hasPrefix("image-set(") {
                 prefixLength = 9
+            } else if lower.hasPrefix("-webkit-image-set(") {
+                prefixLength = 17
             } else {
                 return nil
             }
@@ -297,6 +299,8 @@ enum CSSPropertyValue {
             return keyword(input, in: ["auto", "balance", "balance-all"])
         case "column-span":
             return keyword(input, in: ["none", "all"])
+        case "field-sizing":
+            return keyword(input, in: ["fixed", "content"])
         case "break-inside":
             return keyword(input, in: ["auto", "avoid", "avoid-page", "avoid-column"])
         case "break-before", "break-after":

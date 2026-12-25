@@ -33,7 +33,8 @@ extension Box {
                 row.lines.append(.fill(marker, row.color, radii: .zero))
             }
         }
-        return height * Double(node.listBoxSize)
+        let count = usesContentFieldSizing ? max(1, children.count) : node.listBoxSize
+        return height * Double(count)
     }
 }
 

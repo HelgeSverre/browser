@@ -364,11 +364,17 @@ public final class Page {
                     hiddenStyleRoots.contains(ObjectIdentifier($0))
                 }
             }
+            let root = node.flatTreeElementAncestors.last.map { computedStyle(for: $0) }
+            let rootPx =
+                root?["font-size"].flatMap {
+                    if case .length(let px)? = CSSLength.absoluteValue($0) { px } else { nil }
+                } ?? 16
             inherited = sheet.style(
                 for: sheet.match(node, pseudoElement: pseudoElement),
-                inheriting: pseudoElement == "marker" ? styleInheritedByMarker(from: origin) : origin
+                inheriting: pseudoElement == "marker" ? styleInheritedByMarker(from: origin) : origin,
+                containers: [],
+                rootFontSize: rootPx
             )
-            let root = node.flatTreeElementAncestors.last.map { computedStyle(for: $0) }
             absolutizeInheritedLengths(
                 in: &inherited,
                 parentFontSize: origin["font-size"],
@@ -400,7 +406,16 @@ public final class Page {
                     inherited = cached
                 } else {
                     let parentFontSize = inherited["font-size"]
-                    inherited = sheet.style(for: ancestor, inheriting: inherited)
+                    let rootPx =
+                        rootFontSize.flatMap {
+                            if case .length(let px)? = CSSLength.absoluteValue($0) { px } else { nil }
+                        } ?? 16
+                    inherited = sheet.style(
+                        for: ancestor,
+                        inheriting: inherited,
+                        containers: [],
+                        rootFontSize: rootPx
+                    )
                     absolutizeInheritedLengths(
                         in: &inherited,
                         parentFontSize: parentFontSize,
@@ -3946,13 +3961,16 @@ public final class Page {
     static func rebaseStyleSheet(_ css: String, at base: URL) -> String {
         var result = ""
         var cursor = css.startIndex
-        for reference in cssResourceURLs(in: css) {
+        for reference in cssImageResourceURLs(in: css) {
             // An import keeps the URL that CSSOM exposes. Its loader knows the base.
             guard !reference.isImport, let target = Resources.resolve(reference.value, relativeTo: base),
                 target.absoluteString != reference.value
             else { continue }
             result += css[cursor..<reference.range.lowerBound]
-            result += "url(\"\(target.absoluteString)\")"
+            result +=
+                reference.isQuotedBareString
+                ? serializedCSSString(target.absoluteString)
+                : "url(\"\(target.absoluteString)\")"
             cursor = reference.range.upperBound
         }
         if cursor == css.startIndex { return css }

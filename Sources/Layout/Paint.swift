@@ -1547,6 +1547,20 @@ private final class PaintPass {
         insideBorders: Bool = false,
         fixedArea: CGRect? = nil
     ) {
+        let legendLayout = box.legendLayout
+        let topInset = legendLayout?.borderTopInset ?? 0
+        let local =
+            topInset > 0
+            ? CGRect(
+                x: local.minX,
+                y: local.minY + topInset,
+                width: local.width,
+                height: max(0, local.height - topInset)
+            )
+            : local
+        let bounds = topInset > 0 ? space.snapped(local) : bounds
+        let radii = topInset > 0 ? box.cornerRadii(in: local.size) : radii
+
         let shadows = box.shadows(in: bounds, radii: radii)
         for var shadow in shadows where !shadow.inset {
             let margin = shadow.blur * 1.5
@@ -1602,13 +1616,33 @@ private final class PaintPass {
             result.displayList.commands.append(.shadow(shadow))
         }
         if box.collapsedBorder == nil {
-            box.paintBorder(
-                in: bounds,
-                radii: radii,
-                viewport: viewport,
-                scale: scale,
-                commands: &result.displayList.commands
-            )
+            if let legendLayout, legendLayout.borderTopWidth > 0,
+                legendLayout.notchMaxX > legendLayout.notchMinX
+            {
+                let notch = CGRect(
+                    x: bounds.minX + legendLayout.notchMinX,
+                    y: bounds.minY - 1,
+                    width: legendLayout.notchMaxX - legendLayout.notchMinX,
+                    height: legendLayout.borderTopWidth + 1
+                )
+                result.displayList.commands.append(.clipOut(notch, radii: .zero))
+                box.paintBorder(
+                    in: bounds,
+                    radii: radii,
+                    viewport: viewport,
+                    scale: scale,
+                    commands: &result.displayList.commands
+                )
+                result.displayList.commands.append(.restore)
+            } else {
+                box.paintBorder(
+                    in: bounds,
+                    radii: radii,
+                    viewport: viewport,
+                    scale: scale,
+                    commands: &result.displayList.commands
+                )
+            }
         }
         if !box.columnRules.isEmpty {
             box.paintColumnRules(

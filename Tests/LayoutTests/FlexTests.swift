@@ -1079,4 +1079,49 @@ struct FlexTests {
         }
         return nil
     }
+
+    @Test("row flex supports separate first-baseline and last-baseline groups and column falls back to end")
+    func flexLastBaselineAlignment() throws {
+        let document = HTMLParser.parse(
+            """
+            <!DOCTYPE html><body>
+              <div id="row">
+                <div id="f1">FirstA</div>
+                <div id="f2">FirstB</div>
+                <div id="l1">Top<br>LastA</div>
+                <div id="l2">LastB</div>
+              </div>
+              <div id="col"><div id="c1">ColEnd</div></div>
+            </body>
+            """
+        )
+        let css = """
+            body { margin: 0; font: 16px/20px Times; }
+            #row { display: flex; height: 100px; }
+            #f1 { align-self: first baseline; font-size: 14px; padding-top: 12px; }
+            #f2 { align-self: first baseline; font-size: 26px; }
+            #l1 { align-self: last baseline; }
+            #l2 { align-self: last baseline; padding-bottom: 18px; }
+            #col { display: flex; flex-direction: column; width: 200px; align-items: last baseline; }
+            #c1 { width: 60px; height: 20px; }
+            """
+        let result = LayoutEngine.render(document, css: css, viewport: CGSize(width: 400, height: 300))
+        func frame(_ id: String) throws -> CGRect {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            return try #require(result.frames[ObjectIdentifier(node)])
+        }
+
+        let firstA = try #require(textOrigin("FirstA", in: result))
+        let firstB = try #require(textOrigin("FirstB", in: result))
+        #expect(abs(firstA - firstB) < 0.5)
+
+        let lastA = try #require(textOrigin("LastA", in: result))
+        let lastB = try #require(textOrigin("LastB", in: result))
+        #expect(abs(lastA - lastB) < 0.5)
+        // Last-baseline group is anchored to the cross-end edge (y = 100).
+        #expect(abs((try frame("l2")).maxY - 100) < 0.5)
+
+        // Column flex falls back `last baseline` to `end`.
+        #expect(try frame("c1").maxX == 200)
+    }
 }
