@@ -64,7 +64,7 @@ public struct DisplayList: Sendable {
                     guard color.w > 0, text.contains(where: { !$0.isWhitespace }) else { continue }
                     result.isEmpty = false
                     result.contentCount += 1
-                case .image(_, let rect, _), .tile(_, let rect, _):
+                case .image(_, let rect, _), .tile(_, let rect, _, _):
                     guard !rect.isEmpty else { continue }
                     result.isEmpty = false
                     result.contentCount += 1
@@ -791,7 +791,7 @@ public enum DrawCommand: Sendable {
     case shadow(BoxShadow)
     case text(String, CTFont, Color, origin: CGPoint, spacing: TextSpacing)
     case image(CGImage, CGRect, sampling: BitmapSampling = .auto)
-    case tile(CGImage, CGRect, pattern: TilePattern)
+    case tile(CGImage, CGRect, pattern: TilePattern, sampling: BitmapSampling = .auto)
     case gradient(Gradient, CGRect)
     case clip(CGRect, radii: CornerRadii)
     case clipOut(CGRect, radii: CornerRadii)
@@ -854,7 +854,7 @@ extension DrawCommand {
     private var paintBounds: CGRect? {
         switch self {
         case .fill(let rect, _, _), .stroke(let rect, _, _, _), .image(_, let rect, _),
-            .tile(_, let rect, _), .gradient(_, let rect):
+            .tile(_, let rect, _, _), .gradient(_, let rect):
             return rect
         case .shadow(let shadow):
             if shadow.inset { return shadow.box }
@@ -907,10 +907,10 @@ extension DrawCommand {
             shadow.box = move(shadow.box)
             return .shadow(shadow)
         case .image(let image, let rect, let sampling): return .image(image, move(rect), sampling: sampling)
-        case .tile(let image, let rect, let pattern):
+        case .tile(let image, let rect, let pattern, let sampling):
             var target = move(rect)
             if let scale { target.origin.y = target.origin.y.snapped(to: scale) }
-            return .tile(image, target, pattern: pattern)
+            return .tile(image, target, pattern: pattern, sampling: sampling)
         case .gradient(let gradient, let rect): return .gradient(gradient, move(rect))
         case .text(let text, let font, let color, let origin, let spacing):
             return .text(

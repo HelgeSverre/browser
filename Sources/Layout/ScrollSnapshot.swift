@@ -171,7 +171,7 @@ package struct ScrollSnapshot: Sendable {
     private static func verticalRange(of command: DrawCommand) -> (minY: CGFloat, maxY: CGFloat)? {
         switch command {
         case .fill(let rect, _, _), .stroke(let rect, _, _, _), .image(_, let rect, _),
-            .tile(_, let rect, _), .gradient(_, let rect):
+            .tile(_, let rect, _, _), .gradient(_, let rect):
             guard !rect.isNull, !rect.minY.isNaN, !rect.maxY.isNaN else { return nil }
             return (rect.minY, rect.maxY)
         case .shadow(let shadow):

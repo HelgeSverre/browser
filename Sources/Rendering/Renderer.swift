@@ -249,12 +249,17 @@ final class SoftwarePass {
                 text.draw(in: context)
                 contextDirty = true
 
-            case .tile(let image, let rect, let pattern):
+            case .tile(let image, let rect, let pattern, let sampling):
                 guard pattern.isValid else { continue }
                 let size = CGSize(width: pattern.size.width * scale, height: pattern.size.height * scale)
-                let sampled = try images.resource(for: image, size: size) { try $0?.makeImage() ?? image }
+                let plan = ImageSampling.plan(for: image, to: size, sampling: sampling)
+                let sampled = try images.resource(for: image, preparation: plan.preparation) {
+                    try $0?.makeImage() ?? image
+                }
                 if pattern.step == pattern.size, size.width.rounded() == size.width,
-                    size.height.rounded() == size.height
+                    size.height.rounded() == size.height,
+                    CGFloat(sampled.width) == size.width,
+                    CGFloat(sampled.height) == size.height
                 {
                     withFlippedRect(rect, clip: rect, in: context) {
                         context.interpolationQuality = .none
@@ -264,16 +269,22 @@ final class SoftwarePass {
                     let raster = try ImageSampling.raster(of: sampled)
                     try raster.pixels.withUnsafeBytes { bytes in
                         let pixels = bytes.bindMemory(to: SIMD4<UInt8>.self)
+                        let useNearest = plan.filter == .nearest
                         try paintPattern(pattern, rect: rect, in: context) { point in
-                            let x = min(
-                                raster.width - 1,
-                                Int(point.x / pattern.size.width * Double(raster.width))
+                            let u = point.x / pattern.size.width
+                            let v = point.y / pattern.size.height
+                            if useNearest {
+                                let x = min(raster.width - 1, Int(u * Double(raster.width)))
+                                let y = min(raster.height - 1, Int(v * Double(raster.height)))
+                                return Color(pixels[y * raster.width + x]) / 255
+                            }
+                            return sampleBilinear(
+                                pixels: pixels,
+                                width: raster.width,
+                                height: raster.height,
+                                u: u,
+                                v: v
                             )
-                            let y = min(
-                                raster.height - 1,
-                                Int(point.y / pattern.size.height * Double(raster.height))
-                            )
-                            return Color(pixels[y * raster.width + x]) / 255
                         }
                     }
                 }
@@ -925,6 +936,10 @@ public final class MetalRenderer {
         float4 layerColor(float2 local, constant DrawUniforms& uniforms,
                           const device float4* stops, texture2d<float> source) {
             if (uniforms.kind == \(RenderKind.tile.rawValue)) {
+                constexpr sampler linear(coord::normalized, address::clamp_to_edge, filter::linear);
+                return source.sample(linear, local / uniforms.color.xy);
+            }
+            if (uniforms.kind == \(RenderKind.nearestTile.rawValue)) {
                 constexpr sampler nearest(coord::normalized, address::clamp_to_edge, filter::nearest);
                 return source.sample(nearest, local / uniforms.color.xy);
             }
@@ -990,6 +1005,7 @@ public final class MetalRenderer {
             constexpr int kindImageTexture = \(RenderKind.imageTexture.rawValue);
             constexpr int kindGradient = \(RenderKind.gradient.rawValue);
             constexpr int kindTile = \(RenderKind.tile.rawValue);
+            constexpr int kindNearestTile = \(RenderKind.nearestTile.rawValue);
 
             float2 point = input.position.xy + uniforms.canvas.zw;
             float coverage = clipCoverage(point, uniforms, clips);
@@ -1015,8 +1031,8 @@ public final class MetalRenderer {
             }
             constexpr sampler linearSampler(coord::normalized, address::clamp_to_edge, filter::linear);
             constexpr sampler nearestSampler(coord::normalized, address::clamp_to_edge, filter::nearest);
-            if (kind == kindGradient || kind == kindTile) {
-                float4 pattern = kind == kindTile ? uniforms.color : parameters[0];
+            if (kind == kindGradient || kind == kindTile || kind == kindNearestTile) {
+                float4 pattern = (kind == kindTile || kind == kindNearestTile) ? uniforms.color : parameters[0];
                 float2 local = point - uniforms.rect.xy;
                 return patternColor(local, pattern, uniforms, parameters, source) * coverage;
             }
@@ -1403,6 +1419,7 @@ enum RenderKind: Int32 {
     case layerGlyphMask = 10
     case isolatedGlyphMask = 11
     case alphaMaskText = 12
+    case nearestTile = 13
 }
 
 func pixelRect(_ rect: CGRect, scale: Double) -> CGRect {
@@ -1500,6 +1517,33 @@ extension Float {
     fileprivate func clamped(to range: ClosedRange<Float>) -> Float {
         min(max(self, range.lowerBound), range.upperBound)
     }
+}
+
+private func sampleBilinear(
+    pixels: UnsafeBufferPointer<SIMD4<UInt8>>,
+    width: Int,
+    height: Int,
+    u: Double,
+    v: Double
+) -> Color {
+    let fx = u * Double(width) - 0.5
+    let fy = v * Double(height) - 0.5
+    let x0 = Int(floor(fx))
+    let y0 = Int(floor(fy))
+    let tx = Float(fx - Double(x0))
+    let ty = Float(fy - Double(y0))
+    func load(_ x: Int, _ y: Int) -> Color {
+        let cx = min(max(x, 0), width - 1)
+        let cy = min(max(y, 0), height - 1)
+        return Color(pixels[cy * width + cx]) / 255
+    }
+    let c00 = load(x0, y0)
+    let c10 = load(x0 + 1, y0)
+    let c01 = load(x0, y0 + 1)
+    let c11 = load(x0 + 1, y0 + 1)
+    let top = c00 + (c10 - c00) * tx
+    let bottom = c01 + (c11 - c01) * tx
+    return top + (bottom - top) * ty
 }
 
 /// Evaluate just the visible raster, independent of how many tiles fit into it.
