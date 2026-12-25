@@ -114,7 +114,7 @@ file_test_filters() {
                     hashes = 0
                 }
             }
-            if (c3 == "\"\"\"") {
+            if (c3 == "\"\"\"" && substr(line, i + 3) ~ /^[ \t\r]*$/) {
                 multiline_hashes = hashes
                 multiline_close = "\"\"\""
                 for (k = 0; k < hashes; k++) multiline_close = multiline_close "#"
