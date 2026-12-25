@@ -10,13 +10,20 @@ extension JSInterpreter {
         let state = executionState
         let registers = UnsafeMutableRawPointer(frame.pointee.registers)
         let constants: UnsafeRawPointer
+        let readCaches: UnsafeMutableRawPointer
+        let writeCaches: UnsafeMutableRawPointer
         var pc: UnsafePointer<Int32>
         let entrySteps: Int
         // Whoever pushed the frame keeps the code.
-        (constants, pc, entrySteps) = frame.pointee.code._withUnsafeGuaranteedRef { code in
-            let code = unsafeDowncast(code, to: JSBytecode.self)
-            return (UnsafeRawPointer(code.constants), UnsafePointer(code.words), code.entrySteps)
-        }
+        (constants, readCaches, writeCaches, pc, entrySteps) =
+            frame.pointee.code._withUnsafeGuaranteedRef { code in
+                let code = unsafeDowncast(code, to: JSBytecode.self)
+                return (
+                    UnsafeRawPointer(code.constants), UnsafeMutableRawPointer(code.readCaches.start),
+                    UnsafeMutableRawPointer(code.writeCaches.start), UnsafePointer(code.words),
+                    code.entrySteps
+                )
+            }
         let remaining = state.pointee.stepsRemaining
         if remaining & 63 >= entrySteps {
             state.pointee.stepsRemaining = remaining &- entrySteps
@@ -275,6 +282,106 @@ extension JSInterpreter {
                 }
                 pc += Int(pc[1])
 
+            // MARK: Members
+            case .getNamed:
+                let object = pc.register(2, registers)
+                let cache = pc.readCache(4, readCaches)
+                if object.isObject, object.shapeID == cache.pointee.ownShape {
+                    assert(ownPropertyIsCurrent(object, name: 3, cache.pointee.ownSlot, frame, pc))
+                    let source = object.cachedStorage(at: cache.pointee.ownSlot)
+                    try pc.register(1, registers).copy(UnsafePointer(source))
+                } else {
+                    try getNamed(frame, pc)
+                }
+                pc += 5
+            case .getLength:
+                let object = pc.register(2, registers)
+                if object.isObject, let length = object.arrayLength {
+                    try pc.register(1, registers).storeNumber(Double(length))
+                } else {
+                    try getLength(frame, pc)
+                }
+                pc += 5
+            case .setNamed:
+                let object = pc.register(1, registers)
+                let cache = pc.writeCache(4, writeCaches)
+                if object.isObject, object.shapeID == cache.pointee.ownShape {
+                    assert(ownPropertyIsCurrent(object, name: 2, cache.pointee.ownSlot, frame, pc))
+                    let target = object.cachedStorage(at: cache.pointee.ownSlot)
+                    if target.isPlain, pc.register(3, registers).isPlain {
+                        target.words.pointee = pc.register(3, registers).words.pointee
+                    } else {
+                        try setNamed(frame, pc)
+                    }
+                } else {
+                    try setNamed(frame, pc)
+                }
+                pc += 5
+            case .getElement:
+                let object = pc.register(2, registers)
+                let key = pc.register(3, registers)
+                if object.isObject, key.isNumber, let element = object.arrayElement(at: key.number) {
+                    try pc.register(1, registers).copy(element)
+                } else {
+                    try getElement(frame, pc)
+                }
+                pc += 4
+            case .setElement:
+                let object = pc.register(1, registers)
+                let key = pc.register(2, registers)
+                if object.isObject, key.isNumber,
+                    try object.storeArrayElement(at: key.number, UnsafePointer(pc.register(3, registers)))
+                {
+                    pc += 4
+                } else {
+                    try setElement(frame, pc)
+                    pc += 4
+                }
+            case .getPrivate, .setPrivate:
+                try accessPrivate(frame, pc)
+                pc += 4
+            case .deleteMember:
+                try deleteMember(frame, pc)
+                pc += 4
+            case .toPropertyKey:
+                try convertPropertyKey(frame, pc)
+                pc += 4
+
+            // MARK: Literals
+            case .newArray:
+                try newArray(frame, pc)
+                pc += 4
+            case .appendElements:
+                try appendElements(frame, pc)
+                pc += 4
+            case .appendSpread:
+                try appendSpread(frame, pc)
+                pc += 3
+            case .appendHoles:
+                try appendHoles(frame, pc)
+                pc += 3
+            case .newObject:
+                try newObject(frame, pc)
+                pc += 3
+            case .newObjectFromPlan:
+                try newObjectFromPlan(frame, pc)
+                pc += 5
+            case .defineProperty:
+                try defineProperty(frame, pc)
+                pc += 4
+            case .defineComputedProperty:
+                try defineProperty(frame, pc)
+                pc += 5
+            case .newFunction:
+                try newFunction(frame, pc)
+                pc += 3
+            case .newRegExp:
+                try newRegExp(frame, pc)
+                pc += 3
+            case .appendSubstitution:
+                try appendSubstitution(frame, pc)
+                pc += 4
+
             // MARK: Completion
             case .return: return try pc.register(1, registers).take()
             case .throw: try throwValue(frame, pc)
@@ -359,6 +466,16 @@ extension UnsafePointer<Int32> {
     @_transparent
     func constant(_ index: Int, _ constants: UnsafeRawPointer) -> UnsafePointer<JSValue> {
         (constants + Int(self[index])).assumingMemoryBound(to: JSValue.self)
+    }
+
+    @_transparent
+    func readCache(_ index: Int, _ caches: UnsafeMutableRawPointer) -> UnsafeMutablePointer<JSReadCache> {
+        (caches + Int(self[index])).assumingMemoryBound(to: JSReadCache.self)
+    }
+
+    @_transparent
+    func writeCache(_ index: Int, _ caches: UnsafeMutableRawPointer) -> UnsafeMutablePointer<JSWriteCache> {
+        (caches + Int(self[index])).assumingMemoryBound(to: JSWriteCache.self)
     }
 }
 
@@ -485,6 +602,57 @@ extension UnsafeMutablePointer<JSValue> {
     @inline(never)
     private func isStrictlyEqualValue(_ other: UnsafePointer<JSValue>) throws -> Bool {
         JSInterpreter.isStrictlyEqual(pointee, other.pointee)
+    }
+
+    // MARK: Objects
+
+    /// If this is false, the function for the other cases still has to look at the value.
+    @_transparent
+    fileprivate var isObject: Bool { words.pointee.tag == JSValueWords.objectTag }
+
+    /// The value, which is known to be an object, without a reference of its own.
+    @_transparent
+    fileprivate var knownObject: Unmanaged<JSObject> {
+        let address = UnsafeRawPointer(bitPattern: UInt(words.pointee.payload.bitPattern))
+        return .fromOpaque(address.unsafelyUnwrapped)
+    }
+
+    // What follows is for values that are known to be objects.
+
+    @_transparent
+    fileprivate var shapeID: UInt32 { knownObject._withUnsafeGuaranteedRef { $0.shapeID } }
+
+    @_transparent
+    fileprivate func cachedStorage(at slot: UInt32) -> UnsafeMutablePointer<JSValue> {
+        knownObject._withUnsafeGuaranteedRef { $0.cachedStorage(at: slot) }
+    }
+
+    /// Nil if the object is no array.
+    @_transparent
+    fileprivate var arrayLength: Int? {
+        knownObject._withUnsafeGuaranteedRef { $0.kind == .array ? $0.arrayLength : nil }
+    }
+
+    /// The storage of an element of a dense array, or nil.
+    @inline(never)
+    fileprivate func arrayElement(at number: Double) -> UnsafePointer<JSValue>? {
+        knownObject._withUnsafeGuaranteedRef { object in
+            let index = Int(JSNumber.toInt32(number))
+            guard object.kind == .array, Double(index) == number, index >= 0, index < object.elements.count
+            else { return nil }
+            return object.elements.storage(at: index)
+        }
+    }
+
+    /// Replaces an element of a dense array. Returns false if there is no such element. It does not
+    /// throw, as for the functions above.
+    @inline(never)
+    fileprivate func storeArrayElement(at number: Double, _ value: UnsafePointer<JSValue>) throws -> Bool {
+        knownObject._withUnsafeGuaranteedRef { object in
+            let index = Int(JSNumber.toInt32(number))
+            guard object.kind == .array, Double(index) == number, index >= 0 else { return false }
+            return object.replaceElement(at: index, with: value.pointee)
+        }
     }
 
     /// Moves the value out and leaves `undefined` in the register.

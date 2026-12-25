@@ -37,12 +37,22 @@ struct JSBytecodeCompiler {
         let isScratch: Bool
     }
 
+    /// A property whose object and key are in registers.
+    private enum Reference {
+        case named(object: Int, JSString, PackedASCII?)
+        case element(object: Int, key: Int)
+        case privateName(object: Int, String)
+    }
+
     private let node: JSFunctionNode
     private let names: JSFunctionNames
     private let stackLimit: NativeStackLimit
     private var assembler = JSBytecodeAssembler()
     private var scopes: [[JSString: Name]] = []
     private var targets: [Target] = []
+    /// Where the optional chains around the current expression go on without a value, the innermost one
+    /// last.
+    private var chainExits: [JSBytecodeAssembler.Label] = []
     /// The registers up to here belong to names, and those above to temporaries.
     private var nameLimit = 0
     private var nextRegister = 0
@@ -332,6 +342,10 @@ struct JSBytecodeCompiler {
             return try assign(value, operation, to: identifier.name)
         case .update(.identifier(let identifier), let delta, true):
             return try update(identifier.name, by: delta)
+        case .assignment(let target, let operation, let value):
+            return try assign(value, operation, to: target, scratch: scratch)
+        case .update(let target, let delta, true):
+            return try update(target, by: delta, scratch: scratch)
         default: break
         }
         let destination = if let scratch, scratch.isScratch { scratch } else { temporary() }
@@ -339,14 +353,15 @@ struct JSBytecodeCompiler {
         return destination.register
     }
 
-    /// The same for an operand that is used after `sibling` has run, which can assign the name.
+    /// The same for an operand that is used after `siblings` have run, which can assign the name.
     private mutating func operand(
         _ expression: JSExpression,
-        before sibling: JSExpression,
+        before siblings: JSExpression...,
         scratch: Destination? = nil
     ) throws -> Int {
-        let register = try operand(expression, scratch: scratch)
-        return try preserved(register, from: sibling, scratch: scratch)
+        var register = try operand(expression, scratch: scratch)
+        for sibling in siblings { register = try preserved(register, from: sibling, scratch: scratch) }
+        return register
     }
 
     /// `register`, or a copy of it if the expression can assign the name that lives there.
@@ -366,8 +381,20 @@ struct JSBytecodeCompiler {
         var rest = [expression]
         while let expression = rest.popLast() {
             switch expression {
-            case .literal, .identifier, .this: break
-            case .unary(_, let operand): rest.append(operand)
+            // No closure can reach the names, so the code of other functions does not matter.
+            case .literal, .identifier, .this, .function, .regExp: break
+            case .unary(_, let operand), .spread(let operand), .optionalChain(let operand),
+                .privateMember(let operand, _), .optionalPrivateMember(let operand, _):
+                rest.append(operand)
+            case .member(let object, let key, _), .optionalMember(let object, let key):
+                rest += [object, key]
+            case .array(let elements): rest += elements.compactMap(\.self)
+            case .object(let properties):
+                for property in properties {
+                    if case .computed(let key) = property.key { rest.append(key) }
+                    rest.append(property.value)
+                }
+            case .template(_, let substitutions): rest += substitutions
             case .binary(let left, _, let right): rest += [left, right]
             case .conditional(let condition, let consequent, let alternative):
                 rest += [condition, consequent, alternative]
@@ -377,6 +404,8 @@ struct JSBytecodeCompiler {
                 rest.append(value)
             case .update(.identifier(let identifier), _, _):
                 if (try? resolve(identifier).register) == register { return true }
+            case .assignment(let target, _, let value): rest += [target, value]
+            case .update(let target, _, _): rest.append(target)
             default: return true
             }
         }
@@ -396,10 +425,11 @@ struct JSBytecodeCompiler {
                 return
             }
             move(name.register, into: result.register)
-        case .this, .assignment(.identifier, _, _), .update(.identifier, _, true):
-            move(try operand(expression), into: result.register)
+        case .this, .assignment, .update(_, _, true):
+            move(try operand(expression, scratch: result), into: result.register)
         case .update(.identifier(let identifier), let delta, _):
             try postUpdate(identifier.name, by: delta, into: result.register)
+        case .update(let target, let delta, _): try postUpdate(target, by: delta, into: result)
         case .conditional: try conditional(expression) { try $0.value($1, into: result) }
         case .unary: try unary(expression, into: result)
         case .binary(_, let operation, _):
@@ -412,6 +442,33 @@ struct JSBytecodeCompiler {
             guard let last = items.last else { return load(.undefined, into: result.register) }
             for item in items.dropLast() { try effect(item) }
             try value(last, into: result)
+        case .member, .privateMember:
+            read(try reference(to: expression, scratch: result), into: result.register)
+        case .optionalMember(let object, let key):
+            let base = try operand(object, before: key, scratch: result)
+            assembler.emit(.jumpIfNullish, .register(base), .label(chainExits[chainExits.count - 1]))
+            read(try reference(to: base, key, packed: nil), into: result.register)
+        case .optionalPrivateMember(let object, let name):
+            let base = try operand(object, scratch: result)
+            assembler.emit(.jumpIfNullish, .register(base), .label(chainExits[chainExits.count - 1]))
+            read(.privateName(object: base, name), into: result.register)
+        case .optionalChain(let chain):
+            let exit = assembler.makeLabel()
+            let end = assembler.makeLabel()
+            chainExits.append(exit)
+            try value(chain, into: result)
+            chainExits.removeLast()
+            assembler.emit(.jump, .label(end))
+            assembler.bind(exit)
+            assembler.emit(.loadUndefined, .register(result.register))
+            assembler.bind(end)
+        case .array(let elements): try array(elements, into: result)
+        case .object(let properties): try object(properties, into: result)
+        case .template(let strings, let substitutions):
+            try template(strings, substitutions, into: result)
+        case .function(let node): assembler.emit(.newFunction, .register(result.register), .function(node))
+        case .regExp(let pattern):
+            assembler.emit(.newRegExp, .register(result.register), .pattern(pattern))
         default: throw Failure.unsupportedSyntax
         }
     }
@@ -425,6 +482,7 @@ struct JSBytecodeCompiler {
         case .literal: break
         case .update(.identifier(let identifier), let delta, _):
             _ = try update(identifier.name, by: delta)
+        case .update(let target, let delta, _): _ = try update(target, by: delta)
         case .unary(.void, var operand), .unary(.logicalNot, var operand):
             while case .unary(let operation, let inner) = operand,
                 operation == .void || operation == .logicalNot
@@ -554,7 +612,17 @@ struct JSBytecodeCompiler {
         guard case .unary(let operation, let operand) = expression else { return }
         if operation == .delete {
             switch operand {
-            case .member, .identifier, .superMember: throw Failure.unsupportedSyntax
+            case .member(let object, let key, _):
+                let base = try self.operand(object, before: key, scratch: result)
+                let name = try self.operand(key)
+                assembler.emit(
+                    .deleteMember,
+                    .register(result.register),
+                    .register(base),
+                    .register(name)
+                )
+                return
+            case .identifier, .superMember: throw Failure.unsupportedSyntax
             default: break
             }
         }
@@ -597,6 +665,257 @@ struct JSBytecodeCompiler {
         defer { nextRegister = firstTemporary }
         let second = try operand(right)
         assembler.emit(opcode, .register(register), .register(left), .register(second))
+    }
+
+    // MARK: Members
+
+    /// Evaluates the object and key of a member. `siblings` run before the reference is used.
+    private mutating func reference(
+        to target: JSExpression,
+        before sibling: JSExpression = .literal(.undefined),
+        scratch: Destination? = nil,
+        convertsKey: Bool = false
+    ) throws -> Reference {
+        switch target {
+        case .member(let object, let key, let packed):
+            let base = try operand(object, before: key, sibling, scratch: scratch)
+            return try reference(to: base, key, packed: packed, before: sibling, convertsKey: convertsKey)
+        case .privateMember(let object, let name):
+            return .privateName(object: try operand(object, before: sibling, scratch: scratch), name)
+        default: throw Failure.unsupportedSyntax
+        }
+    }
+
+    private mutating func reference(
+        to object: Int,
+        _ key: JSExpression,
+        packed: PackedASCII?,
+        before sibling: JSExpression = .literal(.undefined),
+        convertsKey: Bool = false
+    ) throws -> Reference {
+        if case .literal(.string(let name)) = key {
+            let packed = packed ?? name.packedASCII
+            // Some kinds of objects have a property under a canonical number without storing it, or lack
+            // it without looking at their prototype, so no cache is used for one.
+            if !JSObject.isCanonicalNumber(name, packed) { return .named(object: object, name, packed) }
+        }
+        var register = try operand(key, before: sibling)
+        if convertsKey, !key.isLiteral {
+            let converted = temporary().register
+            assembler.emit(
+                .toPropertyKey,
+                .register(converted),
+                .register(object),
+                .register(register)
+            )
+            register = converted
+        }
+        return .element(object: object, key: register)
+    }
+
+    private mutating func read(_ reference: Reference, into register: Int) {
+        switch reference {
+        case .named(let object, let name, let packed):
+            assembler.emit(
+                name == "length" ? .getLength : .getNamed,
+                .register(register),
+                .register(object),
+                .name(name, packed),
+                .cache
+            )
+        case .element(let object, let key):
+            assembler.emit(.getElement, .register(register), .register(object), .register(key))
+        case .privateName(let object, let name):
+            assembler.emit(.getPrivate, .register(register), .register(object), .constant(.string(name)))
+        }
+    }
+
+    private mutating func write(_ register: Int, to reference: Reference) {
+        switch reference {
+        case .named(let object, let name, let packed):
+            assembler.emit(.setNamed, .register(object), .name(name, packed), .register(register), .cache)
+        case .element(let object, let key):
+            assembler.emit(.setElement, .register(object), .register(key), .register(register))
+        case .privateName(let object, let name):
+            assembler.emit(.setPrivate, .register(object), .constant(.string(name)), .register(register))
+        }
+    }
+
+    /// Assigns a value to a member and returns the register that has it.
+    private mutating func assign(
+        _ value: JSExpression,
+        _ operation: JSAssignmentOperator,
+        to target: JSExpression,
+        scratch: Destination?
+    ) throws -> Int {
+        if operation == .assign {
+            let reference = try reference(to: target, before: value)
+            let source = try operand(value, scratch: scratch)
+            write(source, to: reference)
+            return source
+        }
+        let reference = try reference(to: target, before: value, convertsKey: true)
+        let result = if let scratch, scratch.isScratch { scratch } else { temporary() }
+        read(reference, into: result.register)
+        if let binary = operation.binary {
+            try combine(result.register, binary, value, into: result.register)
+            write(result.register, to: reference)
+        } else {
+            let end = assembler.makeLabel()
+            assembler.emit(operation.settlingJump, .register(result.register), .label(end))
+            try self.value(value, into: result)
+            write(result.register, to: reference)
+            assembler.bind(end)
+        }
+        return result.register
+    }
+
+    /// Adds `delta` to a member and returns the register that has the new value.
+    private mutating func update(
+        _ target: JSExpression,
+        by delta: Double,
+        scratch: Destination? = nil
+    ) throws -> Int {
+        let reference = try reference(to: target, convertsKey: true)
+        let result = if let scratch, scratch.isScratch { scratch } else { temporary() }
+        read(reference, into: result.register)
+        assembler.emit(delta > 0 ? .increment : .decrement, .register(result.register))
+        write(result.register, to: reference)
+        return result.register
+    }
+
+    /// The same, but keeps the converted old value.
+    private mutating func postUpdate(
+        _ target: JSExpression,
+        by delta: Double,
+        into result: Destination
+    ) throws {
+        let reference = try reference(to: target, convertsKey: true)
+        let new = temporary().register
+        read(reference, into: new)
+        let old = result.isScratch ? result : temporary()
+        assembler.emit(delta > 0 ? .postIncrement : .postDecrement, .register(old.register), .register(new))
+        write(new, to: reference)
+        move(old.register, into: result.register)
+    }
+
+    // MARK: Literals
+
+    /// Evaluates expressions into registers that follow each other and returns the first one.
+    private mutating func window(_ expressions: some Collection<JSExpression>) throws -> Int {
+        let first = nextRegister
+        for expression in expressions { try value(expression, into: temporary()) }
+        return first
+    }
+
+    /// A long literal grows in parts of this size, so that its values need few registers.
+    private static let longestWindow = 32
+
+    private mutating func array(_ elements: [JSExpression?], into result: Destination) throws {
+        // The array and the values that come before the first one that is no plain element.
+        var array: Destination?
+        var index = 0
+        while index < elements.count || array == nil {
+            let firstTemporary = nextRegister
+            let start = index
+            while index < elements.count, index - start < Self.longestWindow,
+                let element = elements[index], !element.isSpread
+            { index += 1 }
+            if index > start || array == nil {
+                let isWhole = index == elements.count
+                let target = array ?? (result.isScratch || isWhole ? result : temporary())
+                let valuesStart = nextRegister
+                let window = try window(elements[start..<index].lazy.compactMap(\.self))
+                assembler.emit(
+                    array == nil ? .newArray : .appendElements,
+                    .register(target.register),
+                    .register(window),
+                    .count(index - start)
+                )
+                nextRegister = array == nil ? valuesStart : firstTemporary
+                array = target
+                continue
+            }
+            guard let array else { continue }
+            if case .spread(let operand)? = elements[index] {
+                let values = try self.operand(operand)
+                assembler.emit(.appendSpread, .register(array.register), .register(values))
+                index += 1
+            } else {
+                while index < elements.count, elements[index] == nil { index += 1 }
+                assembler.emit(.appendHoles, .register(array.register), .count(index - start))
+            }
+            nextRegister = firstTemporary
+        }
+        if let array { move(array.register, into: result.register) }
+    }
+
+    private mutating func object(_ properties: [JSPropertyNode], into result: Destination) throws {
+        if let plan = JSObjectPlan(properties) {
+            let window = try window(properties.lazy.map(\.value))
+            assembler.emit(
+                .newObjectFromPlan,
+                .register(result.register),
+                .register(window),
+                .count(plan.count),
+                .plan(plan)
+            )
+            return
+        }
+        let object = result.isScratch || properties.isEmpty ? result : temporary()
+        assembler.emit(.newObject, .register(object.register), .count(properties.count))
+        for property in properties {
+            let firstTemporary = nextRegister
+            if case .computed(let key) = property.key {
+                let source = try operand(key)
+                let converted = temporary().register
+                assembler.emit(
+                    .toPropertyKey,
+                    .register(converted),
+                    .register(object.register),
+                    .register(source)
+                )
+                let value = try operand(property.value)
+                assembler.emit(
+                    .defineComputedProperty,
+                    .register(object.register),
+                    .property(property),
+                    .register(converted),
+                    .register(value)
+                )
+            } else {
+                let value = try operand(property.value)
+                assembler.emit(
+                    .defineProperty,
+                    .register(object.register),
+                    .property(property),
+                    .register(value)
+                )
+            }
+            nextRegister = firstTemporary
+        }
+        move(object.register, into: result.register)
+    }
+
+    private mutating func template(
+        _ strings: [JSString],
+        _ substitutions: [JSExpression],
+        into result: Destination
+    ) throws {
+        let text = result.isScratch || substitutions.isEmpty ? result : temporary()
+        load(.string(strings.first ?? ""), into: text.register)
+        for (index, substitution) in substitutions.enumerated() {
+            let firstTemporary = nextRegister
+            let value = try operand(substitution)
+            assembler.emit(
+                .appendSubstitution,
+                .register(text.register),
+                .register(value),
+                .constant(.string(strings[index + 1]))
+            )
+            nextRegister = firstTemporary
+        }
+        move(text.register, into: result.register)
     }
 
     // MARK: Conditions
@@ -735,13 +1054,7 @@ struct JSBytecodeCompiler {
         }
         guard let binary = operation.binary else {
             let end = assembler.makeLabel()
-            let opcode: JSOpcode =
-                switch operation {
-                case .logicalAndAssign: .jumpIfFalse
-                case .logicalOrAssign: .jumpIfTrue
-                default: .jumpIfNotNullish
-                }
-            assembler.emit(opcode, .register(name.register), .label(end))
+            assembler.emit(operation.settlingJump, .register(name.register), .label(end))
             if name.isConstant {
                 _ = try operand(value)
                 reject(name, identifier)
@@ -801,6 +1114,24 @@ extension JSExpression {
         case .literal(.number(let number)): number
         case .unary(.minus, .literal(.number(let number))): -number
         default: nil
+        }
+    }
+}
+
+extension JSExpression {
+    fileprivate var isLiteral: Bool {
+        if case .literal = self { return true }
+        return false
+    }
+}
+
+extension JSAssignmentOperator {
+    /// The instruction that jumps if a logical assignment keeps the old value.
+    fileprivate var settlingJump: JSOpcode {
+        switch self {
+        case .logicalAndAssign: .jumpIfFalse
+        case .logicalOrAssign: .jumpIfTrue
+        default: .jumpIfNotNullish
         }
     }
 }

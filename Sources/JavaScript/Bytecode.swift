@@ -106,6 +106,43 @@ enum JSOpcode: UInt8, CaseIterable {
     /// for ever without charging.
     case loop
 
+    // MARK: Members
+    /// Reads a property under a name that is no canonical number.
+    case getNamed
+    /// The same for the name `length`, which arrays and strings answer themselves.
+    case getLength
+    case setNamed
+    case getElement
+    case setElement
+    case getPrivate
+    case setPrivate
+    /// `delete object[key]`.
+    case deleteMember
+    /// The property key for a value, if several instructions use it. Throws if the first operand has no
+    /// properties.
+    case toPropertyKey
+
+    // MARK: Literals
+    // Every instruction with a window moves the values out of it.
+    /// An array with the values of a window.
+    case newArray
+    case appendElements
+    /// Adds what iterating a value gives.
+    case appendSpread
+    case appendHoles
+    /// An empty object with room for a number of properties.
+    case newObject
+    /// An object with the values of a window under the names of a literal.
+    case newObjectFromPlan
+    /// Adds a property of an object literal, whose key is in the source.
+    case defineProperty
+    /// The same with the property key in a register.
+    case defineComputedProperty
+    case newFunction
+    case newRegExp
+    /// Adds a substitution of a template and the text behind it to a string.
+    case appendSubstitution
+
     // MARK: Completion
     case `return`
     case `throw`
@@ -129,6 +166,24 @@ enum JSOperandKind {
     case backJump
     /// A positive number of steps to charge.
     case cost
+    /// The first register of a window, which only this instruction uses. A count follows.
+    case window
+    /// The registers of a window, or how many of something there are.
+    case count
+    /// An index into `JSBytecode.names`.
+    case name
+    /// An index into `JSBytecode.properties`.
+    case property
+    /// An index into `JSBytecode.plans`.
+    case plan
+    /// An index into `JSBytecode.functions`.
+    case function
+    /// An index into `JSBytecode.patterns`.
+    case pattern
+    /// A `JSReadCache` that no other instruction uses, as its distance from the first one in bytes.
+    case readCache
+    /// The same for a `JSWriteCache`.
+    case writeCache
 }
 
 extension JSOpcode {
@@ -177,9 +232,97 @@ extension JSOpcode {
             .jumpIfLessOrEqualNumber, .jumpIfNotLessOrEqualNumber, .jumpIfGreaterOrEqualNumber,
             .jumpIfNotGreaterOrEqualNumber, .jumpIfStrictlyEqualNumber, .jumpIfStrictlyNotEqualNumber:
             Format(.source, .number, .jump)
+        case .getNamed, .getLength: Format(.destination, .source, .name, .readCache)
+        case .setNamed: Format(.source, .name, .source, .writeCache)
+        case .getElement, .deleteMember, .toPropertyKey: Format(.destination, .source, .source)
+        case .setElement: Format(.source, .source, .source)
+        case .getPrivate: Format(.destination, .source, .constant)
+        case .setPrivate: Format(.source, .constant, .source)
+        case .newArray: Format(.destination, .window, .count)
+        case .appendElements: Format(.source, .window, .count)
+        case .appendSpread: Format(.source, .source)
+        case .appendHoles: Format(.source, .count)
+        case .newObject: Format(.destination, .count)
+        case .newObjectFromPlan: Format(.destination, .window, .count, .plan)
+        case .defineProperty: Format(.source, .property, .source)
+        case .defineComputedProperty: Format(.source, .property, .source, .source)
+        case .newFunction: Format(.destination, .function)
+        case .newRegExp: Format(.destination, .pattern)
+        case .appendSubstitution: Format(.update, .source, .constant)
         case .loop: Format(.backJump, .cost, continues: false)
         case .return, .throw: Format(.source, continues: false)
         }
+    }
+}
+
+/// The name of a property, with the key that caches compare.
+struct JSPropertyName {
+    let text: JSString
+    let packed: PackedASCII?
+}
+
+/// An object literal that is created with all of its values at once.
+struct JSObjectPlan {
+    var shape: JSLiteralPlan
+    let count: Int
+    let slotClass: UInt8
+    /// The positions of methods that need the object as their home object.
+    let methods: [Int]
+
+    /// Nil if the literal needs its properties defined one by one.
+    init?(_ properties: [JSPropertyNode]) {
+        guard !properties.isEmpty, let shape = JSLiteralPlan(properties) else { return nil }
+        self.shape = shape
+        count = properties.count
+        slotClass = JSSlotBuffer.sizeClass(for: count)
+        methods = properties.indices.filter { index in
+            if case .function(let node) = properties[index].value { return node.needsHomeObject }
+            return false
+        }
+    }
+}
+
+/// What the instructions of a function refer to besides registers and constants.
+struct JSCodeTables {
+    var names: [JSPropertyName] = []
+    var properties: [JSPropertyNode] = []
+    var plans: [JSObjectPlan] = []
+    var functions: [JSFunctionNode] = []
+    var patterns: [JSRegExpState] = []
+    var readCacheCount = 0
+    var writeCacheCount = 0
+}
+
+/// Values at an address that stays the same, so that reading one counts no references for the others.
+struct JSCodeTable<Element> {
+    let start: UnsafeMutablePointer<Element>
+    let count: Int
+
+    fileprivate init(_ elements: [Element]) {
+        count = elements.count
+        start = .allocate(capacity: max(count, 1))
+        for index in elements.indices { (start + index).initialize(to: elements[index]) }
+    }
+
+    fileprivate init(repeating element: Element, count: Int) {
+        self.count = count
+        start = .allocate(capacity: max(count, 1))
+        start.initialize(repeating: element, count: count)
+    }
+
+    fileprivate func deallocate() {
+        start.deinitialize(count: count)
+        start.deallocate()
+    }
+
+    /// The element at an operand that is an index.
+    @inline(__always)
+    subscript(index: Int32) -> UnsafeMutablePointer<Element> { start + Int(index) }
+
+    /// The element at an operand that is a distance in bytes.
+    @inline(__always)
+    func element(at distance: Int32) -> UnsafeMutablePointer<Element> {
+        (UnsafeMutableRawPointer(start) + Int(distance)).assumingMemoryBound(to: Element.self)
     }
 }
 
@@ -196,6 +339,13 @@ final class JSBytecode: JSCode {
     let constantCount: Int
     /// The source position of each instruction, in ascending order of `word`.
     let positions: [JSPositionEntry]
+    let names: JSCodeTable<JSPropertyName>
+    let properties: JSCodeTable<JSPropertyNode>
+    let plans: JSCodeTable<JSObjectPlan>
+    let functions: JSCodeTable<JSFunctionNode>
+    let patterns: JSCodeTable<JSRegExpState>
+    let readCaches: JSCodeTable<JSReadCache>
+    let writeCaches: JSCodeTable<JSWriteCache>
 
     /// The registers in front of register 0. The first one is reserved for the function.
     static let thisRegister = -1
@@ -207,6 +357,7 @@ final class JSBytecode: JSCode {
         referrer: JSDynamicImportReferrer?,
         words: [Int32],
         constants: [JSValue],
+        tables: JSCodeTables = JSCodeTables(),
         positions: [JSPositionEntry] = [],
         registerCount: Int,
         parameterCount: Int,
@@ -221,6 +372,13 @@ final class JSBytecode: JSCode {
         self.constants = .allocate(capacity: max(constants.count, 1))
         for index in constants.indices { (self.constants + index).initialize(to: constants[index]) }
         self.positions = positions
+        names = JSCodeTable(tables.names)
+        properties = JSCodeTable(tables.properties)
+        plans = JSCodeTable(tables.plans)
+        functions = JSCodeTable(tables.functions)
+        patterns = JSCodeTable(tables.patterns)
+        readCaches = JSCodeTable(repeating: JSReadCache(), count: tables.readCacheCount)
+        writeCaches = JSCodeTable(repeating: JSWriteCache(), count: tables.writeCacheCount)
         super.init(
             isBytecode: true,
             name: name,
@@ -240,6 +398,15 @@ final class JSBytecode: JSCode {
         words.deallocate()
         constants.deinitialize(count: constantCount)
         constants.deallocate()
+        names.deallocate()
+        properties.deallocate()
+        plans.deallocate()
+        functions.deallocate()
+        patterns.deallocate()
+        for index in 0..<readCaches.count { readCaches.start[index].removeAll() }
+        readCaches.deallocate()
+        for index in 0..<writeCaches.count { writeCaches.start[index].removeAll() }
+        writeCaches.deallocate()
     }
 
     /// The operand word of a register or constant.

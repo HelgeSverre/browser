@@ -15,7 +15,7 @@ extension JSBytecode {
 
     private func text(of kind: JSOperandKind, _ word: Int32, in instruction: JSInstruction) -> String {
         switch kind {
-        case .source, .destination, .update:
+        case .source, .destination, .update, .window:
             switch Self.value(ofOperand: word) {
             case Self.thisRegister?: return "this"
             case Self.functionRegister?: return "function"
@@ -28,7 +28,27 @@ extension JSBytecode {
             return value.description
         case .jump, .backJump: return "-> \(instruction.start + Int(word))"
         case .cost: return "\(word) steps"
+        case .count: return "\(word)"
+        case .name:
+            return names.holds(word) ? ".\(names[word].pointee.text.text)" : "invalid \(word)"
+        case .property: return text(ofIndex: word, "property", in: properties)
+        case .plan: return text(ofIndex: word, "plan", in: plans)
+        case .function: return text(ofIndex: word, "function", in: functions)
+        case .pattern: return text(ofIndex: word, "pattern", in: patterns)
+        case .readCache: return text(ofDistance: word, "read", in: readCaches)
+        case .writeCache: return text(ofDistance: word, "write", in: writeCaches)
         }
+    }
+
+    private func text<Element>(ofIndex word: Int32, _ kind: String, in table: JSCodeTable<Element>) -> String
+    {
+        table.holds(word) ? "\(kind) \(word)" : "invalid \(word)"
+    }
+
+    private func text<Element>(ofDistance word: Int32, _ kind: String, in table: JSCodeTable<Element>)
+        -> String
+    {
+        table.index(ofDistance: word).map { "\(kind) \($0)" } ?? "invalid \(word)"
     }
 
     private func constant(ofOperand word: Int32) -> JSValue? {
@@ -62,6 +82,13 @@ extension JSBytecode {
                 }
                 switch operand.kind {
                 case .jump, .backJump: jumps.append((word, word + Int(operand.word)))
+                case .window:
+                    let count = Int(words[word + index + 2])
+                    if Self.value(ofOperand: operand.word)! + count > registerCount {
+                        return "word \(word): the window of \(instruction.opcode) ends after the registers"
+                    }
+                case .plan where plans[operand.word].pointee.count != Int(words[word + index]):
+                    return "word \(word): the window of \(instruction.opcode) does not fit its plan"
                 default: break
                 }
             }
@@ -94,7 +121,29 @@ extension JSBytecode {
         case .jump: if word <= 0 { return "does not jump forward" }
         case .backJump: if word > 0 { return "does not jump back" }
         case .cost: if word <= 0 { return "charges nothing" }
+        case .window:
+            guard let index = Self.value(ofOperand: word), index >= 0, index <= registerCount else {
+                return "is not a register it can use"
+            }
+        case .count: if word < 0 { return "is negative" }
+        case .name: if !names.holds(word) { return "is not a name" }
+        case .property: if !properties.holds(word) { return "is not a property" }
+        case .plan: if !plans.holds(word) { return "is not a plan" }
+        case .function: if !functions.holds(word) { return "is not a function" }
+        case .pattern: if !patterns.holds(word) { return "is not a pattern" }
+        case .readCache: if readCaches.index(ofDistance: word) == nil { return "is not a cache" }
+        case .writeCache: if writeCaches.index(ofDistance: word) == nil { return "is not a cache" }
         }
         return nil
+    }
+}
+
+extension JSCodeTable {
+    fileprivate func holds(_ index: Int32) -> Bool { index >= 0 && index < count }
+
+    /// The element at a distance in bytes, or nil if none starts there.
+    fileprivate func index(ofDistance distance: Int32) -> Int? {
+        let (index, rest) = Int(distance).quotientAndRemainder(dividingBy: MemoryLayout<Element>.stride)
+        return rest == 0 && index >= 0 && index < count ? index : nil
     }
 }

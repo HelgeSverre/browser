@@ -1697,6 +1697,12 @@ extension JSObject {
         return self.slot(slot)
     }
 
+    /// The storage of such a slot, for a use of the value that ends before any other code runs.
+    @_transparent
+    func cachedStorage(at slot: UInt32) -> UnsafeMutablePointer<JSValue> {
+        slots.unsafelyUnwrapped + Int(slot)
+    }
+
     /// The setter, or undefined, of an accessor whose slot was found on an object of the same shape.
     @inline(__always)
     func cachedSetter(at slot: UInt32, of name: JSString) -> JSValue {

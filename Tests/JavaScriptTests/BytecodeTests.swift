@@ -14,13 +14,19 @@ struct BytecodeTests {
         )
     }
 
-    private func code(_ words: [Int32], _ constants: [JSValue], registerCount: Int) -> JSBytecode {
+    private func code(
+        _ words: [Int32],
+        _ constants: [JSValue],
+        _ tables: JSCodeTables = JSCodeTables(),
+        registerCount: Int
+    ) -> JSBytecode {
         JSBytecode(
             name: nil,
             strict: true,
             referrer: nil,
             words: words,
             constants: constants,
+            tables: tables,
             registerCount: registerCount,
             parameterCount: 0
         )
@@ -39,6 +45,10 @@ struct BytecodeTests {
         assembler.emit(.loop, .label(body), .cost(3))
         assembler.bind(end)
         assembler.emit(.strictlyEqual, .register(1), .register(-1), .register(-2))
+        assembler.emit(.getNamed, .register(0), .register(-1), .name("size", nil), .cache)
+        assembler.emit(.setNamed, .register(1), .name("width", nil), .register(0), .cache)
+        assembler.emit(.getNamed, .register(0), .register(0), .name("size", nil), .cache)
+        assembler.emit(.newArray, .register(0), .register(0), .count(2))
         assembler.emit(.throwUninitialized, .constant(.string("name")))
         let code = finish(assembler, registerCount: 2)
         #expect(
@@ -49,7 +59,11 @@ struct BytecodeTests {
                 11: jumpIfNotLess r1, r0, -> 18
                 15: loop -> 7, 3 steps
                 18: strictlyEqual r1, this, function
-                22: throwUninitialized "name"
+                22: getNamed r0, this, .size, read 0
+                27: setNamed r1, .width, r0, write 0
+                32: getNamed r0, r0, .size, read 1
+                37: newArray r0, r0, 2
+                41: throwUninitialized "name"
                 """
         )
     }
@@ -69,21 +83,36 @@ struct BytecodeTests {
 
     @Test("Every instruction can be written, checked and read back", arguments: JSOpcode.allCases)
     func instruction(_ opcode: JSOpcode) throws {
+        let property = JSPropertyNode(key: .fixed("a"), kind: .value, value: .literal(.null))
+        let context = JSContext()
+        guard case .object(let function) = try context.evaluate("() => /a/") else { return }
+        let node = try #require(function.scriptFunction).node.takeUnretainedValue()
+        guard case .return(.regExp(let pattern)?)? = node.body.first else { return }
+        let tables = JSCodeTables(
+            names: [JSPropertyName(text: "a", packed: nil)],
+            properties: [property],
+            plans: [try #require(JSObjectPlan([property]))],
+            functions: [node],
+            patterns: [pattern],
+            readCacheCount: 1,
+            writeCacheCount: 1
+        )
         // A target on both sides, for the instructions that jump.
         let load = [Int32(JSOpcode.loadNull.rawValue), 0]
         let length = Int32(opcode.format.length)
         let operands = opcode.format.operands.map { kind -> Int32 in
             switch kind {
-            case .source, .destination, .update: JSBytecode.operand(ofValue: 0)
-            case .constant, .number: 0
+            case .source, .destination, .update, .window: JSBytecode.operand(ofValue: 0)
+            case .constant, .number, .name, .property, .plan, .function, .pattern, .readCache, .writeCache: 0
             case .jump: length
             case .backJump: -2
-            case .cost: 1
+            case .cost, .count: 1
             }
         }
         let code = code(
             load + [Int32(opcode.rawValue)] + operands + [Int32(JSOpcode.return.rawValue), 0],
             [.number(1)],
+            tables,
             registerCount: 1
         )
         #expect(code.defect == nil)
@@ -144,6 +173,22 @@ struct BytecodeTests {
             Defect(words: [word(.jump), 0], message: "word 0: operand 0 of jump does not jump forward"),
             Defect(words: [word(.loop), 1, 1], message: "word 0: operand 0 of loop does not jump back"),
             Defect(words: [word(.loop), 0, 0], message: "word 0: operand 1 of loop charges nothing"),
+            Defect(
+                words: [word(.newArray), 0, register, 2, word(.return), 0],
+                message: "word 0: the window of newArray ends after the registers"
+            ),
+            Defect(
+                words: [word(.appendHoles), 0, -1, word(.return), 0],
+                message: "word 0: operand 1 of appendHoles is negative"
+            ),
+            Defect(
+                words: [word(.getNamed), 0, 0, 0, 0, word(.return), 0],
+                message: "word 0: operand 2 of getNamed is not a name"
+            ),
+            Defect(
+                words: [word(.newFunction), 0, 0, word(.return), 0],
+                message: "word 0: operand 1 of newFunction is not a function"
+            ),
             Defect(
                 words: [word(.jump), 3, word(.return), 0],
                 message: "word 0: the target 3 is not an instruction"

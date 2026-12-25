@@ -19,12 +19,22 @@ struct JSBytecodeAssembler {
         case constant(JSValue)
         case label(Label)
         case cost(Int)
+        case count(Int)
+        case name(JSString, PackedASCII?)
+        case property(JSPropertyNode)
+        case plan(JSObjectPlan)
+        case function(JSFunctionNode)
+        case pattern(JSRegExpState)
+        /// A cache that belongs to this instruction.
+        case cache
     }
 
     private var words: [Int32] = []
     private var constants: [JSValue] = []
     private var numbers: [UInt64: Int] = [:]
     private var strings: [JSString: Int] = [:]
+    private var tables = JSCodeTables()
+    private var names: [JSString: Int] = [:]
     /// The word of each label, or nil before it is bound.
     private var labels: [Int?] = []
     /// The source position of the instructions that follow.
@@ -64,17 +74,42 @@ struct JSBytecodeAssembler {
         for index in kinds.indices {
             switch (kinds[index], operands[index]) {
             case (.source, .register(let register)), (.destination, .register(let register)),
-                (.update, .register(let register)):
+                (.update, .register(let register)), (.window, .register(let register)):
                 words.append(JSBytecode.operand(ofValue: register))
             case (.constant, .constant(let value)), (.number, .constant(let value)):
                 words.append(JSBytecode.operand(ofValue: self.index(of: value)))
             case (.jump, .label(let label)), (.backJump, .label(let label)):
                 jumps.append((words.count, instruction, label.index))
                 words.append(0)
-            case (.cost, .cost(let steps)): words.append(Int32(steps))
+            case (.cost, .cost(let count)), (.count, .count(let count)): words.append(Int32(count))
+            case (.name, .name(let text, let packed)):
+                let index = names[text] ?? tables.names.count
+                if index == tables.names.count {
+                    names[text] = index
+                    tables.names.append(JSPropertyName(text: text, packed: packed ?? text.packedASCII))
+                }
+                words.append(Int32(index))
+            case (.property, .property(let property)): append(property, to: \.properties)
+            case (.plan, .plan(let plan)): append(plan, to: \.plans)
+            case (.function, .function(let node)): append(node, to: \.functions)
+            case (.pattern, .pattern(let pattern)): append(pattern, to: \.patterns)
+            case (.readCache, .cache):
+                words.append(Int32(tables.readCacheCount * MemoryLayout<JSReadCache>.stride))
+                tables.readCacheCount += 1
+            case (.writeCache, .cache):
+                words.append(Int32(tables.writeCacheCount * MemoryLayout<JSWriteCache>.stride))
+                tables.writeCacheCount += 1
             default: preconditionFailure("operand \(index) of \(opcode) is a \(kinds[index])")
             }
         }
+    }
+
+    private mutating func append<Element>(
+        _ element: Element,
+        to table: WritableKeyPath<JSCodeTables, [Element]>
+    ) {
+        words.append(Int32(tables[keyPath: table].count))
+        tables[keyPath: table].append(element)
     }
 
     /// Equal numbers and strings share a constant. The two zeros are different numbers.
@@ -114,6 +149,7 @@ struct JSBytecodeAssembler {
             referrer: referrer,
             words: words,
             constants: constants,
+            tables: tables,
             positions: positions,
             registerCount: registerCount,
             parameterCount: parameterCount,

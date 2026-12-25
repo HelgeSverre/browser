@@ -68,6 +68,65 @@ struct BytecodeExecutionTests {
             ("const c = a; c += b;", "TypeError"),
             ("throw a + b;", "5"),
             ("1 in a;", "TypeError"),
+            // Members. The object and key keep the values they had before the rest ran.
+            (
+                "let o = {n: a, m: {n: b}}; o.m.n += o.n; o['m'].k = 1; return o.m.n + ':' + o.m.k + o.q;",
+                "5:1undefined"
+            ),
+            ("let o = {n: 1}, p = o; o.n = (o = {n: 7}, o.n + a); return p.n + ':' + o.n;", "9:7"),
+            ("let o = [1, 2, 3], i = 0; o[i] = o[i = 2] + i; o[i++] *= 2; return o + ':' + i;", "5,2,6:3"),
+            ("let o = {n: 1}; return o.n++ + ++o.n + o.n-- + --o['n'] + ':' + o.n;", "8:1"),
+            ("let o = {n: 5}; o = o.n++; return o;", "5"),
+            (
+                "let o = {a: 0, b: null, c: 1}; o.a ||= a; o.b ??= b; o.c &&= 9; o.c ||= 1; return o.a + o.b + o.c;",
+                "14"
+            ),
+            (
+                "let n = 0, o = {5: 1, k: 1}, k = {toString() { return 'k' + (this.n = 1) * 0 + 0 && (this.c = (this.c || 0) + 1, 'k'); }}; o[k] += a; o[k]++; return o.k + ':' + k.c;",
+                "4:2"
+            ),
+            ("let o = {'1': a, '-0': b}; o['2'] = 5; return o['1'] + o['-0'] + o[2] + [7, 8]['1'];", "18"),
+            (
+                "return 'abc'.length + 'abc'[1] + [a, b].length + ({length: 4}).length + (5).length;",
+                "3b24undefined"
+            ),
+            (
+                "let o = [a]; o[1] = b; o.length = 1; o[2] = 1; return o.length + ':' + (1 in o) + o[1] + o[-1];",
+                "3:falseundefinedundefined"
+            ),
+            ("let o = {n: 1}; return delete o.n && delete o['q'] && !('n' in o);", "true"),
+            ("null.x;", "TypeError"),
+            ("let o; o.x = a = 7;", "TypeError"),
+            ("let o = null; o[a] = b;", "TypeError"),
+            ("'use strict'; ('s').x = 1;", "TypeError"),
+            // Optional chains.
+            (
+                "let o = {p: null, q: {r: a}}; return o.p?.x.y.z + ':' + o?.q?.r + (o.p?.[o = null] === void 0) + o.q['r'];",
+                "undefined:2true2"
+            ),
+            // Literals.
+            (
+                "let x = b; x = [x, a, , ...[x, 1], , x]; return x.length + ':' + x + (2 in x) + (5 in x);",
+                "7:3,2,,3,1,,3falsefalse"
+            ),
+            ("return [].length + [,].length + ([...'ab', a] + '') + [, a].length;", "1a,b,22"),
+            (
+                "let x = a; x = {x, y: x + 1, ['z' + x]: x, ...{x: 9, w: 1}}; return x.x + ':' + x.y + x.z2 + x.w;",
+                "9:321"
+            ),
+            (
+                "let o = {n: a, get g() { return this.n; }, set g(v) { this.n = v; }, __proto__: {p: b}}; o.g = 6; return o.g + o.p;",
+                "9"
+            ),
+            (
+                "let o = {__proto__: {m() { return 4; }}, m() { return super.m; }}; return o.m === o.__proto__.m;",
+                "false"
+            ),
+            (
+                "let x = a; x = `<${x}|${x + 1}>${``}`; return x + typeof /a/g + /b/g.flags + (() => 1).length;",
+                "<2|3>objectg0"
+            ),
+            ("return `${{toString() { throw 2; }}}`;", "2"),
         ]
     )
     func results(body: String, expected: String) throws {
@@ -86,7 +145,7 @@ struct BytecodeExecutionTests {
         }
     }
 
-    @Test("Functions with other syntax still run", arguments: ["[a][0]", "(() => a)()", "globalThis && a"])
+    @Test("Functions with other syntax still run", arguments: ["(() => a)()", "globalThis && a"])
     func fallback(expression: String) throws {
         let context = JSContext()
         let function = try function("function (a) { let b = 1; return b && \(expression); }", in: context)

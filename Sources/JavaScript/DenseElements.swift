@@ -57,6 +57,13 @@ struct JSDenseElements: RandomAccessCollection, MutableCollection {
         }
     }
 
+    /// The storage of an element that exists, until something changes the elements.
+    @inline(__always)
+    func storage(at index: Int) -> UnsafePointer<JSValue> {
+        assert(index < count)
+        return slots.withUnsafeBufferPointer { $0.baseAddress.unsafelyUnwrapped + (vacant &+ index) }
+    }
+
     /// The elements in `range`. They share storage with this value until one of the two changes.
     func values(in range: Range<Int>) -> ArraySlice<JSValue> {
         slots[(vacant + range.lowerBound)..<(vacant + range.upperBound)]

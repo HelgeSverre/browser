@@ -3,7 +3,7 @@
 extension JSInterpreter {
     /// Records which instruction runs, before anything can throw or run a script.
     @inline(__always)
-    private func begin(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) -> JSOpcode {
+    func begin(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) -> JSOpcode {
         frame.pointee.instruction = pc
         // An error that a function caught in the meantime is over.
         if executionState.pointee.hasUnwinding { sourceStack?.unwinding = nil }
@@ -11,7 +11,7 @@ extension JSInterpreter {
     }
 
     @inline(__always)
-    private func register(_ index: Int, _ frame: JSFramePointer, _ pc: UnsafePointer<Int32>)
+    func register(_ index: Int, _ frame: JSFramePointer, _ pc: UnsafePointer<Int32>)
         -> UnsafeMutablePointer<JSValue>
     {
         pc.register(index, UnsafeMutableRawPointer(frame.pointee.registers))
@@ -19,15 +19,28 @@ extension JSInterpreter {
 
     /// The right operand of an instruction in one of its two forms.
     @inline(__always)
-    private func rightOperand(
+    func rightOperand(
         _ index: Int,
         isNumber: Bool,
         _ frame: JSFramePointer,
         _ pc: UnsafePointer<Int32>
     ) -> UnsafePointer<JSValue> {
         guard isNumber else { return UnsafePointer(register(index, frame, pc)) }
-        let code = unsafeDowncast(frame.pointee.code.takeUnretainedValue(), to: JSBytecode.self)
-        return pc.constant(index, UnsafeRawPointer(code.constants))
+        return pc.constant(index, UnsafeRawPointer(bytecode(of: frame).constants))
+    }
+
+    @inline(__always)
+    func bytecode(of frame: JSFramePointer) -> JSBytecode {
+        unsafeDowncast(frame.pointee.code.takeUnretainedValue(), to: JSBytecode.self)
+    }
+
+    /// The text of a constant that is a string.
+    @inline(__always)
+    func text(_ index: Int, _ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) -> JSString {
+        guard case .string(let text) = rightOperand(index, isNumber: true, frame, pc).pointee else {
+            preconditionFailure("the constant is a string")
+        }
+        return text
     }
 
     /// An instruction that stores the result of a binary operator.
@@ -89,8 +102,7 @@ extension JSInterpreter {
     @inline(never)
     func chargeEntry(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
         _ = begin(frame, pc)
-        let code = unsafeDowncast(frame.pointee.code.takeUnretainedValue(), to: JSBytecode.self)
-        try step(count: code.entrySteps)
+        try step(count: bytecode(of: frame).entrySteps)
     }
 
     /// The charge of a loop that reaches the next poll or the end of the budget.
@@ -109,9 +121,7 @@ extension JSInterpreter {
     @inline(never)
     func throwNameError(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws -> Never {
         let opcode = begin(frame, pc)
-        guard case .string(let name) = rightOperand(1, isNumber: true, frame, pc).pointee else {
-            preconditionFailure("a name is a string")
-        }
+        let name = text(1, frame, pc)
         if opcode == .throwConstantAssignment {
             throw JSError.type("assignment to constant variable '\(name.text)'")
         }

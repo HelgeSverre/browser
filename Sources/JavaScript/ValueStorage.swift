@@ -54,6 +54,9 @@ struct JSValueWords {
     /// Values with a smaller tag are numbers and Booleans.
     @_transparent
     static var otherTags: UInt16 { 0x4000 }
+    /// The payload of an object is its address.
+    @_transparent
+    static var objectTag: UInt16 { 0x8000 }
     /// Whether the value is a number, a Boolean, null or undefined. The last two have the largest tags.
     @_transparent
     var isPlain: Bool { Int16(bitPattern: tag &+ JSValueWords.otherTags) >= 0 }
