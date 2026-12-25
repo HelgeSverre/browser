@@ -218,6 +218,31 @@ struct HTMLParserTests {
         #expect(body.textContent == "acd")
     }
 
+    @Test(arguments: ["<col><col>", "<colgroup><col><col>", "<colgroup> <col><col></colgroup>"])
+    func otherTagsEndAColumnGroup(columns: String) throws {
+        let document = HTMLParser.parse("<!doctype html><table>\(columns)<tr><td>a</td></tr></table>")
+        let table = try #require(document.descendants.first { $0.tag == "table" })
+        #expect(table.children.map(\.tag) == ["colgroup", "tbody"])
+        #expect(table.children[0].children.filter { $0.tag == "col" }.count == 2)
+        #expect(table.children[1].textContent == "a")
+    }
+
+    @Test(arguments: ["<col>", "<colgroup></colgroup>", "<tbody>", "<tr>", "<td>"])
+    func tablePartsEndACaption(part: String) throws {
+        let document = HTMLParser.parse("<!doctype html><table><caption><i>a\(part)</table>")
+        let table = try #require(document.descendants.first { $0.tag == "table" })
+        #expect(table.children.count == 2)
+        #expect(table.children[0].tag == "caption")
+        #expect(table.children[0].textContent == "a")
+    }
+
+    @Test func textEndsAColumnGroupAndMovesOutOfTheTable() throws {
+        let document = HTMLParser.parse("<!doctype html><table><colgroup><col>a<col></table>")
+        let body = try #require(document.descendants.first { $0.tag == "body" })
+        #expect(body.children.map(\.tag) == ["#text", "table"])
+        #expect(body.children[1].children.map(\.tag) == ["colgroup", "colgroup"])
+    }
+
     @Test func srcdocDocumentsNeverUseQuirksMode() {
         #expect(HTMLParser.parse("<p>a").quirksMode)
         #expect(!HTMLParser.parse("<p>a", isSrcdoc: true).quirksMode)
