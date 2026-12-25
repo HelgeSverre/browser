@@ -19,6 +19,7 @@ public struct StyleSheet: Sendable {
     package private(set) var hasContainerQueries: Bool = false
     package let fontFaces: [FontFaceRule]
     private let registrationRules: [RegisteredPropertyRule]
+    private var scriptRegistrations: [String: PropertyRegistration] = [:]
     private let keyframeRules: [KeyframesRule]
     private var keyframes: [String: KeyframesRule]
     private var registeredProperties: [String: PropertyRegistration]
@@ -99,9 +100,26 @@ public struct StyleSheet: Sendable {
         updated.registeredProperties = Self.activeRegistrations(
             updated.registrationRules,
             at: width,
-            height: height
+            height: height,
+            overridingWith: updated.scriptRegistrations
         )
         updated.keyframes = KeyframesRule.active(keyframeRules, at: width, height: height)
+        return updated
+    }
+
+    /// Merges script-registered properties from `CSS.registerProperty()`,
+    /// which take precedence over `@property` rules for the same name.
+    package func registering(_ registrations: [String: PropertyRegistration]) -> StyleSheet {
+        guard !registrations.isEmpty else { return self }
+        var updated = self
+        updated.scriptRegistrations = registrations
+        updated.shadowSheets = shadowSheets.mapValues { $0.registering(registrations) }
+        updated.registeredProperties = Self.activeRegistrations(
+            updated.registrationRules,
+            at: updated.viewportWidth,
+            height: updated.viewportHeight,
+            overridingWith: registrations
+        )
         return updated
     }
 
@@ -120,7 +138,14 @@ public struct StyleSheet: Sendable {
         if shadowSheets.values.contains(where: { $0.mediaChanges(width: width, height: height) }) {
             return true
         }
-        if registeredProperties != Self.activeRegistrations(registrationRules, at: width, height: height) {
+        if registeredProperties
+            != Self.activeRegistrations(
+                registrationRules,
+                at: width,
+                height: height,
+                overridingWith: scriptRegistrations
+            )
+        {
             return true
         }
         if keyframeRules.contains(where: {
@@ -1296,8 +1321,10 @@ public struct StyleSheet: Sendable {
             properties: parent.properties.filter { inheritedProperties.contains($0.key) },
             customProperties: parent.customProperties
         )
-        for (name, registration) in registeredProperties where !registration.inherits {
-            result[name] = nil
+        for (name, registration) in registeredProperties {
+            if !registration.inherits || result[name] == nil {
+                result[name] = registration.initialValue
+            }
         }
         var deferred: [Declaration] = []
         for (name, winner) in winners {
@@ -1733,11 +1760,18 @@ public struct StyleSheet: Sendable {
     private static func activeRegistrations(
         _ rules: [RegisteredPropertyRule],
         at width: Double,
-        height: Double? = nil
+        height: Double? = nil,
+        overridingWith scriptRegistrations: [String: PropertyRegistration] = [:]
     ) -> [String: PropertyRegistration] {
-        rules.reduce(into: [:]) { registrations, rule in
-            if rule.mediaMatches(width, height: height) { registrations[rule.name] = rule.registration }
+        var registrations = rules.reduce(into: [String: PropertyRegistration]()) { result, rule in
+            if rule.mediaMatches(width, height: height) { result[rule.name] = rule.registration }
         }
+        // CSS Properties and Values API 1 §4.1: CSS.registerProperty() takes
+        // precedence over @property rules for the same custom property name.
+        for (name, registration) in scriptRegistrations {
+            registrations[name] = registration
+        }
+        return registrations
     }
 
     private func forEachCandidateIncludingPseudoElements(for node: Node, _ visit: (SelectorRule) -> Void) {
