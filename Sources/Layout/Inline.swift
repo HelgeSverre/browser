@@ -636,9 +636,8 @@ extension Box {
     }
 
     var isInlineContainer: Bool {
-        display == "inline" && !outOfFlow && !isReplaced && !isTable && !usesNativeRange
-            && node.tag != "#text"
-            && node.tag != "br" && !usesTextControl
+        display == "inline" && !outOfFlow && !isReplaced && !isTable && nativeControlSize == nil
+            && !hidesElementChildren && node.tag != "#text" && node.tag != "br" && !usesTextControl
     }
 
     var isWhitespaceOnlyText: Bool {

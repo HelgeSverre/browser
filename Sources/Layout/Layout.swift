@@ -1846,7 +1846,9 @@ final class Engine {
             if !label.isEmpty {
                 box.children = [build(Node(tag: "#text", data: label), parent: box)]
             }
-        } else if box.display != "none", !box.isReplaced || box.reservesImage, !box.usesTextControl {
+        } else if box.display != "none", !box.isReplaced || box.reservesImage, !box.usesTextControl,
+            !box.hidesElementChildren
+        {
             if box.isListItem, !box.isReplaced, let marker = buildMarker(for: box) {
                 box.children.append(marker)
                 box.hasViewportTypography = box.hasViewportTypography || marker.hasViewportTypography
@@ -2314,7 +2316,7 @@ final class Engine {
         }
 
         if shouldRecascade, !box.node.tag.hasPrefix("#"), !box.isReplaced, box.select == nil,
-            !box.usesTextControl, !generatedContentMatches(box)
+            !box.usesTextControl, !box.hidesElementChildren, !generatedContentMatches(box)
         {
             return false
         }
@@ -2827,10 +2829,12 @@ final class Engine {
         } else if fitContentWidth {
             outer = fittedWidth
         } else if box.display.hasPrefix("inline-") || box.isReplaced
-            || box.select != nil || box.node.tag == "img" || box.usesNativeRange || box.usesTextControl
+            || box.select != nil || box.node.tag == "img" || box.nativeControlSize != nil
+            || box.usesTextControl
         {
             // CSS 2 §10.3.2. A replaced element keeps its natural width in a narrower container.
-            let useIntrinsicWidth = box.isReplaced || box.usesNativeRange || box.usesTextControl
+            let useIntrinsicWidth =
+                box.isReplaced || box.nativeControlSize != nil || box.usesTextControl
             outer = intrinsic(box, width: available, maxContent: useIntrinsicWidth)
         } else {
             outer = available
