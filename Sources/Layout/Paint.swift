@@ -1748,18 +1748,16 @@ private final class PaintPass {
             interactions.textOrigin = origin
         }
         guard target.bounds.intersects(target.viewport) else { return }
-        var hint = box.color
-        if field.showsPlaceholder {
-            let rules = engine.sheet.match(box.node, pseudoElement: "placeholder")
-            let style = engine.sheet.style(
-                for: rules,
-                inheriting: box.style,
-                containers: box.childContainers,
-                rootFontSize: box.rootFontSize
+        let placeholder =
+            field.showsPlaceholder
+            ? TextControlPlaceholderStyle(
+                box: box,
+                sheet: engine.sheet,
+                viewport: engine.viewport,
+                fonts: engine.fonts,
+                scale: scale
             )
-            hint = style["color"].flatMap(parseColor) ?? Color(0, 0, 0, 1)
-            if let opacity = normalizedComponent(style["opacity"] ?? "") { hint.w *= Float(opacity) }
-        }
+            : nil
         let highlight = engine.sheet.selectionStyle(for: box.node, originatingStyle: box.style)
             .colors(currentColor: box.color)
         let palette =
@@ -1770,7 +1768,7 @@ private final class PaintPass {
             box: box,
             bounds: target.space.map(target.content),
             origin: origin,
-            placeholderColor: hint,
+            placeholder: placeholder,
             palette: palette,
             scale: scale,
             commands: &result.displayList.commands
