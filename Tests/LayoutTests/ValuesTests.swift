@@ -1,6 +1,7 @@
 import CSS
 import CoreGraphics
 import Graphics
+import HTML
 import Testing
 
 @testable import Layout
@@ -211,5 +212,71 @@ import Testing
             [expected.x, expected.y, expected.z, expected.w]
         )
         .allSatisfy { abs($0 - $1) <= accuracy }
+    }
+
+    @Test func backgroundAndMaskPositionLonghandsDrivePaintGeometry() throws {
+        let context = CGContext(
+            data: nil,
+            width: 10,
+            height: 10,
+            bitsPerComponent: 8,
+            bytesPerRow: 40,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )
+        let image = try #require(context?.makeImage())
+        let document = HTMLParser.parse("<!doctype html><div id='bg'></div><div id='mk'></div>")
+        let layout = LayoutEngine(
+            document,
+            css: """
+                body { margin: 0 }
+                #bg {
+                  width: 100px; height: 80px;
+                  background-image: url(a.png), url(b.png);
+                  background-repeat: no-repeat;
+                  background-size: 20px 10px;
+                  background-position: left top, center;
+                  background-position-x: 7px, right 10px;
+                  background-position-y: 12px;
+                }
+                #mk {
+                  width: 100px; height: 80px;
+                  background-color: red;
+                  mask-image: url(m.png);
+                  mask-repeat: no-repeat;
+                  mask-size: 20px 10px;
+                  -webkit-mask-position-x: 15px;
+                  -webkit-mask-position-y: bottom 5px;
+                }
+                """,
+            viewport: CGSize(width: 200, height: 200),
+            images: ["a.png": image, "b.png": image, "m.png": image],
+            fonts: [:]
+        )
+        let commands = layout.paint(scroll: 0).displayList.commands
+        // Paint order draws later layers before earlier layers.
+        // Remaining space is (80, 70):
+        // - layer 1 (b.png): right 10px => x = 80 - 10 = 70, y = 12
+        // - layer 0 (a.png): x = 7, y = 12
+        let bgBounds = commands.compactMap { command -> CGRect? in
+            if case .image(_, let rect, _) = command { return rect }
+            return nil
+        }
+        #expect(
+            bgBounds == [
+                CGRect(x: 70, y: 12, width: 20, height: 10),
+                CGRect(x: 7, y: 12, width: 20, height: 10),
+            ]
+        )
+        // Mask group sits below #bg at y = 80, remaining space is (80, 70):
+        // - x = 15, y = 80 + (70 - 5) = 145
+        let maskBounds = commands.compactMap { command -> CGRect? in
+            guard case .group(_, let effects, _) = command, let mask = effects.mask else { return nil }
+            return mask.commands.compactMap { inner -> CGRect? in
+                if case .image(_, let rect, _) = inner { return rect }
+                return nil
+            }.first
+        }.first
+        #expect(maskBounds == CGRect(x: 15, y: 145, width: 20, height: 10))
     }
 }

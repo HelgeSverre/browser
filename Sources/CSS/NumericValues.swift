@@ -389,6 +389,10 @@ enum CSSPropertyValue {
         case "filter", "backdrop-filter":
             if input.asciiLowercased == "none" { return "none" }
             return CSSColorFilter.parse(input) == nil ? nil : input
+        case "background-position-x", "background-position-y",
+            "-webkit-mask-position-x", "-webkit-mask-position-y":
+            let axis: CSSPositionAxis.Axis = name.hasSuffix("-x") ? .horizontal : .vertical
+            return CSSPositionAxis.normalizedList(input, axis: axis)
         case "object-position":
             return CSSPosition(splitWhitespace(input))?.text
         case "mix-blend-mode":
