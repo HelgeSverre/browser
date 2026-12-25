@@ -1249,6 +1249,9 @@ final class Box {
             // A descendant with a different font inherits the length it has here.
             computed["text-indent"] = lengths.computedTextIndent(indent)
         }
+        if let spacing = style["border-spacing"], spacing != parent?.style["border-spacing"] {
+            computed["border-spacing"] = lengths.computedLengths(spacing)
+        }
         spacing = TextSpacing(
             letter: resolvedSpacing("letter-spacing"),
             word: resolvedSpacing("word-spacing")
@@ -1956,9 +1959,9 @@ final class Engine {
     /// Whether a new viewport changes values that a box keeps. The cascade also computes the numbers.
     func hasViewportTypography(_ cascaded: ComputedStyle) -> Bool {
         cascaded.hasViewportNumbers
-            || ["font-size", "line-height", "letter-spacing", "word-spacing", "text-indent"].contains { key in
-                cascaded[key].map(CSSLength.dependsOnViewport) ?? false
-            }
+            || [
+                "font-size", "line-height", "letter-spacing", "word-spacing", "text-indent", "border-spacing",
+            ].contains { key in cascaded[key].map(CSSLength.dependsOnViewport) ?? false }
     }
 
     private func buildBackdrop(for node: Node, parent: Box) -> Box? {

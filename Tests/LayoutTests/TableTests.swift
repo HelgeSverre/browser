@@ -417,6 +417,22 @@ struct TableTests {
         #expect(Double(frame.minX) == spacing + 1)
     }
 
+    @Test("Tables inherit the spacing in pixels, whatever their own font size")
+    func inheritedSpacing() throws {
+        let document = HTMLParser.parse("<!doctype html><div><p><b></b></p></div>")
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin:0; font-size:10px } div { border-spacing:2em calc(1em + 1px) }
+                p { display:table; font-size:30px; margin:0 } b { display:table-cell; width:5px; height:5px }
+                """,
+            viewport: CGSize(width: 200, height: 200)
+        )
+        let cell = try #require(document.descendants.first { $0.tag == "b" })
+        let frame = try #require(result.frames[ObjectIdentifier(cell)])
+        #expect(frame.origin == CGPoint(x: 20, y: 11))
+    }
+
     @Test("vertical-align and legacy valign position cell content within a row")
     func alignsCellContentsVertically() {
         let table = Node(tag: "table", attributes: ["width": "200"])
