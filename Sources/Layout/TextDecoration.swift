@@ -31,34 +31,64 @@ struct TextDecoration {
 
     /// `root` is the block that holds the line. It places the lines of a box around it.
     init?(origin: Box, isInline: Bool, root: Box, scale: Double) {
-        let lines = splitWhitespace(origin["text-decoration-line"])
-        let ink = origin.textFill
-        let color = parseColor(origin["text-decoration-color"], currentColor: ink) ?? ink
-        guard lines.contains(where: { $0 != "none" && $0 != "blink" }) else { return nil }
         let reference = isInline ? origin : root
+        self.init(
+            style: origin.style,
+            origin: origin,
+            reference: reference,
+            font: reference.font,
+            referenceFontSize: reference.fontSize,
+            originFontSize: origin.fontSize,
+            fontMetrics: reference.fontMetrics,
+            ink: origin.textFill,
+            lengths: origin.lengths,
+            scale: scale
+        )
+    }
+
+    init?(
+        style computed: ComputedStyle,
+        origin: Box,
+        reference: Box,
+        font: CTFont,
+        referenceFontSize: Double,
+        originFontSize: Double,
+        fontMetrics metrics: FontMetrics,
+        ink: Color,
+        lengths: CSSLength,
+        scale: Double
+    ) {
+        let lines = splitWhitespace(computed["text-decoration-line"] ?? "")
+        let color = parseColor(computed["text-decoration-color"] ?? "", currentColor: ink) ?? ink
+        guard lines.contains(where: { $0 != "none" && $0 != "blink" }) else { return nil }
         self.origin = origin
         self.reference = reference
         self.color = color
         self.scale = scale
-        style = Style(rawValue: origin["text-decoration-style"]) ?? .solid
+        style = Style(rawValue: computed["text-decoration-style"] ?? "") ?? .solid
 
-        // Lengths round to device pixels. The automatic thickness is a tenth of an em.
-        let requested = origin["text-decoration-thickness"]
-        let font = reference.font
-        if requested == "from-font", CTFontGetUnderlineThickness(font) > 0 {
-            thickness = max(1, (CTFontGetUnderlineThickness(font) * scale).rounded())
-        } else if let length = origin.length(requested, origin.fontSize), length >= 0 {
-            thickness = max(1, (length * scale).rounded())
-        } else {
-            thickness = max(1, reference.fontSize * scale / 10)
+        func resolveLength(_ key: String) -> Double? {
+            guard let raw = computed[key], !raw.isEmpty else { return nil }
+            return lengths.resolve(raw, basis: originFontSize)?.layoutUnit()
         }
 
-        let metrics = reference.fontMetrics
+        // Lengths round to device pixels. The automatic thickness is a tenth of an em.
+        let requested = computed["text-decoration-thickness"] ?? ""
+        if requested == "from-font", CTFontGetUnderlineThickness(font) > 0 {
+            thickness = max(1, (CTFontGetUnderlineThickness(font) * scale).rounded())
+        } else if !requested.isEmpty,
+            let length = lengths.resolve(requested, basis: originFontSize)?.layoutUnit(), length >= 0
+        {
+            thickness = max(1, (length * scale).rounded())
+        } else {
+            thickness = max(1, referenceFontSize * scale / 10)
+        }
+
         var strokes: [Stroke] = []
         if lines.contains("underline") {
-            let offset = origin.value("text-underline-offset", origin.fontSize).map { $0 * scale }
+            let offset = resolveLength("text-underline-offset").map { $0 * scale }
             let top =
-                switch origin["text-underline-position"].lowercased() {
+                switch (computed["text-underline-position"] ?? "").lowercased() {
                 case "from-font": -CTFontGetUnderlinePosition(font) * scale + (offset ?? 0)
                 case "under": metrics.descent * scale + (offset ?? 0)
                 default: offset ?? max(1, ceil(thickness / 2))

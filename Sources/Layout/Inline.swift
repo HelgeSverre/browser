@@ -2698,35 +2698,39 @@ extension Box {
     /// Text Decoration §4 takes the blur radius from the Backgrounds rule:
     /// a Gaussian with a standard deviation of half the radius.
     var textShadows: [CastShadow]? {
-        guard let specified = style["text-shadow"], specified != "none" else { return nil }
-        let value = specified.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty, value.lowercased() != "none", value.last != "," else { return nil }
-        var shadows: [CastShadow] = []
-        for entry in splitTopLevel(value, separator: ",") {
-            // The color may precede or follow the two or three adjacent lengths.
-            var sizes: [Double] = []
-            var ink: Color?
-            var closed = false
-            for token in splitWhitespace(entry) {
-                if let size = length(token, 0) {
-                    guard !closed, sizes.count < 3 else { return nil }
-                    sizes.append(sizes.count == 2 ? nonNegative(size, from: token) : size)
-                } else {
-                    guard ink == nil, let parsed = parseColor(token, currentColor: color) else { return nil }
-                    ink = parsed
-                    closed = !sizes.isEmpty
-                }
-            }
-            guard sizes.count >= 2, sizes.count == 2 || sizes[2] >= 0 else { return nil }
-            let shadow = CastShadow(
-                offset: CGSize(width: sizes[0], height: sizes[1]),
-                blur: sizes.count > 2 ? sizes[2] / 2 : 0,
-                color: ink ?? color
-            )
-            if shadow.color.w > 0 { shadows.append(shadow) }
-        }
-        return shadows.isEmpty ? nil : shadows
+        Layout.textShadows(in: style, color: color, lengths: lengths)
     }
+}
+
+func textShadows(in style: ComputedStyle, color: Color, lengths: CSSLength) -> [CastShadow]? {
+    guard let specified = style["text-shadow"], specified != "none" else { return nil }
+    let value = specified.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !value.isEmpty, value.lowercased() != "none", value.last != "," else { return nil }
+    var shadows: [CastShadow] = []
+    for entry in splitTopLevel(value, separator: ",") {
+        // The color may precede or follow the two or three adjacent lengths.
+        var sizes: [Double] = []
+        var ink: Color?
+        var closed = false
+        for token in splitWhitespace(entry) {
+            if let size = lengths.resolve(token, basis: 0)?.layoutUnit() {
+                guard !closed, sizes.count < 3 else { return nil }
+                sizes.append(sizes.count == 2 ? (token.last == ")" ? max(0, size) : size) : size)
+            } else {
+                guard ink == nil, let parsed = parseColor(token, currentColor: color) else { return nil }
+                ink = parsed
+                closed = !sizes.isEmpty
+            }
+        }
+        guard sizes.count >= 2, sizes.count == 2 || sizes[2] >= 0 else { return nil }
+        let shadow = CastShadow(
+            offset: CGSize(width: sizes[0], height: sizes[1]),
+            blur: sizes.count > 2 ? sizes[2] / 2 : 0,
+            color: ink ?? color
+        )
+        if shadow.color.w > 0 { shadows.append(shadow) }
+    }
+    return shadows.isEmpty ? nil : shadows
 }
 
 extension Box {

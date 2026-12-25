@@ -1,3 +1,4 @@
+import CoreText
 import DOM
 import Foundation
 import Graphics
@@ -319,6 +320,176 @@ struct TextSelectionTests {
         )
         let rect = layout.matches(for: "word").first?.rects.first
         #expect((rect?.isEmpty == false) == isReachable)
+    }
+
+    @Test func placeholderFullStylingLeavesRealValuesAndBoxSizeUnaffected() throws {
+        let html = """
+            <input id=hint placeholder="type here">
+            <input id=real value="plain text" placeholder="type here">
+            <textarea id=area placeholder="first&#10;second"></textarea>
+            <textarea id=filled placeholder="first&#10;second">one&#10;two</textarea>
+            """
+        let baseCSS = """
+            body { margin: 0 }
+            input, textarea {
+                font: 14px/18px Arial;
+                color: #000000;
+                background: #ffffff;
+                border: 3px solid #112233;
+                padding: 4px;
+            }
+            """
+        let styledCSS =
+            baseCSS + """
+                ::placeholder {
+                    color: #008000;
+                    font-family: Menlo;
+                    font-size: 24px;
+                    font-weight: 700;
+                    font-style: italic;
+                    letter-spacing: 3px;
+                    word-spacing: 4px;
+                    text-transform: uppercase;
+                    text-decoration: underline solid #0000ff;
+                    text-shadow: 2px 3px #ff0000;
+                    background-color: #ffff00;
+                    line-height: 30px;
+                }
+                """
+        let viewport = CGSize(width: 500, height: 300)
+        let plainDoc = HTMLParser.parse(html)
+        let plainEngine = LayoutEngine(plainDoc, css: baseCSS, viewport: viewport, images: [:], fonts: [:])
+        let styledDoc = HTMLParser.parse(html)
+        let styledEngine = LayoutEngine(
+            styledDoc,
+            css: styledCSS,
+            viewport: viewport,
+            images: [:],
+            fonts: [:]
+        )
+
+        let plainBoxes = plainEngine.clientBoxes(scroll: 0)
+        let styledBoxes = styledEngine.clientBoxes(scroll: 0)
+        for (plainNode, styledNode) in zip(
+            plainDoc.descendants.filter(\.isTextEntryControl),
+            styledDoc.descendants.filter(\.isTextEntryControl)
+        ) {
+            let plainRect = try #require(plainBoxes[ObjectIdentifier(plainNode)]?.rects.first)
+            let styledRect = try #require(styledBoxes[ObjectIdentifier(styledNode)]?.rects.first)
+            #expect(styledRect == plainRect)
+        }
+
+        let commands = styledEngine.paint(scroll: 0).displayList.commands
+        func collectText(in list: [DrawCommand]) -> [(
+            text: String, font: CTFont, color: Color, origin: CGPoint, spacing: TextSpacing
+        )] {
+            var out: [(String, CTFont, Color, CGPoint, TextSpacing)] = []
+            for command in list {
+                switch command {
+                case .text(let text, let font, let color, let origin, let spacing):
+                    out.append((text, font, color, origin, spacing))
+                case .group(_, _, let children):
+                    out.append(contentsOf: collectText(in: children))
+                default:
+                    continue
+                }
+            }
+            return out
+        }
+        func collectFills(in list: [DrawCommand]) -> [(rect: CGRect, color: Color)] {
+            var out: [(CGRect, Color)] = []
+            for command in list {
+                switch command {
+                case .fill(let rect, let color, _):
+                    out.append((rect, color))
+                case .group(_, _, let children):
+                    out.append(contentsOf: collectFills(in: children))
+                default:
+                    continue
+                }
+            }
+            return out
+        }
+        func collectShadowGroups(in list: [DrawCommand]) -> [[CastShadow]] {
+            var out: [[CastShadow]] = []
+            for command in list {
+                if case .group(_, let effects, let children) = command {
+                    for filter in effects.filters {
+                        if case .shadows(let shadows) = filter { out.append(shadows) }
+                    }
+                    out.append(contentsOf: collectShadowGroups(in: children))
+                }
+            }
+            return out
+        }
+
+        let texts = collectText(in: commands)
+        let green = Color(0, 128.0 / 255.0, 0, 1)
+        let yellow = Color(1, 1, 0, 1)
+        let blue = Color(0, 0, 1, 1)
+        let red = Color(1, 0, 0, 1)
+
+        // Placeholder text on <input> and <textarea> receives all typography & visual styles.
+        // Non-zero word-spacing gives the space separator its own tracking attribute, splitting CTRuns.
+        let typeRun = try #require(texts.first { $0.text == "TYPE" })
+        let spaceRun = try #require(texts.first { $0.text == " " })
+        let hereRun = try #require(texts.first { $0.text == "HERE" })
+        #expect(typeRun.color == green && spaceRun.color == green && hereRun.color == green)
+        #expect(CTFontGetSize(typeRun.font) == 24)
+        #expect((CTFontCopyFamilyName(typeRun.font) as String) == "Menlo")
+        let traits = CTFontGetSymbolicTraits(typeRun.font)
+        #expect(traits.contains(.boldTrait))
+        #expect(traits.contains(.italicTrait))
+        #expect(typeRun.spacing == TextSpacing(letter: 3, word: 4))
+        #expect(hereRun.origin.x > spaceRun.origin.x && spaceRun.origin.x > typeRun.origin.x)
+
+        let firstLine = try #require(texts.first { $0.text == "FIRST" })
+        let secondLine = try #require(texts.first { $0.text == "SECOND" })
+        #expect(secondLine.origin.y - firstLine.origin.y == 30)
+
+        let fills = collectFills(in: commands)
+        let hintNode = try #require(styledDoc.descendants.first { $0["id"] == "hint" })
+        let hintBorderBox = try #require(styledBoxes[ObjectIdentifier(hintNode)]?.rects.first)
+        let hintContentBox = hintBorderBox.insetBy(dx: 7, dy: 7)
+        #expect(
+            fills.contains {
+                $0.color == yellow && $0.rect.insetBy(dx: 0.5, dy: 0.5).minX >= hintContentBox.minX
+                    && $0.rect.maxX <= hintContentBox.maxX + 0.5
+                    && $0.rect.minY >= hintContentBox.minY - 0.5
+                    && $0.rect.maxY <= hintContentBox.maxY + 0.5
+            }
+        )
+        #expect(fills.contains { $0.color == blue })
+
+        let shadowGroups = collectShadowGroups(in: commands)
+        #expect(
+            shadowGroups.contains {
+                $0.contains { $0.offset == CGSize(width: 2, height: 3) && $0.color == red }
+            }
+        )
+
+        // Real values on <input> and <textarea> remain unaffected.
+        let realRun = try #require(texts.first { $0.text == "plain text" })
+        #expect(realRun.color == Color(0, 0, 0, 1))
+        #expect(CTFontGetSize(realRun.font) == 14)
+        #expect(realRun.spacing == TextSpacing())
+        let realOne = try #require(texts.first { $0.text == "one" })
+        let realTwo = try #require(texts.first { $0.text == "two" })
+        #expect(realTwo.origin.y - realOne.origin.y == 18)
+
+        // Verify a real-value-only document emits no placeholder decorations, background, or shadow.
+        let realOnlyDoc = HTMLParser.parse(
+            "<input value='plain text' placeholder='type here'><textarea placeholder='first'>one&#10;two</textarea>"
+        )
+        let realOnlyCommands = LayoutEngine(
+            realOnlyDoc,
+            css: styledCSS,
+            viewport: viewport,
+            images: [:],
+            fonts: [:]
+        ).paint(scroll: 0).displayList.commands
+        #expect(collectFills(in: realOnlyCommands).allSatisfy { $0.color != yellow && $0.color != blue })
+        #expect(collectShadowGroups(in: realOnlyCommands).isEmpty)
     }
 
     private func makeLayout(_ html: String, css: String = "", width: Int) -> LayoutEngine {

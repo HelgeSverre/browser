@@ -75,6 +75,99 @@ extension Box {
     }
 }
 
+/// Resolved styling for a text control's `::placeholder` pseudo-element.
+/// Outer control geometry and real input values never consult this type.
+struct TextControlPlaceholderStyle {
+    let style: ComputedStyle
+    let color: Color
+    let opacity: Double
+    let backgroundColor: Color?
+    let fontSize: Double
+    let fontCascade: FontCascade
+    let fontMetrics: FontMetrics
+    let lineHeight: Double
+    let spacing: TextSpacing
+    let textTransform: TextTransform
+    let textShadows: [CastShadow]?
+    let textDecoration: TextDecoration?
+
+    init(box: Box, sheet: StyleSheet, viewport: CGSize, fonts: FontBook, scale: Double) {
+        let rules = sheet.match(box.node, pseudoElement: "placeholder")
+        let resolved = sheet.style(
+            for: rules,
+            inheriting: box.style,
+            containers: box.childContainers,
+            rootFontSize: box.rootFontSize
+        )
+        let color =
+            resolved["color"].flatMap { parseColor($0, currentColor: box.color) } ?? Color(0, 0, 0, 1)
+        let opacity = normalizedComponent(resolved["opacity"] ?? "") ?? 1
+        let background = resolved["background-color"].flatMap {
+            parseColor($0, currentColor: color)
+        }.flatMap { $0.w > 0 ? $0 : nil }
+
+        let parentLengths = CSSLength(
+            fontSize: box.fontSize,
+            viewport: viewport,
+            rootFontSize: box.rootFontSize,
+            containerWidth: box.ancestorContainerWidth,
+            containerHeight: box.ancestorContainerHeight
+        )
+        let fontSize = max(
+            parentLengths.resolve(resolved["font-size"] ?? "", basis: box.fontSize) ?? box.fontSize,
+            0
+        )
+        let fontCascade = fonts.cascade(for: FontRequest(style: resolved, size: fontSize))
+        let fontMetrics = fontCascade.metrics(scale: scale)
+        let lengths = CSSLength(
+            fontSize: fontSize,
+            viewport: viewport,
+            rootFontSize: box.rootFontSize,
+            zeroAdvance: fontCascade.zeroAdvance,
+            containerWidth: box.ancestorContainerWidth,
+            containerHeight: box.ancestorContainerHeight
+        )
+        let specifiedLineHeight: Double? =
+            switch lengths.evaluate(resolved["line-height"] ?? "", basis: fontSize) {
+            case .number(let factor) where factor >= 0 && (factor * fontSize).isFinite:
+                (factor * fontSize.layoutUnit(.toNearestOrAwayFromZero)).layoutUnit(scale: scale)
+            case .length(let pixels) where pixels >= 0:
+                pixels.layoutUnit(.toNearestOrAwayFromZero, scale: scale)
+            default:
+                nil
+            }
+        let baseLineHeight = specifiedLineHeight ?? fontMetrics.normalHeight
+        let lineHeight =
+            box.node.tag == "textarea" ? baseLineHeight : max(baseLineHeight, fontMetrics.normalHeight)
+        let letter = resolved["letter-spacing"].flatMap { lengths.resolve($0, basis: fontSize) } ?? 0
+        let word = resolved["word-spacing"].flatMap { lengths.resolve($0, basis: fontSize) } ?? 0
+
+        style = resolved
+        self.color = color
+        self.opacity = opacity
+        backgroundColor = background
+        self.fontSize = fontSize
+        self.fontCascade = fontCascade
+        self.fontMetrics = fontMetrics
+        self.lineHeight = lineHeight
+        spacing = TextSpacing(letter: letter, word: word)
+        textTransform = TextTransform(resolved["text-transform"] ?? "", of: box.node)
+        textShadows = Layout.textShadows(in: resolved, color: color, lengths: lengths)
+        textDecoration = TextDecoration(
+            style: resolved,
+            origin: box,
+            reference: box,
+            font: fontCascade.primary,
+            referenceFontSize: fontSize,
+            originFontSize: fontSize,
+            fontMetrics: fontMetrics,
+            ink: color,
+            lengths: lengths,
+            scale: scale
+        )
+    }
+}
+
 /// The private editing surface shares its shaped lines between paint and
 /// hit testing. It never adds runs to the page's rendered-text index.
 final class TextControlGeometry {
@@ -157,6 +250,10 @@ final class TextControlGeometry {
     private let height: Double
     private let baseline: Double
     private let offsets: [Int]
+    private let placeholderText: String?
+    private let contentSize: CGSize
+    private let wraps: Bool
+    private let multiline: Bool
     let showsPlaceholder: Bool
     let overflowExtent: CGSize
 
@@ -164,14 +261,26 @@ final class TextControlGeometry {
         let node = box.node
         height = box.textControlLineHeight
         baseline = box.fontMetrics.baseline(lineHeight: height)
-        let multiline = node.tag == "textarea"
+        multiline = node.tag == "textarea"
+        contentSize = size
         let content = box.textControlContent
         let display = content.text
         offsets = content.offsets
         showsPlaceholder = content.placeholder
-        let wraps = multiline && node["wrap"]?.asciiLowercased != "off" && box["text-wrap-mode"] != "nowrap"
+        placeholderText = showsPlaceholder ? display : nil
+        wraps = multiline && node["wrap"]?.asciiLowercased != "off" && box["text-wrap-mode"] != "nowrap"
         let firstTop = multiline ? 0 : (size.height - height) / 2
-        lines = Self.makeLines(display, box: box, width: size.width, firstTop: firstTop, wraps: wraps)
+        lines = Self.makeLines(
+            display,
+            cascade: box.fontCascade,
+            spacing: box.spacing,
+            lineHeight: height,
+            direction: box["direction"],
+            alignment: box["text-align"],
+            width: size.width,
+            firstTop: firstTop,
+            wraps: wraps
+        )
         // Leave room for the insertion caret after the final glyph.
         let width = lines.lazy.map(\.advance).max() ?? 0
         overflowExtent =
@@ -185,28 +294,31 @@ final class TextControlGeometry {
 
     private static func makeLines(
         _ text: String,
-        box: Box,
+        cascade: FontCascade,
+        spacing: TextSpacing,
+        lineHeight: Double,
+        direction: String,
+        alignment: String,
         width: Double,
         firstTop: Double,
         wraps: Bool
     ) -> [Line] {
         var lines: [Line] = []
         var offset = 0
-        let rtl = box["direction"] == "rtl"
-        let alignment = box["text-align"]
+        let rtl = direction == "rtl"
         let paragraphs = text.split(separator: "\n", omittingEmptySubsequences: false)
         for paragraph in paragraphs.isEmpty ? [""] : paragraphs {
             let string = String(paragraph)
             let contents = string as NSString
             let attributed = NSMutableAttributedString(string: "")
-            box.fontCascade.forEachRun(in: string) { text, font in
+            cascade.forEachRun(in: string) { text, font in
                 attributed.append(
-                    attributedText(text, font: font, spacing: box.spacing, keepsLength: true)
+                    attributedText(text, font: font, spacing: spacing, keepsLength: true)
                 )
             }
             // Resolve paragraph direction once, before wrapping.
-            var direction: CTWritingDirection = rtl ? .rightToLeft : .leftToRight
-            let paragraphStyle = withUnsafePointer(to: &direction) { value in
+            var writingDirection: CTWritingDirection = rtl ? .rightToLeft : .leftToRight
+            let paragraphStyle = withUnsafePointer(to: &writingDirection) { value in
                 var setting = CTParagraphStyleSetting(
                     spec: .baseWritingDirection,
                     valueSize: MemoryLayout<CTWritingDirection>.size,
@@ -250,7 +362,7 @@ final class TextControlGeometry {
                         localRange: start..<end,
                         advance: advance,
                         left: left,
-                        top: firstTop + Double(lines.count) * box.textControlLineHeight
+                        top: firstTop + Double(lines.count) * lineHeight
                     )
                 )
                 start = end
@@ -337,7 +449,7 @@ final class TextControlGeometry {
         box: Box,
         bounds: CGRect,
         origin: CGPoint,
-        placeholderColor: Color,
+        placeholder: TextControlPlaceholderStyle?,
         palette: SelectionPalette,
         scale: Double,
         commands: inout [DrawCommand]
@@ -345,6 +457,23 @@ final class TextControlGeometry {
         guard !bounds.isEmpty else { return }
         let focused = box.node.userActionState.contains(.focus) && !box.node.isDisabledFormControl
         let selection = focused ? box.node.textSelection?.range : nil
+        let clippedBounds = bounds.snapped(to: scale)
+        commands.append(.clip(clippedBounds, radii: .zero))
+        if showsPlaceholder, let placeholder {
+            paintPlaceholder(
+                placeholder,
+                bounds: bounds,
+                clippedBounds: clippedBounds,
+                origin: origin,
+                commands: &commands
+            )
+            if let selection, selection.isEmpty {
+                let caret = caret(from: selection.lowerBound, origin: origin).rect.snapped(to: scale)
+                commands.append(.fill(caret, box.resolvedColor("caret-color") ?? box.color, radii: .zero))
+            }
+            commands.append(.restore)
+            return
+        }
         func displayRange(_ range: Range<Int>?) -> Range<Int>? {
             showsPlaceholder
                 ? nil
@@ -357,12 +486,11 @@ final class TextControlGeometry {
         }
         let selected = displayRange(selection)
         let marked = displayRange(focused ? box.node.markedTextRange : nil)
-        commands.append(.clip(bounds.snapped(to: scale), radii: .zero))
         for line in lines {
             let top = origin.y + line.top
             guard top < bounds.maxY, top + height > bounds.minY else { continue }
             let baselineOrigin = CGPoint(x: origin.x, y: top + baseline)
-            let color = showsPlaceholder ? placeholderColor : box.textInk
+            let color = box.textInk
             let highlights = selected.map(line.selectedIntervals) ?? []
             let rects = highlights.map {
                 CGRect(
@@ -406,5 +534,84 @@ final class TextControlGeometry {
             commands.append(.fill(caret, box.resolvedColor("caret-color") ?? box.color, radii: .zero))
         }
         commands.append(.restore)
+    }
+
+    private func paintPlaceholder(
+        _ placeholder: TextControlPlaceholderStyle,
+        bounds: CGRect,
+        clippedBounds: CGRect,
+        origin: CGPoint,
+        commands: inout [DrawCommand]
+    ) {
+        let placeholderStart = commands.count
+        let usesOpacityGroup =
+            placeholder.opacity < 1
+            && (placeholder.backgroundColor != nil || placeholder.textDecoration != nil
+                || placeholder.textShadows != nil)
+        var textColor = placeholder.color
+        if !usesOpacityGroup, placeholder.opacity < 1 {
+            textColor.w *= Float(placeholder.opacity)
+        }
+        if let background = placeholder.backgroundColor {
+            commands.append(.fill(clippedBounds, background, radii: .zero))
+        }
+        let textStart = commands.count
+        let rawText = placeholderText ?? ""
+        let transformed = placeholder.textTransform.apply(to: rawText)
+        let placeholderLineHeight = placeholder.lineHeight
+        let placeholderBaseline = placeholder.fontMetrics.baseline(lineHeight: placeholderLineHeight)
+        let firstTop = multiline ? 0 : (contentSize.height - placeholderLineHeight) / 2
+        let placeholderLines = Self.makeLines(
+            transformed,
+            cascade: placeholder.fontCascade,
+            spacing: placeholder.spacing,
+            lineHeight: placeholderLineHeight,
+            direction: placeholder.style["direction"] ?? "",
+            alignment: placeholder.style["text-align"] ?? "",
+            width: contentSize.width,
+            firstTop: firstTop,
+            wraps: wraps
+        )
+        for line in placeholderLines {
+            let top = origin.y + line.top
+            guard top < bounds.maxY, top + placeholderLineHeight > bounds.minY else { continue }
+            let baselineY = top + placeholderBaseline
+            let baselineOrigin = CGPoint(x: origin.x, y: baselineY)
+            let lineLeft = origin.x + line.left
+            let lineRight = lineLeft + line.advance
+            if let decoration = placeholder.textDecoration {
+                commands.append(
+                    contentsOf: decoration.commands(
+                        aboveText: false,
+                        from: lineLeft,
+                        to: lineRight,
+                        baseline: baselineY,
+                        span: (lineLeft, lineRight)
+                    )
+                )
+            }
+            commands.append(
+                contentsOf: line.commands(at: baselineOrigin, color: textColor, spacing: placeholder.spacing)
+            )
+            if let decoration = placeholder.textDecoration {
+                commands.append(
+                    contentsOf: decoration.commands(
+                        aboveText: true,
+                        from: lineLeft,
+                        to: lineRight,
+                        baseline: baselineY,
+                        span: (lineLeft, lineRight)
+                    )
+                )
+            }
+        }
+        if let shadows = placeholder.textShadows {
+            var group = commands[textStart...].map(\.opaqueSilhouette)
+            group.isolate(GroupEffects(opacity: 1, filters: [.shadows(shadows)]), from: 0)
+            commands.insert(contentsOf: group, at: textStart)
+        }
+        if usesOpacityGroup {
+            commands.isolate(GroupEffects(opacity: placeholder.opacity), from: placeholderStart)
+        }
     }
 }
