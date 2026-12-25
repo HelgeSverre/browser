@@ -1188,6 +1188,71 @@ import Web
         #expect(page.title == "rgb(0, 0, 255)|rgb(255, 0, 0)/2|rgb(0, 128, 0)/green|rgb(0, 0, 255)|1")
     }
 
+    @Test func getComputedStyleResolvesContainerQueriesAndUnits() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  .box {
+                    container-type: size;
+                    width: 300px;
+                    height: 200px;
+                    --theme: dark;
+                  }
+                  .box::before { content: "x"; color: rgb(0, 0, 0); }
+                  .child {
+                    color: rgb(1, 2, 3);
+                    font-size: 10cqw;
+                    line-height: 10cqh;
+                    padding-left: 10cqi;
+                    padding-top: 10cqb;
+                    border-top-left-radius: 10cqmin;
+                    letter-spacing: 10cqmax;
+                  }
+                  .hidden { display: none; color: rgb(1, 2, 3); font-size: 10cqw; }
+                  @container (min-width: 200px) {
+                    .child, .hidden { color: rgb(10, 20, 30); }
+                    .box::before { color: rgb(50, 60, 70); }
+                  }
+                  @container style(--theme: dark) {
+                    .child { background-color: rgb(4, 5, 6); }
+                  }
+                  @container style(--theme: light) {
+                    .child { background-color: rgb(7, 8, 9); }
+                  }
+                </style>
+                <div class="box"><div class="child">a</div><div class="hidden">b</div></div>
+                <script>
+                  const box = document.querySelector('.box');
+                  const child = document.querySelector('.child');
+                  const hidden = document.querySelector('.hidden');
+                  const before = getComputedStyle(box, '::before');
+                  const cs = getComputedStyle(child);
+                  const hs = getComputedStyle(hidden);
+                  const initial = [
+                    cs.color, cs.backgroundColor, cs.fontSize, cs.lineHeight,
+                    cs.paddingLeft, cs.paddingTop, cs.borderTopLeftRadius, cs.letterSpacing,
+                    before.color, hs.color, hs.fontSize
+                  ].join(',');
+                  box.style.width = '120px';
+                  box.style.setProperty('--theme', 'light');
+                  const resized = [cs.color, cs.backgroundColor, cs.fontSize, before.color, hs.color].join(',');
+                  document.title = initial + '|' + resized;
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 600, height: 400))
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "rgb(10, 20, 30),rgb(4, 5, 6),30px,20px,30px,20px,20px,30px,rgb(50, 60, 70),rgb(10, 20, 30),30px"
+                + "|rgb(1, 2, 3),rgb(7, 8, 9),12px,rgb(0, 0, 0),rgb(1, 2, 3)"
+        )
+    }
+
     @Test func onlyTheActiveDocumentStartsVisible() async throws {
         let page = Page(
             html: """
