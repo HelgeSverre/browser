@@ -145,9 +145,7 @@ public struct DisplayList: Sendable {
                     }
                     childViewport = mapped
                 }
-                if let mask = effects.mask, !childViewport.isNull {
-                    childViewport = childViewport.intersection(mask.bounds).intersection(mask.clip)
-                }
+                childViewport = effects.covered(childViewport)
                 visit(children, in: childViewport)
             }
         }
@@ -205,10 +203,7 @@ public struct DisplayList: Sendable {
                         if effects.preserves3D, mapped.isNull {
                             mapped = .infinite
                         }
-                        if let mask = effects.mask {
-                            mapped = mapped.intersection(mask.bounds).intersection(mask.clip)
-                        }
-                        childViewport = mapped
+                        childViewport = effects.covered(mapped)
                     } else {
                         childViewport = .null
                     }
@@ -225,10 +220,7 @@ public struct DisplayList: Sendable {
                         if childResult.boundsChanged {
                             var computed = DrawCommand.paintBounds(of: children) ?? .null
                             computed = effects.filterOutputBounds(for: computed)
-                            if let mask = effects.mask {
-                                computed = computed.intersection(mask.bounds).intersection(mask.clip)
-                            }
-                            local = computed
+                            local = effects.covered(computed)
                         } else {
                             local = effects.localBounds ?? bounds
                         }
@@ -388,6 +380,8 @@ public struct GroupEffects: Sendable {
     package var opacityRelease: ContinuousClock.Instant?
     package var filters: [FilterOperation]
     package var mask: GroupMask?
+    package var clipShape: ClipShape?
+    package var blendMode = BlendMode.normal
     /// Maps the group's page coordinates into its parent's.
     package var transform = Transform3D.identity
     package var transformEffect: TransformEffect?
@@ -403,9 +397,21 @@ public struct GroupEffects: Sendable {
     package var preserves3D = false
     /// The group paints nothing while its back faces the viewer.
     package var hidesBackface = false
+    /// The element of the inline stacking context that the commands belong to. Only the lines of a
+    /// block have such groups.
+    package var inlineLayer: ObjectIdentifier?
 
     package var needsRasterization: Bool {
-        mask != nil || !transform.isIdentity || transformEffect != nil || preserves3D || hidesBackface
+        mask != nil || clipShape != nil || !transform.isIdentity || transformEffect != nil || preserves3D
+            || hidesBackface
+    }
+
+    /// The part of a local rectangle that the mask and the clipping shape can show.
+    package func covered(_ rect: CGRect) -> CGRect {
+        var result = rect
+        if let mask { result = result.intersection(mask.bounds).intersection(mask.clip) }
+        if let clipShape { result = result.intersection(clipShape.path.boundingBoxOfPath) }
+        return result
     }
 
     /// The group paints only shadows cast by its commands, never the commands.
@@ -419,7 +425,7 @@ public struct GroupEffects: Sendable {
     /// surface (opaque or cast by a single command), returns those shadows in
     /// paint order (back-to-front).
     package func directShadows(for commands: [DrawCommand]) -> [CastShadow]? {
-        guard opacity >= 1, !needsRasterization,
+        guard opacity >= 1, !needsRasterization, blendMode == .normal,
             filters.count == 1, case .shadows(let shadows) = filters[0],
             !shadows.isEmpty,
             commands.allSatisfy({
@@ -682,6 +688,7 @@ public struct GroupEffects: Sendable {
             moved.mask?.clip = mask.clip.offsetBy(dx: point.x, dy: point.y)
             moved.mask?.commands = mask.commands.map { $0.offset(point, snappingFillYTo: scale) }
         }
+        moved.clipShape = clipShape?.offset(point)
         if let localBounds {
             moved.localBounds = localBounds.offsetBy(dx: point.x, dy: point.y)
         }

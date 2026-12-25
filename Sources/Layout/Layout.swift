@@ -625,7 +625,7 @@ public final class LayoutEngine {
         case .paint:
             textIndex = nil
             engine.scrollGeometry = nil
-            if engine.hasPositionedBoxes { engine.positionedOrder = PositionedOrder(root: root) }
+            if engine.hasStackingLevels { engine.positionedOrder = PositionedOrder(root: root) }
             return .paint
         case .rebuild:
             textIndex = nil
@@ -935,8 +935,9 @@ final class Box {
     var isCapturedFixed = false
     /// The scroll containers between this box and its containing block, which do not scroll it.
     var bypassedScrollers: [ScrollerReference] = []
-    /// The first and last border box of an inline containing block, without relative offsets.
-    var inlineFragments: (first: CGRect, last: CGRect)?
+    /// The border boxes of an inline box on its lines, without relative offsets. Only a containing
+    /// block, a mask or a clip shape needs them.
+    var inlineFragments: [CGRect]?
     /// The relative offset of a box that its container's lines flatten.
     var inlineOffset = CGPoint.zero
     /// The unshifted baselines of the first and last text, when relative offsets move any of it.
@@ -962,8 +963,12 @@ final class Box {
     /// Opaque underlines and strikethroughs, which `lines` holds among other fills.
     var textStrokes: [DrawCommand] = []
     var textSources: [TextSource] = []
+    /// The visible shapes of a hidden `svg` element at a content size.
+    var visibleShapes: (size: CGSize, shapes: [(node: Node, path: CGPath)])?
     var interactionFragments: [(CGRect, Node)] = []
     var decoratedInlines = Set<ObjectIdentifier>()
+    /// The elements of the inline stacking contexts with a part in `lines`.
+    var inlineLayers = Set<ObjectIdentifier>()
     /// Offset from the top border edge to the first baseline of this formatting context.
     var firstBaseline: Double? {
         if let firstFlexBaseline { return firstFlexBaseline }
@@ -1161,7 +1166,9 @@ final class Box {
             engine.hasPositionedBoxes = true
         } else {
             positioning = resolvedPositioning
-            if positioning != .static || style["z-index"] != nil { engine.hasPositionedBoxes = true }
+            if !engine.hasPositionedBoxes, node.tag != "#text", positioning != .static || style.mayStack {
+                engine.hasPositionedBoxes = true
+            }
         }
         decorationParent = Self.decorationParent(
             parent,
@@ -1572,7 +1579,9 @@ final class Engine {
     fileprivate(set) var capitalizesText = false
     fileprivate(set) var hasFixedBoxes = false
     fileprivate(set) var hasAbsoluteBoxes = false
+    /// Set for any style that can take a box out of the normal paint order.
     fileprivate var hasPositionedBoxes = false
+    fileprivate var hasStackingLevels: Bool { hasPositionedBoxes || timeline?.changesStacking == true }
     fileprivate(set) var positionedOrder: PositionedOrder?
     var scrollGeometry: ScrollGeometry?
 
@@ -1587,7 +1596,7 @@ final class Engine {
         case .paint: break
         }
         scrollGeometry = nil
-        if hasPositionedBoxes { positionedOrder = PositionedOrder(root: root) }
+        if hasStackingLevels { positionedOrder = PositionedOrder(root: root) }
         return true
     }
     struct IntrinsicWidthKey: Hashable {
@@ -1680,6 +1689,7 @@ final class Engine {
         box.textSources.removeAll(keepingCapacity: true)
         box.interactionFragments.removeAll(keepingCapacity: true)
         box.decoratedInlines.removeAll(keepingCapacity: true)
+        box.inlineLayers.removeAll(keepingCapacity: true)
         box.unshiftedBaselines = nil
         if box.isTopLayer && box.display != "none" {
             topLayerBoxes[ObjectIdentifier(box.node)] = box
@@ -2107,7 +2117,7 @@ final class Engine {
         if parent == nil { discardOtherContainerContents() }
         let nodeID = ObjectIdentifier(box.node)
         let isSVGInvalidated = update.invalidatedSVG.contains(nodeID)
-        if isSVGInvalidated { box.image = nil }
+        if isSVGInvalidated { box.discardSVGImage() }
 
         let shouldRecascade: Bool
         let isAncestor: Bool
@@ -2171,7 +2181,8 @@ final class Engine {
                 // Inline groups, fragment decorations and text visibility are baked into line commands.
                 if box.isInlineContainer || box.node.tag == "#text" {
                     if changed.contains(where: {
-                        ["opacity", "filter", "visibility"].contains($0) || $0.hasPrefix("background-")
+                        ["opacity", "filter", "mix-blend-mode", "visibility"].contains($0)
+                            || $0.hasPrefix("background-")
                             || $0.hasPrefix("border-")
                     }) {
                         return false
@@ -2192,6 +2203,8 @@ final class Engine {
                     )
                 }
                 box.cascadedStyle = updated
+                if box.node.tag == "svg", changed.contains("visibility") { box.discardSVGImage() }
+                if !changed.isDisjoint(with: ComputedStyle.stackingProperties) { hasPositionedBoxes = true }
                 if updated.hasViewportNumbers { box.hasViewportTypography = true }
                 for property in changed {
                     if box.animatedBaseStyle[property] != nil {
@@ -2265,7 +2278,7 @@ final class Engine {
                 case .unchanged: break
                 }
             }
-            if hasPositionedBoxes
+            if hasStackingLevels
                 && (update.invalidatesScrollGeometry || update.effectsChanged || update.changedIDs == nil)
             {
                 positionedOrder = PositionedOrder(root: box)
@@ -2321,7 +2334,7 @@ final class Engine {
 
     private static let scrollGeometryInvalidatingProperties: Set<String> = [
         "visibility", "cursor", "pointer-events", "outline-style", "box-shadow",
-        "opacity", "filter", "clip-path", "transform",
+        "opacity", "filter", "clip-path", "transform", "mix-blend-mode",
     ]
 
     func prepare(_ box: Box, width: Double) {
@@ -2639,7 +2652,7 @@ final class Engine {
         layout(root, width: viewport.width, height: viewport.height)
         root.propagateOverflowToViewport(offsets: scrollOffsets)
         if hasAbsoluteBoxes || hasFixedBoxes { positionOutOfFlowBoxes(in: root) }
-        positionedOrder = hasPositionedBoxes ? PositionedOrder(root: root) : nil
+        positionedOrder = hasStackingLevels ? PositionedOrder(root: root) : nil
         columnMinimums.removeAll(keepingCapacity: true)
         intrinsicWidths.removeAll(keepingCapacity: true)
         minimumWidths.removeAll(keepingCapacity: true)
@@ -2699,6 +2712,7 @@ final class Engine {
         box.textSources.removeAll(keepingCapacity: true)
         box.interactionFragments.removeAll(keepingCapacity: true)
         box.decoratedInlines.removeAll(keepingCapacity: true)
+        box.inlineLayers.removeAll(keepingCapacity: true)
         box.unshiftedBaselines = nil
         let extra = box.extras
         let available = availableWidth ?? max(0, width - box.margin.horizontal)

@@ -77,13 +77,13 @@ struct HitClip: Sendable {
     }
 
     var bounds: CGRect
-    private var curves: [RoundedHitBoundary] = []
+    private var curves: [HitBoundary] = []
     private var outer: OuterTransform?
     private(set) var transformDepth = 0
 
     init(bounds: CGRect) { self.bounds = bounds }
 
-    private init(bounds: CGRect, curves: [RoundedHitBoundary], outer: OuterTransform?, transformDepth: Int) {
+    private init(bounds: CGRect, curves: [HitBoundary], outer: OuterTransform?, transformDepth: Int) {
         self.bounds = bounds
         self.curves = curves
         self.outer = outer
@@ -104,8 +104,15 @@ struct HitClip: Sendable {
         var result = self
         result.bounds = bounds.intersection(rect)
         if radii != .zero, !result.bounds.isEmpty {
-            result.curves.append(RoundedHitBoundary(rect: rect, radii: radii))
+            result.curves.append(HitBoundary(path: radii.path(in: rect)))
         }
+        return result
+    }
+
+    func intersecting(_ path: CGPath, evenOdd: Bool = false) -> Self {
+        var result = self
+        result.bounds = bounds.intersection(path.boundingBoxOfPath)
+        if !result.bounds.isEmpty { result.curves.append(HitBoundary(path: path, evenOdd: evenOdd)) }
         return result
     }
 
@@ -140,13 +147,17 @@ struct HitClip: Sendable {
     }
 }
 
-private struct RoundedHitBoundary: @unchecked Sendable {
-    // The path is created here and only exposed through read-only hit testing.
+private struct HitBoundary: @unchecked Sendable {
+    // An immutable path that only read-only hit testing uses.
     private let path: CGPath
+    private let rule: CGPathFillRule
 
-    init(rect: CGRect, radii: CornerRadii) { path = radii.path(in: rect) }
+    init(path: CGPath, evenOdd: Bool = false) {
+        self.path = path
+        rule = evenOdd ? .evenOdd : .winding
+    }
 
-    func contains(_ point: CGPoint) -> Bool { path.contains(point) }
+    func contains(_ point: CGPoint) -> Bool { path.contains(point, using: rule) }
 }
 
 /// A painted element area used for pointer targeting.
@@ -272,6 +283,49 @@ struct InteractionGeometry {
             }
         }
         hits.append(recorded)
+    }
+
+    /// A position in paint order, within the plane that receives the next hit.
+    struct Mark {
+        fileprivate let hits: Int
+        fileprivate let plane: Int?
+        fileprivate let planes: Int
+    }
+
+    var mark: Mark {
+        guard let context = contexts3D.last else { return Mark(hits: hits.count, plane: nil, planes: 0) }
+        return Mark(
+            hits: context.activePlaneIndex.map { context.planes[$0].hits.count } ?? 0,
+            plane: context.activePlaneIndex,
+            planes: context.planes.count
+        )
+    }
+
+    /// The hits recorded since `end` move behind those recorded since `start`.
+    mutating func moveHits(since end: Mark, behind start: Mark) {
+        guard let last = contexts3D.indices.last else {
+            hits.moveTail(from: end.hits, to: start.hits)
+            return
+        }
+        var planes = contexts3D[last].planes
+        if let plane = start.plane, plane == end.plane, planes.count == end.planes {
+            planes[plane].hits.moveTail(from: end.hits, to: start.hits)
+            contexts3D[last].planes = planes
+            return
+        }
+        guard planes.count > end.planes else { return }
+        var tail = end.planes
+        if let plane = start.plane, planes[plane].hits.count > start.hits {
+            // The contents of this box share its plane. They stay in front of coplanar boxes.
+            var contents = planes[plane]
+            contents.hits.removeFirst(start.hits)
+            planes[plane].hits.removeSubrange(start.hits...)
+            planes.insert(contents, at: start.planes)
+            tail += 1
+        }
+        planes.moveTail(from: tail, to: start.planes)
+        contexts3D[last].planes = planes
+        contexts3D[last].activePlaneIndex = nil
     }
 
     /// Keep the layout's fragment ownership and tab order. Only hit tests and

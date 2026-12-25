@@ -391,6 +391,19 @@ package struct ScrollSnapshot: Sendable {
             }
         }
 
+        /// The commands at the end of the list move in front of the one at `start`.
+        func moveCommands(from tail: Range<Int>, to start: Int) {
+            guard !tail.isEmpty, start < tail.lowerBound, let last = anchored.last, last >= start else {
+                return
+            }
+            var moved = IndexSet()
+            for index in anchored.intersection(IndexSet(integersIn: start..<tail.upperBound)) {
+                moved.insert(index < tail.lowerBound ? index + tail.count : index - tail.lowerBound + start)
+            }
+            anchored.remove(integersIn: start..<tail.upperBound)
+            anchored.formUnion(moved)
+        }
+
         func record(_ box: Box, commands: Range<Int>, isolated: Bool) {
             if box.isViewportFixed || box.isTopLayer {
                 anchored.insert(integersIn: commands)

@@ -27,7 +27,7 @@ extension LayoutEngine {
                 box.groupEffects?.isAlwaysTransparent != true
             else { return }
             var clip = box.isViewportFixed ? screen : clip
-            if let shape = box.insetClip(in: frame) { clip = clip.intersection(shape.rect) }
+            if let shape = box.clipPath(in: frame) { clip = clip.intersection(shape.bounds) }
             if let image = box.image, let source = box.node.imageSource, !box.isHidden {
                 let content = box.contentBox(in: frame)
                 let visible = area(content.intersection(clip))

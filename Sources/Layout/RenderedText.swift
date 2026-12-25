@@ -241,7 +241,6 @@ final class RenderedText {
             let initialRun = ordered.count
             let id = ObjectIdentifier(box.node)
             guard !box.isGenerated, let frame = frames[id],
-                !box.isHidden,
                 box.groupEffects?.isAlwaysTransparent != true,
                 box.node["inert"] == nil
             else { return }
@@ -256,10 +255,10 @@ final class RenderedText {
                 }
             // A fixed run remains stationary while a clipping ancestor may scroll.
             var paths = inheritedPaths
-            if let shape = box.insetClip(in: frame) { paths.intersect(shape.rect, fixed: fixed) }
+            if let shape = box.clipPath(in: frame) { paths.intersect(shape.bounds, fixed: fixed) }
             if let path = fixed ? paths.stationary : paths.scrolling { clip = clip.intersection(path) }
             let scrollingClip = fixed ? paths.scrolling : nil
-            if !blocked, box.node.tag != "#text", box["pointer-events"] != "none" {
+            if !blocked, !box.isHidden, box.node.tag != "#text", box["pointer-events"] != "none" {
                 let bounds = frame.intersection(clip)
                 if !bounds.isEmpty {
                     boxRegions.append(

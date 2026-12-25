@@ -329,6 +329,44 @@ struct FontLoadingAndHitTestTests {
         )
     }
 
+    @Test("elementFromPoint follows negative levels, visibility and clip shapes, also after a change")
+    func hitTestingFollowsPaint() async throws {
+        let page = Page(
+            html: """
+                <!doctype html>
+                <style>
+                  body { margin:0 } div { position:absolute; width:40px; height:40px }
+                  #back { z-index:-1; left:0 } #hidden { left:50px; visibility:hidden }
+                  #shown { width:20px; visibility:visible } #clip { left:100px }
+                  svg { position:absolute; left:150px }
+                </style>
+                <div id=parent><div id=back></div></div>
+                <div id=hidden><div id=shown></div></div>
+                <div id=clip></div>
+                <svg id=svg width=40 height=40 visibility=hidden><rect width=20 height=40 visibility=visible /></svg>
+                <script>
+                  const at = (x, y = 20) => document.elementFromPoint(x, y)?.closest('[id]')?.id || '-';
+                  const result = [at(10), at(55), at(85), at(155), at(185)];
+                  document.getElementById('parent').style.zIndex = 0;
+                  result.push(at(10));
+                  for (const shape of ['circle()', 'polygon(0 0, 100% 0, 100% 100%)', "path('M20 0h20v40h-20z')"]) {
+                    clip.style.clipPath = shape;
+                    result.push(at(105, 35) + at(135, 20));
+                  }
+                  document.title = result.join(' ');
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 300, height: 200))
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "parent shown - svg - back -clip -clip -clip")
+    }
+
     @Test("elementFromPoint and elementsFromPoint respect z-index, pointer-events, bounds, and shadow DOM")
     func hitTestingAndShadowRetargeting() async throws {
         let page = Page(

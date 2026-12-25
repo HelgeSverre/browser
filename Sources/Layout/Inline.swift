@@ -807,7 +807,9 @@ final class InlineContext {
             ) : outer
         baselineRoot = box.changesBaseline ? box : parent?.baselineRoot
         var groups = parent?.groups ?? []
-        if let effects = box.groupEffects {
+        if box.isInlineStackingContext {
+            var effects = box.groupEffects ?? GroupEffects(opacity: 1)
+            effects.inlineLayer = ObjectIdentifier(box.node)
             groups.append(Group(box: box, effects: effects))
         }
         self.groups = groups
@@ -1659,13 +1661,16 @@ private struct InlineLineAccumulator {
         }
         while openGroups.count > shared {
             let (group, commandStart, sourceStart) = openGroups.removeLast()
-            container.lines.isolate(group.effects, from: commandStart)
-            if container.lines.count == commandStart {
+            if group.effects.isAlwaysTransparent {
+                container.lines.removeSubrange(commandStart...)
                 container.textSources.removeSubrange(sourceStart...)
+            } else {
+                container.lines.gatherInlineLayer(group.effects, from: commandStart)
             }
         }
         for group in groups.dropFirst(shared) {
             openGroups.append((group, container.lines.count, container.textSources.count))
+            container.inlineLayers.insert(ObjectIdentifier(group.box.node))
         }
     }
 
@@ -2091,7 +2096,7 @@ private struct InlineLineAccumulator {
                     ink += solidDecorations.paintAbove(above, in: &container.lines)
                     ink = ink.map(\.opaqueSilhouette)
                 }
-                if visibleGroup {
+                if visible {
                     container.textStrokes += ink
                     if clipsBackgroundsToText { ink += texts.map(\.opaqueSilhouette) }
                     var ancestor = clipsBackgroundsToText ? context : nil
@@ -2100,7 +2105,7 @@ private struct InlineLineAccumulator {
                         ancestor = inline.parent
                     }
                 }
-                if let shadows {
+                if !isHidden, let shadows {
                     // CSS Text Decoration §4: shadows lie beneath the text and
                     // its decorations. Glyph shapes cast them at full strength,
                     // whatever the text's own alpha.
@@ -2640,6 +2645,8 @@ extension Box {
 extension Box {
     /// Compatibility §5.3.2: glyphs use the fill color, which follows `color` initially.
     var textInk: Color {
+        // A hidden run keeps its place among the runs of the line.
+        if isHidden { return Color(0, 0, 0, 0) }
         let ink = visitedInk ?? color
         let value = self["-webkit-text-fill-color"]
         return value.isEmpty ? ink : parseColor(value, currentColor: ink) ?? ink
@@ -2652,6 +2659,11 @@ extension Box {
 }
 
 extension DrawCommand {
+    var isClearText: Bool {
+        if case .text(_, _, let color, _, _) = self { return color.w == 0 }
+        return false
+    }
+
     fileprivate func fillingTextMasks(from text: [[DrawCommand]]) -> DrawCommand {
         guard case .group(let bounds, var effects, let commands) = self else { return self }
         if let id = effects.mask?.fragment {

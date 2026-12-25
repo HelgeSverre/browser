@@ -306,12 +306,18 @@ enum CSSPropertyValue {
             return serializedCSSColor(input) ?? (isCSSColor(input) ? input : nil)
         case "clip-path":
             if input.asciiLowercased == "none" { return "none" }
-            return CSSInsetClipPath(input) == nil ? nil : input
+            return CSSClipPath(input)?.text
         case "filter":
             if input.asciiLowercased == "none" { return "none" }
             return CSSColorFilter.parse(input) == nil ? nil : input
         case "object-position":
             return CSSPosition(splitWhitespace(input))?.text
+        case "mix-blend-mode":
+            let keyword = input.asciiLowercased
+            return blendModes.contains(keyword) ? keyword : nil
+        case "isolation":
+            let keyword = input.asciiLowercased
+            return ["auto", "isolate"].contains(keyword) ? keyword : nil
         case "object-fit":
             let keyword = input.asciiLowercased
             return ["fill", "contain", "cover", "none", "scale-down"].contains(keyword) ? keyword : nil
@@ -329,7 +335,7 @@ enum CSSPropertyValue {
             return normalizedContainerName(input)
         case "container":
             return normalizedContainerShorthand(input)
-        case "background-image":
+        case "background-image", "mask-image":
             return normalizedBackgroundImages(input)
         case "transform":
             return normalizedTransform(input)
@@ -344,6 +350,12 @@ enum CSSPropertyValue {
             return containsInvalidColor(input) ? nil : normalizedSVG(input, for: name)
         }
     }
+
+    private static let blendModes: Set<String> = [
+        "normal", "multiply", "screen", "overlay", "darken", "lighten", "color-dodge", "color-burn",
+        "hard-light", "soft-light", "difference", "exclusion", "hue", "saturation", "color", "luminosity",
+        "plus-lighter",
+    ]
 
     /// The properties that break, align or decorate lines, whose readers expect the canonical spelling.
     static let lineProperties: Set<String> = [

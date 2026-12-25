@@ -42,19 +42,22 @@ extension Box {
     /// content, and `scale` snaps decorations as they paint.
     func textSilhouettes(at origin: CGPoint, scale: Double? = nil) -> [DrawCommand] {
         var result: [DrawCommand] = []
+        // Each run has a source, except in boxes that lay out their own rows.
+        var run = 0
         func collect(_ commands: [DrawCommand]) {
             for command in commands {
                 switch command {
-                case .text: result.append(command.opaqueSilhouette.offset(origin))
+                case .text:
+                    let isVisible = textSources.indices.contains(run) ? textSources[run].isVisible : !isHidden
+                    run += 1
+                    if isVisible { result.append(command.opaqueSilhouette.offset(origin)) }
                 case .group(_, let effects, let children) where !effects.paintsOnlyShadows: collect(children)
                 default: break
                 }
             }
         }
-        if !isHidden {
-            collect(lines)
-            result += textStrokes.map { $0.offset(origin, snappingFillYTo: scale) }
-        }
+        collect(lines)
+        result += textStrokes.map { $0.offset(origin, snappingFillYTo: scale) }
         for child in children where !child.outOfFlow && !child.isTopLayer {
             let local = child.positionedFrame(at: origin, parentSize: frame.size)
             result += child.textSilhouettes(at: child.scrolledContent(in: local).origin, scale: scale)
@@ -180,7 +183,7 @@ extension Engine {
 }
 
 /// Shorter background property lists repeat to match the image list.
-private struct BackgroundValues {
+struct BackgroundValues {
     let values: [String]
 
     init(_ text: String, initial: String) {
@@ -192,7 +195,7 @@ private struct BackgroundValues {
 }
 
 extension Gradient {
-    fileprivate init?(_ layer: String, box: Box, geometry: BackgroundGeometry) {
+    init?(_ layer: String, box: Box, geometry: BackgroundGeometry) {
         let size = geometry.pattern.size
         guard let open = layer.firstIndex(of: "("), layer.last == ")", size.width > 0, size.height > 0 else {
             return nil

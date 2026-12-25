@@ -1,3 +1,4 @@
+import CoreGraphics
 import DOM
 import Foundation
 import Testing
@@ -297,7 +298,7 @@ struct StyleSheetTests {
                 clip-path: inset(2 1px);
                 clip-path: inset(calc(2px + 1));
                 clip-path: inset(0) margin-box padding-box;
-                clip-path: circle(20px);
+                clip-path: circle(-20px);
             }
             """,
             viewportWidth: 80
@@ -321,6 +322,86 @@ struct StyleSheetTests {
         #expect(!StyleSheet.supports("clip-path: inset(0 round 1px 2px 3px 4px 5px)"))
         #expect(!StyleSheet.supports("clip-path: inset(0 round 4)"))
         #expect(!StyleSheet.supports("clip-path: inset(0 round 4px round 2px)"))
+    }
+
+    @Test(
+        "Basic shapes keep their specified form and compute to absolute lengths",
+        arguments: [
+            (
+                "CIRCLE(1em at right 10px top 5px)", "circle(1em at right 10px top 5px)",
+                "circle(10px at calc(100% - 10px) 5px)"
+            ),
+            ("circle(5px at top left) border-box", "circle(5px at left top)", "circle(5px at 0% 0%)"),
+            (
+                "margin-box ellipse(closest-side 20%)", "ellipse(closest-side 20%) margin-box",
+                "ellipse(closest-side 20%) margin-box"
+            ),
+            (
+                "polygon(evenodd,0 0,100% 0,50% 1em)", "polygon(evenodd, 0px 0px, 100% 0px, 50% 1em)",
+                "polygon(evenodd, 0px 0px, 100% 0px, 50% 10px)"
+            ),
+            (
+                "path(evenodd,'m1 1h9v9z')", "path(evenodd, \"m 1 1 h 9 v 9 Z\")",
+                "path(evenodd, \"M 1 1 H 10 V 10 Z\")"
+            ),
+            ("rect(1px 90% auto 1em)", "rect(1px 90% auto 1em)", "inset(1px 10% 0% 10px)"),
+            (
+                "xywh(1px 2px 50% 20px round 3px / 2px)", "xywh(1px 2px 50% 20px round 3px / 2px)",
+                "inset(2px calc(50% - 1px) calc(100% - 22px) 1px round 3px / 2px)"
+            ),
+            (
+                "shape(from 0 0,line to right 2em,vline to center,arc by 5px 5px of 3px 4px rotate 20deg cw large,close)",
+                "shape(from 0px 0px, line to right 2em, vline to center, "
+                    + "arc by 5px 5px of 3px 4px cw large rotate 20deg, close)",
+                "shape(from 0px 0px, line to 100% 20px, vline to 50%, "
+                    + "arc by 5px 5px of 3px 4px cw large rotate 20deg, close)"
+            ),
+            (
+                "shape(from 0 0, curve by 9px 9px with 1px 2px from start / 3px 4px from end)",
+                "shape(from 0px 0px, curve by 9px 9px with 1px 2px / 3px 4px from end)",
+                "shape(from 0px 0px, curve by 9px 9px with 1px 2px / 3px 4px from end)"
+            ),
+        ]
+    )
+    func basicShapes(source: String, specified: String, computed: String) {
+        let sheet = StyleSheet("div { font-size: 10px; clip-path: \(source) }", viewportWidth: 80)
+        let style = sheet.style(for: Node(tag: "div"))
+        #expect(CSSClipPath(source)?.text == specified)
+        let resolved = CSSResolvedStyle(
+            style: style,
+            viewport: CGSize(width: 80, height: 80),
+            rootFontSize: { 16 },
+            box: nil
+        )
+        #expect(resolved.value(for: "clip-path") == computed)
+    }
+
+    @Test(
+        "Invalid basic shapes and blend modes are not supported",
+        arguments: [
+            "clip-path: circle(closest-corner)", "clip-path: ellipse(1em)", "clip-path: polygon()",
+            "clip-path: polygon(0 0,)", "clip-path: polygon(0 0 0)", "clip-path: path('')",
+            "clip-path: path('M0 0x')", "clip-path: path('L1 1')", "clip-path: path()",
+            "clip-path: rect(1px 2px 3px)", "clip-path: xywh(1px 2px -3px 4px)",
+            "clip-path: shape(from 0 0)", "clip-path: shape(line to 0 0)",
+            "clip-path: shape(from 0 0, arc to 1px 1px of 5px small cw small)",
+            "clip-path: circle(5px) circle(5px)", "mix-blend-mode: dodge", "isolation: none",
+            "mask-image: 1px",
+        ]
+    )
+    func invalidCompositingValues(declaration: String) { #expect(!StyleSheet.supports(declaration)) }
+
+    @Test("The mask shorthand sets each layer")
+    func maskLayers() {
+        let style = StyleSheet(
+            "p { mask: linear-gradient(red, blue) 1px 2px / 3px no-repeat, none content-box }",
+            viewportWidth: 80
+        ).style(for: Node(tag: "p"))
+        #expect(style["mask-image"] == "linear-gradient(red, blue), none")
+        #expect(style["mask-position"] == "1px 2px, 0% 0%")
+        #expect(style["mask-size"] == "3px, auto")
+        #expect(style["mask-repeat"] == "no-repeat, repeat")
+        #expect(style["mask-clip"] == "border-box, content-box")
     }
 
     @Test func filterSupportsBlurAndDropShadowAndRejectsInvalidSyntax() {

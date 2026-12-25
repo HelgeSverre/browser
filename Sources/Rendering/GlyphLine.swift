@@ -510,7 +510,8 @@ enum BitmapClip: Equatable {
 
 extension GroupEffects {
     var isPlainLayer: Bool {
-        opacity == 1 && !hasSpatialFilters && (colorMatrices?.isEmpty ?? false) && !needsRasterization
+        opacity == 1 && blendMode == .normal && !hasSpatialFilters && (colorMatrices?.isEmpty ?? false)
+            && !needsRasterization
     }
 }
 

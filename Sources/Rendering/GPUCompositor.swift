@@ -54,7 +54,7 @@ private struct DrawUniforms {
     var kind: Int32
     var parameterCount: UInt32
     var clipCount: UInt32
-    var pad: UInt32 = 0
+    var blendMode: UInt32
 }
 
 /// Mirrors the Metal BatchUniforms layout (32 bytes).
@@ -1095,12 +1095,18 @@ final class GPUCompositor {
                 }
                 if effects.needsRasterization {
                     // Rasterize just this isolated layer. Ancestor clips and
-                    // source-over blending remain on the destination pass.
-                    let layer = try SoftwarePass(scale: scale).rasterize([command], in: groupBounds)
+                    // blending remain on the destination pass.
+                    var isolated = effects
+                    isolated.blendMode = .normal
+                    let layer = try SoftwarePass(scale: scale).rasterize(
+                        [.group(bounds: bounds, effects: isolated, commands: commands)],
+                        in: groupBounds
+                    )
                     try encodeItem(
                         groupBounds,
                         color: SIMD4(1, 1, 1, 1),
                         kind: .pixelAlignedTexture,
+                        blendMode: effects.blendMode,
                         texture: try makeTexture(from: layer),
                         clips: clips,
                         context: pass
@@ -1160,6 +1166,7 @@ final class GPUCompositor {
                         color: SIMD4(1, 1, 1, Float(effects.opacity)),
                         kind: .groupTexture,
                         parameterCount: 0,
+                        blendMode: effects.blendMode,
                         texture: filteredTexture,
                         clips: clips,
                         context: pass
@@ -1183,6 +1190,7 @@ final class GPUCompositor {
                     color: SIMD4(1, 1, 1, Float(effects.opacity)),
                     kind: .groupTexture,
                     parameterCount: matrices.count,
+                    blendMode: effects.blendMode,
                     texture: texture,
                     clips: clips,
                     context: pass
@@ -1944,6 +1952,7 @@ final class GPUCompositor {
         parameterCount: Int? = nil,
         lineWidth: Float = 0,
         aspectRatio: Float = 1,
+        blendMode: BlendMode = .normal,
         texture: (any MTLTexture)? = nil,
         clips: ClipStack,
         context: EncodeContext,
@@ -2012,7 +2021,8 @@ final class GPUCompositor {
             aspectRatio: aspectRatio,
             kind: kind.rawValue,
             parameterCount: count,
-            clipCount: clipCount
+            clipCount: clipCount,
+            blendMode: blendMode.rawValue
         )
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<DrawUniforms>.stride, index: 0)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<DrawUniforms>.stride, index: 0)

@@ -1,0 +1,425 @@
+import CoreGraphics
+import HTML
+import Layout
+import Metal
+import Rendering
+import Testing
+
+@Suite("Stacking, visibility, masks, clip shapes and blending")
+struct CompositingRenderingTests {
+    private static let modes: [(name: String, color: [Int])] = [
+        ("multiply", [47, 42, 11]),
+        ("screen", [173, 198, 109]),
+        ("overlay", [94, 85, 21]),
+        ("darken", [100, 60, 30]),
+        ("lighten", [120, 180, 90]),
+        ("color-dodge", [189, 204, 46]),
+        ("color-burn", [0, 0, 0]),
+        ("hard-light", [94, 140, 21]),
+        ("soft-light", [96, 86, 22]),
+        ("difference", [20, 120, 60]),
+        ("exclusion", [126, 155, 99]),
+        ("hue", [44, 90, 20]),
+        ("saturation", [109, 58, 19]),
+        ("color", [37, 97, 7]),
+        ("luminosity", [183, 143, 113]),
+        ("plus-lighter", [220, 240, 120]),
+    ]
+
+    /// Colors at the given points of a page that the software or the Metal renderer painted.
+    private func colors(
+        _ html: String,
+        css: String,
+        at points: [(Int, Int)],
+        metal: Bool,
+        size: CGSize = CGSize(width: 60, height: 40)
+    ) throws -> [[Int]] {
+        let list = LayoutEngine.render(
+            HTMLParser.parse(html),
+            css: "body { margin:0 } " + css,
+            viewport: size
+        ).displayList
+        let image = try metal ? MetalRenderer().render(list) : SoftwareRenderer.render(list)
+        let bytes = rgbaBytes(image)
+        return points.map { x, y in (0..<3).map { Int(bytes[(y * image.width + x) * 4 + $0]) } }
+    }
+
+    private func isClose(_ color: [Int], _ expected: [Int], within tolerance: Int = 2) -> Bool {
+        zip(color, expected).allSatisfy { abs($0 - $1) <= tolerance }
+    }
+
+    private static let renderers = MTLCreateSystemDefaultDevice() == nil ? [false] : [false, true]
+
+    @Test("Compositing and Blending 1 defines a color for each blend mode", arguments: renderers)
+    func blendModes(metal: Bool) throws {
+        for (mode, expected) in Self.modes {
+            for alpha in [1, 0.5] {
+                let color = try colors(
+                    "<div></div>",
+                    css: """
+                        body { background:rgb(100, 60, 30) }
+                        div { width:20px; height:20px; background:rgb(120, 180, 90);
+                              mix-blend-mode:\(mode); opacity:\(alpha) }
+                        """,
+                    at: [(10, 10), (40, 10)],
+                    metal: metal
+                )
+                // Plus-lighter adds the premultiplied source instead of mixing with the backdrop.
+                let backdrop = mode == "plus-lighter" ? [100, 60, 30] : nil
+                let mixed = zip(expected, [100, 60, 30]).enumerated().map { index, pair in
+                    backdrop.map { $0[index] + Int(Double(pair.0 - pair.1) * alpha) }
+                        ?? Int((Double(pair.0) * alpha + Double(pair.1) * (1 - alpha)).rounded())
+                }
+                #expect(isClose(color[0], mixed), "\(mode) at \(alpha): \(color[0]) not \(mixed)")
+                #expect(color[1] == [100, 60, 30])
+            }
+        }
+    }
+
+    @Test(
+        "An element blends only with the content of its stacking context",
+        arguments: renderers,
+        [
+            // The product of yellow and cyan is green.
+            ("", [0, 255, 0]), ("position:relative", [0, 255, 0]), ("overflow:hidden", [0, 255, 0]),
+            ("isolation:isolate", [0, 255, 255]), ("position:relative; z-index:0", [0, 255, 255]),
+            ("transform:translate(0)", [0, 255, 255]), ("will-change:opacity", [0, 255, 255]),
+        ]
+    )
+    func blendingBackdrop(metal: Bool, parent: (style: String, color: [Int])) throws {
+        let color = try colors(
+            "<section><div>x</div></section>",
+            css: """
+                body { background:yellow } section { height:30px; \(parent.style) }
+                div { width:20px; height:20px; background:cyan; color:cyan; mix-blend-mode:multiply }
+                """,
+            at: [(10, 10)],
+            metal: metal
+        )
+        #expect(color[0] == parent.color)
+    }
+
+    @Test(
+        "The text, backgrounds and atomic children of an inline box form one group",
+        arguments: renderers,
+        [
+            // The page is yellow, the padding of the span cyan and the box in it magenta.
+            ("", "", [0, 255, 255], [255, 0, 255]),
+            ("mix-blend-mode:multiply", "", [0, 255, 0], [255, 0, 0]),
+            ("isolation:isolate", "mix-blend-mode:multiply", [0, 255, 255], [0, 0, 255]),
+            ("opacity:0.5", "", [128, 255, 128], [255, 128, 128]),
+            ("filter:invert(1)", "", [255, 0, 0], [0, 255, 0]),
+        ] as [(String, String, [Int], [Int])]
+    )
+    func inlineGroups(
+        metal: Bool,
+        example: (span: String, box: String, padding: [Int], overlap: [Int])
+    ) throws {
+        let result = try colors(
+            "<p><span><i></i></span></p>",
+            css: """
+                body { background:yellow } p { margin:0; font:20px/20px serif }
+                span { padding-left:20px; background:cyan; \(example.span) }
+                i { display:inline-block; width:20px; height:20px; background:magenta; \(example.box) }
+                """,
+            at: [(10, 14), (30, 14)],
+            metal: metal
+        )
+        #expect(isClose(result[0], example.padding), "\(result[0])")
+        #expect(isClose(result[1], example.overlap), "\(result[1])")
+    }
+
+    @Test("An inline stacking context limits the backdrop of blended text", arguments: renderers)
+    func inlineIsolation(metal: Bool) throws {
+        for (style, expected) in [("", [0, 255, 0]), ("isolation:isolate", [0, 255, 255])] {
+            let color = try colors(
+                "<p><span><b></b></span></p>",
+                css: """
+                    body { background:yellow } p { margin:0; font:20px/20px serif } span { \(style) }
+                    b { padding-left:20px; background:cyan; mix-blend-mode:multiply }
+                    """,
+                at: [(10, 14)],
+                metal: metal
+            )
+            #expect(color[0] == expected)
+        }
+    }
+
+    @Test("A child blends with the planes behind it in a 3D context", arguments: renderers)
+    func blendingIn3D(metal: Bool) throws {
+        for transform in ["translateZ(10px)", "perspective(1000px) translateZ(10px) rotateX(1deg)"] {
+            let result = try colors(
+                "<section><div></div></section>",
+                css: """
+                    body { background:red }
+                    section { width:20px; height:20px; background:cyan; transform-style:preserve-3d }
+                    div { width:40px; height:20px; background:yellow; mix-blend-mode:multiply;
+                          transform:\(transform) }
+                    """,
+                at: [(10, 10), (30, 10), (50, 10)],
+                metal: metal
+            )
+            for (color, expected) in zip(result, [[0, 255, 0], [255, 255, 0], [255, 0, 0]]) {
+                #expect(isClose(color, expected), "\(transform): \(color)")
+            }
+        }
+    }
+
+    @Test("The effects of the root element apply to the canvas background", arguments: renderers)
+    func canvasEffects(metal: Bool) throws {
+        for effect in [
+            "mask-image:linear-gradient(to right, black 50%, transparent 50%)", "clip-path:inset(0 50% 0 0)",
+            "clip-path:polygon(0 0, 50% 0, 50% 100%, 0 100%)",
+        ] {
+            let result = try colors(
+                "<p></p>",
+                css: "html { height:40px; background:red; \(effect) }",
+                at: [(10, 20), (50, 20)],
+                metal: metal
+            )
+            #expect(result == [[255, 0, 0], [255, 255, 255]], "\(effect)")
+        }
+    }
+
+    @Test("Masks and clip shapes apply to inline boxes", arguments: renderers)
+    func inlineMasksAndShapes(metal: Bool) throws {
+        for effect in [
+            "clip-path:inset(0 50% 0 0)", "clip-path:polygon(0 0, 50% 0, 50% 100%, 0 100%)",
+            "mask-image:linear-gradient(to right, black 50%, transparent 50%)",
+        ] {
+            let result = try colors(
+                "<p><span></span></p>",
+                css: """
+                    p { margin:0 0 0 10px; font:20px/20px serif }
+                    span { padding-left:40px; background:red; \(effect) }
+                    """,
+                at: [(5, 10), (20, 10), (40, 10)],
+                metal: metal
+            )
+            #expect(result == [[255, 255, 255], [255, 0, 0], [255, 255, 255]], "\(effect)")
+        }
+        // The mask continues from the first line to the second.
+        let result = try colors(
+            "<p><span><i></i><br><i></i></span></p>",
+            css: """
+                p { margin:0; font:20px/20px serif } i { display:inline-block; width:40px; height:20px }
+                i { background:red }
+                span { mask-image:linear-gradient(to right, black 50%, transparent 50%) }
+                """,
+            at: [(35, 10), (5, 32)],
+            metal: metal
+        )
+        #expect(result == [[255, 0, 0], [255, 255, 255]])
+    }
+
+    @Test("Filters, masks and clip shapes apply before blending", arguments: renderers)
+    func blendingAfterOtherEffects(metal: Bool) throws {
+        for effect in [
+            "filter:brightness(1) blur(0.01px)", "clip-path:polygon(0 0, 20px 0, 20px 20px, 0 20px)",
+            "mask-image:linear-gradient(black, black)", "transform:rotate(90deg)",
+        ] {
+            let color = try colors(
+                "<div></div>",
+                css: """
+                    body { background:yellow }
+                    div { width:20px; height:20px; background:cyan; mix-blend-mode:multiply; \(effect) }
+                    """,
+                at: [(10, 10), (30, 10)],
+                metal: metal
+            )
+            #expect(isClose(color[0], [0, 255, 0]), "\(effect): \(color[0])")
+            #expect(color[1] == [255, 255, 0])
+        }
+    }
+
+    @Test("The alpha of a gradient fades the content that it masks", arguments: renderers)
+    func gradientMasks(metal: Bool) throws {
+        func expectReds(_ mask: String, _ expected: [(x: Int, y: Int, coverage: Double)]) throws {
+            let result = try colors(
+                "<div></div>",
+                css: "div { width:40px; height:40px; background:red; \(mask) }",
+                at: expected.map { ($0.x, $0.y) },
+                metal: metal
+            )
+            for (color, sample) in zip(result, expected) {
+                let rest = Int((255 * (1 - sample.coverage)).rounded())
+                #expect(isClose(color, [255, rest, rest], within: 3), "\(mask) at \(sample): \(color)")
+            }
+        }
+        // The center of column x is (x + 0.5) / 40 along the gradient. Its colors do not matter.
+        try expectReds(
+            "mask-image:linear-gradient(to right, transparent, white)",
+            [(4, 5, 4.5 / 40), (20, 30, 20.5 / 40), (35, 20, 35.5 / 40)]
+        )
+        try expectReds(
+            "-webkit-mask-image:radial-gradient(circle 20px, black 50%, transparent)",
+            [(20, 20, 1), (28, 20, 1), (35, 20, 1 - (hypot(15.5, 0.5) - 10) / 10), (2, 2, 0)]
+        )
+        try expectReds(
+            "mask:linear-gradient(black, black) 100% 0 / 10px 20px no-repeat",
+            [(35, 10, 1), (25, 10, 0), (35, 30, 0)]
+        )
+        try expectReds(
+            "mask:linear-gradient(black 0 0) 0 0 / 10px 10px repeat-x",
+            [(35, 5, 1), (5, 5, 1), (5, 15, 0)]
+        )
+        // Layers add up, and a layer without an image adds nothing.
+        try expectReds(
+            "mask:none, linear-gradient(black 0 0) left / 10px 100% no-repeat, "
+                + "linear-gradient(black 0 0) right / 10px 100% no-repeat",
+            [(5, 20, 1), (20, 20, 0), (35, 20, 1)]
+        )
+        try expectReds("mask-image:none, none", [(20, 20, 1)])
+        // A hint between two opaque stops changes nothing.
+        try expectReds("mask-image:linear-gradient(black, 60%, black)", [(20, 20, 1), (20, 35, 1)])
+        try expectReds(
+            "mask-image:linear-gradient(to right, black 50%, transparent 50%); transform:rotate(90deg)",
+            [(20, 10, 1), (20, 30, 0)]
+        )
+    }
+
+    @Test(
+        "Basic shapes clip to their reference box",
+        arguments: renderers,
+        [
+            // Each shape in a 40 by 40 box keeps the first point and removes the second.
+            ("circle()", (6, 20), (4, 4)), ("circle(25%)", (12, 20), (8, 20)),
+            ("circle(10px at right 10px top 10px)", (30, 10), (10, 30)),
+            ("circle(farthest-side at 0 0)", (25, 25), (32, 32)),
+            ("ellipse(20px 5px)", (4, 20), (20, 12)),
+            ("ellipse(closest-side 25% at 10px 50%)", (4, 20), (24, 20)),
+            ("polygon(0 0, 100% 0, 0 100%)", (10, 10), (30, 30)),
+            (
+                "polygon(evenodd, 0 0, 40px 0, 40px 40px, 0 40px, 0 0, 10px 10px, 30px 10px, 30px 30px, 10px 30px, 10px 10px)",
+                (5, 20), (20, 20)
+            ),
+            ("path('M0 0H20V20H0z')", (10, 10), (30, 10)),
+            ("path('m20 20 h20 v20 h-20 z')", (30, 30), (10, 10)),
+            ("rect(10px auto 30px 50%)", (30, 20), (10, 20)), ("xywh(50% 0 10px 100%)", (25, 20), (35, 20)),
+            ("shape(from 0 0, hline to 50%, vline by 100%, hline to left, close)", (10, 30), (30, 30)),
+            ("shape(from left center, arc to right center of 50% cw, close)", (20, 5), (20, 35)),
+            ("shape(from 0 0, curve to 100% 0 with 50% 200%)", (20, 30), (2, 30)),
+            ("content-box polygon(0 0, 100% 0, 100% 100%, 0 100%)", (20, 20), (2, 20)),
+        ] as [(String, (Int, Int), (Int, Int))]
+    )
+    func basicShapes(
+        metal: Bool,
+        shape: (value: String, inside: (Int, Int), outside: (Int, Int))
+    ) throws {
+        for effect in ["", "opacity:0.999; filter:blur(0.01px)", "transform:translateZ(0) rotate(360deg)"] {
+            let result = try colors(
+                "<div></div>",
+                css: """
+                    div { box-sizing:border-box; width:40px; height:40px; padding:5px; background:red;
+                          clip-path:\(shape.value); \(effect) }
+                    """,
+                at: [shape.inside, shape.outside],
+                metal: metal
+            )
+            #expect(isClose(result[0], [255, 0, 0]), "\(shape.value) \(effect): \(result[0])")
+            #expect(isClose(result[1], [255, 255, 255]), "\(shape.value) \(effect): \(result[1])")
+        }
+    }
+
+    @Test("A lone reference box clips to its rounded corners", arguments: renderers)
+    func clipsToReferenceBox(metal: Bool) throws {
+        let result = try colors(
+            "<div><p></p></div>",
+            css: """
+                div { width:20px; height:20px; padding:10px; border-radius:10px; clip-path:border-box }
+                p { margin:-10px; height:40px; background:red }
+                """,
+            at: [(20, 1), (1, 1)],
+            metal: metal
+        )
+        #expect(result == [[255, 0, 0], [255, 255, 255]])
+    }
+
+    @Test("Scroll recordings keep levels, masks, clip shapes and blending in place")
+    func scrollRecording() throws {
+        let row = """
+            <section><div class=back></div><div class=blend></div><div class=mask></div>
+            <div class=clip></div><div class=hidden><p></p></div><b>ab<i>cd</i></b> ef</section>
+            """
+        let engine = LayoutEngine(
+            HTMLParser.parse(String(repeating: row, count: 40)),
+            css: """
+                body { margin:0; background:yellow } p { margin:0; height:20px; visibility:visible }
+                section { position:relative; height:100px } div { height:20px; background:cyan }
+                .back { position:absolute; z-index:-1; width:30px; height:90px; background:red }
+                .blend { mix-blend-mode:multiply } .clip { clip-path:circle() } .hidden { visibility:hidden }
+                b { position:relative; z-index:1; background:lime } i { isolation:isolate; color:red }
+                .mask { mask-image:linear-gradient(to right, black, transparent) } p { background:blue }
+                """,
+            viewport: CGSize(width: 60, height: 200),
+            images: [:],
+            fonts: [:]
+        )
+        let (snapshot, _) = try #require(engine.scrollSnapshot(near: 0, palette: .fallback))
+        for offset in [0.0, 30, 950, 3800] {
+            let recorded = try SoftwareRenderer.render(try #require(snapshot.displayList(at: offset)))
+            let scrolled = try SoftwareRenderer.render(engine.paint(scroll: offset).displayList)
+            #expect(rgbaBytes(recorded) == rgbaBytes(scrolled))
+        }
+    }
+
+    @Test("Visible descendants of a hidden element paint", arguments: renderers)
+    func visibleDescendants(metal: Bool) throws {
+        let result = try colors(
+            """
+            <section><div></div><p></p><svg width=20 height=20><rect width=10 height=20 fill=red />
+            <rect x=10 width=10 height=20 fill=red style="visibility:visible" /></svg></section>
+            """,
+            css: """
+                section { visibility:hidden; background:blue; height:40px; line-height:0 }
+                div, p { height:10px; margin:0; background:red } p { visibility:visible }
+                """,
+            at: [(5, 5), (5, 15), (5, 25), (15, 25), (40, 35)],
+            metal: metal
+        )
+        let red = [255, 0, 0]
+        let white = [255, 255, 255]
+        #expect(result == [white, red, white, red, white])
+    }
+
+    @Test("A collapsed table row shows none of its content", arguments: renderers)
+    func collapsedRow(metal: Bool) throws {
+        let result = try colors(
+            "<table><tr><td><p></p></td></tr></table>",
+            css:
+                "tr { visibility:collapse } p { width:40px; height:40px; background:red; visibility:visible }",
+            at: [(20, 20)],
+            metal: metal
+        )
+        #expect(result == [[255, 255, 255]])
+    }
+
+    @Test("Shapes in a hidden svg element follow the styles of a user action")
+    func hiddenShapesFollowActions() throws {
+        for style in [
+            "section:hover rect { visibility:visible }", "section:hover svg { visibility:visible }",
+        ] {
+            let document = HTMLParser.parse(
+                "<section><svg width=20 height=20><rect width=20 height=20 fill=red /></svg></section>"
+            )
+            let engine = LayoutEngine(
+                document,
+                css: "body { margin:0 } svg { display:block; visibility:hidden } \(style)",
+                viewport: CGSize(width: 20, height: 20),
+                images: [:],
+                fonts: [:]
+            )
+            let section = try #require(document.descendants.first { $0.tag == "section" })
+            func center() throws -> [UInt8] {
+                Array(rgbaBytes(try SoftwareRenderer.render(engine.paint(scroll: 0).displayList))[840..<843])
+            }
+            #expect(try center() == [255, 255, 255])
+            section.userActionState.insert(.hover)
+            #expect(engine.updateUserActions(.hover))
+            #expect(try center() == [255, 0, 0])
+            section.userActionState.remove(.hover)
+            #expect(engine.updateUserActions(.hover))
+            #expect(try center() == [255, 255, 255])
+        }
+    }
+}

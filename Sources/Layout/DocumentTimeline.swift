@@ -1986,6 +1986,7 @@ package final class DocumentTimeline {
         }
 
         let mt = next.sampleMainThreadOverrides(at: time)
+        noteStacking(mt.overrides)
         let applied = box.applyAnimatedStyle(
             mt.overrides,
             parent: parent,
@@ -2118,7 +2119,17 @@ package final class DocumentTimeline {
         }
     }
 
+    /// Whether an effect may have given a box a stacking level that its own style does not have.
+    private(set) var changesStacking = false
+
+    private func noteStacking(_ overrides: [String: String]) {
+        if !changesStacking, overrides.keys.contains(where: ComputedStyle.stackingProperties.contains) {
+            changesStacking = true
+        }
+    }
+
     private func attachComposited(_ state: State, to box: Box, at time: Instant) {
+        defer { if box.opacityEffect != nil || box.transformEffect != nil { changesStacking = true } }
         box.opacityEffect = nil
         box.transformEffect = nil
 
@@ -2225,6 +2236,7 @@ package final class DocumentTimeline {
                     on: box
                 )
                 let mt = state.sampleMainThreadOverrides(at: time)
+                noteStacking(mt.overrides)
                 applyMainThread(mt.overrides, to: box, parent: parent)
             } else if box.opacityEffect != nil || box.transformEffect != nil
                 || !box.animatedBaseStyle.isEmpty

@@ -7,7 +7,9 @@ extension Box {
     /// True when this box's CSS transform properties require a group transform
     /// (anything other than a pure 2D translation already consumed by PaintSpace).
     var hasTransformEffect: Bool {
-        if !isInlineContainer, transformEffect != nil { return true }
+        // CSS Transforms 1 §3. An inline box is not transformable.
+        if isInlineContainer { return false }
+        if transformEffect != nil { return true }
         if preserves3D || hidesBackface { return true }
         let translate = self["translate"]
         if !translate.isEmpty, translate != "none",
@@ -29,9 +31,9 @@ extension Box {
     }
 
     var preserves3D: Bool {
-        guard self["transform-style"].lowercased() == "preserve-3d" else { return false }
+        guard self["transform-style"].lowercased() == "preserve-3d", !isInlineContainer else { return false }
         // CSS Transforms 2 §5: grouping properties force the used value to flat.
-        if clipsContents || insetClipPath != nil || hasImageMask { return false }
+        if clipsContents || hasClipPath || hasImageMask || blendMode != .normal { return false }
         let opacity = self["opacity"]
         if !opacity.isEmpty, opacity != "1", (normalizedComponent(opacity) ?? 1) < 1 { return false }
         let filter = self["filter"]
@@ -41,7 +43,7 @@ extension Box {
     }
 
     var hidesBackface: Bool {
-        self["backface-visibility"].lowercased() == "hidden"
+        self["backface-visibility"].lowercased() == "hidden" && !isInlineContainer
     }
 
     /// CSS Transforms 2 §4.1: perspective applies to direct children about

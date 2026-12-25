@@ -156,7 +156,7 @@ extension Box {
             // An inline containing block without a line box still has a place.
             let place =
                 box.isInlineContainer
-                ? box.inlineFragments.map { $0.first.offsetBy(dx: local.minX, dy: local.minY) } : nil
+                ? box.inlineFragments?.first.map { $0.offsetBy(dx: local.minX, dy: local.minY) } : nil
             let border = place ?? local
             let pageBounds = space.map(border)
             let boxTransform: Transform3D
