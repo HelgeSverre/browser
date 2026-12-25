@@ -260,6 +260,21 @@ import Testing
         #expect(try await value("move()", in: page) == "boxfalse,documenttrue")
     }
 
+    @Test func aLineBreakSplitOverTwoWritesCountsOnce() async throws {
+        let page = try await open(
+            """
+            <body><script>
+              document.write("<p>a\\r");
+              document.write("\\nb\\r");
+              document.write("\\r\\nc</p>");
+              document.title = JSON.stringify(document.querySelector("p").textContent);
+            </script>
+            """
+        )
+        defer { page.close() }
+        #expect(page.title == #""a\nb\n\nc""#)
+    }
+
     /// CSP §5.5 reports to the element, or to its document when the element has left it.
     @Test func blockedContentReportsItsPolicy() async throws {
         let page = Page(
